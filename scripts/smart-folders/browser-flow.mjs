@@ -47,6 +47,13 @@ for(const [name,engine] of [['chromium',chromium],['webkit',webkit]].filter(([na
   state.testInstructionStore={loads:[{id:'active',loadNo:'82002',status:'booked',origin:'Albany, NY',destination:'Madison, WI',broker:'Example Active Broker'},{id:'done',loadNo:'82003',status:'delivered',origin:'Chicago, IL',destination:'Cleveland, OH',broker:'Example Finished Broker'}],documents:[{id:'existing-local',localDocumentId:'existing-local',clientDocumentId:'existing-client',loadNo:'82002',type:'rate_confirmation',title:'Original ratecon',original_file_name:'existing.pdf',sha256:createHash('sha256').update(original).digest('hex')},{id:'missing-local',clientDocumentId:'missing-client',loadNo:'82003',type:'pod',title:'Missing POD original',sync_state:'pending'}],fuel:[],expenses:[],maintenance:[],settlements:[]};
   await seed(page,state,[{id:'existing',bytes:[...original]}]);const protectedBefore=protectedData(await snapshot(page));const before=await stored(page);
   await folders(page);let root=page.getByRole('region',{name:'Smart load folders',exact:true});
+  const create=root.locator('details').filter({has:page.locator('summary',{hasText:/^New load$/})});
+  assert.equal(await create.count(),1);
+  await create.locator('summary').click();
+  assert.ok(await create.getByRole('button',{name:'Scan rate confirmation',exact:true}).isVisible());
+  await create.getByRole('button',{name:'Enter manually',exact:true}).click();
+  await page.getByLabel('Load number',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'‹ Back',exact:true}).click();
   await root.locator('.rr-smart-card').filter({hasText:'Load 82002'}).waitFor();assert.equal(await root.locator('.rr-smart-card').filter({hasText:'Load 82003'}).count(),1);
   await root.getByRole('button',{name:/^Completed/}).click();await root.locator('.rr-smart-card').filter({hasText:'Load 82003'}).waitFor();
   await root.getByRole('button',{name:/^Active/}).click();await root.getByRole('searchbox').fill('Cleveland');await root.locator('.rr-smart-card').filter({hasText:'Load 82003'}).click();
@@ -55,27 +62,38 @@ for(const [name,engine] of [['chromium',chromium],['webkit',webkit]].filter(([na
   await root.getByRole('button',{name:'‹ All load folders',exact:true}).click();await root.getByRole('searchbox').fill('82002');await root.locator('.rr-smart-card').filter({hasText:'Load 82002'}).click();await fit(page);
   await root.getByRole('button',{name:'Share documents',exact:true}).click();const link=root.getByRole('link',{name:/^Save /}).first();await link.waitFor();assert.deepEqual(await link.evaluate(async a=>Array.from(new Uint8Array(await(await fetch(a.href)).arrayBuffer()))),[...original],'existing original opens with exact bytes');
   await page.screenshot({path:`${out}/${name}-folder.png`,fullPage:true});
+  const pendingKinds=new Set();
   for(const kind of ['pod','fuel_receipt']){
-   if(kind==='pod')await root.getByRole('region',{name:'POD',exact:true}).getByRole('button').click();else await root.getByRole('button',{name:'+ Add fuel receipt',exact:true}).click();
+   if(kind==='pod')await root.getByRole('button',{name:'Scan POD',exact:true}).click();else await root.getByRole('button',{name:'+ Add fuel receipt',exact:true}).click();
    const text=kind==='pod'?'PROOF OF DELIVERY\nLoad 82002\nDELIVERED 09/07/2026\nReceiver: Example Receiver\nSigned by: Synthetic Receiver':'EXAMPLE FUEL RECEIPT\nDATE: 09/07/2026\nTOTAL: $55.00\nGALLONS: 12.00\nDIESEL FUEL\nEXAMPLE FUEL STATION';
    const bytes=simplePdf(text);savedInputs.set(kind,bytes);
    await page.locator('input[type=file][multiple]').first().setInputFiles({name:`synthetic-${kind}.pdf`,mimeType:'application/pdf',buffer:bytes});await page.getByRole('button',{name:'Read document',exact:true}).click();
    await page.getByLabel('Document type',{exact:true}).waitFor();
-   // Source review is asynchronous after the initial type/load form renders.
-   // Wait for its completion before changing type or acknowledging the review.
+   // Wait for source reading before checking the folder request.
    await page.getByRole('button',{name:'All reading details',exact:true}).waitFor();
-   if(await page.getByLabel('Document type',{exact:true}).inputValue()!==kind)await page.getByLabel('Document type',{exact:true}).selectOption(kind);
-   await page.getByRole('button',{name:'All reading details',exact:true}).waitFor();
-   assert.match(await page.getByRole('button',{name:'Choose load folder',exact:true}).innerText(),/82002/,'folder context carries into review');
+   assert.equal(await page.getByLabel('Document type',{exact:true}).inputValue(),kind);
+   const target=page.locator('.scan-confirm-card-v105').filter({hasText:'2 · Selected folder'});
+   assert.equal(await target.locator('b').innerText(),'Load #82002');
    const logLink=page.getByLabel('Also show under Logbook supporting documents',{exact:false});if(await logLink.count())assert.equal(await logLink.isChecked(),false);
    await page.getByLabel('Document date',{exact:true}).fill('2026-09-07');
-   const review=page.locator('.scan-driver-check-v105 input');await review.waitFor();assert.equal(await page.getByRole('button',{name:/^Save document$|^Save for review$/}).isDisabled(),true);await review.check();
-   await page.screenshot({path:`${out}/${name}-${kind}-review.png`,fullPage:true});await page.getByRole('button',{name:/^Save document$|^Save for review$/}).click();await page.locator('.scan-saved-v105').waitFor();
-   const data=await stored(page);const doc=data.business.documents.find(d=>d.type===kind&&d.loadNo==='82002');assert.ok(doc,kind+' saved under requested folder');assert.ok(data.document_blobs.some(r=>r.bytes&&Buffer.from(r.bytes).equals(bytes)),kind+' exact source PDF bytes durable');
+   const action=page.getByRole('button',{name:/^Save document$|^Save for review$/});
+   const pending=(await action.innerText()).trim()==='Save for review';
+   if(kind==='pod')assert.equal(pending,true,'local OCR cannot confirm a receiver signature');
+   if(pending)pendingKinds.add(kind);
+   else {assert.ok(await action.isDisabled());await page.locator('.scan-driver-check-v105 input').check();}
+   await page.screenshot({path:`${out}/${name}-${kind}-review.png`,fullPage:true});await action.click();await page.locator('.scan-saved-v105').waitFor();
+   const data=await stored(page);
+   const doc=data.business.documents.find(d=>d.loadNo==='82002'&&(pending?d.type==='other'&&d.folderScanReview?.requestedType===kind:d.type===kind));
+   assert.ok(doc,kind+' saved under requested folder');assert.ok(data.document_blobs.some(r=>r.bytes&&Buffer.from(r.bytes).equals(bytes)),kind+' exact source PDF bytes durable');
    assert.deepEqual(protectedData(await snapshot(page)),protectedBefore,'scanner does not mutate duty or signed records');
    await page.getByRole('button',{name:'Done · Open load folder',exact:true}).click();root=page.getByRole('region',{name:'Smart load folders',exact:true});await root.getByRole('heading',{name:'82002',exact:true}).waitFor();await fit(page);
   }
-  await page.reload();await folders(page);root=page.getByRole('region',{name:'Smart load folders',exact:true});await root.locator('.rr-smart-card').filter({hasText:'Load 82002'}).click();await root.getByRole('region',{name:'Fuel receipts',exact:true}).getByText('Fuel receipt · 82002',{exact:true}).waitFor();
+  await page.reload();await folders(page);root=page.getByRole('region',{name:'Smart load folders',exact:true});await root.locator('.rr-smart-card').filter({hasText:'Load 82002'}).click();
+  const pendingFiles=root.getByRole('region',{name:'Documents needing review',exact:true});
+  await pendingFiles.getByText('POD · Needs review · 82002',{exact:true}).waitFor();
+  assert.match(await root.getByRole('region',{name:'POD',exact:true}).innerText(),/Add after delivery|Missing/);
+  if(pendingKinds.has('fuel_receipt'))await pendingFiles.getByText('Fuel receipt · Needs review · 82002',{exact:true}).waitFor();
+  else await root.getByRole('region',{name:'Fuel receipts',exact:true}).getByText('Fuel receipt · 82002',{exact:true}).waitFor();
   await root.getByRole('button',{name:'Share documents',exact:true}).click();await root.getByRole('region',{name:'Share load documents',exact:true}).waitFor();assert.equal(await root.getByRole('region',{name:'Share load documents',exact:true}).getByRole('link').count(),3);
   const sharedBytes=await root.getByRole('region',{name:'Share load documents',exact:true}).getByRole('link').evaluateAll(async links=>Promise.all(links.map(async a=>Array.from(new Uint8Array(await(await fetch(a.href)).arrayBuffer())))));for(const bytes of [original,...savedInputs.values()])assert.ok(sharedBytes.some(b=>Buffer.from(b).equals(bytes)),'reloaded folder exposes each exact saved original');
   const after=await stored(page);for(const [kind,bytes] of savedInputs)assert.ok(after.document_blobs.some(r=>r.bytes&&Buffer.from(r.bytes).equals(bytes)),kind+' exact bytes survive reload');assert.deepEqual(after.document_blobs.find(r=>r.local_blob_id==='existing-blob'),before.document_blobs.find(r=>r.local_blob_id==='existing-blob'));assert.deepEqual(protectedData(await snapshot(page)),protectedBefore);await fit(page);assert.deepEqual(errors,[]);

@@ -2,6 +2,36 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildSmartFolders,folderChecklist,folderSummary,documentLabel,savedTime,requestedScanFolder,explicitFolderScanCandidates,isRetiredTestScanFolder} from './core.js';
 const doc=(id,type,load='',extra={})=>({id,type,loadNo:load,createdAt:1793813639097,...extra});
+test('a replacement load with the same reference cannot inherit an original bound to the prior row',()=>{
+ const binding={folderId:'load:REUSED-1',folderLoadId:'original-row'};
+ const pending=doc('pending','other','REUSED-1',{extracted:{folderScanFiling:binding}});
+ const typed=doc('typed','pod','REUSED-1',{folderScanFiling:binding});
+ const historical=doc('existing','bol','REUSED-1');
+ const present=id=>buildSmartFolders({folders:[{id,loadNo:'REUSED-1'}],documents:[pending,typed,historical]});
+ assert.equal(present('original-row').folders[0].documents.length,3);
+ const changed=present('replacement-row');
+ assert.deepEqual(changed.folders[0].documents.map(d=>d.id),['existing']);
+ assert.deepEqual(new Set(changed.unfiled.map(d=>d.id)),new Set(['pending','typed']));
+});
+test('pending folder originals remain discoverable without satisfying the checklist',()=>{
+ const marker={folderId:'load:DONE-1',requestedType:'pod',selectedType:'pod'};
+ const pending=doc('pending','other','DONE-1',{extracted:{folderScanReview:marker,evidenceFactsV1:{components:[{kind:'pod'}]}}});
+ const ordinary=doc('ordinary','other','DONE-1',{title:'Scale ticket'});
+ const [folder]=buildSmartFolders({folders:[{loadNo:'DONE-1',status:'delivered'}],documents:[pending,ordinary]}).folders;
+ assert.deepEqual(new Set(folder.documents.map(d=>d.id)),new Set(['pending','ordinary']));
+ assert.equal(documentLabel(pending),'POD · Needs review · DONE-1');
+ assert.equal(documentLabel({...pending,folderScanReview:{...marker,requestedType:'auto'}}),'Document · Needs review · DONE-1');
+ assert.equal(documentLabel(ordinary),'Scale ticket · DONE-1');
+ const rows=folderChecklist(folder,[{kind:'pod',status:'ready',sources:[{doc:pending,pages:[1]}]}]);
+ for(const row of rows){assert.equal(row.files.length,0);assert.equal(row.status,'missing');}
+ const relabelled={...pending,document_type:'pod',repairOverlayApplied:true};
+ assert.equal(documentLabel(relabelled),'POD · Needs review · DONE-1');
+ assert.equal(folderChecklist({...folder,documents:[relabelled]})[2].status,'missing');
+ const verified=doc('verified','pod','DONE-1',{extracted:{podSigned:true},source:'driver_manual_folder'});
+ const verifiedRows=folderChecklist({...folder,documents:[verified]},[{kind:'pod',status:'ready',sources:[{doc:verified,pages:[1]}]}]);
+ assert.equal(verifiedRows.find(row=>row.kind==='pod').files[0],verified);
+ assert.equal(documentLabel(verified),'POD · DONE-1');
+});
 test('reviewed BOL aliases combine the saved Ratecon and shipment evidence without changing originals or logs',()=>{
  const input={folders:[{loadNo:'31450-11788',status:'completed'}],
   candidates:[{loadNo:'SH045061',shipmentReference:'SH045061',shipmentFiling:true,status:'completed'}],

@@ -63,7 +63,7 @@ patch(scan+'SmartScanSheetV105.jsx','      assertScanLoadIdentityV110326(meta.id
 fs.copyFileSync('scripts/document-flow/acceptedProof.js',own+'acceptedProof.js');
 patch(core,'// Read-only folder projection.',"import {acceptedPhotoProof} from './acceptedProof.js';\n// Read-only folder projection.");
 patch(core,'  const syncPending=docs.some(d=>originalSyncLabel(d));',`  const alternative=acceptedPhotoProof(folder,kind);
-  if(!docs.length&&alternative)return {kind,label:alternative.label,due,sources:[{doc:alternative.doc,pages:alternative.pages}],files:[alternative.doc],status:'saved',detail:alternative.detail};
+  if(!docs.length&&alternative&&!pendingFolderScan(alternative.doc))return {kind,label:alternative.label,due,sources:[{doc:alternative.doc,pages:alternative.pages}],files:[alternative.doc],status:'saved',detail:alternative.detail};
   const syncPending=docs.some(d=>originalSyncLabel(d));`);
 fs.copyFileSync('scripts/document-flow/rateSave.js',scan+'rateSave.js');
 patch(scan+'SmartScanSheetV105.jsx',"import {assertReviewedRateFolder}","import {preserveSavedRateDetails} from './rateSave.js';\nimport {assertReviewedRateFolder}");

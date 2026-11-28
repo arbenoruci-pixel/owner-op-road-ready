@@ -27,10 +27,15 @@ export function documentType(d={}){
  const t=text(d.document_type||d.type||d.extracted?.type).toLowerCase();
  return ({proof_of_delivery:'pod',delivery_receipt:'pod',bill_of_lading:'bol',ratecon:'rate_confirmation',rate_con:'rate_confirmation',fuel:'fuel_receipt',load_invoice:'invoice'})[t]||t;
 }
+export function pendingFolderScan(d={}){
+ const review=d.folderScanReview||d.extracted?.folderScanReview;
+ return review?.folderId?review:null;
+}
 export function documentLabel(d={}){
  const labels={rate_confirmation:'Ratecon',bol:'Pickup BOL',pod:'POD',fuel_receipt:'Fuel receipt',invoice:'Invoice'};
  const identity=ref(d.canonicalLoadNo||d.load_no||d.loadNo)||ref(d.shipmentReference);
- const title=labels[documentType(d)]||text(d.title||d.original_file_name||d.fileName)||'Document';
+ const pending=pendingFolderScan(d);
+ const title=pending?(labels[pending.requestedType]||'Document')+' · Needs review':labels[documentType(d)]||text(d.title||d.original_file_name||d.fileName)||'Document';
  return title+(identity?' · '+identity:'');
 }
 export function originalSyncLabel(d={}){
@@ -96,6 +101,8 @@ export function buildSmartFolders({folders=[],candidates=[],documents=[],state={
    const owners=aliases.get(match(shipment));f=owners?.size===1?map.get([...owners][0]):map.get('shipment:'+shipment);
    if(!f){add({shipmentReference:shipment,pickupDate:d.shipmentDay,origin:d.shipmentOrigin,destination:d.shipmentDestination,status:'unknown'},true);f=map.get('shipment:'+shipment);}
   }
+  const recordedLoadId=(d.folderScanFiling||d.extracted?.folderScanFiling)?.folderLoadId;
+  if(recordedLoadId&&f?.source.id!==recordedLoadId){unfiled.push(d);continue;}
   if(f)f.documents.push(d);else unfiled.push(d);
  }
  for(const f of map.values()){
@@ -152,8 +159,8 @@ function automaticBolReady(doc,loadNo){
 export function folderChecklist(folder,existingRows=[]){
  const pickedUp=folder.logs.length>0||Boolean(folder.source.shipmentEventId)||/^(in_transit|picked_up|delivered|completed)$/i.test(text(folder.source.operationalStatus||folder.source.status));
  return [['rate_confirmation','Ratecon',true],['bol','Pickup BOL',pickedUp||folder.completed],['pod','POD',folder.completed]].map(([kind,label,due])=>{
-  const existing=existingRows.filter(r=>r.kind===kind),files=folder.documents.filter(d=>kinds(d).has(kind)||(kind==='bol'&&kinds(d).has('pod')));
-  const knownSources=existing.flatMap(r=>r.sources||[]);
+  const existing=existingRows.filter(r=>r.kind===kind),files=folder.documents.filter(d=>!pendingFolderScan(d)&&(kinds(d).has(kind)||(kind==='bol'&&kinds(d).has('pod'))));
+  const knownSources=existing.flatMap(r=>r.sources||[]).filter(source=>!pendingFolderScan(source.doc));
   const sources=knownSources.length?knownSources:files.map(doc=>({doc,pages:[]}));
   const docs=unique(sources.map(s=>s.doc));
   const automatic=kind==='bol'&&docs.length>0&&docs.every(d=>automaticBolReady(d,folder.reference));

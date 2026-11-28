@@ -10,16 +10,34 @@ const props={loads:[{loadNo:'ACTIVE-1',status:'booked'},{loadNo:'DONE-1',status:
 test('folder list exposes active and completed trips immediately with one search',()=>{
  const html=renderToStaticMarkup(React.createElement(Folders,props));
  assert.match(html,/Active/);assert.match(html,/Completed/);assert.match(html,/ACTIVE-1/);assert.match(html,/DONE-1/);assert.match(html,/Load, BOL, broker or destination/);assert.doesNotMatch(html,/Choose week/);
+ assert.match(html,/<small>Completed · /);
+ assert.match(html,/<summary>New load<\/summary>/);
+ assert.match(html,/>Scan rate confirmation<\/button>/);
+});
+test('completed folders distinguish pending originals from their missing POD',()=>{
+ const previous=globalThis.sessionStorage;
+ globalThis.sessionStorage={getItem:()=>'load:DONE-1',removeItem(){}};
+ try{
+  const pending={id:'original-1',type:'other',loadNo:'DONE-1',folderScanReview:{folderId:'load:DONE-1',requestedType:'pod'}};
+  const html=renderToStaticMarkup(React.createElement(Folders,{...props,documents:[pending]}));
+  assert.match(html,/aria-label="Documents needing review"/);
+  assert.match(html,/POD · Needs review · DONE-1/);
+  assert.match(html,/Missing: Ratecon, Pickup BOL, POD/);
+  assert.match(html,/0 \/ 3 document types saved/);
+ }finally{if(previous===undefined)delete globalThis.sessionStorage;else globalThis.sessionStorage=previous;}
 });
 test('completed folder opens its POD directly and adds fuel to the chosen folder',{skip:!renderer},async()=>{
  globalThis.window={addEventListener(){},removeEventListener(){}};globalThis.sessionStorage={getItem(){return '';},removeItem(){},setItem(){}};
- let tree,context;await renderer.act(async()=>{tree=renderer.create(React.createElement(Folders,{...props,onScan:c=>context=c}));});
+ const stored={id:'saved-done-1',loadNo:'DONE-1',status:'delivered'};
+ let tree,context;await renderer.act(async()=>{tree=renderer.create(React.createElement(Folders,{...props,businessStore:{loads:[stored]},onScan:c=>context=c}));});
  const label=node=>node.children.map(c=>typeof c==='string'?c:typeof c==='object'?label(c):'').join('');
  const button=pattern=>tree.root.findAllByType('button').find(b=>pattern.test(label(b)));
  await renderer.act(async()=>button(/^Completed/).props.onClick());
  await renderer.act(async()=>button(/Load DONE-1/).props.onClick());
  assert.match(JSON.stringify(tree.toJSON()),/Missing: Ratecon/);assert.match(JSON.stringify(tree.toJSON()),/Fuel receipts/);
  await renderer.act(async()=>button(/^✓POD/).props.onClick());assert.equal(globalThis.__openedDocument.id,'p1');
+ await renderer.act(async()=>button(/^Scan POD$/).props.onClick());
+ assert.deepEqual(context,{kind:'pod',folderId:'load:DONE-1',folderLoadId:'saved-done-1',loadNo:'DONE-1',shipmentReference:'',date:''});
  await renderer.act(async()=>button(/^Share documents$/).props.onClick());
  const share=tree.root.find(node=>node.props['aria-label']==='Share load documents');assert.equal(share.props.role,'region');
  await renderer.act(async()=>button(/Add fuel receipt/).props.onClick());assert.equal(context.loadNo,'DONE-1');assert.equal(context.kind,'fuel_receipt');

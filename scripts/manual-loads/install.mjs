@@ -17,7 +17,8 @@ patch(folder," if(advanced)return",` const savedLoad=folder&&!folder.shipment?(b
  if(advanced)return`);
 patch(folder,'   <div className="rr-smart-checklist">',`   {savedLoad?<><LoadControls load={{...savedLoad,...(folder.completed?{operationalStatus:'delivered'}:{})}} onChange={()=>setRevision(v=>v+1)}/><section className="rr-manual-type-actions" aria-label="Add documents manually">{[['rate_confirmation','Ratecon'],['bol','Pickup BOL'],['pod','POD'],['fuel_receipt','Fuel receipt']].map(([type,label])=><button type="button" key={type} onClick={()=>setManual({type,target:{id:savedLoad.id,loadNo:savedLoad.loadNo||savedLoad.canonicalLoadNo,broker:savedLoad.broker}})}>+ {label} manually</button>)}</section></>:null}
    <div className="rr-smart-checklist">`);
-patch(folder,'   <h2>Load folders</h2>','   <h2>Load folders</h2><button type="button" className="rr-smart-add" onClick={()=>setCreating(true)}>+ New load manually</button>');
+const scanRateconButton='<button type="button" onClick={()=>onScan?.({kind:\'rate_confirmation\'})}>Scan rate confirmation</button>';
+patch(folder,scanRateconButton,scanRateconButton+'\n     <button type="button" onClick={()=>setCreating(true)}>Enter manually</button>');
 patch(dash,"'use client';",`'use client';
 import ActiveFolderCard from './ActiveFolderCard.jsx';
 import ManualLoadForm from '../owneros/ManualLoadForm.jsx';
