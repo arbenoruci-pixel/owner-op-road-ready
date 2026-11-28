@@ -1,5 +1,6 @@
 'use client';
 
+import {enableReadingZoom} from './readingZoom.js';
 import { useEffect, useRef, useState } from 'react';
 import { allRows, appointment, loadFields, loadOriginal, operatorClient, rows, usd } from './portalData.js';
 import { PortalSession, usePortalClient } from './PortalSession.jsx';
@@ -858,6 +859,10 @@ export default function OperatorPortal({ client, carrierEntry = false }) {
   const [auth, setAuth] = useState({ ready: false, session: null });
   const [signoutError, setSignoutError] = useState(false);
   const returningFromEmail = useRef(false);
+  const readingRoot = useRef(null);
+  useEffect(() => {
+    if (!carrierEntry) return enableReadingZoom(readingRoot.current);
+  }, [carrierEntry]);
   useEffect(() => {
     // The PKCE client removes the code from the URL as it completes sign-in.
     if (!carrierEntry && new URLSearchParams(window.location.search).has('code')) returningFromEmail.current = true;
@@ -876,7 +881,7 @@ export default function OperatorPortal({ client, carrierEntry = false }) {
     setSignoutError(Boolean(error));
   }
   return (
-    <PortalSession.Provider value={client || null}><main className={styles.page}>
+    <PortalSession.Provider value={client || null}><main ref={readingRoot} data-reading-surface={carrierEntry ? undefined : true} className={styles.page}>
       <header className={carrierEntry ? styles.header : styles.header+' '+styles.driverHeader}>
         <div className={styles.wrap}>
           <span className={styles.brand}>

@@ -9,6 +9,7 @@ export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading
   const pages = useRef(null);
   const title = useId();
   const [attempt, setAttempt] = useState(0);
+  const [enlarged, setEnlarged] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   // Keep the original across render retries. The caller keys the viewer to a document revision.
@@ -74,12 +75,15 @@ export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading
     onCancel={event => { event.preventDefault(); onClose(); }}>
     <header className={styles.pdfToolbar}>
       <h3 id={title}>{heading}</h3>
-      <button type="button" autoFocus onClick={onClose}>Close</button>
+      <div className={styles.pdfActions}>
+        <button type="button" onClick={() => setEnlarged(value => !value)}>{enlarged ? 'Fit width' : 'Zoom 2×'}</button>
+        <button type="button" autoFocus onClick={onClose}>Close</button>
+      </div>
     </header>
     <div className={styles.pdfScroll}>
       {message && <p role="status">{message}</p>}
       {error && <div role="alert"><p>{error}</p><button type="button" onClick={() => setAttempt(n => n + 1)}>Try again</button></div>}
-      <div ref={pages} className={styles.pdfPages}/>
+      <div ref={pages} data-reading-surface className={styles.pdfPages} style={{width: enlarged ? '200%' : '100%'}}/>
     </div>
   </dialog>;
 }

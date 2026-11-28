@@ -442,9 +442,10 @@
   background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
-.pdfToolbar button { min-width: 4.5rem; min-height: 44px; }
+.pdfActions { display: flex; flex: none; gap: .4rem; }
+.pdfToolbar button { min-width: 3.1rem; min-height: 44px; }
 .pdfScroll { flex: 1; min-height: 0; padding: .5rem .5rem max(.5rem, env(safe-area-inset-bottom)); overflow: auto; overscroll-behavior: contain; }
-.pdfPages { display: grid; gap: .5rem; }
+.pdfPages { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; }
 .pdfPages canvas { display: block; width: 100%; height: auto; background: white; }
 
 .page:has([data-driver-portal]) > .header { display: none; }
