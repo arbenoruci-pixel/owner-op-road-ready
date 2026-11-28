@@ -56,7 +56,7 @@ export function OriginalLink({id,operatorId,wallet=false,label='Open original'})
 }
 const podFileTypes = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
 
-function PodUpload({loadId, loadNumber, brokerName, done, addendum=false, needsCorrection=false, transportFile, onFilePicked}) {
+function PodUpload({loadId, loadNumber, brokerName, stop, stopLabel, done, addendum=false, needsCorrection=false, transportFile, onFilePicked}) {
   const client = usePortalClient();
   const canScan = process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER !== 'false';
   const [file, setFile] = useState(null);
@@ -146,13 +146,14 @@ function PodUpload({loadId, loadNumber, brokerName, done, addendum=false, needsC
     setBusy(true);
     setError('');
     try {
-      const reference = JSON.stringify([loadId, broker.trim(), number.trim()]);
+      const reference = JSON.stringify([loadId, stop?.key, broker.trim(), number.trim()]);
       if (intent.current?.file !== original || intent.current.reference !== reference) {
         intent.current = {file:original, reference, id:crypto.randomUUID()};
       }
+      const stopHeaders = stop ? {'X-Stop-Key': stop.key} : {};
       const result = await trackPodUpload(addendum
         ? api(client, 'pod/addendum', original, {
-            'Content-Type':original.type, 'X-Load-Id':loadId, 'X-Request-Id':intent.current.id,
+            ...stopHeaders, 'Content-Type':original.type, 'X-Load-Id':loadId, 'X-Request-Id':intent.current.id,
             'X-File-Name':encodeURIComponent(original.name),
           })
         : sendReservedPod(intent.current, async requestId => {
@@ -162,10 +163,12 @@ function PodUpload({loadId, loadNumber, brokerName, done, addendum=false, needsC
               fileName:original.name, mimeType:original.type, byteSize:original.size,
             });
             return api(client, 'pod/commit-upload', original, {
-              'Content-Type':original.type, 'X-Upload-Id':uploadId,
+              ...stopHeaders, 'Content-Type':original.type, 'X-Upload-Id':uploadId,
             });
           }));
-      const message = confirmedPodMessage(result, loadId);
+      if (stop && result.stopKey !== stop.key) throw Error('operator_request_failed');
+      const receipt = confirmedPodMessage(result, loadId);
+      const message = stop ? receipt + ' · ' + stopLabel : receipt;
       setSent(true);
       setFile(null);
       intent.current = null;
@@ -208,7 +211,7 @@ function PodUpload({loadId, loadNumber, brokerName, done, addendum=false, needsC
       {file ? <>
         <div role="status" className={css.podSelection}>
           <small>{busy ? 'Uploading POD' : 'Ready to upload'}</small><strong>{file.name}</strong>
-          {loadId && <small>{brokerName} · Load #{loadNumber}</small>}
+          {loadId && <small>{brokerName} · Load #{loadNumber}{stopLabel && ' · ' + stopLabel}</small>}
         </div>
         <div data-pod-submit="" className={css.podSubmit}>
           {error && <p ref={errorBox} tabIndex={-1} role="alert" className={css.podError}>{error}</p>}
@@ -234,28 +237,46 @@ function PodUpload({loadId, loadNumber, brokerName, done, addendum=false, needsC
       setViewing(false);
       requestAnimationFrame(() => viewButton.current?.focus({preventScroll:true}));
     }}/>}
-    {Scanner && <Scanner loadLabel={loadNumber || number.trim()} onChooseFile={chooseOriginalFromScanner} onCancel={() => closeScanner(scanButton)} onUpload={uploadScan}/>}
+    {Scanner && <Scanner loadLabel={[loadNumber || number.trim(),stopLabel].filter(Boolean).join(' · ')} onChooseFile={chooseOriginalFromScanner} onCancel={() => closeScanner(scanButton)} onUpload={uploadScan}/>}
   </>;
   if (!loadId) return content;
   if (file) return <div className={css.uploadControl}>{content}</div>;
   return <details className={css.uploadControl}>
-    <summary onClick={openAssignedUpload}>{addendum || needsCorrection ? 'Add corrected POD' : 'Add POD'}</summary>
+    <summary onClick={openAssignedUpload}>{addendum || needsCorrection ? 'Add corrected POD' : 'Add POD'}{stopLabel && ' for ' + stopLabel}</summary>
     {content}
   </details>;
 }
-function Stop({label,address,at,zone,reference}){
- return <section className={css.stop}><small>{label}</small><strong>{address||'Address pending'}</strong><p>{appointment(at,zone)||'Appointment pending'}</p>{reference&&<p>Reference: {reference}</p>}{address&&<a target="_blank" rel="noreferrer" href={'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(address)}>Open in Google Maps</a>}</section>;
+function Stop({label,address,at,zone,schedule,reference}){
+ return <section className={css.stop}><small>{label}</small><strong>{address||'Address pending'}</strong><p>{schedule||appointment(at,zone)||'Appointment pending'}</p>{reference&&<p>Reference: {reference}</p>}{address&&<a target="_blank" rel="noreferrer" href={'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(address)}>Open in Google Maps</a>}</section>;
 }
 function LoadDetails({load,pods,driverView,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked}){
  const c=usePortalClient(),docs=useRead(()=>rows(c.from('rr_lease_documents').select(docFields).eq('load_id',load.id).eq('is_ready',true).order('is_current',{ascending:false}).order('id')),[c,load.id,refresh]);
+ const [routeVersion,setRouteVersion]=useState(0);
+ const route=useRead(()=>rpc(c,'rr_lease_driver_route',{p_load_id:load.id}),[c,load.id,refresh,routeVersion],{keepWhileRefreshing:true});
+ const activeFreight=load.load_type==='FREIGHT' && ['assigned','picked_up','delivered'].includes(load.status);
  const pending=pods.some(x=>x.review_status==='PENDING'),approved=pods.some(x=>x.review_status==='APPROVED'&&x.document_id===load.final_pod_id),rejected=!approved&&!pending&&pods.some(x=>x.review_status==='REJECTED');
  const ratecon = docs.value?.find(d => d.kind === 'ratecon' && d.is_current && d.mime_type === 'application/pdf');
  const [review,setReview] = useState(null);
  const cacheReview = React.useCallback(result => setReview({...result,id:ratecon?.id}), [ratecon?.id]);
  const podStatus = pending || approved ? 'POD received' : rejected ? 'POD needs correction' : '';
  const status = load.load_type==='TONU'?'TONU · cancelled':load.status.replaceAll('_',' ');
- const pod = (acceptsAddendum || (load.load_type!=='TONU' && ['assigned','picked_up','delivered'].includes(load.status) && load.billing_channel==='FIRSTLINE_FACTORED'))
-   && <PodUpload loadId={load.id} loadNumber={load.load_number} brokerName={load.broker_name} needsCorrection={rejected} addendum={acceptsAddendum} done={done} transportFile={transportFile} onFilePicked={onFilePicked}/>;
+ const canUpload = acceptsAddendum || (activeFreight && load.billing_channel==='FIRSTLINE_FACTORED');
+ const pod = canUpload && <PodUpload loadId={load.id} loadNumber={load.load_number} brokerName={load.broker_name} needsCorrection={rejected} addendum={acceptsAddendum} done={done} transportFile={transportFile} onFilePicked={onFilePicked}/>;
+ const deliveries = route.value?.filter(stop=>stop.kind==='delivery') || [];
+ const documented = deliveries.filter(stop=>stop.pods.some(p=>!p.rejected)).length;
+ const routePodStatus = deliveries.length > 1 ? (documented ? 'PODs received · ' + documented + '/' + deliveries.length : '') : podStatus;
+ function stopControls(stop,label) {
+   return <div className={css.stack}>
+     {stop.doneAt ? <strong className={css.green}>{label} done ✓</strong> : driverView && activeFreight &&
+       <Action run={()=>rpc(c,'rr_lease_driver_stop_done',{p_load_id:load.id,p_stop_key:stop.key})} done={()=>setRouteVersion(v=>v+1)}>Mark {label.toLowerCase()} done</Action>}
+     {stop.pods.map(p=><div key={p.id}>
+       {p.original ? <OriginalLink id={p.id} label={(p.rejected ? 'Rejected POD · ' : 'View POD · ') + p.name}/> : <small>{p.name} · Received for review</small>}
+     </div>)}
+     {driverView && canUpload && stop.kind==='delivery' && <PodUpload loadId={load.id} loadNumber={load.load_number} brokerName={load.broker_name}
+       stop={stop} stopLabel={label} needsCorrection={stop.pods.some(p=>p.rejected) && !stop.pods.some(p=>!p.rejected)}
+       addendum={acceptsAddendum} done={done} transportFile={transportFile} onFilePicked={onFilePicked}/>}
+   </div>;
+ }
  const more = <>
  <h3>Broker rules</h3><dl className={css.pairs}>{['tracking','detention','layover','lumper','podDeadline'].map(k=><div key={k}><dt>{k==='podDeadline'?'POD deadline':k}</dt><dd>{load.broker_rules?.[k]||'Not confirmed'}</dd></div>)}</dl>
  {load.reefer_instructions&&<p>{load.reefer_instructions}</p>}{load.steps?.map((s,i)=><p key={i}><strong>{s.title}</strong> · {s.detail}</p>)}
@@ -267,14 +288,13 @@ function LoadDetails({load,pods,driverView,refresh,done,acceptsAddendum,initialO
    const controls = <>
      {acceptance?.control || (ratecon && <PilotRateconReview key={ratecon.id} client={c} doc={ratecon} review={review?.id===ratecon.id?review:null} onReviewed={cacheReview} label="Rate Con PDF"/>)}
      {acceptance?.issue}
-     {pod}
    </>;
-   return <LoadCard load={load} status={acceptance?.status || status} podStatus={podStatus} controls={controls} initialOpen={initialOpen} gross={money(load.gross_cents)}>
+   return <LoadCard load={load} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen} gross={money(load.gross_cents)}>
      {acceptance?.broker}{more}
    </LoadCard>;
  }}</RateconDriverTest>;
  return <details className={css.panel}><summary><span><strong>{load.load_number}</strong><small>{load.broker_name} · {load.status.replaceAll('_',' ')}</small></span><span className={load.load_type==='TONU'||approved?css.green:rejected?css.red:css.yellow}>{load.load_type==='TONU'?'TONU · cancelled':approved?'POD approved':rejected?'POD rejected':pending?'POD review':'Awaiting documents'}</span></summary><div className={css.detail}>
- <div className={css.grid}><Stop label="Pickup" address={load.pickup_address} at={load.pickup_at} zone={load.pickup_timezone} reference={load.pickup_number}/><Stop label="Delivery" address={load.delivery_address} at={load.delivery_at} zone={load.delivery_timezone} reference={load.delivery_number}/></div>
+ {route.value?.length ? <div className={css.grid}>{route.value.map(s=><div key={s.key}><Stop label={(s.kind==='pickup'?'Pickup ':'Delivery ')+s.number} address={s.address} at={s.at} zone={s.zone} schedule={s.schedule} reference={s.reference}/>{stopControls(s,s.kind==='pickup'?'Pickup':'Delivery '+s.number)}</div>)}</div> : <div className={css.grid}><Stop label="Pickup" address={load.pickup_address} at={load.pickup_at} zone={load.pickup_timezone} reference={load.pickup_number}/><Stop label="Delivery" address={load.delivery_address} at={load.delivery_at} zone={load.delivery_timezone} reference={load.delivery_number}/></div>}
  {more}{pod}
  </div></details>;
 }

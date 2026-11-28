@@ -20,6 +20,7 @@ export async function sendReservedPod(reservation, send) {
 }
 
 const uploadMessages = {
+  pod_route_changed: 'The route changed. Refresh the load and select the delivery again.',
   pod_load_needs_review: 'Dispatch needs to check the load before this POD can be attached. Your file is still selected.',
   pod_save_failed: 'Your PDF or photo could not be saved. The file is still selected. Try again.',
   pod_load_closed: 'This load is closed to new POD uploads. Ask dispatch how to submit a correction.',

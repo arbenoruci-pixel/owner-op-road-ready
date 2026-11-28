@@ -26,17 +26,13 @@ function controlValue(field) {
 export function watchOperatorBuild(win, doc, build, report) {
   const navigation = win.performance?.getEntriesByType?.('navigation')[0];
   if (!build || signInReturn(win.location.href) || (navigation && signInReturn(navigation.name))) {
-    return { stop() {}, apply() {} };
+    return { stop() {} };
   }
 
   const lifetime = new AbortController();
   const initial = new WeakMap();
   const edited = new Set();
   const actions = new Set();
-  let touched = false;
-  let onlyNavigated = true;
-  let interactions = 0;
-  let wasHidden = false;
   let latest = null;
   let checking = false;
   let reloading = false;
@@ -71,16 +67,9 @@ export function watchOperatorBuild(win, doc, build, report) {
     }
   }
 
-  function updateNotice() {
-    if (latest && !reloading) setNotice(hasWork() ? 'busy' : 'ready');
-  }
-
   function interact(event) {
     const target = event.target;
     if (!target?.closest || target.closest('[data-operator-update-control]')) return;
-    touched = true;
-    interactions++;
-    if (!target.closest('[data-operator-navigation], summary')) onlyNavigated = false;
     const button = event.submitter || target.closest('button');
     if (button) actions.add(button);
     if (target.matches('input,textarea,select,[contenteditable="true"]') &&
@@ -95,32 +84,34 @@ export function watchOperatorBuild(win, doc, build, report) {
         edited.add(target);
       } else if (!initial.has(target)) initial.set(target, controlValue(target));
     }
-    if (latest) queueMicrotask(updateNotice);
+    if (latest) queueMicrotask(applyWhenSafe);
   }
 
-  function reload(manual) {
-    if (!latest || reloading || doc.visibilityState !== 'visible' || win.navigator.onLine === false ||
-        signInReturn(win.location.href) || hasWork()) { updateNotice(); return; }
+  function applyWhenSafe() {
+    if (!latest || reloading || lifetime.signal.aborted || doc.visibilityState !== 'visible' ||
+        win.navigator.onLine === false || signInReturn(win.location.href)) return;
+    if (hasWork()) { setNotice('busy'); return; }
+    setNotice(null);
+    const record = {from:build, to:latest, time:Date.now()};
+    function recent(previous) {
+      return previous?.from === build && previous.to === latest && record.time - previous.time < 600000;
+    }
     try {
-      const previous = JSON.parse(win.sessionStorage.getItem(reloadKey) || 'null');
-      if (!manual && previous &&
-          (previous.from === build && previous.to === latest || Date.now() - previous.time < 60000)) {
-        updateNotice();
-        return;
-      }
-      win.sessionStorage.setItem(reloadKey, JSON.stringify({ from:build, to:latest, time:Date.now() }));
+      if (recent(JSON.parse(win.sessionStorage.getItem(reloadKey) || 'null'))) return;
+      win.sessionStorage.setItem(reloadKey, JSON.stringify(record));
     } catch {
-      // A storage-restricted web view cannot guard a recurring automatic reload.
-      if (!manual) { updateNotice(); return; }
+      try {
+        if (!win.history || recent(win.history.state?.[reloadKey])) return;
+        win.history.replaceState({...win.history.state, [reloadKey]:record}, '');
+      } catch { return; }
     }
     reloading = true;
     win.location.reload();
   }
 
-  async function check(manual = false, resumed = false) {
+  async function check() {
     if (checking || reloading || doc.visibilityState !== 'visible' || win.navigator.onLine === false || signInReturn(win.location.href)) return;
     checking = true;
-    const startingInteractions = interactions;
     const request = new AbortController();
     const cancel = () => request.abort();
     lifetime.signal.addEventListener('abort', cancel, {once:true});
@@ -134,12 +125,9 @@ export function watchOperatorBuild(win, doc, build, report) {
       if (lifetime.signal.aborted || typeof metadata?.build !== 'string' || !/^[\w.-]{1,200}$/.test(metadata.build)) return;
       latest = metadata.build === build ? null : metadata.build;
       if (!latest) { observer?.disconnect(); setNotice(null); return; }
-      if (!observer) observer = new win.MutationObserver(updateNotice);
+      if (!observer) observer = new win.MutationObserver(applyWhenSafe);
       observer.observe(doc.body, {subtree:true, childList:true, attributes:true, attributeFilter:['disabled','aria-busy','data-operator-update-pending','open','value','checked']});
-      const passiveResume = resumed && onlyNavigated && interactions === startingInteractions &&
-        doc.querySelector('[data-operator-passive-view="true"]');
-      if (manual || !touched || passiveResume) reload(manual);
-      else updateNotice();
+      applyWhenSafe();
     } catch { /* Offline and interrupted requests keep the current workspace open. */ }
     finally {
       win.clearTimeout(retryTimer);
@@ -148,31 +136,25 @@ export function watchOperatorBuild(win, doc, build, report) {
     }
   }
 
-  function foreground(event) {
-    if (doc.visibilityState !== 'visible') { wasHidden = true; return; }
-    const resumed = wasHidden || (event.type === 'pageshow' && event.persisted === true);
-    wasHidden = false;
-    void check(false, resumed);
-  }
-
   const events = ['pointerdown','keydown','focusin','click','input','change','submit','drop'];
   events.forEach(type => doc.addEventListener(type, interact, true));
-  doc.addEventListener('visibilitychange', foreground);
-  win.addEventListener('pageshow', foreground);
-  win.addEventListener('online', foreground);
-  win.addEventListener('rr-pod-upload-settled', updateNotice);
+  doc.addEventListener('visibilitychange', check);
+  win.addEventListener('pageshow', check);
+  win.addEventListener('online', check);
+  win.addEventListener('rr-pod-upload-settled', applyWhenSafe);
+  const poll = win.setInterval(check, 600000);
   void check();
 
   return {
-    apply() { return check(true); },
     stop() {
       lifetime.abort();
+      win.clearInterval(poll);
       observer?.disconnect();
       events.forEach(type => doc.removeEventListener(type, interact, true));
-      doc.removeEventListener('visibilitychange', foreground);
-      win.removeEventListener('pageshow', foreground);
-      win.removeEventListener('online', foreground);
-      win.removeEventListener('rr-pod-upload-settled', updateNotice);
+      doc.removeEventListener('visibilitychange', check);
+      win.removeEventListener('pageshow', check);
+      win.removeEventListener('online', check);
+      win.removeEventListener('rr-pod-upload-settled', applyWhenSafe);
     },
   };
 }

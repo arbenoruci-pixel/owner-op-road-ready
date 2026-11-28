@@ -70,7 +70,7 @@
   background: var(--valid);
 }
 .stop:last-child::before { background: #fb923c; }
-.stop:first-child::after {
+.stop:not(:last-child)::after {
   content: '';
   position: absolute;
   left: -14px;
