@@ -97,6 +97,10 @@ export default function DriverPay({operator, refresh}) {
   const [selected, setSelected] = useState('');
   const weeks = useRead(() => allRows(() => client.from('rr_lease_settlement_totals').select('*')
     .eq('operator_id', operator.id).order('week_start', {ascending:false}).order('settlement_id')), [client, operator.id, refresh]);
+  const relayReports = useRead(() => allRows(() => client.from('rr_lease_wallet_documents')
+    .select('id,title').eq('operator_id', operator.id).eq('category', 'other')
+    .like('slot_key', 'relay.statement.%').eq('is_current', true).eq('is_ready', true)
+    .order('issued_on', {ascending:false}).order('id')), [client, operator.id, refresh]);
   const transfers = useRead(() => allRows(() => client.from('rr_lease_wallet_documents')
     .select('id,title,issued_on').eq('operator_id', operator.id).eq('category', 'expense_receipt')
     .like('slot_key', 'payment.%').eq('is_current', true).eq('is_ready', true)
@@ -107,11 +111,20 @@ export default function DriverPay({operator, refresh}) {
   return <div className={css.screen}><h2>Weekly pay</h2>
     <ReadState state={weeks}>{list => {
       const current = list.find(row => row.settlement_id === selected) || list[0];
-      if (!current) return <p>No weekly settlements yet.</p>;
+      if (!current) return relayReports.value?.length === 0 ? <p>No weekly settlements yet.</p> : null;
       return <>{list.length > 1 && <label>Settlement week<select value={current.settlement_id} onChange={e => setSelected(e.target.value)}>
         {list.map(row => <option key={row.settlement_id} value={row.settlement_id}>{payWeek(row.week_start)}</option>)}
       </select></label>}<Settlement key={current.settlement_id} operatorId={operator.id} statement={current} refresh={refresh}/></>;
     }}</ReadState>
+    {relayReports.error && <p role="alert">Could not load Amazon Relay settlements. Tap Refresh to try again.</p>}
+    {relayReports.value?.length > 0 && <section aria-label="Amazon Relay settlements">
+      <h3>Amazon Relay settlements</h3>
+      <p>Gross amounts paid by Amazon to the carrier.</p>
+      <div className={css.cards}>{relayReports.value.map(report => <article key={report.id} className={css.trip}>
+        <strong>{report.title}</strong>
+        <OriginalLink id={report.id} operatorId={operator.id} wallet label="Open settlement"/>
+      </article>)}</div>
+    </section>}
     {transfers.error && <p role="alert">Could not load payment history. Tap Refresh to try again.</p>}
     {transfers.value?.length > 0 && <section aria-label="Payment history">
       <h3>Payment history</h3>
