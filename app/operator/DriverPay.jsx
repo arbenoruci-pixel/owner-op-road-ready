@@ -97,6 +97,10 @@ export default function DriverPay({operator, refresh}) {
   const [selected, setSelected] = useState('');
   const weeks = useRead(() => allRows(() => client.from('rr_lease_settlement_totals').select('*')
     .eq('operator_id', operator.id).order('week_start', {ascending:false}).order('settlement_id')), [client, operator.id, refresh]);
+  const transfers = useRead(() => allRows(() => client.from('rr_lease_wallet_documents')
+    .select('id,title,issued_on').eq('operator_id', operator.id).eq('category', 'expense_receipt')
+    .like('slot_key', 'payment.%').eq('is_current', true).eq('is_ready', true)
+    .order('issued_on', {ascending:false}).order('id')), [client, operator.id, refresh]);
   const taxes = useRead(() => allRows(() => client.from('rr_lease_adjustments')
     .select('id,description,amount_cents,intake_status,wallet_document_id').eq('operator_id', operator.id)
     .eq('paid_by','operator').order('id')), [client, operator.id, refresh]);
@@ -108,6 +112,14 @@ export default function DriverPay({operator, refresh}) {
         {list.map(row => <option key={row.settlement_id} value={row.settlement_id}>{payWeek(row.week_start)}</option>)}
       </select></label>}<Settlement key={current.settlement_id} operatorId={operator.id} statement={current} refresh={refresh}/></>;
     }}</ReadState>
+    {transfers.error && <p role="alert">Could not load payment history. Tap Refresh to try again.</p>}
+    {transfers.value?.length > 0 && <section aria-label="Payment history">
+      <h3>Payment history</h3>
+      <div className={css.cards}>{transfers.value.map(transfer => <article key={transfer.id} className={css.trip}>
+        <div className={css.sectionHead}><strong>{transfer.title}</strong><time dateTime={transfer.issued_on}>{formatDay(transfer.issued_on)}</time></div>
+        <WalletProof documentId={transfer.id} operatorId={operator.id}/>
+      </article>)}</div>
+    </section>}
     <details className={css.disclosure}><summary>Driver-paid adjustments · all weeks</summary>
       <ReadState state={taxes}>{entries => entries.length ? entries.map(row => <article className={css.trip} key={row.id}>
         <strong>{row.description} · {money(row.amount_cents)}</strong><small>{row.intake_status} · No settlement deduction</small>
