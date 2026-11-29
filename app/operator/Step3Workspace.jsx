@@ -249,7 +249,7 @@ function PodUpload({loadId, loadNumber, brokerName, stop, stopLabel, done, adden
 function Stop({label,address,at,zone,schedule,reference}){
  return <section className={css.stop}><small>{label}</small><strong>{address||'Address pending'}</strong><p>{schedule||appointment(at,zone)||'Appointment pending'}</p>{reference&&<p>Reference: {reference}</p>}{address&&<a target="_blank" rel="noreferrer" href={'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(address)}>Open in Google Maps</a>}</section>;
 }
-function LoadDetails({load,pods,driverView,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked}){
+function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked}){
  const c=usePortalClient(),docs=useRead(()=>rows(c.from('rr_lease_documents').select(docFields).eq('load_id',load.id).eq('is_ready',true).order('is_current',{ascending:false}).order('id')),[c,load.id,refresh]);
  const [routeVersion,setRouteVersion]=useState(0);
  const route=useRead(()=>rpc(c,'rr_lease_driver_route',{p_load_id:load.id}),[c,load.id,refresh,routeVersion],{keepWhileRefreshing:true});
@@ -280,25 +280,31 @@ function LoadDetails({load,pods,driverView,refresh,done,acceptsAddendum,initialO
  const more = <>
  <h3>Broker rules</h3><dl className={css.pairs}>{['tracking','detention','layover','lumper','podDeadline'].map(k=><div key={k}><dt>{k==='podDeadline'?'POD deadline':k}</dt><dd>{load.broker_rules?.[k]||'Not confirmed'}</dd></div>)}</dl>
  {load.reefer_instructions&&<p>{load.reefer_instructions}</p>}{load.steps?.map((s,i)=><p key={i}><strong>{s.title}</strong> · {s.detail}</p>)}
- <p>{!driverView && <>Recorded gross: {money(load.gross_cents)} · </>}{load.payment_deadline?'Payment deadline '+formatDay(load.payment_deadline):'Payment deadline pending'}</p>
- <ReadState state={docs}>{ds=><div className={css.stack}>{ds.map(d=><OriginalLink key={d.id} id={d.id} label={d.kind==='ratecon' && !driverView?'View Rate Con PDF':d.kind+' · '+d.file_name}/>)}</div>}</ReadState>
+ <p>{!personalLayout && <>Recorded gross: {money(load.gross_cents)} · </>}{load.payment_deadline?'Payment deadline '+formatDay(load.payment_deadline):'Payment deadline pending'}</p>
+ <ReadState state={docs}>{ds=><div className={css.stack}>{ds.map(d=><OriginalLink key={d.id} id={d.id} label={d.kind==='ratecon' && !personalLayout?'View Rate Con PDF':d.kind+' · '+d.file_name}/>)}</div>}</ReadState>
  {pods.filter(x=>x.review_status==='REJECTED').map(x=><p className={css.red} key={x.document_id}>Rejected: {x.rejection_reason}</p>)}
  </>;
- if (driverView) return <RateconDriverTest load={load} refresh={refresh}>{acceptance => {
+ function personalCard(acceptance) {
    const controls = <>
      {acceptance?.control || (ratecon && <PilotRateconReview key={ratecon.id} client={c} doc={ratecon} review={review?.id===ratecon.id?review:null} onReviewed={cacheReview} label="Rate Con PDF"/>)}
      {acceptance?.issue}
+     {!driverView && pod}
    </>;
    return <LoadCard load={load} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen} gross={money(load.gross_cents)}>
      {acceptance?.broker}{more}
    </LoadCard>;
- }}</RateconDriverTest>;
+ }
+ if (personalLayout) {
+   return driverView
+     ? <RateconDriverTest load={load} refresh={refresh}>{personalCard}</RateconDriverTest>
+     : personalCard(null);
+ }
  return <details className={css.panel}><summary><span><strong>{load.load_number}</strong><small>{load.broker_name} · {load.status.replaceAll('_',' ')}</small></span><span className={load.load_type==='TONU'||approved?css.green:rejected?css.red:css.yellow}>{load.load_type==='TONU'?'TONU · cancelled':approved?'POD approved':rejected?'POD rejected':pending?'POD review':'Awaiting documents'}</span></summary><div className={css.detail}>
  {route.value?.length ? <div className={css.grid}>{route.value.map(s=><div key={s.key}><Stop label={(s.kind==='pickup'?'Pickup ':'Delivery ')+s.number} address={s.address} at={s.at} zone={s.zone} schedule={s.schedule} reference={s.reference}/>{stopControls(s,s.kind==='pickup'?'Pickup':'Delivery '+s.number)}</div>)}</div> : <div className={css.grid}><Stop label="Pickup" address={load.pickup_address} at={load.pickup_at} zone={load.pickup_timezone} reference={load.pickup_number}/><Stop label="Delivery" address={load.delivery_address} at={load.delivery_at} zone={load.delivery_timezone} reference={load.delivery_number}/></div>}
  {more}{pod}
  </div></details>;
 }
-function Loads({operator,driverView,refresh,done,transportFile,onFilePicked}){
+function Loads({operator,driverView,personalLayout,refresh,done,transportFile,onFilePicked}){
  const c=usePortalClient(),state=useRead(async()=>{const [loads,pods]=await Promise.all([allRows(()=>c.from('rr_lease_loads').select(loadFields+',billing_channel,broker_rules,final_pod_id,ledger_mode,cancelled_at,load_type,tonu_confirmation_id').eq('operator_id',operator.id).order('updated_at',{ascending:false}).order('id')),rpc(c,'rr_lease_step3_pod_status',{p_operator_id:operator.id})]);return {loads,pods}},[c,operator.id,refresh],{keepWhileRefreshing:true});
  const corrections = useRead(async () => {
    const {data, error} = await c.rpc('rr_lease_pod_correction_loads', {p_operator_id:operator.id});
@@ -313,17 +319,17 @@ function Loads({operator,driverView,refresh,done,transportFile,onFilePicked}){
    <div role="status"><strong>Choose the load for this BOL</strong><small>Open Add POD on the matching load to use your scan.</small></div>
    <button type="button" onClick={onFilePicked}>Dismiss scan</button>
  </aside>}
- {!driverView && unassignedUpload}
+ {!personalLayout && unassignedUpload}
  <ReadState state={state}>{({loads,pods})=>{
  const active=loads.filter(l=>['staging','assigned','picked_up'].includes(l.status));
  const history=loads.filter(l=>!active.includes(l)&&(((l.actual_delivery_date||l.cancelled_at?.slice(0,10))>=''+week&&(l.actual_delivery_date||l.cancelled_at?.slice(0,10))<moveDay(week,7))||(!l.actual_delivery_date&&pods.some(p=>p.load_id===l.id&&p.review_status==='REJECTED'))));
- const card=l=><LoadDetails initialOpen={l.id===active[0]?.id} acceptsAddendum={corrections.value?.includes(l.id) || false} key={l.id} load={l} transportFile={transportFile} onFilePicked={onFilePicked} pods={pods.filter(p=>p.load_id===l.id)} driverView={driverView} refresh={refresh} done={done}/>;
+ const card=l=><LoadDetails initialOpen={l.id===active[0]?.id} acceptsAddendum={corrections.value?.includes(l.id) || false} key={l.id} load={l} transportFile={transportFile} onFilePicked={onFilePicked} pods={pods.filter(p=>p.load_id===l.id)} driverView={driverView} personalLayout={personalLayout} refresh={refresh} done={done}/>;
  const historyWeek=<label>Week<input type="date" value={week} onChange={e=>{if(e.target.value)setWeek(weekStart(e.target.value))}}/></label>;
  const previous=<>{corrections.error&&<p role="alert">{corrections.error}</p>}{history.length?history.map(card):<p>No completed loads in this week.</p>}</>;
  return <><h2>Active loads</h2>{active.length?active.map(card):<p>No assigned loads.</p>}
-   {driverView ? <details className={css.panel}><summary>Delivery history</summary><div className={css.detail}>{historyWeek}{previous}</div></details>
+   {personalLayout ? <details className={css.panel}><summary>Delivery history</summary><div className={css.detail}>{historyWeek}{previous}</div></details>
      : <>{historyWeek}<h2>Delivery history</h2>{previous}</>}
- </>}}</ReadState>{driverView && unassignedUpload}</div>;
+ </>}}</ReadState>{personalLayout && unassignedUpload}</div>;
 }
 export function CompanyNumbers({week,refresh,ownOnly=false}){
  const c=usePortalClient(),state=useRead(()=>rpc(c,'rr_lease_step3_company_summary',{p_week:week}),[c,week,refresh]);
@@ -341,6 +347,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  const own=operator.workspace_kind==='carrier'&&operator.carrier_user_id===session.user.id;
  const company=operators.some(o=>o.workspace_kind==='carrier'&&o.carrier_user_id===session.user.id);
  const driverView=operator.workspace_kind==='leased' && operator.driver_user_id===session.user.id;
+ const personalLayout=own || driverView;
  const [podLoadId,setPodLoadId]=useState(null);
  useEffect(()=>{
    if (!company) return;
@@ -359,14 +366,14 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  }
  const profile=useRef(null);
  useEffect(()=>{
-   if (!driverView) return;
+   if (!personalLayout) return;
    const dismiss=e=>{if(!profile.current?.open)return;
      if(e.type==='keydown' && e.key==='Escape'){profile.current.open=false;profile.current.querySelector('summary').focus();}
      if(e.type==='pointerdown' && !profile.current.contains(e.target))profile.current.open=false;
    };
    document.addEventListener('pointerdown',dismiss);document.addEventListener('keydown',dismiss);
    return ()=>{document.removeEventListener('pointerdown',dismiss);document.removeEventListener('keydown',dismiss)};
- },[driverView]);
+ },[personalLayout]);
  const [noticeTarget,setNoticeTarget]=useState(null);
  const [receipt,setReceipt]=useState(null);
  const [transportFile,setTransportFile]=useState(null);
@@ -390,9 +397,9 @@ export default function Step3Workspace({operator,session,operators,workspacePick
        {workspacePicker}
        <button type="button" onClick={()=>setDark(v=>!v)}>{dark?'Light mode':'Dark mode'}</button>
        <button type="button" onClick={reload}>Refresh</button>
-       <DriverLoadAlerts key={operator.id} operatorId={operator.id} onRefresh={reload} noticeTarget={noticeTarget}/>
+       {driverView && <DriverLoadAlerts key={operator.id} operatorId={operator.id} onRefresh={reload} noticeTarget={noticeTarget}/>}
        {company&&<button type="button" onClick={()=>selectTab('company')}>Company control</button>}
-       {session.user.email && <DriverPassword key={session.user.id} email={session.user.email} />}
+       {driverView && session.user.email && <DriverPassword key={session.user.id} email={session.user.email} />}
        <button type="button" onClick={onSignOut}>Sign out</button>
      </div>
    </details>
@@ -403,12 +410,14 @@ export default function Step3Workspace({operator,session,operators,workspacePick
      <span>{label}</span>
    </button>)}
  </nav>
- <div ref={setNoticeTarget} />
- <DriverNotices key={operator.id} operatorId={operator.id} openNotice={workspaceFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>
+ {driverView && <>
+   <div ref={setNoticeTarget} />
+   <DriverNotices key={operator.id} operatorId={operator.id} openNotice={workspaceFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>
+ </>}
  </>;
 
- return <section className={driverView ? css.shell+' '+css.driverShell : css.shell} data-driver-portal={driverView || undefined} data-operator-update-pending={transportFile ? 'true' : undefined} data-operator-passive-view={Boolean((own || driverView) && (tab === 'load' || tab === 'pay'))} data-theme={dark?'dark':'light'}>
- {driverView ? driverNavigation : <>
+ return <>{!personalLayout && workspacePicker}<section className={personalLayout ? css.shell+' '+css.driverShell : css.shell} data-driver-portal={personalLayout || undefined} data-operator-update-pending={transportFile ? 'true' : undefined} data-operator-passive-view={Boolean(personalLayout && (tab === 'load' || tab === 'pay'))} data-theme={dark?'dark':'light'}>
+ {personalLayout ? driverNavigation : <>
  <header className={css.hero}><div><small>{operator.driver_name}</small><h1>{operator.company_name}</h1></div><button type="button" aria-pressed={dark} onClick={()=>setDark(v=>!v)}>{dark?'Light mode':'Dark mode'}</button></header>
  <nav className={css.tabs} aria-label="Operator tabs" data-operator-navigation>{[['load','LOAD'],['pay','PAY'],['docs','DOCS'],['truck','TRUCK']].map(([key,label])=><button key={key} aria-pressed={tab===key} type="button" onClick={()=>{clearPodLoad();setTab(key)}}>{label}</button>)}</nav>
  {company&&<button className={css.companySwitch} type="button" aria-pressed={tab==='company'} onClick={()=>{clearPodLoad();setTab('company')}}>Company control</button>}
@@ -419,12 +428,12 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    <div><strong>{noticeWorkspace.company_name}</strong><button type="button" onClick={onDismissNotice}>Close notice</button></div>
    <DriverNotices key={noticeWorkspace.id} operatorId={noticeWorkspace.id} openNotice={openNotice} onNoticeOpened={onNoticeOpened}/>
  </aside>}
- <div className={css.content}>{!driverView&&<div className={css.bar}><small>{tab==='company'?'Private carrier controls':operator.company_name}</small><button type="button" onClick={reload}>Refresh</button></div>}
+ <div className={css.content}>{!personalLayout&&<div className={css.bar}><small>{tab==='company'?'Private carrier controls':operator.company_name}</small><button type="button" onClick={reload}>Refresh</button></div>}
  {receipt && <aside className={css.podReceipt} aria-label="POD upload receipt">
    <div role="status"><strong>{receipt.message}</strong><small>Load #{receipt.loadNumber} · {receipt.fileName}</small></div>
    <button type="button" aria-label="Dismiss upload receipt" onClick={() => setReceipt(null)}>Close</button>
  </aside>}
- {tab==='load'&&<Loads transportFile={transportFile} onFilePicked={()=>setTransportFile(null)} operator={operator} driverView={driverView} refresh={refresh} done={received=>{setReceipt(received);reload()}}/>}
+ {tab==='load'&&<Loads transportFile={transportFile} onFilePicked={()=>setTransportFile(null)} operator={operator} driverView={driverView} personalLayout={personalLayout} refresh={refresh} done={received=>{setReceipt(received);reload()}}/>}
  {tab==='pay'&&(own?<OwnPay refresh={refresh}/>:<DriverPay operator={operator} refresh={refresh}/>)}
  {tab==='docs' && (driverView ? <>
    <OperatorWallet operatorId={operator.id} refresh={refresh} portal/>
@@ -440,5 +449,5 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    onChooseLoad={file=>{setTransportFile(file);selectTab('load')}}/></div>}
  {tab==='company'&&company&&<CarrierControl operators={operators.filter(o=>o.carrier_user_id===session.user.id)} refresh={refresh} done={reload} podLoadId={podLoadId} onClearPodLoad={clearPodLoad}
    openNotice={carrierFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>}
- </div></section>;
+ </div></section></>;
 }

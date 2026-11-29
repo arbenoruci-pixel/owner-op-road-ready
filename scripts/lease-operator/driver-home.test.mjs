@@ -16,9 +16,9 @@ const operator = {
   carrier_user_id:'office', driver_user_id:'driver',
 };
 
-function workspace(user) {
+function workspace(user, selected = operator, workspacePicker) {
   return renderToStaticMarkup(React.createElement(PortalSession.Provider, {value:{}},
-    React.createElement(Workspace, {operator, operators:[operator], session:{user:{id:user}}})));
+    React.createElement(Workspace, {operator:selected, operators:[selected], workspacePicker, session:{user:{id:user}}})));
 }
 
 test('driver settings share one profile while the office keeps its existing controls', () => {
@@ -28,6 +28,24 @@ test('driver settings share one profile while the office keeps its existing cont
   for (const action of ['Refresh', 'Enable load alerts', 'Light mode', 'Sign out']) assert.ok(profile.includes(action));
   assert.equal((driver.match(/<svg[^>]*aria-hidden="true"/g)||[]).length, 4);
   assert.doesNotMatch(workspace('office'), /<summary>Profile<\/summary>|data-driver-portal/);
+});
+
+test('owner opens their own loads in the driver layout with dispatch in Profile', () => {
+  const own = {...operator, workspace_kind:'carrier', driver_user_id:null};
+  const picker = React.createElement('select', {'aria-label':'Workspace'});
+  const html = workspace('office', own, picker);
+  const profile = html.match(/<summary>Profile<\/summary>(.*?)<\/details>/s)?.[1];
+  assert.ok(profile);
+  assert.match(profile, /aria-label="Workspace"/);
+  assert.match(profile, />Company control</);
+  assert.equal((html.match(/aria-label="Workspace"/g) || []).length, 1);
+  assert.match(html, /data-driver-portal="true"/);
+  assert.equal((html.match(/<svg[^>]*aria-hidden="true"/g) || []).length, 4);
+  assert.equal((html.match(/Write a driver notice/g) || []).length, 1);
+  assert.doesNotMatch(html, /Enable load alerts/);
+  const office = workspace('office', operator, picker);
+  assert.match(office, /^<select aria-label="Workspace"/);
+  assert.doesNotMatch(office, /data-driver-portal/);
 });
 
 test('signed-in drivers can open the inbox and only dispatch gets the publishing form', async () => {

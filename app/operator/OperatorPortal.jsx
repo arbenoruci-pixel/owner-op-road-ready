@@ -830,7 +830,6 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut }) {
       </section>
     );
   const operator = operators.find((o) => o.id === selected);
-  const driver = !carrierEntry && operator?.workspace_kind === 'leased' && operator.driver_user_id === session.user.id;
   const workspacePicker = operators.length > 1 && (
         <label className={styles.select}>
           Workspace
@@ -845,7 +844,7 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut }) {
       );
   return (
     <>
-      {!driver && workspacePicker}
+      {carrierEntry && workspacePicker}
       {carrierEntry && operator && operator.workspace_kind === 'leased' && operator.driver_user_id === session.user.id && <DriverLoadAlerts key={operator.id} operatorId={operator.id} onRefresh={() => window.dispatchEvent(new Event('rr-driver-load-assigned'))} />}
       {operator && (carrierEntry
         ? <Workspace key={operator.id} operator={operator} userId={session.user.id} />
