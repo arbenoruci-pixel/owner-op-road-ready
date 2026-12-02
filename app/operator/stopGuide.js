@@ -70,22 +70,29 @@ function unique(values) {
   return [...new Set(values.filter(Boolean))];
 }
 
+// A load-level assignment takes precedence over optional contacts in its instructions.
+const otherContact = /\b(?:accounting|billing|invoic(?:e|ing)|payables|claims|receiving|after[ -]?hours|weekends?|nights?|backup|alternate|emergency|after\s+\d{1,2}(?:[:.]\d{2})?\s*[ap]\.?m\.?)\b/i;
+
 export function brokerEmail(load) {
   const rules = load.broker_rules || {};
+  if (Object.hasOwn(rules, 'brokerEmail')) {
+    const assigned = text(rules.brokerEmail).toLowerCase();
+    return emailAddress.test(assigned) ? assigned : '';
+  }
   const contactSteps = Array.isArray(load.steps) ? load.steps.filter(s => /^broker contact$/i.test(text(s?.title))) : [];
-  const structured = unique([rules.brokerEmail, rules.broker_email, rules.brokerContact?.email, ...contactSteps.map(s => s.brokerEmail)]
+  const structured = unique([rules.broker_email, rules.brokerContact?.email, ...contactSteps.map(s => s.brokerEmail)]
     .map(value => text(value).toLowerCase()).filter(value => emailAddress.test(value)));
   if (structured.length) return structured.length === 1 ? structured[0] : '';
   const candidates = [];
   for (const step of Array.isArray(load.steps) ? load.steps : []) {
-    if (!step || typeof step !== 'object') continue;
+    if (!step || typeof step !== 'object' || otherContact.test(text(step.title))) continue;
     for (const line of sentences(text(step.title) + '. ' + text(step.detail))) {
       // Match only a source-labelled broker/booking contact; never infer from an email domain.
       const contact = /\b(?:broker(?:\s+(?:contact|email))?|booking\s+(?:contact|email))\s*:\s*(.+)/i.exec(line);
-      if (!contact || /\b(?:accounting|billing|invoice|payables|claims|receiving)\b/i.test(contact[1])) continue;
+      if (!contact || otherContact.test(line)) continue;
       candidates.push(...(contact[1].match(emailInText) || []).map(value => value.toLowerCase()));
     }
-    if (/^(?:broker|booking) (?:contact|email)$/i.test(text(step.title)) && !/\b(?:accounting|billing|invoice|payables|claims)\b/i.test(text(step.detail))) {
+    if (/^(?:broker|booking) (?:contact|email)$/i.test(text(step.title)) && !otherContact.test(text(step.detail))) {
       candidates.push(...(text(step.detail).match(emailInText) || []).map(value => value.toLowerCase()));
     }
   }
@@ -140,6 +147,7 @@ export function stopArrivalTime(value, zone) {
 export function arrivalEmail(load, stop, label, arrivedAt) {
   if (!arrivedAt) return null;
   const recipient = brokerEmail(load);
+  if (!recipient) return null;
   const where = [text(stop.place), text(stop.address)].filter(Boolean).join(', ');
   const time = stopArrivalTime(arrivedAt, stop.zone);
   const subject = ('Arrival at ' + label.toLowerCase() + ' – load ' + load.load_number).replace(/[\r\n]+/g, ' ');

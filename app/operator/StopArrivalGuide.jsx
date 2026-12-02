@@ -121,7 +121,8 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
   const arrivedAt = stop.arrivedAt || pending?.arrivedAt || saved?.arrivedAt;
   const notice = stop.officeNotice || pending?.officeNotice || saved?.officeNotice;
   const reportedAt = arrivedAt || pending?.reportedAt;
-  const email = reportedAt && pending?.state !== 'review' ? arrivalEmail(load, stop, label, reportedAt) : null;
+  const showBroker = canArrive && reportedAt && pending?.state !== 'review';
+  const email = showBroker ? arrivalEmail(load, stop, label, reportedAt) : null;
   const available = canArrive && !stop.doneAt && !stop.pods?.length && !stop.arrivalNeedsReview && stop.arrivalEnabled !== false &&
     Object.hasOwn(stop, 'arrivedAt');
   async function arrive() {
@@ -181,9 +182,11 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
         {busy ? 'Saving arrival…' : 'Arrived at ' + label.toLowerCase()}
       </button>)}
     {error && <p role="alert">{error}</p>}
-    {email && canArrive && <div className={css.broker}>
-      <a href={email.href}>Email broker about arrival</a>
-      <small>{email.recipient ? 'Opens a draft to ' + email.recipient + '.' : 'Add the broker’s email from your booking thread in the draft.'}</small>
+    {showBroker && <div className={css.broker}>
+      {email ? <>
+        <a href={email.href}>Email broker about arrival</a>
+        <small>To: {email.recipient}</small>
+      </> : <small>Ask dispatch to confirm the broker email for this load.</small>}
     </div>}
     {items.length > 0 && !open && <button type="button" ref={launcher} onClick={() => setOpen(true)}>
       {reportedAt ? 'Review stop instructions' : 'Preview stop instructions'}
