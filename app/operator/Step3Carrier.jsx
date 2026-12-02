@@ -39,6 +39,12 @@ function RateReview({r,done}){const c=usePortalClient();return <Panel title={r.b
  <label>Broker phone<input type="tel" name="brokerPhone" maxLength={50}/></label>
  <label>Instructions for every pickup<textarea name="pickupInstructions" maxLength={2000}/></label>
  <label>Instructions for every delivery<textarea name="deliveryInstructions" maxLength={2000}/></label>
+ <fieldset><legend>When to notify the broker about a delay</legend>
+ <p>Enter minutes from check-in only if the rate confirmation gives a notice deadline. Leave blank if it only lists free time or a payment rate.</p>
+ <div className={css.grid}>
+ <label>Pickup notice (minutes)<input type="number" inputMode="numeric" min="0" max="1440" step="1" name="pickupDetentionNoticeMinutes"/></label>
+ <label>Delivery notice (minutes)<input type="number" inputMode="numeric" min="0" max="1440" step="1" name="deliveryDetentionNoticeMinutes"/></label>
+ </div></fieldset>
  </div></details><Accessorials/>{['tracking','detention','layover','lumper','podDeadline'].map(k=><label key={k}>{k} terms<textarea name={'rule_'+k}/></label>)}{reasonField}</Submit></Panel>}
 function PhonePodDecision({p,done}) {
  const c=usePortalClient();

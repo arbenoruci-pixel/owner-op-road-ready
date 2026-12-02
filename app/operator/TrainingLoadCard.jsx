@@ -1,6 +1,8 @@
 'use client';
 
+import {useState} from 'react';
 import {appointment} from './portalData.js';
+import {DetentionSummaryTarget} from './DetentionReminder.jsx';
 import css from './trainingLoadCard.module.css';
 
 // Pilot only. The facility labels and staging instruction belong to this rehearsal.
@@ -42,6 +44,7 @@ function TrainingStop({label, place, address, at, zone, schedule, reference, not
 }
 
 export default function LoadCard({load, route, routeError, stopControls, arrivalActive, status, podStatus, controls, initialOpen, gross, children}) {
+  const [detentionSummary,setDetentionSummary] = useState(null);
   const rehearsal = load.id === trainingCardLoadId && load.status === 'assigned';
   const pickup = locality(load.pickup_address);
   const delivery = locality(load.delivery_address);
@@ -56,13 +59,14 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
       <span className={css.status} data-accepted={status === 'Accepted'}>{status}</span>
       <strong className={css.route}>{route?.length > 2 ? stops.map(s => locality(s.address) || s.place || s.address || (s.kind === 'pickup' ? 'Pickup' : 'Delivery')).join(' → ') : pickup && delivery ? pickup + ' → ' + delivery : [load.pickup_address,load.delivery_address].filter(Boolean).join(' → ') || load.load_number}</strong>
       <span className={css.id}>{load.broker_name} · {load.load_number}</span>
+      <span className={css.detentionSummary} ref={setDetentionSummary}/>
       {podStatus && <strong>{podStatus}</strong>}
       <span className={css.next}>Pickup <b>{when(load.pickup_at, load.pickup_timezone)}</b></span>
     </summary>
     <div className={css.inside}>
       {(load.steps || []).filter(s => /lot|staging|check[ -]?in/i.test(s.title)).map((s,i)=><p key={i} className={css.note}><b>{s.title}</b> {s.detail}</p>)}
       {!stops.length && <p role="status">Loading route…</p>}
-      <ol className={css.timeline} role="list" aria-label="Route stops">
+      <DetentionSummaryTarget.Provider value={detentionSummary}><ol className={css.timeline} role="list" aria-label="Route stops">
         {stops.map(stop => {
           const isPickup = stop.kind === 'pickup';
           const label = isPickup ? (pickups > 1 ? 'Pickup ' + stop.number : 'Pickup') : (deliveries > 1 ? 'Delivery ' + stop.number : 'Delivery');
@@ -73,7 +77,7 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
             {stop.key && stopControls?.(stop,label)}
           </TrainingStop>;
         })}
-      </ol>
+      </ol></DetentionSummaryTarget.Provider>
       {routeError && <p role="alert">Could not load the full route. Refresh to try again.</p>}
       <div className={css.controls}>{controls}</div>
       <details className={css.more}><summary>Load Details</summary><div className={css.detailContent}>

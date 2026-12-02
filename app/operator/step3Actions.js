@@ -9,6 +9,19 @@ export function reviewedDriverSteps(form) {
   for (const [phase, title] of [['pickup', 'Pickup instructions'], ['delivery', 'Delivery instructions']]) {
     const detail = val(form, phase + 'Instructions');
     if (detail) steps.push({title, detail, appliesTo: phase});
+    const notice = val(form, phase + 'DetentionNoticeMinutes');
+    if (notice !== '') {
+      if (!/^\d{1,4}$/.test(notice) || Number(notice) > 1440) {
+        throw Error('Enter a broker notice deadline from 0 to 1440 minutes.');
+      }
+      const minutes = Number(notice);
+      steps.push({
+        title: phase === 'pickup' ? 'Pickup detention notice' : 'Delivery detention notice',
+        detail: minutes === 0 ? 'Notify the broker at check-in.' :
+          'Notify the broker after ' + minutes + ' minutes at ' + phase + '.',
+        appliesTo: phase, detentionNoticeMinutes: minutes,
+      });
+    }
   }
   const brokerEmail = val(form, 'brokerEmail');
   const brokerPhone = val(form, 'brokerPhone');

@@ -14,8 +14,9 @@ async function rpc(name: string, args: object = {}) {
   return body ? JSON.parse(body) : null;
 }
 
-type PushMessage = {loadId:string} | {noticeId:string; operatorId:string};
-type PushJob = {job:number; token:string; load_id:string|null; notice_id:string|null; operator_id:string; endpoint:string; p256dh:string; auth_key:string};
+type DetentionMessage = {arrivalId:string; loadId:string; operatorId:string; stopKey:string; notifyAt:string};
+type PushMessage = {loadId:string} | {noticeId:string; operatorId:string} | DetentionMessage;
+type PushJob = {job:number; token:string; load_id:string|null; notice_id?:string|null; arrival_id?:string; stop_key?:string; notify_at?:string; operator_id:string; endpoint:string; p256dh:string; auth_key:string};
 
 function requestFor(endpoint: string, keys: object, vapid: {publicKey:string; privateKey:string}, payload: PushMessage) {
   const url = new URL(endpoint);
@@ -25,11 +26,12 @@ function requestFor(endpoint: string, keys: object, vapid: {publicKey:string; pr
   }
   const notice = 'noticeId' in payload;
   // Provider topics are limited to 32 URL-safe characters. Load topics retain their existing hex encoding.
-  const hex = (notice ? payload.noticeId : payload.loadId).replaceAll('-', '');
-  const topic = notice ? 'n_'+btoa(String.fromCharCode(...hex.match(/../g)!.map(byte=>parseInt(byte,16))))
+  const detention = 'arrivalId' in payload;
+  const hex = (detention ? payload.arrivalId : notice ? payload.noticeId : payload.loadId).replaceAll('-', '');
+  const topic = notice || detention ? (detention ? 'd_' : 'n_')+btoa(String.fromCharCode(...hex.match(/../g)!.map(byte=>parseInt(byte,16))))
     .replaceAll('+','-').replaceAll('/','_').replaceAll('=','') : hex;
   return webpush.generateRequestDetails({endpoint, keys}, JSON.stringify(payload), {
-    TTL: notice ? 86400 : 3600, urgency: notice ? 'normal' : 'high', topic,
+    TTL: detention ? 300 : notice ? 86400 : 3600, urgency: notice ? 'normal' : 'high', topic,
     vapidDetails: {subject: sender, publicKey: vapid.publicKey, privateKey: vapid.privateKey},
   });
 }
@@ -46,12 +48,20 @@ Deno.serve(async req => {
       const details = requestFor('https://web.push.apple.com/diagnostic', {p256dh: testKey, auth: 'AAAAAAAAAAAAAAAAAAAAAA'}, vapid, {loadId:crypto.randomUUID()});
       if (!details.body?.length || !details.headers.Authorization) throw new Error('Web Push signing check failed');
     }
-    const jobs = await rpc('rr_driver_push_claim');
+    const jobs: PushJob[] = await rpc('rr_driver_push_claim');
+    if (payload.includeDetention === true) jobs.push(...await rpc('rr_detention_push_claim'));
     let accepted = 0;
     await Promise.all(jobs.map(async (job: PushJob) => {
       let status = 0;
       try {
-        const alert: PushMessage = job.notice_id ? {noticeId:job.notice_id, operatorId:job.operator_id} : {loadId:job.load_id!};
+        let alert: PushMessage;
+        if (job.arrival_id && job.stop_key && job.notify_at && job.load_id) {
+          alert = {arrivalId:job.arrival_id, loadId:job.load_id, operatorId:job.operator_id, stopKey:job.stop_key, notifyAt:job.notify_at};
+        } else if (job.notice_id) {
+          alert = {noticeId:job.notice_id, operatorId:job.operator_id};
+        } else {
+          alert = {loadId:job.load_id!};
+        }
         const details = requestFor(job.endpoint, {p256dh:job.p256dh, auth:job.auth_key}, vapid, alert);
         const result = await fetch(details.endpoint, {method:'POST', headers:details.headers,
           body:details.body, redirect:'error', signal:AbortSignal.timeout(12000)});

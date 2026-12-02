@@ -9,7 +9,7 @@ import DriverNotices from './DriverNotices.jsx';
 import Step3Workspace from './Step3Workspace.jsx';
 import { rememberPodInvoice, takePodInvoice } from './podLoginIntent.js';
 import {noticeDestination,noticeFromUrl,rememberNoticeForEmail,takeNoticeForEmail} from './noticeLaunch.js';
-import { forgetDriverPhoneAlerts } from './loadAlerts.js';
+import { detentionFromUrl, forgetDriverPhoneAlerts, rememberDetentionForEmail, restoreDetentionForEmail } from './loadAlerts.js';
 import OperatorWallet, { WalletProof } from './OperatorWallet.jsx';
 import OwnerEarnings from './OwnerEarnings.jsx';
 import LegacyHistory from './LegacyHistory.jsx';
@@ -68,6 +68,7 @@ function Login({ carrier = false, client }) {
         if (!carrier) {
           rememberPodInvoice(email);
           rememberNoticeForEmail(email);
+          rememberDetentionForEmail(email);
         }
         setLinkRequested(true);
         setMessage(
@@ -765,12 +766,16 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut }) {
           }
         }
         const url = new URL(window.location.href);
+        if (!carrierEntry && returningFromEmail) restoreDetentionForEmail(session.user.email,url);
+        const detention = !carrierEntry && detentionFromUrl(url);
+        const assigned = detention && list.find(o => o.id === detention.operatorId &&
+          (o.workspace_kind === 'carrier' ? o.carrier_user_id : o.driver_user_id) === session.user.id);
         const pending = !carrierEntry && takeNoticeForEmail(session.user.email);
         const link = !carrierEntry && (noticeFromUrl(url) || (!url.searchParams.has('podInvoice') && pending));
         const target = link && list.find(o => o.id === link.operatorId);
         if (target) setOpenNotice(link);
         setOperators(list);
-        setSelected((id) => (list.some((o) => o.id === id) ? id : target?.id || own?.id || list[0]?.id || ''));
+        setSelected((id) => (list.some((o) => o.id === id) ? id : assigned?.id || target?.id || own?.id || list[0]?.id || ''));
       }
     }
     resolve().catch(() => {

@@ -13,7 +13,8 @@ import {stopStillOpen} from './stopGuide.js';
 import {PendingArrivalProvider, PendingArrivalStatus} from './PendingStopArrivals.jsx';
 import OperatorWallet from './OperatorWallet.jsx';
 import CarrierControl from './Step3Carrier.jsx';
-import DriverLoadAlerts from './DriverLoadAlerts.jsx';
+import DriverLoadAlerts, {DriverPhoneAlertSettings} from './DriverLoadAlerts.jsx';
+import {detentionFromUrl} from './loadAlerts.js';
 import DriverNotices from './DriverNotices.jsx';
 import DriverPassword from './DriverPassword.jsx';
 import LoadCard from './TrainingLoadCard.jsx';
@@ -256,6 +257,18 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
  const c=usePortalClient(),docs=useRead(()=>rows(c.from('rr_lease_documents').select(docFields).eq('load_id',load.id).eq('is_ready',true).order('is_current',{ascending:false}).order('id')),[c,load.id,refresh]);
  const [routeVersion,setRouteVersion]=useState(0);
  const route=useRead(()=>rpc(c,'rr_lease_driver_route',{p_load_id:load.id}),[c,load.id,refresh,routeVersion],{keepWhileRefreshing:true});
+ useEffect(()=>{
+   if (!personalLayout || !route.value?.length) return;
+   const url=new URL(window.location.href);
+   const target=detentionFromUrl(url);
+   if (!target || load.id!==target.loadId || load.operator_id!==target.operatorId) return;
+   const element=document.getElementById('rr-detention-'+load.id+'-'+target.stopKey);
+   if (!element) return;
+   for (let parent=element.closest('details');parent;parent=parent.parentElement?.closest('details')) parent.open=true;
+   element.scrollIntoView({block:'center'});
+   for (const name of ['detentionLoad','detentionStop','detentionOperator']) url.searchParams.delete(name);
+   window.history.replaceState(window.history.state,'',url);
+ },[personalLayout,load.id,load.operator_id,route.value]);
  const activeFreight=load.load_type==='FREIGHT' && ['assigned','picked_up','delivered'].includes(load.status);
  const pending=pods.some(x=>x.review_status==='PENDING'),approved=pods.some(x=>x.review_status==='APPROVED'&&x.document_id===load.final_pod_id),rejected=!approved&&!pending&&pods.some(x=>x.review_status==='REJECTED');
  const ratecon = docs.value?.find(d => d.kind === 'ratecon' && d.is_current && d.mime_type === 'application/pdf');
@@ -271,7 +284,7 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
  const expectedStop = route.value?.find(stop => stopStillOpen(stop,route.value,load.status));
  const routePodStatus = deliveries.length > 1 ? (documented ? 'PODs received · ' + documented + '/' + deliveries.length : '') : podStatus;
  function stopControls(stop,label) {
-   return <div className={css.stack}>
+   return <div className={css.stack} id={'rr-detention-'+load.id+'-'+stop.key}>
      {personalLayout && (arrivalActive || stop.arrivedAt) && <StopArrivalGuide key={load.id + ':' + stop.key}
        load={load} stop={stop} label={label} canArrive={arrivalActive && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
        recordArrival={() => rpc(c, 'rr_lease_driver_stop_arrive', {p_load_id:load.id, p_stop_key:stop.key})}
@@ -405,6 +418,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    <details className={css.profile} ref={profile}><summary>Profile</summary>
      <div className={css.profileMenu}><strong>{operator.driver_name}</strong><small>{operator.company_name}</small>
        {workspacePicker}
+       {own && <DriverPhoneAlertSettings operatorId={operator.id} detentionOnly/>}
        <button type="button" onClick={()=>setDark(v=>!v)}>{dark?'Light mode':'Dark mode'}</button>
        <button type="button" onClick={reload}>Refresh</button>
        {driverView && <DriverLoadAlerts key={operator.id} operatorId={operator.id} onRefresh={reload} noticeTarget={noticeTarget}/>}

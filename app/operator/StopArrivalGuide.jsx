@@ -3,6 +3,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {arrivalEmail, guideStorageKey, stepPhones, stopArrivalTime, stopGuideItems} from './stopGuide.js';
 import {usePendingStop} from './PendingStopArrivals.jsx';
+import DetentionReminder from './DetentionReminder.jsx';
 import css from './stopArrivalGuide.module.css';
 
 function readPosition(key, count) {
@@ -182,6 +183,8 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
         {busy ? 'Saving arrival…' : 'Arrived at ' + label.toLowerCase()}
       </button>)}
     {error && <p role="alert">{error}</p>}
+    {showBroker && !stop.arrivalNeedsReview && !stop.doneAt && !stop.pods?.length && <DetentionReminder
+      load={load} stop={stop} label={label} recordedAt={reportedAt} synced={Boolean(arrivedAt)}/>}
     {showBroker && <div className={css.broker}>
       {email ? <>
         <a href={email.href}>Email broker about arrival</a>

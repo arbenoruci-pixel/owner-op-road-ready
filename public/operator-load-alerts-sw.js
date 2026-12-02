@@ -3,6 +3,11 @@ self.addEventListener('activate', event => event.waitUntil(self.clients.claim())
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
+function detentionPayload(data) {
+  return uuid.test(data?.arrivalId) && uuid.test(data?.loadId) && uuid.test(data?.operatorId) &&
+    /^[0-9a-f]{32}-[1-9][0-9]*$/.test(data?.stopKey) && Number.isFinite(Date.parse(data?.notifyAt));
+}
+
 async function operatorWindows() {
   const windows = await self.clients.matchAll({type:'window',includeUncontrolled:true});
   return windows.filter(page => {
@@ -14,6 +19,20 @@ async function operatorWindows() {
 self.addEventListener('push', event => {
   let data;
   try {data = event.data?.json();} catch { /* Keep support for earlier load wake-ups. */ }
+  if (detentionPayload(data)) {
+    const message = {type:'RR_DETENTION_REMINDER', arrivalId:data.arrivalId, loadId:data.loadId,
+      operatorId:data.operatorId, stopKey:data.stopKey, notifyAt:data.notifyAt};
+    const minutes = Math.ceil((Date.parse(data.notifyAt)-Date.now())/60000);
+    event.waitUntil((async () => {
+      await self.registration.showNotification('RoadReady · Contact the broker about detention', {
+        body:minutes > 0 ? 'Broker notice is due in '+minutes+' min. Open the stop to call or email.' :
+          'The broker notice is due. Open the stop to call or email.',
+        tag:'rr-detention-'+data.arrivalId, icon:'/icon-192.png', data:message,
+      });
+      for (const page of await operatorWindows()) page.postMessage(message);
+    })());
+    return;
+  }
   const notice = uuid.test(data?.noticeId) && uuid.test(data?.operatorId);
   const message = notice
     ? {type:'RR_DRIVER_NOTICE',noticeId:data.noticeId,operatorId:data.operatorId}
@@ -47,6 +66,14 @@ self.addEventListener('notificationclick', event => {
   const data = event.notification.data;
   event.notification.close();
   event.waitUntil((async () => {
+    if (data?.type === 'RR_DETENTION_REMINDER' && detentionPayload(data)) {
+      const link = new URL('/operator', self.location.origin);
+      link.searchParams.set('detentionOperator',data.operatorId);
+      link.searchParams.set('detentionLoad',data.loadId);
+      link.searchParams.set('detentionStop',data.stopKey);
+      // Keep any upload in an existing window intact.
+      return self.clients.openWindow(link.href);
+    }
     const windows = await operatorWindows();
     if (data?.type === 'RR_DRIVER_NOTICE' && uuid.test(data.noticeId) && uuid.test(data.operatorId)) {
       for (const page of windows) {
