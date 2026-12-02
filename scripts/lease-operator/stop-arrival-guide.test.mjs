@@ -68,6 +68,36 @@ test('broker draft uses the explicitly recorded contact and correct stop, guards
   assert.equal(new URL(arrivalEmail(load,{...pickup,place:'X &bcc=spam@example.test'},'Pickup','2026-12-02T17:45:00Z').href).searchParams.has('bcc'),false);
 });
 
+test('arrival drafts for this load use the assigned representative at pickup and delivery', () => {
+  const assigned = {...load, broker_rules:{brokerEmail:'rep+load@example.test'}};
+  const time = '2026-12-02T17:45:00Z';
+  for (const [stop, label] of [[pickup, 'Pickup'], [delivery, 'Delivery 2']]) {
+    const draft = arrivalEmail(assigned, stop, label, time);
+    assert.equal(decodeURIComponent(new URL(draft.href).pathname), 'rep+load@example.test');
+    const html = renderToStaticMarkup(React.createElement(StopArrivalGuide, {
+      load:assigned, stop:{...stop,arrivedAt:time}, label, canArrive:true,
+    }));
+    assert.match(html, /href="mailto:rep%2Bload@example\.test\?subject=/);
+    assert.match(html, /To: rep\+load@example\.test/);
+    assert.doesNotMatch(html, /mailto:broker@example\.test/);
+  }
+});
+
+test('an unassigned load never launches a recipientless draft or substitutes an after-hours address', () => {
+  const unassigned = {...load,steps:[{title:'Pickup',detail:'After 5 PM ET booking contact: nights@example.test.'}]};
+  const time = '2026-12-02T17:45:00Z';
+  assert.equal(brokerEmail(unassigned), '');
+  assert.equal(arrivalEmail(unassigned, pickup, 'Pickup', time), null);
+  for (const brokerEmailValue of [null,'','a@example.test, b@example.test']) {
+    assert.equal(brokerEmail({...load,broker_rules:{brokerEmail:brokerEmailValue}}), '');
+  }
+  const html = renderToStaticMarkup(React.createElement(StopArrivalGuide, {
+    load:unassigned, stop:{...pickup,arrivedAt:time}, label:'Pickup', canArrive:true,
+  }));
+  assert.doesNotMatch(html, /mailto:/);
+  assert.match(html, /Ask dispatch to confirm the broker email for this load/);
+});
+
 test('progress stays separate per load, stop and revision', () => {
   const items=stopGuideItems(load,pickup),key=guideStorageKey(load.id,pickup.key,items);
   for (const next of [guideStorageKey('another',pickup.key,items),guideStorageKey(load.id,'other',items),guideStorageKey(load.id,pickup.key,[...items,{label:'Pickup',body:'Changed dispatch note'}])]) assert.notEqual(key,next);
