@@ -5,6 +5,12 @@ const phoneInText = /(?<![\dA-Za-z])(?:\+?1[ .-]?)?(?:\([2-9]\d{2}\)[ .-]?|[2-9]
 const stopTitle = /^(?:final\s+)?(?:pick[ -]?up|delivery|drop(?:[ -]?off)?)(?:\s*#?\s*\d+)?$/i;
 const text = value => typeof value === 'string' ? value.trim() : '';
 
+export function stopStillOpen(stop, route, status) {
+  if (stop.doneAt || stop.pods?.length) return false;
+  if (status !== 'picked_up' || stop.kind !== 'pickup') return true;
+  return route.filter(candidate => candidate.kind === 'pickup').length > 1;
+}
+
 function sentences(value) {
   const result = [];
   for (const line of text(value).split(/\r?\n/)) {

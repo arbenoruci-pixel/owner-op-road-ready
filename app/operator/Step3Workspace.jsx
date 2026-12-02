@@ -9,6 +9,8 @@ import {allRows,rows,loadOriginal,appointment,loadFields} from './portalData.js'
 import {currentWeek,moveDay,formatDay,weekStart} from './financials.js';
 import DriverPay, {OwnPay} from './DriverPay.jsx';
 import StopArrivalGuide from './StopArrivalGuide.jsx';
+import {stopStillOpen} from './stopGuide.js';
+import {PendingArrivalProvider, PendingArrivalStatus} from './PendingStopArrivals.jsx';
 import OperatorWallet from './OperatorWallet.jsx';
 import CarrierControl from './Step3Carrier.jsx';
 import DriverLoadAlerts from './DriverLoadAlerts.jsx';
@@ -266,12 +268,12 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
  const deliveries = route.value?.filter(stop=>stop.kind==='delivery') || [];
  const documented = deliveries.filter(stop=>stop.pods.some(p=>!p.rejected)).length;
  const arrivalActive = personalLayout && load.load_type === 'FREIGHT' && ['assigned', 'picked_up'].includes(load.status);
- const expectedStop = route.value?.find(stop => !stop.doneAt && (load.status !== 'picked_up' || stop.kind === 'delivery'));
+ const expectedStop = route.value?.find(stop => stopStillOpen(stop,route.value,load.status));
  const routePodStatus = deliveries.length > 1 ? (documented ? 'PODs received · ' + documented + '/' + deliveries.length : '') : podStatus;
  function stopControls(stop,label) {
    return <div className={css.stack}>
      {personalLayout && (arrivalActive || stop.arrivedAt) && <StopArrivalGuide key={load.id + ':' + stop.key}
-       load={load} stop={stop} label={label} canArrive={arrivalActive} isExpected={expectedStop?.key === stop.key}
+       load={load} stop={stop} label={label} canArrive={arrivalActive && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
        recordArrival={() => rpc(c, 'rr_lease_driver_stop_arrive', {p_load_id:load.id, p_stop_key:stop.key})}
        onRecorded={() => setRouteVersion(version => version + 1)}/>}
      {stop.doneAt ? <strong className={css.green}>{label} done ✓</strong> : driverView && activeFreight &&
@@ -350,6 +352,7 @@ const driverTabs = [
 ];
 
 export default function Step3Workspace({operator,session,operators,workspacePicker,onSignOut,openNotice,onNoticeOpened,onDismissNotice}){
+ const arrivalClient=usePortalClient();
  const [tab,setTab]=useState('load'),[refresh,setRefresh]=useState(0),[dark,setDark]=useState(true);
  const own=operator.workspace_kind==='carrier'&&operator.carrier_user_id===session.user.id;
  const company=operators.some(o=>o.workspace_kind==='carrier'&&o.carrier_user_id===session.user.id);
@@ -423,7 +426,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  </>}
  </>;
 
- return <>{!personalLayout && workspacePicker}<section className={personalLayout ? css.shell+' '+css.driverShell : css.shell} data-driver-portal={personalLayout || undefined} data-operator-update-pending={transportFile ? 'true' : undefined} data-operator-passive-view={Boolean(personalLayout && (tab === 'load' || tab === 'pay'))} data-theme={dark?'dark':'light'}>
+ return <PendingArrivalProvider enabled={personalLayout} client={arrivalClient} operatorId={operator.id} userId={session.user.id}>{!personalLayout && workspacePicker}<section className={personalLayout ? css.shell+' '+css.driverShell : css.shell} data-driver-portal={personalLayout || undefined} data-operator-update-pending={transportFile ? 'true' : undefined} data-operator-passive-view={Boolean(personalLayout && (tab === 'load' || tab === 'pay'))} data-theme={dark?'dark':'light'}>
  {personalLayout ? driverNavigation : <>
  <header className={css.hero}><div><small>{operator.driver_name}</small><h1>{operator.company_name}</h1></div><button type="button" aria-pressed={dark} onClick={()=>setDark(v=>!v)}>{dark?'Light mode':'Dark mode'}</button></header>
  <nav className={css.tabs} aria-label="Operator tabs" data-operator-navigation>{[['load','LOAD'],['pay','PAY'],['docs','DOCS'],['truck','TRUCK']].map(([key,label])=><button key={key} aria-pressed={tab===key} type="button" onClick={()=>{clearPodLoad();setTab(key)}}>{label}</button>)}</nav>
@@ -436,6 +439,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    <DriverNotices key={noticeWorkspace.id} operatorId={noticeWorkspace.id} openNotice={openNotice} onNoticeOpened={onNoticeOpened}/>
  </aside>}
  <div className={css.content}>{!personalLayout&&<div className={css.bar}><small>{tab==='company'?'Private carrier controls':operator.company_name}</small><button type="button" onClick={reload}>Refresh</button></div>}
+ <PendingArrivalStatus/>
  {receipt && <aside className={css.podReceipt} aria-label="POD upload receipt">
    <div role="status"><strong>{receipt.message}</strong><small>Load #{receipt.loadNumber} · {receipt.fileName}</small></div>
    <button type="button" aria-label="Dismiss upload receipt" onClick={() => setReceipt(null)}>Close</button>
@@ -456,5 +460,5 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    onChooseLoad={file=>{setTransportFile(file);selectTab('load')}}/></div>}
  {tab==='company'&&company&&<CarrierControl operators={operators.filter(o=>o.carrier_user_id===session.user.id)} refresh={refresh} done={reload} podLoadId={podLoadId} onClearPodLoad={clearPodLoad}
    openNotice={carrierFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>}
- </div></section></>;
+ </div></section></PendingArrivalProvider>;
 }

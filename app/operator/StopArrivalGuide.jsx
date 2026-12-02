@@ -2,6 +2,7 @@
 
 import React, {useEffect, useRef, useState} from 'react';
 import {arrivalEmail, guideStorageKey, stepPhones, stopArrivalTime, stopGuideItems} from './stopGuide.js';
+import {usePendingStop} from './PendingStopArrivals.jsx';
 import css from './stopArrivalGuide.module.css';
 
 function readPosition(key, count) {
@@ -56,6 +57,14 @@ function ReadAloud({text}) {
   </div>;
 }
 
+function InstructionActions({item, load}) {
+  return <div className={css.actions}>
+    <ReadAloud text={item.body}/>
+    {stepPhones(item, load).map((phone, i) => <a key={phone.href + i} href={phone.href}>Call {phone.label}</a>)}
+    {stepPhones(item, load, 'sms').map((phone, i) => <a key={phone.href + i} href={phone.href}>Text {phone.label}</a>)}
+  </div>;
+}
+
 function Instructions({items, load, stop, label, arrived, close}) {
   const storageKey = guideStorageKey(load.id, stop.key, items);
   // Viewing instructions before arrival never marks them reviewed.
@@ -77,11 +86,7 @@ function Instructions({items, load, stop, label, arrived, close}) {
     {item ? <>
       <small>Step {index + 1} of {items.length}{item.label !== item.body && ' · ' + item.label}</small>
       <p className={css.instruction} aria-live="polite">{item.body}</p>
-      <div className={css.actions}>
-        <ReadAloud key={index} text={item.body}/>
-        {stepPhones(item, load).map((phone, i) => <a key={phone.href + i} href={phone.href}>Call {phone.label}</a>)}
-        {stepPhones(item, load, 'sms').map((phone, i) => <a key={phone.href + i} href={phone.href}>Text {phone.label}</a>)}
-      </div>
+      <InstructionActions key={index} item={item} load={load}/>
       <div className={css.actions}>
         {index > 0 && <button type="button" onClick={() => go(index - 1)}>Back</button>}
         <button className={css.primary} type="button" onClick={() => go(index + 1)}>
@@ -103,6 +108,9 @@ const noticeStatus = {
 
 export default function StopArrivalGuide({load, stop, label, canArrive, isExpected, recordArrival, onRecorded}) {
   const items = stopGuideItems(load, stop);
+  const timed = items.filter(item => /\b(?:ahead|in advance|before arriv\w*|prior to arriv\w*|before check[ -]?in|en route|before pickup|before delivery|minutes? (?:out|away|prior)|hours? (?:out|away|prior))\b/i.test(item.body));
+  const priority = timed.length ? timed : items.slice(0, 1);
+  const {queue, pending} = usePendingStop(load.id, stop.key);
   const [saved, setSaved] = useState(null);
   const [open, setOpen] = useState(false);
   const [confirm, setConfirm] = useState(false);
@@ -110,23 +118,28 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
   const [error, setError] = useState('');
   const lock = useRef(false);
   const launcher = useRef(null);
-  const arrivedAt = stop.arrivedAt || saved?.arrivedAt;
-  const notice = stop.officeNotice || saved?.officeNotice;
-  const email = arrivedAt ? arrivalEmail(load, stop, label, arrivedAt) : null;
-  const available = canArrive && !stop.doneAt && !stop.arrivalNeedsReview && stop.arrivalEnabled !== false &&
+  const arrivedAt = stop.arrivedAt || pending?.arrivedAt || saved?.arrivedAt;
+  const notice = stop.officeNotice || pending?.officeNotice || saved?.officeNotice;
+  const reportedAt = arrivedAt || pending?.reportedAt;
+  const email = reportedAt && pending?.state !== 'review' ? arrivalEmail(load, stop, label, reportedAt) : null;
+  const available = canArrive && !stop.doneAt && !stop.pods?.length && !stop.arrivalNeedsReview && stop.arrivalEnabled !== false &&
     Object.hasOwn(stop, 'arrivedAt');
   async function arrive() {
-    if (!available || arrivedAt || lock.current) return;
+    if (!available || reportedAt || lock.current) return;
     lock.current = true;
     setBusy(true);
     setError('');
     try {
-      const result = await recordArrival();
-      if (!result?.arrivedAt) throw Error('Arrival could not be confirmed.');
-      setSaved(result);
+      if (queue && stop.arrivalTimeEnabled) {
+        queue.capture(load.id, stop.key);
+      } else {
+        const result = await recordArrival();
+        if (!result?.arrivedAt) throw Error('Arrival could not be confirmed.');
+        setSaved(result);
+        onRecorded();
+      }
       setConfirm(false);
       setOpen(items.length > 0);
-      onRecorded();
     } catch (failure) {
       setError(/route changed|arrival.*review|stop.*changed/i.test(failure?.message || '') ?
         'This stop changed. Refresh the route before recording arrival.' :
@@ -140,14 +153,23 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
     setOpen(false);
     requestAnimationFrame(() => launcher.current?.focus({preventScroll:true}));
   }
-  if (!arrivedAt && !available && !items.length && !stop.arrivalNeedsReview) return null;
+  if (!reportedAt && !available && !items.length && !stop.arrivalNeedsReview) return null;
   return <div className={css.arrival} data-operator-update-pending={busy || open || confirm ? 'true' : undefined}>
+    {!reportedAt && !open && priority.length > 0 && <section className={css.guide} aria-label={label + ' special instructions'}>
+      <h4>{timed.length ? 'Before arrival' : label + ' instructions'}</h4>
+      {priority.map(item => <div key={item.body}><p className={css.instruction}>{item.body}</p><InstructionActions item={item} load={load}/></div>)}
+    </section>}
     {arrivedAt && <div className={css.recorded} role="status">
       <strong>Arrived · {stopArrivalTime(arrivedAt, stop.zone)}</strong>
       {noticeStatus[notice] && <small>{noticeStatus[notice]}</small>}
     </div>}
     {stop.arrivalNeedsReview && !arrivedAt && <small role="status">Route changed. Dispatch needs to confirm the earlier arrival.</small>}
-    {!arrivedAt && available && (confirm ? <section className={css.confirm}>
+    {!arrivedAt && pending?.reportedAt && <div className={css.recorded} role="status">
+      <strong>Arrival · {stopArrivalTime(pending.reportedAt, stop.zone)}</strong>
+      <small>{pending.state === 'review' ? pending.reason : !pending.durable ? 'Keep RoadReady open. This phone could not save the arrival for later sync.' :
+        pending.state === 'local' ? 'Saved on this phone · dispatch not yet notified.' : 'Saved on this phone · dispatch confirmation pending.'}</small>
+    </div>}
+    {!reportedAt && available && (confirm ? <section className={css.confirm}>
       <strong>Are you at {label.toLowerCase()}{stop.place ? ' · ' + stop.place : ''}?</strong>
       {stop.address && <small>{stop.address}</small>}
       <div className={css.actions}>
@@ -164,9 +186,9 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
       <small>{email.recipient ? 'Opens a draft to ' + email.recipient + '.' : 'Add the broker’s email from your booking thread in the draft.'}</small>
     </div>}
     {items.length > 0 && !open && <button type="button" ref={launcher} onClick={() => setOpen(true)}>
-      {arrivedAt ? 'Review stop instructions' : 'Preview stop instructions'}
+      {reportedAt ? 'Review stop instructions' : 'Preview stop instructions'}
     </button>}
-    {open && items.length > 0 && <Instructions key={(arrivedAt || 'preview') + guideStorageKey(load.id, stop.key, items)}
-      items={items} load={load} stop={stop} label={label} arrived={Boolean(arrivedAt)} close={closeGuide}/>}
+    {open && items.length > 0 && <Instructions key={(reportedAt ? 'arrived' : 'preview') + guideStorageKey(load.id, stop.key, items)}
+      items={items} load={load} stop={stop} label={label} arrived={Boolean(reportedAt)} close={closeGuide}/>}
   </div>;
 }

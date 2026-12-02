@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {register} from 'node:module';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {arrivalEmail, brokerEmail, guideStorageKey, stepPhones, stopGuideItems} from '../../app/operator/stopGuide.js';
+import {arrivalEmail, brokerEmail, guideStorageKey, stepPhones, stopGuideItems, stopStillOpen} from '../../app/operator/stopGuide.js';
 register(new URL('../test-jsx-loader.mjs', import.meta.url));
 register(new URL('./step3.css-loader.mjs', import.meta.url));
 const {default:StopArrivalGuide} = await import('../../app/operator/StopArrivalGuide.jsx');
@@ -25,6 +25,15 @@ test('each stop shows only its own source notes, scoped additional requirements 
   assert.deepEqual(pickupBodies,['Call the broker.','Photograph all pages.','Use an intact seal.','Leave tracking on.']);
   assert.deepEqual(deliveryBodies,['Use door 12.','Count four pallets.','Leave tracking on.','Report to accounting@example.test.']);
   assert.deepEqual(stopGuideItems({steps:null}, {...pickup,note:null}), []);
+});
+
+test('route order uses completion and POD evidence, including legacy loads with multiple pickups', () => {
+  const done = {...pickup, doneAt:'2026-12-01'}, received = {...delivery,pods:[{id:'pod'}]};
+  const multi = [done,pickup,received,delivery];
+  assert.equal(multi.find(stop => stopStillOpen(stop,multi,'picked_up')),pickup);
+  assert.equal(multi.find(stop => stopStillOpen(stop,multi,'assigned')),pickup);
+  assert.equal([pickup,received,delivery].find(stop => stopStillOpen(stop,[pickup,received,delivery],'picked_up')),delivery);
+  assert.ok(stopStillOpen({...pickup,arrivedAt:'2026-12-01'},multi,'assigned'));
 });
 
 test('phone actions use source instruction or explicit broker contact including extension', () => {
@@ -74,6 +83,7 @@ test('arrival is intentional, capability/version gated, and submitted is distinc
   const {arrivedAt:omitted,...legacy}=pickup;
   assert.doesNotMatch(render(legacy),/>Arrived at pickup</);
   assert.doesNotMatch(render({...pickup,doneAt:'2026-01-01'}),/>Arrived at pickup</);
+  assert.doesNotMatch(render({...pickup,pods:[{id:'pod'}]}),/>Arrived at pickup</);
   assert.doesNotMatch(render(pickup,false),/>Arrived at pickup</);
   assert.doesNotMatch(render({...pickup,arrivalNeedsReview:true}),/>Arrived at pickup</);
   assert.match(render({...pickup,arrivalNeedsReview:true}),/confirm the earlier arrival/);

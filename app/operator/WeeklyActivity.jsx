@@ -1,0 +1,87 @@
+'use client';
+import React from 'react';
+import {usePortalClient} from './PortalSession.jsx';
+import {allRows} from './portalData.js';
+import {moveDay} from './financials.js';
+import {databaseCents} from '../../lib/rr-lease/intake-contract.js';
+import {fuelSummary} from './weeklyFuel.js';
+import {money, ReadState, rpc, useRead} from './Step3Workspace.jsx';
+import {WalletProof} from './OperatorWallet.jsx';
+import css from './payWallet.module.css';
+
+const gallons = thousandths => (thousandths / 1000).toLocaleString('en-US', {maximumFractionDigits:3}) + ' gal';
+
+async function readPurchases(client, operator, week, end, settlementId) {
+  if (operator.workspace_kind === 'carrier') {
+    return allRows(() => client.from('rr_lease_owner_expenses')
+      .select('id,kind,description,amount_cents,wallet_document_id,reverses_id')
+      .eq('operator_id', operator.id).in('kind', ['fuel','insurance','eld'])
+      .gte('purchased_on', week).lt('purchased_on', end).order('id'));
+  }
+  const fields = 'id,kind,description,amount_cents,paid_by,evidence_reference,intake_status,wallet_document_id';
+  const dated = allRows(() => client.from('rr_lease_adjustments')
+    .select(fields + ',rr_lease_wallet_documents!inner(category,issued_on)')
+    .eq('operator_id', operator.id).eq('kind', 'fuel')
+    .gte('rr_lease_wallet_documents.issued_on', week).lt('rr_lease_wallet_documents.issued_on', end).order('id'));
+  // Recognize credits in the week credited. Older undated purchases use the
+  // linked settlement week. Dated purchases always belong to the receipt week.
+  const statement = settlementId ? allRows(() => client.from('rr_lease_adjustments')
+    .select(fields + ',rr_lease_wallet_documents(category,issued_on)')
+    .eq('operator_id', operator.id).eq('settlement_id', settlementId)
+    .in('kind', ['fuel','credit']).order('id')) : Promise.resolve([]);
+  const [purchases, entries] = await Promise.all([dated, statement]);
+  return [...purchases, ...entries.filter(row => row.kind === 'credit' || !row.rr_lease_wallet_documents?.issued_on)];
+}
+
+export default function WeeklyActivity({operator, week, settlementId, refresh}) {
+  const client = usePortalClient();
+  const state = useRead(async () => {
+    const end = moveDay(week, 7);
+    const [loads, docs, expenses] = await Promise.all([
+      allRows(() => client.from('rr_lease_loads').select('id').eq('operator_id', operator.id)
+        .in('status', ['delivered','closed']).eq('load_type','FREIGHT')
+        .gte('actual_delivery_date', week).lt('actual_delivery_date', end).order('id')),
+      allRows(() => client.from('rr_lease_wallet_documents').select('id,title')
+        .eq('operator_id', operator.id).eq('category', 'fuel_receipt').eq('is_ready',true).eq('is_current',true)
+        .gte('issued_on', week).lt('issued_on', end).order('issued_on').order('id')),
+      readPurchases(client, operator, week, end, settlementId),
+    ]);
+    const ownerCosts = {};
+    if (operator.workspace_kind === 'carrier') {
+      for (const row of expenses.filter(row => row.kind === 'insurance' || row.kind === 'eld')) {
+        ownerCosts[row.kind] = (ownerCosts[row.kind] || 0n) + BigInt(databaseCents(row.amount_cents, row.kind));
+      }
+    }
+    return {loads:loads.length, docs, fuel:fuelSummary(expenses, docs), ownerCosts};
+  }, [client, operator.id, operator.workspace_kind, week, settlementId, refresh]);
+  const rates = useRead(() => operator.workspace_kind === 'leased'
+    ? rpc(client, 'rr_lease_driver_weekly_cost_rates', {p_operator_id:operator.id, p_week:week})
+    : Promise.resolve([]), [client, operator.id, operator.workspace_kind, week, refresh]);
+  return <section><h3>Work &amp; fuel</h3><ReadState state={state}>{summary =>
+    <WeeklyWorkSummary summary={summary} rates={rates} operatorId={operator.id}/>}</ReadState></section>;
+}
+
+export function WeeklyWorkSummary({summary, rates, operatorId}) {
+  const {loads,docs,fuel,ownerCosts} = summary;
+  const pending = fuel.unmatched + fuel.missingAmounts;
+  return <>
+    <dl className={css.card}>
+      <div className={css.amountRow}><dt>Deliveries recorded in RoadReady</dt><dd>{loads}</dd></div>
+      <div className={css.amountRow}><dt>{fuel.refunds ? 'Fuel & DEF after refunds' : 'Fuel & DEF purchases'}</dt>
+        <dd>{fuel.priced ? money(String(fuel.purchaseCents)) + (pending ? ' verified' : '') : pending ? 'Pending review' : 'None recorded'}</dd></div>
+      {(fuel.fuel !== 0 || fuel.incompleteVolumes > 0) && <div className={css.amountRow}>
+        <dt>Documented fuel volume</dt><dd>{fuel.fuel !== 0 ? gallons(fuel.fuel) : 'Quantity pending'}</dd></div>}
+      {fuel.def !== 0 && <div className={css.amountRow}><dt>Documented DEF</dt><dd>{gallons(fuel.def)}</dd></div>}
+      {Object.entries(ownerCosts).map(([kind,cents]) => <div key={kind} className={css.amountRow}>
+        <dt>{kind === 'eld' ? 'ELD expense' : 'Insurance expense'}</dt><dd>{money(String(cents))}</dd></div>)}
+      {rates.value?.map(rate => <div key={rate.kind} className={css.amountRow}>
+        <dt>Scheduled {rate.kind === 'eld' ? 'ELD' : 'insurance'} rate</dt><dd>{money(rate.weekly_cents)} / week{rate.paid_by === 'operator' && ' · driver-paid'}</dd></div>)}
+    </dl>
+    {rates.error && <small role="status">Scheduled rates unavailable.</small>}
+    {pending > 0 && <p>{pending} fuel {pending === 1 ? 'record awaits' : 'records await'} amount verification.</p>}
+    {fuel.incompleteVolumes > 0 && <small>Gallons are incomplete on {fuel.incompleteVolumes} {fuel.incompleteVolumes === 1 ? 'purchase' : 'purchases'}.</small>}
+    {docs.length > 0 && <details className={css.disclosure}><summary>Fuel receipts ({docs.length})</summary>
+      {docs.map(doc => <article key={doc.id} className={css.trip}><strong>{doc.title}</strong><WalletProof documentId={doc.id} operatorId={operatorId}/></article>)}
+    </details>}
+  </>;
+}
