@@ -43,7 +43,7 @@
     }
   },
   "installCommand": "npm ci --no-audit --no-fund --prefer-online --registry=https://registry.npmjs.org/",
-  "buildCommand": "node scripts/build-v110.mjs",
+  "buildCommand": "unshare --user --map-root-user --net node scripts/build-v110.mjs",
   "outputDirectory": ".next",
   "headers": [
     {

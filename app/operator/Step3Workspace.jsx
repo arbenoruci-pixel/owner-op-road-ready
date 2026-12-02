@@ -9,6 +9,7 @@ import {allRows,rows,loadOriginal,appointment,loadFields} from './portalData.js'
 import {currentWeek,moveDay,formatDay,weekStart} from './financials.js';
 import DriverPay, {OwnPay} from './DriverPay.jsx';
 import StopArrivalGuide from './StopArrivalGuide.jsx';
+import PickupBol from './PickupBol.jsx';
 import {stopStillOpen} from './stopGuide.js';
 import {PendingArrivalProvider, PendingArrivalStatus} from './PendingStopArrivals.jsx';
 import OperatorWallet from './OperatorWallet.jsx';
@@ -289,6 +290,8 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
        load={load} stop={stop} label={label} canArrive={arrivalActive && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
        recordArrival={() => rpc(c, 'rr_lease_driver_stop_arrive', {p_load_id:load.id, p_stop_key:stop.key})}
        onRecorded={() => setRouteVersion(version => version + 1)}/>}
+     {personalLayout && activeFreight && stop.kind === 'pickup' && <PickupBol key={'bol-'+load.id+'-'+stop.key}
+       load={load} stop={stop} label={label} transportFile={transportFile} onFilePicked={onFilePicked}/>}
      {stop.doneAt ? <strong className={css.green}>{label} done ✓</strong> : driverView && activeFreight &&
        <Action run={()=>rpc(c,'rr_lease_driver_stop_done',{p_load_id:load.id,p_stop_key:stop.key})} done={()=>setRouteVersion(v=>v+1)}>Mark {label.toLowerCase()} done</Action>}
      {stop.pods.map(p=><div key={p.id}>
@@ -338,7 +341,7 @@ function Loads({operator,driverView,personalLayout,refresh,done,transportFile,on
  const unassignedUpload = <details className={css.panel}><summary>Add POD without a load</summary><div className={css.detail}><PodUpload done={done}/></div></details>;
  return <div className={css.stack}>
  {transportFile && <aside className={css.podReceipt} data-operator-update-pending="true">
-   <div role="status"><strong>Choose the load for this BOL</strong><small>Open Add POD on the matching load to use your scan.</small></div>
+   <div role="status"><strong>Choose the load for this BOL</strong><small>Open Pickup BOL at the matching pickup to use your scan.</small></div>
    <button type="button" onClick={onFilePicked}>Dismiss scan</button>
  </aside>}
  {!personalLayout && unassignedUpload}
