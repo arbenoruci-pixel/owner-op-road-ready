@@ -4,7 +4,7 @@ import { createPortal } from 'react-dom';
 import { usePortalClient } from './PortalSession.jsx';
 import { needsHomeScreen, pushAvailable, readPhoneAlertSettings, enablePhoneAlerts, disablePhoneAlerts } from './loadAlerts.js';
 
-export function DriverPhoneAlertSettings({operatorId,noticeOnly=false}) {
+export function DriverPhoneAlertSettings({operatorId,noticeOnly=false,detentionOnly=false}) {
   const client = usePortalClient();
   const [settings,setSettings] = useState(null);
   const [busy,setBusy] = useState(false);
@@ -77,11 +77,11 @@ export function DriverPhoneAlertSettings({operatorId,noticeOnly=false}) {
     }
   }
 
-  const channels = noticeOnly ? ['notices'] : ['loads','notices'];
+  const channels = detentionOnly ? ['detention'] : noticeOnly ? ['notices'] : ['loads','notices','detention'];
   return <div style={{display:'grid',gap:8}}>
     {channels.map(channel=>{
       const enabled = settings?.[channel] === true;
-      const text = channel === 'notices' ? 'notice alerts' : 'load alerts';
+      const text = channel === 'detention' ? 'detention alerts' : channel === 'notices' ? 'notice alerts' : 'load alerts';
       return <button key={channel} type="button" disabled={busy || !settings} aria-pressed={enabled}
         onClick={()=>toggle(channel)}>{enabled ? 'Turn off '+text : 'Enable '+text}</button>;
     })}

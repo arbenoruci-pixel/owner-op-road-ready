@@ -1,5 +1,5 @@
 const scope = '/operator';
-const workerPath = '/operator-load-alerts-sw.js?v=notices1';
+const workerPath = '/operator-load-alerts-sw.js?v=detention1';
 
 export function pushAvailable() {
   return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
@@ -37,7 +37,7 @@ export async function readPhoneAlertSettings(client, operatorId) {
       return data;
     }
   }
-  return {loads:false,notices:false};
+  return {loads:false,notices:false,detention:false};
 }
 
 async function registrationForAlerts() {
@@ -75,7 +75,7 @@ export async function enablePhoneAlerts(client, operatorId, channel) {
     subscription = await registration.pushManager.subscribe({userVisibleOnly:true,
       applicationServerKey:Uint8Array.from(raw, ch => ch.charCodeAt(0))});
   }
-  const rpc = channel === 'notices' ? 'rr_driver_notice_push_subscribe' : 'rr_load_push_subscribe';
+  const rpc = channel === 'detention' ? 'rr_detention_push_subscribe' : channel === 'notices' ? 'rr_driver_notice_push_subscribe' : 'rr_load_push_subscribe';
   await call(client,rpc,{p_operator:operatorId,p_subscription:subscription.toJSON()});
   return true;
 }
@@ -84,7 +84,9 @@ export async function disablePhoneAlerts(client, operatorId, channel) {
   const subscription = await currentSubscription();
   if (!subscription) return;
   const args = {p_endpoint:subscription.endpoint};
-  if (channel === 'notices') {
+  if (channel === 'detention') {
+    await call(client,'rr_detention_push_unsubscribe',{p_operator:operatorId,...args});
+  } else if (channel === 'notices') {
     await call(client,'rr_driver_notice_push_unsubscribe',{p_operator:operatorId,...args});
   } else {
     await call(client,'rr_load_push_unsubscribe',args);
@@ -96,4 +98,45 @@ export async function forgetDriverPhoneAlerts(client) {
   if (!subscription) return;
   const mayRemove = await call(client,'rr_driver_push_forget_device',{p_endpoint:subscription.endpoint});
   if (mayRemove === true) await subscription.unsubscribe();
+}
+
+export function detentionFromUrl(url) {
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  const operatorId = url.searchParams.get('detentionOperator');
+  const loadId = url.searchParams.get('detentionLoad');
+  const stopKey = url.searchParams.get('detentionStop');
+  if (!uuid.test(operatorId) || !uuid.test(loadId) || !/^[0-9a-f]{32}-[1-9][0-9]*$/.test(stopKey)) return null;
+  return {operatorId:operatorId.toLowerCase(), loadId:loadId.toLowerCase(), stopKey};
+}
+
+export function rememberDetentionForEmail(email) {
+  try {
+    const url = new URL(window.location.href);
+    const target = detentionFromUrl(url);
+    const key = 'rr-detention-signin';
+    if (target) {
+      window.localStorage.setItem(key, JSON.stringify({email:email.trim().toLowerCase(),target,at:Date.now()}));
+    } else {
+      window.localStorage.removeItem(key);
+    }
+  } catch { /* Existing sign-in and the in-app reminders work without storage. */ }
+}
+
+export function restoreDetentionForEmail(email,url) {
+  try {
+    const key = 'rr-detention-signin';
+    const saved = JSON.parse(window.localStorage.getItem(key));
+    if (!saved || saved.email !== email?.trim().toLowerCase()) return;
+    window.localStorage.removeItem(key);
+    const age = Date.now() - saved.at;
+    if (!Number.isFinite(age) || age < 0 || age >= 15*60*1000 || url.searchParams.has('detentionLoad')) return;
+    const copy = new URL(url.href);
+    copy.searchParams.set('detentionLoad',saved.target.loadId);
+    copy.searchParams.set('detentionOperator',saved.target.operatorId);
+    copy.searchParams.set('detentionStop',saved.target.stopKey);
+    if (detentionFromUrl(copy)) {
+      url.search = copy.search;
+      window.history.replaceState(window.history.state,'',url);
+    }
+  } catch { /* Login does not depend on navigation state. */ }
 }

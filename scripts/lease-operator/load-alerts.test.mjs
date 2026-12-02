@@ -37,3 +37,19 @@ assert.equal(opened.at(-1),'/operator');
 await dispatch('push',{data:null});
 assert.equal(notifications.at(-1).tag,'rr-load-assigned');
 console.log('Load alert worker verified.');
+
+const detention = {arrivalId:'0a243bd0-e923-4909-b93f-20f921e677fb',loadId,operatorId:'1a243bd0-e923-4909-b93f-20f921e677fb',
+  stopKey:'abcdef0123456789abcdef0123456789-1',notifyAt:new Date(Date.now()+10*60*1000).toISOString()};
+await dispatch('push',{data:{json:()=>detention}});
+const reminder = notifications.at(-1);
+assert.match(reminder.title,/Contact the broker about detention/);
+assert.match(reminder.body,/due in 10 min/);
+assert.equal(reminder.tag,'rr-detention-'+detention.arrivalId);
+await dispatch('notificationclick',{notification:{close(){},data:reminder.data}});
+const target = new URL(opened.at(-1));
+assert.equal(target.searchParams.get('detentionOperator'),detention.operatorId);
+assert.equal(target.searchParams.get('detentionStop'),detention.stopKey);
+assert.equal(target.searchParams.get('detentionLoad'),loadId);
+await dispatch('push',{data:{json:()=>({...detention,notifyAt:'2020-01-01T00:00:00Z'})}});
+assert.match(notifications.at(-1).body,/notice is due\./);
+console.log('Detention alert content and stop link verified.');

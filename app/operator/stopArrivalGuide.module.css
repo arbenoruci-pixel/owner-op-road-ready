@@ -22,3 +22,7 @@
 .recorded strong { color: var(--valid, var(--accent)); }
 .broker { justify-items: start; }
 .broker a, .actions a { overflow-wrap: anywhere; min-height: 44px; align-content: center; }
+.guide[data-detaining] { border-inline-start: 4px solid var(--amber, #d68e22); }
+.detentionActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.detentionActions a { min-height: 44px; align-content: center; overflow-wrap: anywhere; }
+.confirm input, .confirm select { display: block; max-width: 100%; margin-top: 4px; }

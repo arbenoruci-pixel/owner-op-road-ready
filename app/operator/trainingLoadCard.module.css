@@ -106,3 +106,5 @@
 .controls { display: grid; gap: 6px; margin: 10px 0; }
 .controls:empty { display: none; }
 .detailContent { display:grid; gap:10px; }
+.detentionSummary { display: grid; gap: 4px; color: var(--warn); font-size: .95rem; }
+.detentionSummary:empty, .card[open] > .summary .detentionSummary { display: none; }
