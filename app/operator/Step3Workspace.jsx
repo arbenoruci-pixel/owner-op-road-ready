@@ -8,6 +8,7 @@ import {usePortalClient} from './PortalSession.jsx';
 import {allRows,rows,loadOriginal,appointment,loadFields} from './portalData.js';
 import {currentWeek,moveDay,formatDay,weekStart} from './financials.js';
 import DriverPay, {OwnPay} from './DriverPay.jsx';
+import StopArrivalGuide from './StopArrivalGuide.jsx';
 import OperatorWallet from './OperatorWallet.jsx';
 import CarrierControl from './Step3Carrier.jsx';
 import DriverLoadAlerts from './DriverLoadAlerts.jsx';
@@ -264,9 +265,15 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
  const pod = canUpload && <PodUpload loadId={load.id} loadNumber={load.load_number} brokerName={load.broker_name} needsCorrection={rejected} addendum={acceptsAddendum} done={done} transportFile={transportFile} onFilePicked={onFilePicked}/>;
  const deliveries = route.value?.filter(stop=>stop.kind==='delivery') || [];
  const documented = deliveries.filter(stop=>stop.pods.some(p=>!p.rejected)).length;
+ const arrivalActive = personalLayout && load.load_type === 'FREIGHT' && ['assigned', 'picked_up'].includes(load.status);
+ const expectedStop = route.value?.find(stop => !stop.doneAt && (load.status !== 'picked_up' || stop.kind === 'delivery'));
  const routePodStatus = deliveries.length > 1 ? (documented ? 'PODs received · ' + documented + '/' + deliveries.length : '') : podStatus;
  function stopControls(stop,label) {
    return <div className={css.stack}>
+     {personalLayout && (arrivalActive || stop.arrivedAt) && <StopArrivalGuide key={load.id + ':' + stop.key}
+       load={load} stop={stop} label={label} canArrive={arrivalActive} isExpected={expectedStop?.key === stop.key}
+       recordArrival={() => rpc(c, 'rr_lease_driver_stop_arrive', {p_load_id:load.id, p_stop_key:stop.key})}
+       onRecorded={() => setRouteVersion(version => version + 1)}/>}
      {stop.doneAt ? <strong className={css.green}>{label} done ✓</strong> : driverView && activeFreight &&
        <Action run={()=>rpc(c,'rr_lease_driver_stop_done',{p_load_id:load.id,p_stop_key:stop.key})} done={()=>setRouteVersion(v=>v+1)}>Mark {label.toLowerCase()} done</Action>}
      {stop.pods.map(p=><div key={p.id}>
@@ -290,7 +297,7 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
      {acceptance?.issue}
      {!driverView && pod}
    </>;
-   return <LoadCard load={load} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen} gross={money(load.gross_cents)}>
+   return <LoadCard load={load} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen} gross={money(load.gross_cents)}>
      {acceptance?.broker}{more}
    </LoadCard>;
  }
@@ -434,7 +441,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    <button type="button" aria-label="Dismiss upload receipt" onClick={() => setReceipt(null)}>Close</button>
  </aside>}
  {tab==='load'&&<Loads transportFile={transportFile} onFilePicked={()=>setTransportFile(null)} operator={operator} driverView={driverView} personalLayout={personalLayout} refresh={refresh} done={received=>{setReceipt(received);reload()}}/>}
- {tab==='pay'&&(own?<OwnPay refresh={refresh}/>:<DriverPay operator={operator} refresh={refresh}/>)}
+ {tab==='pay'&&(own?<OwnPay operator={operator} refresh={refresh}/>:<DriverPay operator={operator} refresh={refresh}/>)}
  {tab==='docs' && (driverView ? <>
    <OperatorWallet operatorId={operator.id} refresh={refresh} portal/>
    <DotOffline operator={operator} userId={session.user.id} refresh={refresh} walletShown/>

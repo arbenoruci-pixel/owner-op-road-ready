@@ -1,0 +1,172 @@
+'use client';
+
+import React, {useEffect, useRef, useState} from 'react';
+import {arrivalEmail, guideStorageKey, stepPhones, stopArrivalTime, stopGuideItems} from './stopGuide.js';
+import css from './stopArrivalGuide.module.css';
+
+function readPosition(key, count) {
+  try {
+    const value = Number(window.localStorage.getItem(key));
+    return Number.isInteger(value) && value >= 0 && value <= count ? value : 0;
+  } catch { return 0; }
+}
+
+function ReadAloud({text}) {
+  const utterance = useRef(null);
+  const [status, setStatus] = useState('');
+  useEffect(() => () => {
+    if (utterance.current && window.speechSynthesis) {
+      utterance.current = null;
+      window.speechSynthesis.cancel();
+    }
+  }, []);
+  function toggle() {
+    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
+      setStatus('Read aloud is unavailable on this device.');
+      return;
+    }
+    if (utterance.current) {
+      utterance.current = null;
+      window.speechSynthesis.cancel();
+      setStatus('');
+      return;
+    }
+    try {
+      window.speechSynthesis.cancel();
+      const message = new window.SpeechSynthesisUtterance(text);
+      message.lang = 'en-US';
+      function finish(next) {
+        if (utterance.current !== message) return;
+        utterance.current = null;
+        setStatus(next);
+      }
+      message.onend = () => finish('');
+      message.onerror = e => finish(['interrupted','canceled'].includes(e.error) ? '' : 'Audio unavailable. Tap Read aloud to retry.');
+      utterance.current = message;
+      setStatus('reading');
+      window.speechSynthesis.speak(message);
+    } catch {
+      utterance.current = null;
+      setStatus('Audio unavailable. Tap Read aloud to retry.');
+    }
+  }
+  return <div>
+    <button type="button" aria-pressed={status === 'reading'} onClick={toggle}>{status === 'reading' ? 'Stop audio' : 'Read aloud'}</button>
+    {status && status !== 'reading' && <small role="status">{status}</small>}
+  </div>;
+}
+
+function Instructions({items, load, stop, label, arrived, close}) {
+  const storageKey = guideStorageKey(load.id, stop.key, items);
+  // Viewing instructions before arrival never marks them reviewed.
+  const [index, setIndex] = useState(() => arrived ? readPosition(storageKey, items.length) : 0);
+  const heading = useRef(null);
+  const item = items[index];
+  function go(next) {
+    setIndex(next);
+    if (arrived) {
+      try { window.localStorage.setItem(storageKey, String(next)); } catch { /* private browsing */ }
+    }
+    heading.current?.focus({preventScroll:true});
+  }
+  return <section className={css.guide} aria-label={label + ' instructions'}>
+    <div className={css.heading}>
+      <h4 ref={heading} tabIndex="-1">{label} instructions</h4>
+      <button type="button" aria-label={'Close ' + label.toLowerCase() + ' instructions'} onClick={close}>Close</button>
+    </div>
+    {item ? <>
+      <small>Step {index + 1} of {items.length}{item.label !== item.body && ' · ' + item.label}</small>
+      <p className={css.instruction} aria-live="polite">{item.body}</p>
+      <div className={css.actions}>
+        <ReadAloud key={index} text={item.body}/>
+        {stepPhones(item, load).map((phone, i) => <a key={phone.href + i} href={phone.href}>Call {phone.label}</a>)}
+        {stepPhones(item, load, 'sms').map((phone, i) => <a key={phone.href + i} href={phone.href}>Text {phone.label}</a>)}
+      </div>
+      <div className={css.actions}>
+        {index > 0 && <button type="button" onClick={() => go(index - 1)}>Back</button>}
+        <button className={css.primary} type="button" onClick={() => go(index + 1)}>
+          {arrived ? (index + 1 === items.length ? 'Finish review' : 'Reviewed · next') : (index + 1 === items.length ? 'Finish preview' : 'Next')}
+        </button>
+      </div>
+    </> : <>
+      <p role="status">{arrived ? 'Instructions reviewed.' : 'End of preview.'}</p>
+      <button type="button" onClick={() => go(0)}>Review again</button>
+    </>}
+  </section>;
+}
+
+const noticeStatus = {
+  queued:'Dispatch email queued.',
+  submitted:'Dispatch email submitted.',
+  review:'Dispatch email needs office review.',
+};
+
+export default function StopArrivalGuide({load, stop, label, canArrive, isExpected, recordArrival, onRecorded}) {
+  const items = stopGuideItems(load, stop);
+  const [saved, setSaved] = useState(null);
+  const [open, setOpen] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const lock = useRef(false);
+  const launcher = useRef(null);
+  const arrivedAt = stop.arrivedAt || saved?.arrivedAt;
+  const notice = stop.officeNotice || saved?.officeNotice;
+  const email = arrivedAt ? arrivalEmail(load, stop, label, arrivedAt) : null;
+  const available = canArrive && !stop.doneAt && !stop.arrivalNeedsReview && stop.arrivalEnabled !== false &&
+    Object.hasOwn(stop, 'arrivedAt');
+  async function arrive() {
+    if (!available || arrivedAt || lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await recordArrival();
+      if (!result?.arrivedAt) throw Error('Arrival could not be confirmed.');
+      setSaved(result);
+      setConfirm(false);
+      setOpen(items.length > 0);
+      onRecorded();
+    } catch (failure) {
+      setError(/route changed|arrival.*review|stop.*changed/i.test(failure?.message || '') ?
+        'This stop changed. Refresh the route before recording arrival.' :
+        'Arrival could not be confirmed. Check your connection and retry.');
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
+  function closeGuide() {
+    setOpen(false);
+    requestAnimationFrame(() => launcher.current?.focus({preventScroll:true}));
+  }
+  if (!arrivedAt && !available && !items.length && !stop.arrivalNeedsReview) return null;
+  return <div className={css.arrival} data-operator-update-pending={busy || open || confirm ? 'true' : undefined}>
+    {arrivedAt && <div className={css.recorded} role="status">
+      <strong>Arrived · {stopArrivalTime(arrivedAt, stop.zone)}</strong>
+      {noticeStatus[notice] && <small>{noticeStatus[notice]}</small>}
+    </div>}
+    {stop.arrivalNeedsReview && !arrivedAt && <small role="status">Route changed. Dispatch needs to confirm the earlier arrival.</small>}
+    {!arrivedAt && available && (confirm ? <section className={css.confirm}>
+      <strong>Are you at {label.toLowerCase()}{stop.place ? ' · ' + stop.place : ''}?</strong>
+      {stop.address && <small>{stop.address}</small>}
+      <div className={css.actions}>
+        <button type="button" disabled={busy} onClick={() => setConfirm(false)}>Back</button>
+        <button type="button" className={css.primary} disabled={busy} onClick={arrive}>{busy ? 'Saving arrival…' : 'Confirm arrival'}</button>
+      </div>
+    </section> : <button type="button" className={isExpected ? css.primary : undefined} disabled={busy}
+        onClick={() => isExpected ? arrive() : setConfirm(true)}>
+        {busy ? 'Saving arrival…' : 'Arrived at ' + label.toLowerCase()}
+      </button>)}
+    {error && <p role="alert">{error}</p>}
+    {email && canArrive && <div className={css.broker}>
+      <a href={email.href}>Email broker about arrival</a>
+      <small>{email.recipient ? 'Opens a draft to ' + email.recipient + '.' : 'Add the broker’s email from your booking thread in the draft.'}</small>
+    </div>}
+    {items.length > 0 && !open && <button type="button" ref={launcher} onClick={() => setOpen(true)}>
+      {arrivedAt ? 'Review stop instructions' : 'Preview stop instructions'}
+    </button>}
+    {open && items.length > 0 && <Instructions key={(arrivedAt || 'preview') + guideStorageKey(load.id, stop.key, items)}
+      items={items} load={load} stop={stop} label={label} arrived={Boolean(arrivedAt)} close={closeGuide}/>}
+  </div>;
+}

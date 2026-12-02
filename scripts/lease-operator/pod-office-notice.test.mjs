@@ -30,11 +30,16 @@ function setup(options = {}) {
             valid = false;
             return Response.json(accepted);
           }
-          case 'rr_office_pod_mail_claim': return Response.json(queue.shift() || null);
+          case 'rr_office_notice_claim': return Response.json(queue.shift() || null);
           case 'rr_office_pod_sender_grant': return Response.json(reads++ ? options.current || null : grant);
           case 'rr_operator_mail_save':
             writes.push(body);
             return Response.json(options.saved !== false);
+          case 'rr_office_arrival_mail_advance':
+            assert.equal(body.p_claim, job.claim_id);
+            assert.equal(body.p_arrival, options.job.arrival_id);
+            statuses.push(body.p_status);
+            return Response.json(options.lease !== false);
           case 'rr_office_pod_mail_advance':
             assert.equal(body.p_claim, job.claim_id);
             assert.equal(body.p_document, job.document_id);
@@ -120,4 +125,31 @@ test('uncertain Graph delivery is held for reconciliation, explicit rejection re
     await handleOfficeNotice(req(),state.deps);
     assert.deepEqual(state.statuses,['sending',disposition]);
   }
+});
+
+for (const kind of ['pickup','delivery']) {
+  test('arrival at ' + kind + ' goes only to dispatch and has its own reference', async () => {
+    const state = setup({job:{notice_kind:'arrival',arrival_id:job.document_id,document_id:undefined,
+      stop_kind:kind,stop:{number:2,place:'Fixture warehouse',address:'2 Test St'},
+      broker_email:'ignored@example.invalid'}});
+    assert.equal((await handleOfficeNotice(req(),state.deps)).status,204);
+    assert.deepEqual(state.statuses,['sending','accepted']);
+    assert.equal(state.messages.length,1);
+    const {message}=state.messages[0];
+    assert.deepEqual(message.toRecipients,[{emailAddress:{address:office}}]);
+    assert.ok(message.subject.includes('Arrived at '+kind+' 2'));
+    assert.ok(message.body.content.includes('2 Test St'));
+    assert.ok(message.body.content.includes('RR-ARRIVAL-'+job.document_id));
+    assert.ok(!message.body.content.includes('podInvoice'));
+  });
+}
+
+test('reconnected arrival shows the driver tap and later server receipt in Chicago time', async () => {
+  const state=setup({job:{notice_kind:'arrival',arrival_id:job.document_id,reported_at:'2026-11-25T15:30:00Z',
+    stop_kind:'pickup',stop:{number:1,place:'Fixture'}}});
+  await handleOfficeNotice(req(),state.deps);
+  const {message}=state.messages[0];
+  assert.match(message.body.content,/Arrived: Nov 25, 2026, 9:30 AM \(Chicago time\)/);
+  assert.match(message.body.content,/RoadReady received the driver's report: Nov 26, 2026, 7:10 PM \(Chicago time\)/);
+  assert.deepEqual(message.toRecipients,[{emailAddress:{address:office}}]);
 });
