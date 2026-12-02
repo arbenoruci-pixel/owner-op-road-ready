@@ -1,7 +1,7 @@
 'use client';
 
 import React, {useEffect, useRef, useState} from 'react';
-import {arrivalEmail, guideStorageKey, stepPhones, stopArrivalTime, stopGuideItems} from './stopGuide.js';
+import {arrivalEmail, guideStorageKey, requestsBrokerBol, stepPhones, stopArrivalTime, stopGuideItems} from './stopGuide.js';
 import {usePendingStop} from './PendingStopArrivals.jsx';
 import DetentionReminder from './DetentionReminder.jsx';
 import css from './stopArrivalGuide.module.css';
@@ -58,9 +58,18 @@ function ReadAloud({text}) {
   </div>;
 }
 
-function InstructionActions({item, load}) {
+function InstructionActions({item, load, stop}) {
+  function openBol() {
+    const panel = document.getElementById('rr-pickup-bol-' + load.id + '-' + stop.key);
+    if (!panel) return;
+    panel.open = true;
+    panel.querySelector('summary')?.focus({preventScroll:true});
+    panel.scrollIntoView({block:'center'});
+  }
   return <div className={css.actions}>
     <ReadAloud text={item.body}/>
+    {stop.kind === 'pickup' && load.load_type === 'FREIGHT' && ['assigned','picked_up','delivered'].includes(load.status) && requestsBrokerBol(item) &&
+      <button type="button" onClick={openBol}>Open pickup BOL</button>}
     {stepPhones(item, load).map((phone, i) => <a key={phone.href + i} href={phone.href}>Call {phone.label}</a>)}
     {stepPhones(item, load, 'sms').map((phone, i) => <a key={phone.href + i} href={phone.href}>Text {phone.label}</a>)}
   </div>;
@@ -87,7 +96,7 @@ function Instructions({items, load, stop, label, arrived, close}) {
     {item ? <>
       <small>Step {index + 1} of {items.length}{item.label !== item.body && ' · ' + item.label}</small>
       <p className={css.instruction} aria-live="polite">{item.body}</p>
-      <InstructionActions key={index} item={item} load={load}/>
+      <InstructionActions key={index} item={item} load={load} stop={stop}/>
       <div className={css.actions}>
         {index > 0 && <button type="button" onClick={() => go(index - 1)}>Back</button>}
         <button className={css.primary} type="button" onClick={() => go(index + 1)}>
@@ -159,7 +168,7 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
   return <div className={css.arrival} data-operator-update-pending={busy || open || confirm ? 'true' : undefined}>
     {!reportedAt && !open && priority.length > 0 && <section className={css.guide} aria-label={label + ' special instructions'}>
       <h4>{timed.length ? 'Before arrival' : label + ' instructions'}</h4>
-      {priority.map(item => <div key={item.body}><p className={css.instruction}>{item.body}</p><InstructionActions item={item} load={load}/></div>)}
+      {priority.map(item => <div key={item.body}><p className={css.instruction}>{item.body}</p><InstructionActions item={item} load={load} stop={stop}/></div>)}
     </section>}
     {arrivedAt && <div className={css.recorded} role="status">
       <strong>Arrived · {stopArrivalTime(arrivedAt, stop.zone)}</strong>

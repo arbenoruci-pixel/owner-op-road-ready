@@ -77,3 +77,10 @@ test('a failed PDF export never sends a partial document', async () => {
   assert.equal(cache.current, null);
   assert.equal(sends, 0);
 });
+
+test('pickup BOL uses a distinct file name and keeps the scan pages in order', async () => {
+  const pdf = await buildPodScanPdf([page(1), page(2)], '0123 · Pickup 2', 'bol');
+  assert.match(pdf.name, /^BOL-0123-Pickup-2-\d{4}-\d{2}-\d{2}\.pdf$/);
+  assert.equal((await PDFDocument.load(await pdf.arrayBuffer())).getPageCount(), 2);
+  assert.ok(pdf.size <= 2900000);
+});

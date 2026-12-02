@@ -107,3 +107,28 @@ export async function sendPilotCode(email, deps) {
   if (sent.status !== 202) throw Error('mail_delivery');
   return true;
 }
+
+export async function officeAccessToken(call, deps) {
+  const office = 'nartaexpress@hotmail.com';
+  const grant = await call('rr_office_pod_sender_grant', {});
+  if (grant?.sender !== office || !grant.subject || !grant.refresh || !grant.revision) throw Error('Office unavailable');
+  const token = await exchange({grant_type:'refresh_token', refresh_token:grant.refresh}, deps);
+  const me = await mailbox(token.access_token, deps.request);
+  if (me.id !== grant.subject || ![me.mail, me.userPrincipalName].some(address => address?.toLowerCase() === office)) {
+    throw Error('Office identity changed');
+  }
+  if (token.refresh_token && token.refresh_token !== grant.refresh) {
+    const saved = await call('rr_operator_mail_save', {
+      p_sender:office, p_subject:grant.subject, p_refresh:token.refresh_token, p_revision:grant.revision,
+    });
+    if (!saved) {
+      // Another mailer may already have rotated this same grant. Never overwrite its newer revision.
+      const current = await call('rr_office_pod_sender_grant', {});
+      if (current?.sender !== office || current.subject !== grant.subject || !current.refresh ||
+          !current.revision || current.revision === grant.revision) {
+        throw Error('Office grant changed');
+      }
+    }
+  }
+  return token.access_token;
+}

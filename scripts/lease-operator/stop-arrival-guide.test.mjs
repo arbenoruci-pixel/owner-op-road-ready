@@ -3,7 +3,14 @@ import assert from 'node:assert/strict';
 import {register} from 'node:module';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {arrivalEmail, brokerEmail, guideStorageKey, stepPhones, stopGuideItems, stopStillOpen} from '../../app/operator/stopGuide.js';
+import {arrivalEmail, brokerEmail, guideStorageKey, requestsBrokerBol, stepPhones, stopGuideItems, stopStillOpen} from '../../app/operator/stopGuide.js';
+
+test('a pickup instruction can open the BOL panel without sending the document', () => {
+  assert.equal(requestsBrokerBol({body:'Email a signed bill of lading to the broker before leaving.'}), true);
+  assert.equal(requestsBrokerBol({label:'Broker directions',body:'Do not send the BOL.'}), false);
+  assert.equal(requestsBrokerBol({body:'Email the signed BOL to the receiver.'}), false);
+  assert.equal(requestsBrokerBol({body:'Email the broker the signed POD.'}), false);
+});
 register(new URL('../test-jsx-loader.mjs', import.meta.url));
 register(new URL('./step3.css-loader.mjs', import.meta.url));
 const {default:StopArrivalGuide} = await import('../../app/operator/StopArrivalGuide.jsx');

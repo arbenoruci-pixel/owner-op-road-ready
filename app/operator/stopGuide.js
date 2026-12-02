@@ -70,6 +70,14 @@ function unique(values) {
   return [...new Set(values.filter(Boolean))];
 }
 
+export function requestsBrokerBol(item) {
+  const instruction = [item.label, item.body].map(text).join(' ');
+  return /\b(?:B\.?O\.?L\.?s?|bills? of lading)\b/i.test(instruction) &&
+    /\b(?:send|email|e-mail|forward|provide|submit|share)\b/i.test(instruction) &&
+    /\bbroker\b/i.test(instruction) &&
+    !/\b(?:do not|don't|don’t|never|must not|cannot)\b/i.test(instruction);
+}
+
 // A load-level assignment takes precedence over optional contacts in its instructions.
 const otherContact = /\b(?:accounting|billing|invoic(?:e|ing)|payables|claims|receiving|after[ -]?hours|weekends?|nights?|backup|alternate|emergency|after\s+\d{1,2}(?:[:.]\d{2})?\s*[ap]\.?m\.?)\b/i;
 

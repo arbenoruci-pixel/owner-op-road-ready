@@ -51,8 +51,10 @@ function scannedPage(original, result, corners, rotation, smallPrintReview) {
 
 export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel, purpose = 'pod'}) {
   const receipt = purpose === 'maintenance';
-  const scanLabel = receipt ? 'Receipt scanner' : 'POD scanner';
-  const submitStatus = receipt ? 'Preparing receipt…' : 'Uploading POD…';
+  const bol = purpose === 'bol';
+  const documentLabel = bol ? 'BOL' : 'POD';
+  const scanLabel = receipt ? 'Receipt scanner' : documentLabel + ' scanner';
+  const submitStatus = receipt ? 'Preparing receipt…' : bol ? 'Saving BOL…' : 'Uploading POD…';
   const dialog = useRef(null);
   const photos = useRef(null);
   const pageOptions = useRef(null);
@@ -231,8 +233,8 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
       })}/>
     : <div className={css.sheet}>
       <header className={css.header}>
-        <div><small>{receipt ? 'Maintenance receipt' : loadLabel ? 'Load ' + loadLabel : 'Proof of delivery'}</small>
-          <h2>{review ? 'Page ' + (selected + 1) + ' of ' + pages.length : view === 'import' ? (receipt ? 'Import receipt' : 'Import POD') : scanLabel}</h2></div>
+        <div><small>{receipt ? 'Maintenance receipt' : loadLabel ? 'Load ' + loadLabel : bol ? 'Bill of lading' : 'Proof of delivery'}</small>
+          <h2>{review ? 'Page ' + (selected + 1) + ' of ' + pages.length : view === 'import' ? (receipt ? 'Import receipt' : 'Import ' + documentLabel) : scanLabel}</h2></div>
         {review && !uploading && <details ref={pageOptions} className={css.reviewMenu}>
           <summary>More</summary>
           <div className={css.menuItems} onClick={() => { if (pageOptions.current) pageOptions.current.open = false; }}>
@@ -256,13 +258,13 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
         </div>
       </section>
       : view === 'zoom' ? <div className={css.zoom} tabIndex={0} aria-label="Enlarged page, scroll to inspect">
-        <PagePhoto file={current.preview} alt={'Enlarged ' + (receipt ? 'receipt' : 'POD') + ' page ' + (selected + 1)}/>
+        <PagePhoto file={current.preview} alt={'Enlarged ' + (receipt ? 'receipt' : documentLabel) + ' page ' + (selected + 1)}/>
       </div>
       : <>
         <main className={review ? css.reviewBody : css.body}>
           {review ? <section className={css.review} aria-label="Page review">
             <button type="button" className={css.paper} disabled={Boolean(busy)} onClick={() => setView('zoom')} aria-label="Enlarge selected page">
-              <PagePhoto file={current.preview} alt={'Scanned ' + (receipt ? 'receipt' : 'POD') + ' page ' + (selected + 1)}/>
+              <PagePhoto file={current.preview} alt={'Scanned ' + (receipt ? 'receipt' : documentLabel) + ' page ' + (selected + 1)}/>
             </button>
             {reviewNote && <p className={css.note}>{reviewNote}</p>}
             {pages.length > 1 && <div className={css.pages} aria-label="Scanned pages">
@@ -281,10 +283,10 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
         {review && <footer className={css.footer}>
           <button type="button" disabled={Boolean(busy)} onClick={adjust}><ScanIcon name="frame"/>Adjust edges</button>
           {canAdd && <button type="button" disabled={Boolean(busy)} onClick={() => openCamera()}><ScanIcon name="camera"/>Add page</button>}
-          <button type="button" disabled={Boolean(busy)} className={css.primary} onClick={upload}>{receipt ? (uploading ? 'Preparing…' : 'Use receipt') : (uploading ? 'Uploading…' : 'Upload POD')}</button>
+          <button type="button" disabled={Boolean(busy)} className={css.primary} onClick={upload}>{receipt ? (uploading ? 'Preparing…' : 'Use receipt') : bol ? (uploading ? 'Saving…' : 'Save BOL') : (uploading ? 'Uploading…' : 'Upload POD')}</button>
         </footer>}
       </>}
     </div>}
-    <input type="file" ref={photos} accept={PHOTO_ACCEPT} multiple={!replacing} hidden aria-label={receipt ? "Receipt page photos" : "POD page photos"} onChange={e => changed(e, 'photo-intake')}/>
+    <input type="file" ref={photos} accept={PHOTO_ACCEPT} multiple={!replacing} hidden aria-label={receipt ? 'Receipt page photos' : documentLabel + ' page photos'} onChange={e => changed(e, 'photo-intake')}/>
   </dialog>;
 }

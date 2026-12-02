@@ -1,4 +1,4 @@
-import {exchange, mailbox, portal, project, rpc} from '../_shared/operator-outlook.js';
+import {officeAccessToken, portal, project, rpc} from '../_shared/operator-outlook.js';
 
 const office = 'nartaexpress@hotmail.com';
 const carrierId = 'adfe5868-3256-4fc4-80a3-27acb7c77404';
@@ -57,30 +57,6 @@ function notification(job) {
       '', `Notification reference: RR-POD-${job.document_id}`,
     ].join('\n')},
   };
-}
-
-async function accessToken(call, deps) {
-  const grant = await call('rr_office_pod_sender_grant', {});
-  if (grant?.sender !== office || !grant.subject || !grant.refresh || !grant.revision) throw Error('Office unavailable');
-  const token = await exchange({grant_type:'refresh_token', refresh_token:grant.refresh}, deps);
-  const me = await mailbox(token.access_token, deps.request);
-  if (me.id !== grant.subject || ![me.mail, me.userPrincipalName].some(address => address?.toLowerCase() === office)) {
-    throw Error('Office identity changed');
-  }
-  if (token.refresh_token && token.refresh_token !== grant.refresh) {
-    const saved = await call('rr_operator_mail_save', {
-      p_sender:office, p_subject:grant.subject, p_refresh:token.refresh_token, p_revision:grant.revision,
-    });
-    if (!saved) {
-      // Another mailer may already have rotated this same grant. Never overwrite its newer revision.
-      const current = await call('rr_office_pod_sender_grant', {});
-      if (current?.sender !== office || current.subject !== grant.subject || !current.refresh ||
-          !current.revision || current.revision === grant.revision) {
-        throw Error('Office grant changed');
-      }
-    }
-  }
-  return token.access_token;
 }
 
 async function deliver(job, call, getToken, request) {
@@ -155,7 +131,7 @@ export async function handleOfficeNotice(req, deps) {
   try {
     if (!await call('rr_office_pod_consume_wake', {p_ticket:ticket})) return new Response(null, {status:403});
     let session;
-    const getToken = () => session ??= accessToken(call, deps);
+    const getToken = () => session ??= officeAccessToken(call, deps);
     for (let i = 0; i < 5; i++) {
       const job = await call('rr_office_notice_claim', {});
       if (!job) break;
