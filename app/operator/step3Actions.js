@@ -4,6 +4,23 @@ import { base64Bytes } from './dotCache.js';
 const val=(f,k)=>String(f.get(k)??'').trim();
 const id=x=>{if(!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(x))throw Error('Select a valid record');return x};
 async function call(client,name,args){const {data,error}=await client.rpc(name,args);if(error)throw Error(error.message||'Request rejected');return data}
+export function reviewedDriverSteps(form) {
+  const steps = [{title: 'Reviewed dispatch instructions', detail: val(form, 'steps')}];
+  for (const [phase, title] of [['pickup', 'Pickup instructions'], ['delivery', 'Delivery instructions']]) {
+    const detail = val(form, phase + 'Instructions');
+    if (detail) steps.push({title, detail, appliesTo: phase});
+  }
+  const brokerEmail = val(form, 'brokerEmail');
+  const brokerPhone = val(form, 'brokerPhone');
+  if (brokerEmail || brokerPhone) {
+    steps.push({
+      title: 'Broker contact', detail: [brokerEmail, brokerPhone].filter(Boolean).join(' · '),
+      ...(brokerEmail && {brokerEmail}), ...(brokerPhone && {brokerPhone}),
+    });
+  }
+  return steps;
+}
+
 export async function submitTonu(client,loadId,form){
  if(!form.has('confirmCancellation'))throw Error('Confirm cancellation and original evidence');
  const date=val(form,'cancelledAt'),reason=val(form,'reason'),amount=parseUSDCents(val(form,'amount'));

@@ -27,16 +27,32 @@ export function payoutLabel(status, totals, payment) {
 // server's per-entry rounding, including when a load has multiple charges.
 export function loadPayLines(entries) {
   const groups = new Map();
-  let insurance = 0n;
+  const empty = {insurance:0n, fuel:0n, eld:0n, other:0n};
+  const posted = {...empty};
+  const draft = {...empty};
   for (const row of entries) {
     if (!['POSTED', 'DRAFT'].includes(row.status)) continue;
     const effect = BigInt(databaseCents(row.driver_effect_cents, 'driver_effect_cents'));
-    if (row.entry_type === 'INSURANCE' && effect < 0n) insurance -= effect;
+    const kind = row.entry_type.toLowerCase();
+    if (effect < 0n) {
+      const costs = row.status === 'POSTED' ? posted : draft;
+      costs[Object.hasOwn(costs, kind) ? kind : 'other'] -= effect;
+    }
     if (!row.load_id || !revenueTypes.has(row.entry_type)) continue;
     const group = groups.get(row.load_id) || {id:row.load_id, gross:0n, net:0n, description:row.description};
     group.gross += BigInt(databaseCents(row.amount_cents, 'amount_cents'));
     group.net += effect;
     groups.set(row.load_id, group);
   }
-  return {loads:[...groups.values()], insurance};
+  return {loads:[...groups.values()], posted, draft, insurance:posted.insurance + draft.insurance};
+}
+
+
+export function deductionLabel(lines, kind, review, formatMoney) {
+  if (!lines) return 'Pending';
+  const parts = [];
+  if (lines.posted[kind] > 0n) parts.push('−' + formatMoney(String(lines.posted[kind])) + ' posted');
+  if (lines.draft[kind] > 0n) parts.push('−' + formatMoney(String(lines.draft[kind])) + ' draft');
+  if (parts.length) return parts.join(' · ');
+  return review === 'none' || review === 'complete' ? formatMoney(0) : 'Pending review';
 }

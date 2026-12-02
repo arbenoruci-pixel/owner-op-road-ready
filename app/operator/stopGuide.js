@@ -1,0 +1,157 @@
+// Keep broker-provided wording, separating individual instructions only at clear boundaries.
+const emailAddress = /^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i;
+const emailInText = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
+const phoneInText = /(?<![\dA-Za-z])(?:\+?1[ .-]?)?(?:\([2-9]\d{2}\)[ .-]?|[2-9]\d{2}[ .-]?)[2-9]\d{2}[ .-]?\d{4}(?:\s*(?:ext(?:ension)?\.?|x)\s*(\d{1,8}))?(?!\d)/gi;
+const stopTitle = /^(?:final\s+)?(?:pick[ -]?up|delivery|drop(?:[ -]?off)?)(?:\s*#?\s*\d+)?$/i;
+const text = value => typeof value === 'string' ? value.trim() : '';
+
+export function stopStillOpen(stop, route, status) {
+  if (stop.doneAt || stop.pods?.length) return false;
+  if (status !== 'picked_up' || stop.kind !== 'pickup') return true;
+  return route.filter(candidate => candidate.kind === 'pickup').length > 1;
+}
+
+function sentences(value) {
+  const result = [];
+  for (const line of text(value).split(/\r?\n/)) {
+    for (const part of line.trim().split(/(?<=[.!?;])\s+(?=[A-Z0-9])/)) {
+      if (!part) continue;
+      if (result.length && /\b(?:ext|no|mr|mrs|ms|st|dr|ave|blvd|inc|co|est)\.$/i.test(result.at(-1))) {
+        result[result.length - 1] += ' ' + part;
+      } else {
+        result.push(part);
+      }
+    }
+  }
+  return result;
+}
+
+function instructionScope(step, stop) {
+  const title = text(step.title);
+  const kind = text(step.kind || step.type || title.split(/[·|]/)[0]);
+  if (/^broker contact$/i.test(title) || step.brokerEmail || step.brokerPhone) return null;
+  if (step.appliesTo && ['pickup', 'delivery'].includes(step.appliesTo) && step.appliesTo !== stop.kind) return null;
+  if (stopTitle.test(kind)) return null; // The route RPC already selected this stop's note.
+  if (step.stopKey || step.stop_key) return (step.stopKey || step.stop_key) === stop.key ? 'At this stop' : null;
+  const target = /^(?:at\s+)?(pickup|delivery|drop)\b\s*(?:#?\s*(\d+))?/i.exec(title);
+  if (target) {
+    if ((target[1].toLowerCase() === 'pickup' ? 'pickup' : 'delivery') !== stop.kind) return null;
+    if (target[2] && Number(target[2]) !== Number(stop.number)) return null;
+    return target[2] ? 'At this stop' : (stop.kind === 'pickup' ? 'Pickup instruction' : 'Delivery instruction');
+  }
+  return 'Load instruction';
+}
+
+export function stopGuideItems(load, stop) {
+  const items = [];
+  const seen = new Set();
+  function add(label, value) {
+    for (const body of sentences(value)) {
+      if (seen.has(body)) continue;
+      items.push({label, body});
+      seen.add(body);
+    }
+  }
+  if (stop.note !== stop.address) add('At this stop', stop.note);
+  for (const step of Array.isArray(load.steps) ? load.steps : []) {
+    if (!step || typeof step !== 'object') continue;
+    const scope = instructionScope(step, stop);
+    if (scope) add(text(step.title) || scope, step.detail || step.title);
+  }
+  add('Reefer instructions', load.reefer_instructions);
+  for (const [key, label] of [['tracking', 'Load tracking'], ['detention', 'Detention'], ['layover', 'Layover'], ['lumper', 'Lumper'], ['podDeadline', 'POD deadline']]) {
+    if (key === 'podDeadline' && stop.kind !== 'delivery') continue;
+    add(label, load.broker_rules?.[key]);
+  }
+  return items;
+}
+
+function unique(values) {
+  return [...new Set(values.filter(Boolean))];
+}
+
+export function brokerEmail(load) {
+  const rules = load.broker_rules || {};
+  const contactSteps = Array.isArray(load.steps) ? load.steps.filter(s => /^broker contact$/i.test(text(s?.title))) : [];
+  const structured = unique([rules.brokerEmail, rules.broker_email, rules.brokerContact?.email, ...contactSteps.map(s => s.brokerEmail)]
+    .map(value => text(value).toLowerCase()).filter(value => emailAddress.test(value)));
+  if (structured.length) return structured.length === 1 ? structured[0] : '';
+  const candidates = [];
+  for (const step of Array.isArray(load.steps) ? load.steps : []) {
+    if (!step || typeof step !== 'object') continue;
+    for (const line of sentences(text(step.title) + '. ' + text(step.detail))) {
+      // Match only a source-labelled broker/booking contact; never infer from an email domain.
+      const contact = /\b(?:broker(?:\s+(?:contact|email))?|booking\s+(?:contact|email))\s*:\s*(.+)/i.exec(line);
+      if (!contact || /\b(?:accounting|billing|invoice|payables|claims|receiving)\b/i.test(contact[1])) continue;
+      candidates.push(...(contact[1].match(emailInText) || []).map(value => value.toLowerCase()));
+    }
+    if (/^(?:broker|booking) (?:contact|email)$/i.test(text(step.title)) && !/\b(?:accounting|billing|invoice|payables|claims)\b/i.test(text(step.detail))) {
+      candidates.push(...(text(step.detail).match(emailInText) || []).map(value => value.toLowerCase()));
+    }
+  }
+  const matches = unique(candidates);
+  return matches.length === 1 ? matches[0] : '';
+}
+
+function phoneLink(raw, extension) {
+  const dial = raw.replace(/\s*(?:ext(?:ension)?\.?|x)\s*\d+$/i, '').replace(/\D/g, '');
+  const national = dial.length === 11 && dial[0] === '1' ? dial.slice(1) : dial;
+  if (!/^[2-9]\d{2}[2-9]\d{6}$/.test(national)) return null;
+  return {label: raw.trim(), href: 'tel:+1' + national + (extension ? ';ext=' + extension : '')};
+}
+
+export function stepPhones(item, load, channel = 'call') {
+  const sms = channel === 'sms';
+  const action = sms ? /\b(?:text|sms)\b/i : /\b(?:call|phone|telephone|contact|tel|dial)\b/i;
+  const prohibited = sms ? /\b(?:do not|don't|don’t|never|no)\s+(?:send\s+)?(?:a\s+)?(?:text|sms)\b/i
+    : /\b(?:do not|don't|don’t|never|no)\s+(?:contact|phone|call|dial)\b/i;
+  // Separate directions with distinct recipients, retaining shared forms such as “Call or text 312…”.
+  const clauses = item.body.split(/[,;]\s*(?:and\s+|or\s+)?(?=(?:do not |don't |never )?(?:call|text|sms|dial|phone)\b)|(?<=\d)\s+(?:and|or)\s+(?=(?:call|text|sms|dial|phone)\b)/i);
+  const actions = clauses.filter(part => action.test(part) && !prohibited.test(part));
+  if (!actions.length && !/\b(?:call|phone|contact|dial|text|sms)\b/i.test(item.body) && action.test(item.label) && !prohibited.test(item.label)) actions.push(item.body);
+  if (!actions.length) return [];
+  const asChannel = links => sms ? links.filter(link => !link.href.includes(';')).map(link => ({...link, href:link.href.replace('tel:', 'sms:')})) : links;
+  const found = actions.flatMap(part => [...part.matchAll(phoneInText)]
+    .filter(m => !/\b(?:load|po|p\.o\.|order|ref(?:erence)?|pick[ -]?up|conf(?:irmation)?)\s*(?:number|no\.?|#|:)?\s*$/i.test(part.slice(0, m.index)))
+    .map(m => phoneLink(m[0], m[1])).filter(Boolean));
+  if (found.length) return asChannel(found);
+  const namesBroker = sms ? /\b(?:text|sms)(?:\s+message)?\s+(?:to\s+)?(?:the\s+)?broker\b/i : /\b(?:call|contact|phone|dial)\s+(?:the\s+)?broker\b/i;
+  if (!actions.some(part => namesBroker.test(item.label + ' ' + part))) return [];
+  const rules = load?.broker_rules;
+  const contactSteps = Array.isArray(load?.steps) ? load.steps.filter(s => /^broker contact$/i.test(text(s?.title))) : [];
+  const numbers = unique([rules?.brokerPhone, rules?.broker_phone, rules?.brokerContact?.phone, ...contactSteps.map(s => s.brokerPhone)].map(text));
+  if (numbers.length !== 1) return [];
+  const number = numbers[0];
+  if (!number || !/^[+()0-9. xetnsio-]+$/i.test(number)) return [];
+  const phone = phoneLink(number, number.match(/(?:ext(?:ension)?\.?|x)\s*(\d+)$/i)?.[1]);
+  return phone ? asChannel([phone]) : [];
+}
+
+export function stopArrivalTime(value, zone) {
+  if (!value || !Number.isFinite(Date.parse(value))) return '';
+  try {
+    return new Intl.DateTimeFormat('en-US', {month:'short', day:'numeric', hour:'numeric', minute:'2-digit',
+      timeZone:zone || 'UTC', timeZoneName:'short'}).format(new Date(value));
+  } catch {
+    return new Date(value).toISOString().replace('T', ' ').replace(/:\d{2}\.\d{3}Z$/, ' UTC');
+  }
+}
+
+export function arrivalEmail(load, stop, label, arrivedAt) {
+  if (!arrivedAt) return null;
+  const recipient = brokerEmail(load);
+  const where = [text(stop.place), text(stop.address)].filter(Boolean).join(', ');
+  const time = stopArrivalTime(arrivedAt, stop.zone);
+  const subject = ('Arrival at ' + label.toLowerCase() + ' – load ' + load.load_number).replace(/[\r\n]+/g, ' ');
+  const body = 'Hello,\n\nI arrived at ' + label.toLowerCase() + (where ? ' at ' + where : '') +
+    (time ? ' on ' + time : '') + ' for load ' + load.load_number + '.\n\nThank you.';
+  return {recipient, href:'mailto:' + encodeURIComponent(recipient).replace('%40', '@') +
+    '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body)};
+}
+
+// Store only a cursor and an instruction fingerprint on this device.
+export function guideStorageKey(loadId, stopKey, items) {
+  let hash = 2166136261;
+  for (const char of JSON.stringify(items)) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
+  return 'rr:stop-guide:' + loadId + ':' + stopKey + ':' + (hash >>> 0).toString(16);
+}

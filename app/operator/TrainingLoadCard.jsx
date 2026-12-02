@@ -23,7 +23,7 @@ function when(value, zone) {
   }
 }
 
-function TrainingStop({label, place, address, at, zone, schedule, reference, note, children}) {
+function TrainingStop({label, place, address, at, zone, schedule, reference, note, guided, children}) {
   const city = locality(address);
   const split = city ? address.lastIndexOf(', ' + city) : -1;
   return <li className={css.stop}>
@@ -36,12 +36,12 @@ function TrainingStop({label, place, address, at, zone, schedule, reference, not
       </div>
       {address && <a aria-label={'Open ' + label.toLowerCase() + ' in Google Maps'} href={'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(address)} target="_blank" rel="noreferrer">Open Maps</a>}
     </div>
-    {note && <p className={css.note}>{note}</p>}
+    {note && !guided && <p className={css.note}>{note}</p>}
     {children}
   </li>;
 }
 
-export default function LoadCard({load, route, routeError, stopControls, status, podStatus, controls, initialOpen, gross, children}) {
+export default function LoadCard({load, route, routeError, stopControls, arrivalActive, status, podStatus, controls, initialOpen, gross, children}) {
   const rehearsal = load.id === trainingCardLoadId && load.status === 'assigned';
   const pickup = locality(load.pickup_address);
   const delivery = locality(load.delivery_address);
@@ -68,7 +68,7 @@ export default function LoadCard({load, route, routeError, stopControls, status,
           const label = isPickup ? (pickups > 1 ? 'Pickup ' + stop.number : 'Pickup') : (deliveries > 1 ? 'Delivery ' + stop.number : 'Delivery');
           const trainingPlace = isPickup ? 'Rockford Foam' : 'Owens Corning · Tallmadge Plant';
           const {key,...details} = stop;
-          return <TrainingStop key={key || stop.kind} {...details} label={label} place={stop.place || (rehearsal ? trainingPlace : null)}>
+          return <TrainingStop key={key || stop.kind} {...details} label={label} guided={Boolean(stop.key && (arrivalActive || stop.arrivedAt))} place={stop.place || (rehearsal ? trainingPlace : null)}>
             {rehearsal && !isPickup && <p className={css.note}>Check in at <b>Lot 2</b>. Wait for release before going to the plant.</p>}
             {stop.key && stopControls?.(stop,label)}
           </TrainingStop>;

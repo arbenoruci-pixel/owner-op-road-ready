@@ -10,18 +10,41 @@ function field(value) {
 }
 
 function notification(job) {
-  if (job.carrier_user_id !== carrierId || !uuid.test(job.load_id) || !uuid.test(job.document_id)) {
-    throw Error('Invalid POD claim');
+  const arrival = job.notice_kind === 'arrival';
+  if (job.carrier_user_id !== carrierId || !uuid.test(job.load_id) || !uuid.test(arrival ? job.arrival_id : job.document_id)) {
+    throw Error('Invalid office notice claim');
   }
   const load = field(job.load_number) || job.load_id;
   const broker = field(job.broker) || 'Broker not listed';
   const driver = field(job.driver) || 'Driver not listed';
   const received = new Date(job.received_at);
-  if (!job.received_at || !Number.isFinite(received.valueOf())) throw Error('Invalid POD receipt time');
-  const when = new Intl.DateTimeFormat('en-US', {
+  if (!job.received_at || !Number.isFinite(received.valueOf())) throw Error('Invalid notice time');
+  const chicago = new Intl.DateTimeFormat('en-US', {
     dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Chicago',
-  }).format(received);
+  });
+  const when = chicago.format(received);
   const link = new URL('/operator', portal);
+  if (arrival) {
+    const kind = job.stop_kind;
+    const number = job.stop?.number;
+    if (!['pickup','delivery'].includes(kind) || !Number.isSafeInteger(number) || number < 1) {
+      throw Error('Invalid arrival stop');
+    }
+    const reported = job.reported_at == null ? received : new Date(job.reported_at);
+    if (!Number.isFinite(reported.valueOf()) || reported > received) throw Error('Invalid reported arrival time');
+    const delayed = received - reported >= 60_000;
+    const location = [field(job.stop.place),field(job.stop.address)].filter(Boolean).join(' · ');
+    return {
+      subject: `[RoadReady] Arrived at ${kind} ${number} | ${driver} | Load #${load}`,
+      toRecipients: [{emailAddress: {address: office}}],
+      body: {contentType: 'Text', content: [
+        `${driver} reported arrival at ${kind} ${number}.`, `Load: ${load}`, `Broker: ${broker}`,
+        ...(location ? [`Location: ${location}`] : []), `Arrived: ${chicago.format(reported)} (Chicago time)`,
+        ...(delayed ? [`RoadReady received the driver's report: ${when} (Chicago time)`] : []),
+        '', `RoadReady: ${link.href}`, `Notification reference: RR-ARRIVAL-${job.arrival_id}`,
+      ].join('\n')},
+    };
+  }
   link.searchParams.set('podInvoice', job.load_id);
   const event = job.addendum ? 'POD correction received' : 'POD received';
   return {
@@ -61,8 +84,10 @@ async function accessToken(call, deps) {
 }
 
 async function deliver(job, call, getToken, request) {
-  const mark = (status, reason = null) => call('rr_office_pod_mail_advance', {
-    p_document:job.document_id, p_claim:job.claim_id, p_status:status, p_reason:reason,
+  const arrival = job.notice_kind === 'arrival';
+  const mark = (status, reason = null) => call(arrival ? 'rr_office_arrival_mail_advance' : 'rr_office_pod_mail_advance', {
+    ...(arrival ? {p_arrival:job.arrival_id} : {p_document:job.document_id}),
+    p_claim:job.claim_id, p_status:status, p_reason:reason,
   });
   let message, token;
   try {
@@ -132,7 +157,7 @@ export async function handleOfficeNotice(req, deps) {
     let session;
     const getToken = () => session ??= accessToken(call, deps);
     for (let i = 0; i < 5; i++) {
-      const job = await call('rr_office_pod_mail_claim', {});
+      const job = await call('rr_office_notice_claim', {});
       if (!job) break;
       await deliver(job, call, getToken, deps.request);
     }

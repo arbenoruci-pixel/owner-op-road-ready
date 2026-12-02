@@ -4,8 +4,10 @@ import {usePortalClient} from './PortalSession.jsx';
 import {allRows} from './portalData.js';
 import {chicagoDay, currentWeek, formatDay, weekStart} from './financials.js';
 import {settlementDisplay} from '../../lib/rr-lease/intake-contract.js';
-import {payWeek, payoutLabel, loadPayLines} from './payPresentation.js';
+import {payWeek, payoutLabel, loadPayLines, deductionLabel} from './payPresentation.js';
 import {money, OriginalLink, ReadState, rpc, useRead} from './Step3Workspace.jsx';
+import WeeklyActivity from './WeeklyActivity.jsx';
+import {relayPayPeriods, relayReportsForWeek} from './relayPayPeriod.js';
 import {WalletProof} from './OperatorWallet.jsx';
 import css from './payWallet.module.css';
 
@@ -18,11 +20,12 @@ function PayHero({label, amount, status, week, count}) {
   return <div className={css.payHero}>
     <div className={css.heroTop}><span>{label}</span><strong>{status}</strong></div>
     <div className={css.sum}>{dollars}{cents && <span>.{cents}</span>}</div>
-    <div className={css.heroBottom}><span>{payWeek(week)}</span>{count != null && <b>{count} {Number(count) === 1 ? 'load' : 'loads'}</b>}</div>
+    <div className={css.heroBottom}><span>{payWeek(week)}</span>{count != null && <b>{count} {Number(count) === 1 ? 'load on statement' : 'loads on statement'}</b>}</div>
   </div>;
 }
 
-function Settlement({operatorId, statement, refresh}) {
+function Settlement({operator, statement, refresh}) {
+  const operatorId = operator.id;
   const client = usePortalClient();
   const id = statement.settlement_id;
   const deps = [client, operatorId, id, refresh];
@@ -34,6 +37,8 @@ function Settlement({operatorId, statement, refresh}) {
   const payment = useRead(() => allRows(() => client.from('rr_lease_settlements')
     .select('id,status,paid_at,payment_reference,payment_amount_cents,expected_pay_date')
     .eq('operator_id', operatorId).eq('id', id).order('id')), deps);
+  const costReviews = useRead(() => allRows(() => client.from('rr_lease_cost_reviews')
+    .select('kind,outcome').eq('settlement_id', id).order('kind')), deps);
   let totals;
   try { totals = settlementDisplay(statement); }
   catch { return <p role="alert">Totals require reconciliation.</p>; }
@@ -43,21 +48,28 @@ function Settlement({operatorId, statement, refresh}) {
   try { breakdown = loadPayLines(ledger.value || []); }
   catch { breakdown = null; }
   const loads = breakdown?.loads || [];
-  const insurance = breakdown?.insurance || 0n;
-  const onlyInsurance = insurance > 0n && String(insurance) === String(statement.carrier_deduction_cents).replace(/\.0+$/, '');
   function charge(cents) {
     const value = money(cents);
     return value.startsWith('$') && value !== '$0.00' ? '−' + value : value;
+  }
+  function costLabel(kind) {
+    const review = costReviews.value?.find(row => row.kind === kind)?.outcome;
+    return deductionLabel(ledger.value && breakdown, kind, review, money);
   }
   return <>
     <PayHero label={label} status={status} amount={statement.status === 'draft' && !totals.isConfirmed ? totals.estimatedNetCents : totals.netCents} week={statement.week_start} count={statement.load_count}/>
     {totals.negativeBalanceCents > 0 && <p>Negative balance <strong>{money(totals.negativeBalanceCents)}</strong></p>}
     {status === 'Paid' && <p>Paid {formatDay(chicagoDay(new Date(paymentRow.paid_at)))}</p>}
     {paymentRow?.expected_pay_date && statement.status !== 'paid' && <p>Expected payment {formatDay(paymentRow.expected_pay_date)}</p>}
+    <WeeklyActivity operator={operator} week={statement.week_start} settlementId={id} refresh={refresh}/>
     <section><h3>Weekly breakdown</h3><dl className={css.card}>
       <AmountRow label="Gross load revenue" value={money(totals.feeEligibleGrossCents)}/>
       <AmountRow label="Carrier fee" value={charge(statement.carrier_share_cents)}/>
-      <AmountRow label={onlyInsurance ? 'Weekly insurance' : 'Carrier deductions'} value={charge(statement.carrier_deduction_cents)}/>
+      <AmountRow label="Fuel deducted from pay" value={costLabel('fuel')}/>
+      <AmountRow label="Weekly insurance deduction" value={costLabel('insurance')}/>
+      <AmountRow label="ELD deduction" value={costLabel('eld')}/>
+      {breakdown && (breakdown.posted.other > 0n || breakdown.draft.other > 0n) && <AmountRow label="Other deductions" value={costLabel('other')}/>}
+      <AmountRow label={breakdown && Object.values(breakdown.draft).some(value => value > 0n) ? 'Total deductions including drafts' : 'Total deductions'} value={charge(statement.carrier_deduction_cents)}/>
       {totals.lumperCents !== 0 && <AmountRow label="Lumper reimbursement · 0% fee" value={money(totals.lumperCents)}/>}
       {totals.otherCreditsCents !== 0 && <AmountRow label="Other credits" value={money(totals.otherCreditsCents)}/>}
     </dl></section>
@@ -92,15 +104,32 @@ function Settlement({operatorId, statement, refresh}) {
   </>;
 }
 
+export function RelaySettlement({period, operatorId}) {
+  const {report,draft,invoiceId,periodStart,periodEnd,grossCents,netCents} = period;
+  return <article className={css.trip}>
+    <strong>{periodStart && periodEnd ? formatDay(periodStart) + ' – ' + formatDay(periodEnd) : report.title}</strong>
+    <small>Relay invoice {invoiceId}</small>
+    {(grossCents != null || netCents != null) && <dl>
+      {grossCents != null && <AmountRow label="Relay gross" value={money(grossCents)}/>}
+      {netCents != null && <AmountRow label={draft ? 'Driver settlement net · draft' : 'Reported net'} value={money(netCents)}/>}
+    </dl>}
+    {draft && <OriginalLink id={draft.id} operatorId={operatorId} wallet label="Open driver settlement"/>}
+    <OriginalLink id={report.id} operatorId={operatorId} wallet label="Open Amazon report"/>
+  </article>;
+}
+
 export default function DriverPay({operator, refresh}) {
   const client = usePortalClient();
-  const [selected, setSelected] = useState('');
+  const [week, setWeek] = useState(() => currentWeek());
   const weeks = useRead(() => allRows(() => client.from('rr_lease_settlement_totals').select('*')
     .eq('operator_id', operator.id).order('week_start', {ascending:false}).order('settlement_id')), [client, operator.id, refresh]);
-  const relayReports = useRead(() => allRows(() => client.from('rr_lease_wallet_documents')
-    .select('id,title').eq('operator_id', operator.id).eq('category', 'other')
-    .like('slot_key', 'relay.statement.%').eq('is_current', true).eq('is_ready', true)
-    .order('issued_on', {ascending:false}).order('id')), [client, operator.id, refresh]);
+  const relayReports = useRead(async () => {
+    const docs = await allRows(() => client.from('rr_lease_wallet_documents')
+      .select('id,title,slot_key,revision').eq('operator_id', operator.id).eq('category', 'other')
+      .or('slot_key.like.relay.statement.%,slot_key.like.settlement.%')
+      .eq('is_current', true).eq('is_ready', true).order('issued_on', {ascending:false}).order('id'));
+    return relayPayPeriods(docs);
+  }, [client, operator.id, refresh]);
   const transfers = useRead(() => allRows(() => client.from('rr_lease_wallet_documents')
     .select('id,title,issued_on').eq('operator_id', operator.id).eq('category', 'expense_receipt')
     .like('slot_key', 'payment.%').eq('is_current', true).eq('is_ready', true)
@@ -110,24 +139,37 @@ export default function DriverPay({operator, refresh}) {
     .eq('paid_by','operator').order('id')), [client, operator.id, refresh]);
   return <div className={css.screen}><h2>Weekly pay</h2>
     <ReadState state={weeks}>{list => {
-      const current = list.find(row => row.settlement_id === selected) || list[0];
-      if (!current) return relayReports.value?.length === 0 ? <p>No weekly settlements yet.</p> : null;
-      return <>{list.length > 1 && <label>Settlement week<select value={current.settlement_id} onChange={e => setSelected(e.target.value)}>
-        {list.map(row => <option key={row.settlement_id} value={row.settlement_id}>{payWeek(row.week_start)}</option>)}
-      </select></label>}<Settlement key={current.settlement_id} operatorId={operator.id} statement={current} refresh={refresh}/></>;
+      const current = list.find(row => row.week_start === week);
+      const periods = relayReports.value || [];
+      const matching = relayReportsForWeek(periods, week);
+      const otherWeeks = [...new Set([...list.map(row => row.week_start),
+        ...periods.filter(row => row.periodEnd).map(row => weekStart(row.periodEnd))])]
+        .filter(date => date !== week).sort().reverse();
+      return <><label>Week starting<input type="date" value={week} onChange={event => {
+        if (event.target.value) setWeek(weekStart(event.target.value));
+      }}/></label>
+      {matching.length > 0 && <section aria-label="Amazon Relay settlements for this week">
+        <h3>Amazon Relay settlements</h3>
+        <div className={css.cards}>{matching.map(period =>
+          <RelaySettlement key={period.report.id} period={period} operatorId={operator.id}/>)}</div>
+      </section>}
+      {current ? <Settlement key={current.settlement_id} operator={operator} statement={current} refresh={refresh}/> : <>
+        <WeeklyActivity key={week} operator={operator} week={week} refresh={refresh}/>
+        <p>No RoadReady ledger statement for {payWeek(week)}.</p>
+      </>}
+      {otherWeeks.length > 0 && <details className={css.disclosure}><summary>Other settlement weeks</summary>
+        <div className={css.cards}>{otherWeeks.map(date =>
+          <button type="button" key={date} onClick={() => setWeek(date)}>{payWeek(date)}</button>)}</div>
+      </details>}</>;
     }}</ReadState>
     {relayReports.error && <p role="alert">Could not load Amazon Relay settlements. Tap Refresh to try again.</p>}
-    {relayReports.value?.length > 0 && <section aria-label="Amazon Relay settlements">
-      <h3>Amazon Relay settlements</h3>
-      <p>Gross amounts paid by Amazon to the carrier.</p>
-      <div className={css.cards}>{relayReports.value.map(report => <article key={report.id} className={css.trip}>
-        <strong>{report.title}</strong>
-        <OriginalLink id={report.id} operatorId={operator.id} wallet label="Open settlement"/>
-      </article>)}</div>
-    </section>}
+    {relayReports.value?.some(row => !row.periodEnd) && <details className={css.disclosure}><summary>Relay reports without coverage dates</summary>
+      {relayReports.value.filter(row => !row.periodEnd).map(period =>
+        <RelaySettlement key={period.report.id} period={period} operatorId={operator.id}/>)}
+    </details>}
     {transfers.error && <p role="alert">Could not load payment history. Tap Refresh to try again.</p>}
     {transfers.value?.length > 0 && <section aria-label="Payment history">
-      <h3>Payment history</h3>
+      <h3>Payment history · all weeks</h3>
       <div className={css.cards}>{transfers.value.map(transfer => <article key={transfer.id} className={css.trip}>
         <div className={css.sectionHead}><strong>{transfer.title}</strong><time dateTime={transfer.issued_on}>{formatDay(transfer.issued_on)}</time></div>
         <WalletProof documentId={transfer.id} operatorId={operator.id}/>
@@ -142,7 +184,7 @@ export default function DriverPay({operator, refresh}) {
   </div>;
 }
 
-export function OwnPay({refresh}) {
+export function OwnPay({operator, refresh}) {
   const client = usePortalClient();
   const [week, setWeek] = useState(() => currentWeek());
   const amounts = useRead(() => rpc(client, 'rr_lease_step3_company_summary', {p_week:week}), [client, week, refresh]);
@@ -152,6 +194,7 @@ export function OwnPay({refresh}) {
     }}/></label>
     <ReadState state={amounts}>{summary => <>
       <PayHero label="Recorded margin" status="Own truck" amount={summary.ownRecordedMarginCents} week={week}/>
+      {operator && <WeeklyActivity key={week} operator={operator} week={week} refresh={refresh}/>}
       <section><h3>Weekly breakdown</h3><dl className={css.card}>
         <AmountRow label="Verified truck revenue" value={money(summary.ownGrossCents)}/>
         <AmountRow label="Carrier ledger expenses" value={money(summary.recordedOwnExpensesCents)}/>
