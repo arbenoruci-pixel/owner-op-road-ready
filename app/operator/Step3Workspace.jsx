@@ -10,6 +10,8 @@ import {currentWeek,moveDay,formatDay,weekStart,chicagoDay} from './financials.j
 import DriverPay, {OwnPay} from './DriverPay.jsx';
 import StopArrivalGuide from './StopArrivalGuide.jsx';
 import BrokerCall from './BrokerCall.jsx';
+import BrokerEmail from './BrokerEmail.jsx';
+import {DeliveryPicker,StartLoadDialog,openStopPaperwork} from './StopToolDialogs.jsx';
 import PickupBol from './PickupBol.jsx';
 import {stopStillOpen} from './stopGuide.js';
 import {stopPresentation} from './stopPresentation.js';
@@ -257,7 +259,28 @@ function PodUpload({loadId, loadNumber, brokerName, stop, stopLabel, done, adden
 function Stop({label,address,at,zone,schedule,reference}){
  return <section className={css.stop}><small>{label}</small><strong>{address||'Address pending'}</strong><p>{schedule||appointment(at,zone)||'Appointment pending'}</p>{reference&&<p>Reference: {reference}</p>}{address&&<a target="_blank" rel="noreferrer" href={'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(address)}>Open in Google Maps</a>}</section>;
 }
-function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked,completed=false,onProgress}){
+function LoadDetails({load:sourceLoad,pods,driverView,personalLayout,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked,completed=false,onProgress}){
+ const [started,setStarted]=useState(false);
+ const [startAction,setStartAction]=useState('');
+ const [chooseDelivery,setChooseDelivery]=useState(false);
+ const startReply=useRef(null);
+ useEffect(()=>()=>{startReply.current?.(false);startReply.current=null;},[]);
+ useEffect(()=>{if(sourceLoad.status!=='staging')setStarted(false);},[sourceLoad.status]);
+ const load=React.useMemo(()=>started && sourceLoad.status==='staging' ? {...sourceLoad,status:'assigned'} : sourceLoad,[started,sourceLoad]);
+ const staged=personalLayout && !driverView && !completed && load.load_type==='FREIGHT' && load.status==='staging';
+ function confirmStart(action) {
+   if(!staged)return Promise.resolve(true);
+   if(startReply.current)return Promise.resolve(false);
+   setStartAction(action);
+   return new Promise(resolve=>{startReply.current=resolve;});
+ }
+ function finishStart(ok) {
+   const resolve=startReply.current;
+   startReply.current=null;
+   flushSync(()=>{setStartAction('');if(ok)setStarted(true);});
+   resolve?.(ok);
+   if(ok)done();
+ }
  const c=usePortalClient(),docs=useRead(()=>rows(c.from('rr_lease_documents').select(docFields).eq('load_id',load.id).eq('is_ready',true).order('is_current',{ascending:false}).order('id')),[c,load.id,refresh]);
  const [routeVersion,setRouteVersion]=useState(0);
  const route=useRead(()=>rpc(c,'rr_lease_driver_route',{p_load_id:load.id}),[c,load.id,refresh,routeVersion],{keepWhileRefreshing:true});
@@ -283,6 +306,17 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
  const canUpload = acceptsAddendum || (activeFreight && load.billing_channel==='FIRSTLINE_FACTORED');
  const pod = canUpload && <PodUpload loadId={load.id} loadNumber={load.load_number} brokerName={load.broker_name} needsCorrection={rejected} addendum={acceptsAddendum} done={done} transportFile={transportFile} onFilePicked={onFilePicked}/>;
  const deliveries = route.value?.filter(stop=>stop.kind==='delivery') || [];
+ const deliveryPaperwork=canUpload || (staged && load.billing_channel==='FIRSTLINE_FACTORED');
+ async function showPaperwork(stop) {
+   const type=stop.kind==='pickup' ? 'BOL' : 'POD';
+   const label=(stop.kind==='pickup' ? 'pickup' : 'delivery')+' '+stop.number;
+   if(!await confirmStart('add a '+type+' for '+label))return;
+   openStopPaperwork(load.id,stop);
+ }
+ function selectPodDelivery(stop) {
+   flushSync(()=>setChooseDelivery(false));
+   void showPaperwork(stop);
+ }
  const documented = deliveries.filter(stop=>stop.pods.some(p=>!p.rejected)).length;
  const arrivalActive = personalLayout && load.load_type === 'FREIGHT' && ['assigned', 'picked_up'].includes(load.status);
  const expectedStop = route.value?.find(stop => stopStillOpen(stop,route.value,load.status));
@@ -302,25 +336,20 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
  }, [onProgress, stops, load]);
  const routePodStatus = deliveries.length > 1 ? (documented ? 'PODs received · ' + documented + '/' + deliveries.length : '') : podStatus;
  function stopControls(stop,label,phoneTools) {
-   const guide = personalLayout && (arrivalActive || stop.arrivedAt);
+   const guide = personalLayout && (staged || arrivalActive || stop.arrivedAt);
    const pickup = stop.kind === 'pickup';
-   const hasDocumentTool = personalLayout && (pickup ? activeFreight : canUpload);
+   const hasDocumentTool = personalLayout && (pickup ? staged || activeFreight : deliveryPaperwork);
    const panelId = (pickup ? 'rr-pickup-bol-' : 'rr-delivery-pod-') + load.id + '-' + stop.key;
-   function openPaperwork() {
-     const panel = document.getElementById(panelId);
-     if (!panel) return;
-     // The same disclosure serves the quick action and the full paperwork section.
-     if (panel.tagName === 'DETAILS') panel.open = true;
-     const target = panel.querySelector('summary,button,input');
-     target?.focus({preventScroll:true});
-     panel.scrollIntoView({block:'center'});
-   }
-   const quickTools = personalLayout && (phoneTools || hasDocumentTool) && <div className={css.stopTools} role="group" aria-label={label + ' tools'}>
-     {phoneTools}
-     {hasDocumentTool && <button type="button" aria-controls={panelId} onClick={openPaperwork}>
+   const pickupDocs=pickup && hasDocumentTool && deliveryPaperwork && deliveries.length>0;
+   const quickTools = personalLayout && <div className={css.stopTools} data-pickup-docs={pickupDocs || undefined} role="group" aria-label={label + ' tools'}>
+     <BrokerEmail load={load} stop={stop} label={label}/>
+     {hasDocumentTool && <button type="button" aria-controls={staged ? undefined : panelId} onClick={()=>showPaperwork(stop)}>
        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M14 3H5v18h14V8zM14 3v6h5M8 14h7m-3.5-3.5v7"/></svg>
        {pickup ? 'Add BOL' : 'Add POD'}
      </button>}
+     {pickupDocs && <button type="button" aria-haspopup="dialog"
+       onClick={()=>setChooseDelivery(true)}><span aria-hidden="true">＋</span> Add POD</button>}
+     {phoneTools}
    </div>;
    const canComplete = personalLayout && activeFreight && !completed && stopStillOpen(stop,route.value,load.status);
    const completion = (waiting=false) => canComplete && <Action className={css.stopDone} disabled={waiting} run={async () => {
@@ -329,7 +358,8 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
      }} done={() => setRouteVersion(v => v+1)}>{waiting ? 'Waiting for arrival to sync…' : 'Complete ' + label.toLowerCase()}</Action>;
    return <div className={css.stack} id={'rr-detention-'+load.id+'-'+stop.key}>
      {guide && <StopArrivalGuide key={load.id + ':' + stop.key}
-       load={load} stop={{...stop,address:stopPresentation(load,stop,stops).address}} label={label} quickTools={quickTools} completionAction={completion} canArrive={arrivalActive && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
+       load={load} stop={{...stop,address:stopPresentation(load,stop,stops).address}} label={label} quickTools={quickTools} completionAction={completion} canArrive={(arrivalActive || staged) && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
+       beforeArrival={staged ? ()=>confirmStart('record your arrival at '+label.toLowerCase()+' · '+(stop.place || stop.address || 'this stop')) : undefined}
        recordArrival={() => rpc(c, 'rr_lease_driver_stop_arrive', {p_load_id:load.id, p_stop_key:stop.key})}
        onRecorded={() => setRouteVersion(version => version + 1)}/>}
      {personalLayout && activeFreight && stop.kind === 'pickup' && <PickupBol key={'bol-'+load.id+'-'+stop.key}
@@ -357,10 +387,16 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
      {acceptance?.issue}
      {!driverView && !deliveries.length && pod}
    </>;
-   return <LoadCard load={load} completed={completed} correction={rejected}
-     brokerAction={(stop,facilityCalls) => <BrokerCall load={load} stop={stop} facilityCalls={facilityCalls}/>} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen} gross={money(load.gross_cents)}>
+   return <><LoadCard load={load} completed={completed} correction={rejected}
+     brokerAction={(stop,facilityCalls) => <BrokerCall load={load} stop={stop} facilityCalls={facilityCalls}/>} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive || staged} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen} gross={money(load.gross_cents)}>
      {acceptance?.broker}{more}
-   </LoadCard>;
+   </LoadCard>
+   {startAction && <StartLoadDialog load={load} action={startAction} finish={finishStart} activate={async()=>{
+     const confirmed=await rpc(c,'rr_start_my_staged_freight',{p_load_id:load.id});
+     if(confirmed!==true)throw Error('Start was not confirmed.');
+   }}/>}
+   {chooseDelivery && <DeliveryPicker deliveries={deliveries} select={selectPodDelivery} cancel={()=>setChooseDelivery(false)}/>}
+   </>;
  }
  if (personalLayout) {
    return driverView

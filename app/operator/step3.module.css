@@ -251,6 +251,15 @@
   max-width: 28rem;
 }
 .stopTools > details { min-width: 0; }
+@media (min-width: 340px) {
+  .stopTools[data-pickup-docs] { grid-template-columns: repeat(6,minmax(0,1fr)); }
+  .stopTools[data-pickup-docs] > * { grid-column: span 2; }
+  .stopTools[data-pickup-docs] > :nth-child(n+4) { grid-column: span 3; }
+  .stopTools[data-pickup-docs] > :nth-child(4):last-child,
+  .stopTools[data-pickup-docs] > details[open] { grid-column: 1/-1; }
+}
+.shell .deliveryChoice { display: grid; gap: 2px; min-height: 48px; text-align: left; overflow-wrap: anywhere; }
+.deliveryChoice small { color: var(--muted); }
 .stopTools > details[open] { grid-column: 1/-1; }
 .stopTools > details > summary { width: 100%; box-sizing: border-box; }
 .shell .stopTools > a, .shell .stopTools summary, .shell .stopTools > button {

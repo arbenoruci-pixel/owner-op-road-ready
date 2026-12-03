@@ -173,3 +173,7 @@
   text-align: start;
 }
 .completedShortcut .icon { width: 16px; height: 16px; flex-basis: 16px; }
+
+.stopNotes { min-width: 0; border-top: 1px solid var(--line); }
+.stopNotes > summary { min-height: 44px; align-content: center; color: var(--fg); font-size: .9375rem; font-weight: 650; }
+.stopNotes > p { margin: 0 0 7px; white-space: pre-line; overflow-wrap: anywhere; }
