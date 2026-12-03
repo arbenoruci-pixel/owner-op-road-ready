@@ -1,4 +1,4 @@
-.arrival, .guide, .confirm, .broker, .recorded {
+.arrival, .guide, .confirm, .recorded {
   display: grid;
   gap: 8px;
   min-width: 0;
@@ -20,8 +20,7 @@
   border-color: var(--primary, var(--accent));
 }
 .recorded strong { color: var(--valid, var(--accent)); }
-.broker { justify-items: start; }
-.broker a, .actions a { overflow-wrap: anywhere; min-height: 44px; align-content: center; }
+.actions a { overflow-wrap: anywhere; min-height: 44px; align-content: center; }
 .guide[data-detaining] { border-inline-start: 4px solid var(--amber, #d68e22); }
 .detentionActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .detentionActions a { min-height: 44px; align-content: center; overflow-wrap: anywhere; }
@@ -36,8 +35,9 @@
 .guide[data-priority] h4 { color: var(--warn); }
 .guide h4 small { color: var(--muted); font-size: .75rem; }
 .guide .instruction { margin: 0; font-size: .96rem; line-height: 1.4; }
-.rule + .rule { border-top: 1px solid var(--line); padding-top: 7px; }
-.rule .actions { margin-top: 5px; }
+.stopFollowUp { display: grid; gap: 8px; min-width: 0; }
+.stopFollowUp:empty { display: none; }
+.stopFollowUp > [data-detaining] { order: -1; }
 .arrival button.ruleLauncher { display: flex; gap: 6px; align-items: center; justify-content: center; border-color: var(--warn); color: var(--fg); font-size: .9rem; }
 .detentionActions { gap: 6px; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,125px),1fr)); }
 .detentionActions a, .detentionActions button { min-height: 44px; text-align: center; font-size: .85rem; line-height: 1.2; }
@@ -50,3 +50,61 @@
 .deadline { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
 .deadline strong { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
 .detentionActions .contactIcon { display: inline-block; margin-inline-end: 4px; font-weight: 800; }
+
+.arrival button.arriveAction, .arrival button.emailAction, .arrival .mailDialog .mailAction {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 54px;
+  padding: 10px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  background: var(--btn);
+  color: var(--accent);
+  font: inherit;
+  font-size: 1.06rem;
+  font-weight: 750;
+  line-height: 1.25;
+  text-decoration: none;
+  box-sizing: border-box;
+}
+.arrival button.arriveAction[data-expected], .arrival button.emailAction, .arrival .mailDialog .mailAction {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary, white);
+}
+.actionIcon { width: 23px; height: 23px; flex: none; }
+.mailDialog {
+  box-sizing: border-box;
+  width: min(100%, 30rem);
+  max-width: 100%;
+  max-height: calc(100dvh - env(safe-area-inset-top, 0px) - 12px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.mailDialog::backdrop { background: rgb(0 0 0 / 68%); }
+.sheetBody { display: grid; gap: 12px; padding: 18px; }
+.sheetHeading, .recipientChoice { display: flex; gap: 8px; align-items: center; }
+.sheetHeading { justify-content: space-between; }
+.sheetHeading h3 { font-size: 1.3rem; line-height: 1.2; margin: 0; }
+.sheetStop { display: grid; gap: 2px; overflow-wrap: anywhere; }
+.sheetStop span, .sheetStop small { color: var(--muted); font-size: .875rem; }
+.recipientChoice button { flex: 1 1 0; min-height: 44px; }
+.recipientChoice button[aria-pressed='true'] { border-color: var(--accent); }
+.recipientAddress { overflow-wrap: anywhere; }
+.mailDialog input { width: 100%; font-size: 1rem; }
+.draftPreview { background: var(--surface-inset, var(--bg)); border: 1px solid var(--line); padding: 12px; border-radius: 10px; overflow-wrap: anywhere; }
+.draftPreview p { white-space: pre-line; line-height: 1.4; }
+.mailHint { text-align: center; }
+@media (max-width: 600px) {
+  .mailDialog { inset: auto 0 0; margin: 0 auto; border-radius: 18px 18px 0 0; }
+  .sheetBody { padding-bottom: max(18px, env(safe-area-inset-bottom)); }
+}

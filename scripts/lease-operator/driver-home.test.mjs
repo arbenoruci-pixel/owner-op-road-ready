@@ -81,3 +81,24 @@ test('load card puts actual stops and assigned POD controls ahead of broker copy
   assert.doesNotMatch(real,/Rockford Foam|Tallmadge Plant|Lot 2/);
   assert.match(card(trainingCardLoadId),/Rockford Foam/);
 });
+
+test('an arrived stop leads the route while preserving its number, key and controls', () => {
+  const load = {id:'fixture',load_number:'RC-168',status:'assigned',load_type:'FREIGHT',steps:[]};
+  const stops = [
+    {key:'p-1',kind:'pickup',number:1,place:'First shipper',arrivedAt:'2026-12-02T10:00:00Z'},
+    {key:'d-1',kind:'delivery',number:1,place:'First receiver'},
+    {key:'d-2',kind:'delivery',number:2,place:'Second receiver',arrivedAt:'2026-12-02T12:00:00Z'},
+  ];
+  const html = renderToStaticMarkup(React.createElement(LoadCard, {
+    load,route:stops,arrivalActive:true,initialOpen:true,status:'Assigned',
+    stopControls:(stop,label) => React.createElement('button',{'data-stop-key':stop.key},label+' action'),
+  }));
+  const stopsHtml = html.split('aria-label="Route stops"')[1].split('</ol>')[0];
+  const items = [...stopsHtml.matchAll(/<li\b[^>]*>(.*?)<\/li>/gs)].map(match => match[1]);
+  assert.equal(items.length,3);
+  assert.match(items[0],/<details[^>]*open[^>]*>.*Delivery 2.*Stop 3 of 3 · Arrived.*Second receiver/s);
+  assert.match(items[0],/data-stop-key="d-2">Delivery 2 action/);
+  assert.match(items[1],/Stop 1 of 3.*First shipper/s);
+  assert.match(items[2],/Stop 2 of 3.*First receiver/s);
+  for (const stop of stops) assert.equal(stopsHtml.split('data-stop-key="'+stop.key+'"').length-1,1);
+});

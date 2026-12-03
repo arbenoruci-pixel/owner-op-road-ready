@@ -8,9 +8,14 @@ const empty = {};
 const snapshot = () => empty;
 const subscribe = () => () => {};
 
-export function usePendingStop(loadId, stopKey) {
+export function useArrivalSnapshot() {
   const queue = useContext(ArrivalContext);
   const entries = useSyncExternalStore(queue?.subscribe || subscribe, queue?.snapshot || snapshot, snapshot);
+  return {queue, entries};
+}
+
+export function usePendingStop(loadId, stopKey) {
+  const {queue, entries} = useArrivalSnapshot();
   return {queue, pending:queue && entries[queue.lookup(loadId, stopKey)]};
 }
 

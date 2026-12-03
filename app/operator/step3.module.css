@@ -206,3 +206,10 @@
 .bolImage { box-sizing:border-box; border:1px solid var(--line); border-radius:12px; max-width:95vw; max-height:90dvh; background:var(--surface); color:var(--fg); padding:12px; }
 .bolImage::backdrop { background:rgb(0 0 0 / 72%); }
 .bolImage img { display:block; max-width:100%; height:auto; margin-top:8px; }
+
+.shell button.stopDone {
+  justify-self: start;
+  background: transparent;
+  color: var(--fg);
+  padding-inline: 14px;
+}

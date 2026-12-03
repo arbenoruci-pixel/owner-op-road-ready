@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {register} from 'node:module';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {arrivalEmail, brokerEmail, guideStorageKey, requestsBrokerBol, stepPhones, stopGuideItems, stopStillOpen} from '../../app/operator/stopGuide.js';
+import {arrivalEmail, brokerEmail, facilityEmail, guideStorageKey, requestsBrokerBol, stepPhones, stopGuideItems, stopStillOpen} from '../../app/operator/stopGuide.js';
 
 test('a pickup instruction can open the BOL panel without sending the document', () => {
   assert.equal(requestsBrokerBol({body:'Email a signed bill of lading to the broker before leaving.'}), true);
@@ -115,19 +115,41 @@ test('arrival is intentional, capability/version gated, and submitted is distinc
     load,stop,label:'Pickup',canArrive,isExpected:true,
     recordArrival(){throw Error('Render must not record an arrival');},onRecorded(){throw Error('Render must not dispatch');},
   }));
-  assert.match(render(pickup),/>Arrived at pickup</);
-  assert.doesNotMatch(render({...pickup,arrivedAt:undefined,arrivalEnabled:false}),/>Arrived at pickup</);
+  assert.match(render(pickup),/Arrive at shipper</);
+  assert.doesNotMatch(render({...pickup,arrivedAt:undefined,arrivalEnabled:false}),/Arrive at shipper</);
   const {arrivedAt:omitted,...legacy}=pickup;
-  assert.doesNotMatch(render(legacy),/>Arrived at pickup</);
-  assert.doesNotMatch(render({...pickup,doneAt:'2026-01-01'}),/>Arrived at pickup</);
-  assert.doesNotMatch(render({...pickup,pods:[{id:'pod'}]}),/>Arrived at pickup</);
-  assert.doesNotMatch(render(pickup,false),/>Arrived at pickup</);
-  assert.doesNotMatch(render({...pickup,arrivalNeedsReview:true}),/>Arrived at pickup</);
+  assert.doesNotMatch(render(legacy),/Arrive at shipper</);
+  assert.doesNotMatch(render({...pickup,doneAt:'2026-01-01'}),/Arrive at shipper</);
+  assert.doesNotMatch(render({...pickup,pods:[{id:'pod'}]}),/Arrive at shipper</);
+  assert.doesNotMatch(render(pickup,false),/Arrive at shipper</);
+  assert.doesNotMatch(render({...pickup,arrivalNeedsReview:true}),/Arrive at shipper</);
   assert.match(render({...pickup,arrivalNeedsReview:true}),/confirm the earlier arrival/);
   assert.doesNotMatch(render(pickup),/mailto:|email queued|email submitted/i);
   const arrived={...pickup,arrivedAt:'2026-12-02T17:45:00Z',officeNotice:'queued'};
   assert.match(render(arrived),/mailto:broker@example.test/);
   assert.match(render(arrived),/Dispatch email queued/);
-  assert.doesNotMatch(render(arrived),/>Arrived at pickup</);
+  assert.doesNotMatch(render(arrived),/Arrive at shipper</);
   assert.match(render({...arrived,officeNotice:'submitted'}),/Dispatch email submitted/);
+});
+
+test('a facility recipient is specific to the stop and its role', () => {
+  const time = '2026-12-02T17:45:00Z';
+  const stop = {...pickup,note:'Check in at the gate.\nShipper email: shipper@example.test\nReceiver email: receiver@example.test'};
+  assert.equal(facilityEmail(stop),'shipper@example.test');
+  assert.equal(facilityEmail({...stop,kind:'delivery'}),'receiver@example.test');
+  assert.equal(facilityEmail({...stop,note:'Billing email: bills@example.test'}),'');
+  assert.equal(facilityEmail({...stop,note:'Shipper email: one@example.test\nShipper email: two@example.test'}),'');
+  const draft = arrivalEmail(load,stop,'Pickup',time,facilityEmail(stop));
+  assert.equal(new URL(draft.href).pathname,'shipper@example.test');
+  assert.equal(arrivalEmail(load,stop,'Pickup',time,'shipper@example.test?bcc=office@example.test'),null);
+});
+
+test('confirmed arrivals on completed stops can reopen the email without another arrival', () => {
+  const time = '2026-12-02T17:45:00Z';
+  const html = renderToStaticMarkup(React.createElement(StopArrivalGuide, {
+    load, stop:{...pickup,arrivedAt:time,doneAt:time}, label:'Pickup', canArrive:false,
+  }));
+  assert.match(html,/Email arrival update/);
+  assert.match(html,/mailto:broker@example.test/);
+  assert.doesNotMatch(html,/Arrive at shipper</);
 });
