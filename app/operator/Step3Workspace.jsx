@@ -293,7 +293,7 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
      {personalLayout && activeFreight && stop.kind === 'pickup' && <PickupBol key={'bol-'+load.id+'-'+stop.key}
        load={load} stop={stop} label={label} transportFile={transportFile} onFilePicked={onFilePicked}/>}
      {stop.doneAt ? <strong className={css.green}>{label} done ✓</strong> : driverView && activeFreight &&
-       <Action run={()=>rpc(c,'rr_lease_driver_stop_done',{p_load_id:load.id,p_stop_key:stop.key})} done={()=>setRouteVersion(v=>v+1)}>Mark {label.toLowerCase()} done</Action>}
+       <Action className={personalLayout ? css.stopDone : undefined} run={()=>rpc(c,'rr_lease_driver_stop_done',{p_load_id:load.id,p_stop_key:stop.key})} done={()=>setRouteVersion(v=>v+1)}>Mark {label.toLowerCase()} done</Action>}
      {stop.pods.map(p=><div key={p.id}>
        {p.original ? <OriginalLink id={p.id} label={(p.rejected ? 'Rejected POD · ' : 'View POD · ') + p.name}/> : <small>{p.name} · Received for review</small>}
      </div>)}

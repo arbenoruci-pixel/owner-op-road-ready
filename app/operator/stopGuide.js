@@ -108,6 +108,16 @@ export function brokerEmail(load) {
   return matches.length === 1 ? matches[0] : '';
 }
 
+// The route exposes stop-specific notes. Only a standalone, explicitly labelled
+// address for this role can prefill the facility recipient.
+export function facilityEmail(stop) {
+  const label = stop.kind === 'pickup' ? /^shipper e-?mail\s*:\s*/i : /^receiver e-?mail\s*:\s*/i;
+  const addresses = text(stop.note).split(/\r?\n/).map(line => line.trim())
+    .filter(line => label.test(line)).map(line => line.replace(label, '').trim().toLowerCase());
+  const matches = [...new Set(addresses)];
+  return matches.length === 1 && emailAddress.test(matches[0]) ? matches[0] : '';
+}
+
 function phoneLink(raw, extension) {
   const dial = raw.replace(/\s*(?:ext(?:ension)?\.?|x)\s*\d+$/i, '').replace(/\D/g, '');
   const national = dial.length === 11 && dial[0] === '1' ? dial.slice(1) : dial;
@@ -152,16 +162,15 @@ export function stopArrivalTime(value, zone) {
   }
 }
 
-export function arrivalEmail(load, stop, label, arrivedAt) {
-  if (!arrivedAt) return null;
-  const recipient = brokerEmail(load);
-  if (!recipient) return null;
+export function arrivalEmail(load, stop, label, arrivedAt, address = brokerEmail(load)) {
+  const recipient = text(address);
+  if (!arrivedAt || !emailAddress.test(recipient)) return null;
   const where = [text(stop.place), text(stop.address)].filter(Boolean).join(', ');
   const time = stopArrivalTime(arrivedAt, stop.zone);
   const subject = ('Arrival at ' + label.toLowerCase() + ' – load ' + load.load_number).replace(/[\r\n]+/g, ' ');
-  const body = 'Hello,\n\nI arrived at ' + label.toLowerCase() + (where ? ' at ' + where : '') +
+  const body = 'Hello,\n\nI have arrived for ' + label.toLowerCase() + (where ? ' at ' + where : '') +
     (time ? ' on ' + time : '') + ' for load ' + load.load_number + '.\n\nThank you.';
-  return {recipient, href:'mailto:' + encodeURIComponent(recipient).replace('%40', '@') +
+  return {recipient, subject, body, href:'mailto:' + encodeURIComponent(recipient).replace('%40', '@') +
     '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body)};
 }
 

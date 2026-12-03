@@ -1,7 +1,7 @@
 'use client';
 
 import React, {useEffect, useRef, useState} from 'react';
-import {arrivalEmail, guideStorageKey, requestsBrokerBol, stepPhones, stopArrivalTime, stopGuideItems} from './stopGuide.js';
+import {arrivalEmail, brokerEmail, facilityEmail, guideStorageKey, requestsBrokerBol, stepPhones, stopArrivalTime, stopGuideItems} from './stopGuide.js';
 import {usePendingStop} from './PendingStopArrivals.jsx';
 import DetentionReminder from './DetentionReminder.jsx';
 import css from './stopArrivalGuide.module.css';
@@ -116,15 +116,77 @@ const noticeStatus = {
   review:'Dispatch email needs office review.',
 };
 
+function ActionIcon({mail = false}) {
+  return <svg className={css.actionIcon} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {mail ? <><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></>
+      : <><path d="M19 10c0 4.5-7 11-7 11S5 14.5 5 10a7 7 0 1 1 14 0Z"/><path d="m9.5 10 1.5 1.5 3.5-3.5"/></>}
+  </svg>;
+}
+
+function ArrivalEmailSheet({load, stop, label, at, open, close, status}) {
+  const dialog = useRef(null);
+  const facility = stop.kind === 'pickup' ? 'Shipper' : 'Receiver';
+  const assigned = brokerEmail(load);
+  const listedFacility = facilityEmail(stop);
+  const [recipientRole, setRecipientRole] = useState(() => assigned && !listedFacility ? 'broker' : 'facility');
+  const [enteredAddress, setEnteredAddress] = useState(null);
+  const facilityAddress = enteredAddress ?? listedFacility;
+  const isBroker = recipientRole === 'broker';
+  const draft = arrivalEmail(load, stop, label, at, isBroker ? assigned : facilityAddress);
+
+  useEffect(() => {
+    if (!open) return;
+    const element = dialog.current;
+    element.showModal();
+    return () => element.close();
+  }, [open]);
+
+  return <dialog ref={dialog} className={css.mailDialog} aria-label="Arrival email" data-operator-update-pending={open ? 'true' : 'false'}
+    onCancel={event => {event.preventDefault(); close();}}>
+    <div className={css.sheetBody}>
+      <header className={css.sheetHeading}>
+        <h3>Arrival email</h3>
+        <button type="button" onClick={close} aria-label="Close arrival email">Close</button>
+      </header>
+      <div className={css.sheetStop}>
+        <strong>{stop.place || label}</strong>
+        <span>{label} · {stopArrivalTime(at, stop.zone)}</span>
+        {status && <small role="status">{status}</small>}
+      </div>
+      <div role="group" aria-label="Email recipient" className={css.recipientChoice}>
+        <button type="button" aria-pressed={isBroker} onClick={() => setRecipientRole('broker')}>Assigned broker</button>
+        <button type="button" aria-pressed={!isBroker} onClick={() => setRecipientRole('facility')}>{facility}</button>
+      </div>
+      {isBroker ? assigned && <p className={css.recipientAddress}>To: {assigned}</p>
+        : <label>{facility} email
+          <input type="email" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+            value={facilityAddress} placeholder="Enter the facility’s email address"
+            onChange={event => setEnteredAddress(event.target.value)}/>
+          {facilityAddress.trim() && !draft && <small>Enter one complete email address.</small>}
+        </label>}
+      {!assigned && (isBroker || !draft) && <small>Ask dispatch to confirm the broker email for this load.</small>}
+      {draft && <div className={css.draftPreview}>
+        <strong>{draft.subject}</strong>
+        <p>{draft.body}</p>
+      </div>}
+      {draft ? <a className={css.mailAction} href={draft.href}><ActionIcon mail/> Open in Mail</a>
+        : <button className={css.mailAction} disabled type="button"><ActionIcon mail/> Open in Mail</button>}
+      <small className={css.mailHint}>Review and send in your email app.</small>
+    </div>
+  </dialog>;
+}
+
 export default function StopArrivalGuide({load, stop, label, canArrive, isExpected, recordArrival, onRecorded}) {
   const items = stopGuideItems(load, stop);
-  const timed = items.filter(item => /\b(?:ahead|in advance|before arriv\w*|prior to arriv\w*|before check[ -]?in|en route|before pickup|before delivery|minutes? (?:out|away|prior)|hours? (?:out|away|prior))\b/i.test(item.body));
-  const localRules = items.filter(item => /^(At this stop|Pickup instruction|Delivery instruction|Reefer instructions)$/i.test(item.label) || /\b(check[ -]?in|dock|gate|appointment|pickup|delivery|temperature|seal|lumpers?)\b/i.test(item.label));
-  const priority = [...new Set([...timed, ...localRules])];
-  if (!priority.length && items.length) priority.push(items[0]);
+  const timed = items.find(item => /\b(?:ahead|in advance|before arriv\w*|prior to arriv\w*|before check[ -]?in|en route|before pickup|before delivery|minutes? (?:out|away|prior)|hours? (?:out|away|prior))\b/i.test(item.body));
+  const localRule = items.find(item => /^(At this stop|Pickup instruction|Delivery instruction|Reefer instructions)$/i.test(item.label) || /\b(check[ -]?in|dock|gate|appointment|pickup|delivery|temperature|seal|lumpers?)\b/i.test(item.label));
+  const priority = timed || localRule || items[0];
   const {queue, pending} = usePendingStop(load.id, stop.key);
   const [saved, setSaved] = useState(null);
   const [open, setOpen] = useState(false);
+  const [mailOpen, setMailOpen] = useState(false);
+  const mailLauncher = useRef(null);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -133,8 +195,11 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
   const arrivedAt = stop.arrivedAt || pending?.arrivedAt || saved?.arrivedAt;
   const notice = stop.officeNotice || pending?.officeNotice || saved?.officeNotice;
   const reportedAt = arrivedAt || pending?.reportedAt;
-  const showBroker = canArrive && reportedAt && pending?.state !== 'review';
-  const email = showBroker ? arrivalEmail(load, stop, label, reportedAt) : null;
+  const showEmail = Boolean(reportedAt && !stop.arrivalNeedsReview && pending?.state !== 'review');
+  const officeStatus = arrivedAt ? noticeStatus[notice] : pending?.state === 'review' ? pending.reason :
+    pending?.durable === false ? 'Keep RoadReady open. This phone could not save the arrival for later sync.' :
+      pending?.state === 'local' ? 'Saved on this phone · dispatch not yet notified.' : 'Saved on this phone · dispatch confirmation pending.';
+  const facility = stop.kind === 'pickup' ? 'shipper' : 'receiver';
   const available = canArrive && !stop.doneAt && !stop.pods?.length && !stop.arrivalNeedsReview && stop.arrivalEnabled !== false &&
     Object.hasOwn(stop, 'arrivedAt');
   async function arrive() {
@@ -152,6 +217,7 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
         onRecorded();
       }
       setConfirm(false);
+      setMailOpen(true);
       setOpen(items.length > 0);
     } catch (failure) {
       setError(/route changed|arrival.*review|stop.*changed/i.test(failure?.message || '') ?
@@ -162,27 +228,17 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
       setBusy(false);
     }
   }
+  function closeEmail() {
+    setMailOpen(false);
+    requestAnimationFrame(() => mailLauncher.current?.focus({preventScroll:true}));
+  }
   function closeGuide() {
     setOpen(false);
     requestAnimationFrame(() => launcher.current?.focus({preventScroll:true}));
   }
   if (!reportedAt && !available && !items.length && !stop.arrivalNeedsReview) return null;
-  return <div className={css.arrival} data-operator-update-pending={busy || open || confirm ? 'true' : undefined}>
-    {!reportedAt && !open && priority.length > 0 && <section className={css.guide} aria-label={label + ' special instructions'} data-priority="true">
-      <h4>{timed.length ? 'Before arrival' : label + ' instructions'} <small>· {items.length} total</small></h4>
-      {priority.map(item => <div key={item.body} className={css.rule}><p className={css.instruction}>{item.body}</p><InstructionActions item={item} load={load} stop={stop}/></div>)}
-      {items.length > priority.length && <small>Open the instructions to review every broker requirement.</small>}
-    </section>}
-    {arrivedAt && <div className={css.recorded} role="status">
-      <strong>Arrived · {stopArrivalTime(arrivedAt, stop.zone)}</strong>
-      {noticeStatus[notice] && <small>{noticeStatus[notice]}</small>}
-    </div>}
+  return <div className={css.arrival} data-operator-update-pending={busy || open || mailOpen || confirm ? 'true' : undefined}>
     {stop.arrivalNeedsReview && !arrivedAt && <small role="status">Route changed. Dispatch needs to confirm the earlier arrival.</small>}
-    {!arrivedAt && pending?.reportedAt && <div className={css.recorded} role="status">
-      <strong>Arrival · {stopArrivalTime(pending.reportedAt, stop.zone)}</strong>
-      <small>{pending.state === 'review' ? pending.reason : !pending.durable ? 'Keep RoadReady open. This phone could not save the arrival for later sync.' :
-        pending.state === 'local' ? 'Saved on this phone · dispatch not yet notified.' : 'Saved on this phone · dispatch confirmation pending.'}</small>
-    </div>}
     {!reportedAt && available && (confirm ? <section className={css.confirm}>
       <strong>Are you at {label.toLowerCase()}{stop.place ? ' · ' + stop.place : ''}?</strong>
       {stop.address && <small>{stop.address}</small>}
@@ -190,23 +246,34 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
         <button type="button" disabled={busy} onClick={() => setConfirm(false)}>Back</button>
         <button type="button" className={css.primary} disabled={busy} onClick={arrive}>{busy ? 'Saving arrival…' : 'Confirm arrival'}</button>
       </div>
-    </section> : <button type="button" className={isExpected ? css.primary : undefined} disabled={busy}
+    </section> : <button type="button" className={css.arriveAction} data-expected={isExpected || undefined} disabled={busy}
         onClick={() => isExpected ? arrive() : setConfirm(true)}>
-        {busy ? 'Saving arrival…' : 'Arrived at ' + label.toLowerCase()}
+        <ActionIcon/>{busy ? 'Saving arrival…' : 'Arrive at ' + facility}
       </button>)}
     {error && <p role="alert">{error}</p>}
-    {showBroker && !stop.arrivalNeedsReview && !stop.doneAt && !stop.pods?.length && <DetentionReminder
-      load={load} stop={stop} label={label} recordedAt={reportedAt} synced={Boolean(arrivedAt)}/>}
-    {showBroker && <div className={css.broker}>
-      {email ? <>
-        <a href={email.href}>Email broker about arrival</a>
-        <small>To: {email.recipient}</small>
-      </> : <small>Ask dispatch to confirm the broker email for this load.</small>}
+    {showEmail && <>
+      <button type="button" className={css.emailAction} ref={mailLauncher} aria-haspopup="dialog" onClick={() => setMailOpen(true)}>
+        <ActionIcon mail/> Email arrival update
+      </button>
+      <ArrivalEmailSheet load={load} stop={stop} label={label} at={reportedAt} open={mailOpen} close={closeEmail} status={officeStatus}/>
+    </>}
+    {reportedAt && <div className={css.recorded} role="status">
+      <strong>{arrivedAt ? 'Arrived' : 'Arrival reported'} · {stopArrivalTime(reportedAt, stop.zone)}</strong>
+      {officeStatus && <small>{officeStatus}</small>}
     </div>}
-    {items.length > 0 && !open && <button type="button" className={css.ruleLauncher} ref={launcher} onClick={() => setOpen(true)}>
-      <span aria-hidden="true">≡</span> {reportedAt ? 'Review stop instructions' : 'Preview stop instructions'} <small>({items.length})</small>
-    </button>}
-    {open && items.length > 0 && <Instructions key={(reportedAt ? 'arrived' : 'preview') + guideStorageKey(load.id, stop.key, items)}
-      items={items} load={load} stop={stop} label={label} arrived={Boolean(reportedAt)} close={closeGuide}/>}
+    {!reportedAt && !open && priority && <section className={css.guide} aria-label={label + ' special instructions'} data-priority="true">
+      <h4>{timed ? 'Before arrival' : label + ' instructions'}</h4>
+      <p className={css.instruction}>{priority.body}</p>
+      <InstructionActions item={priority} load={load} stop={stop}/>
+    </section>}
+    <div className={css.stopFollowUp}>
+      {items.length > 0 && !open && <button type="button" className={css.ruleLauncher} ref={launcher} onClick={() => setOpen(true)}>
+        <span aria-hidden="true">≡</span> {reportedAt ? 'Review stop instructions' : 'Preview stop instructions'} <small>({items.length})</small>
+      </button>}
+      {open && items.length > 0 && <Instructions key={(reportedAt ? 'arrived' : 'preview') + guideStorageKey(load.id, stop.key, items)}
+        items={items} load={load} stop={stop} label={label} arrived={Boolean(reportedAt)} close={closeGuide}/>}
+      {showEmail && canArrive && !stop.doneAt && !stop.pods?.length && <DetentionReminder
+        load={load} stop={stop} label={label} recordedAt={reportedAt} synced={Boolean(arrivedAt)}/>}
+    </div>
   </div>;
 }

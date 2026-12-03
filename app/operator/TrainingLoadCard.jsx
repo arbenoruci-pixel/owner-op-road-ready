@@ -3,6 +3,7 @@
 import {useState} from 'react';
 import {appointment} from './portalData.js';
 import {stopStillOpen} from './stopGuide.js';
+import {useArrivalSnapshot} from './PendingStopArrivals.jsx';
 import {DetentionSummaryTarget} from './DetentionReminder.jsx';
 import css from './trainingLoadCard.module.css';
 
@@ -43,20 +44,24 @@ function CopyReference({reference, label}) {
     }
   }
   return <div className={css.reference}>
-    <div><small>{label} number / reference</small><strong>{reference}</strong></div>
+    <div><small>{label} number</small><strong>{reference}</strong></div>
     <button type="button" className={css.copy} onClick={copy} aria-label={'Copy ' + label.toLowerCase() + ' reference'}><StopIcon kind="copy"/> Copy</button>
     {message && <small className={css.copyStatus} role="status">{message}</small>}
   </div>;
 }
 
-function TrainingStop({label, kind, place, address, at, zone, schedule, reference, note, guided, focused, progress, children}) {
+function TrainingStop({label, kind, place, address, at, zone, schedule, reference, note, guided, focused, current, position, total, progress, children}) {
   const city = locality(address);
   const split = city ? address.lastIndexOf(', ' + city) : -1;
-  return <li className={css.stop} data-focused={focused || undefined} data-progress={progress}>
+  return <li className={css.stop} value={position} data-current={current || undefined} data-progress={progress}>
     <details className={css.stopDetails} open={focused || undefined}>
       <summary className={css.stopSummary}>
         <span className={css.stopIcon}><StopIcon kind={progress === 'Complete' ? 'done' : kind}/></span>
-        <span className={css.stopHeading}><span className={css.stopLabel}>{label} <span className={css.phase}>{progress}</span></span><span className={css.stopLocation}>{place || city || address || 'Address pending'}</span><time dateTime={at || undefined}>{schedule || when(at, zone)}</time></span>
+        <span className={css.stopHeading}>
+          <span className={css.stopLabel}>{label}<span className={css.phase}>Stop {position} of {total} · {progress}</span></span>
+          <strong className={css.stopLocation}>{place || city || address || 'Address pending'}</strong>
+          <time dateTime={at || undefined}>{schedule || when(at, zone)}</time>
+        </span>
         <span className={css.chevron} aria-hidden="true"/>
       </summary>
       <div className={css.stopBody}>
@@ -76,9 +81,8 @@ function TrainingStop({label, kind, place, address, at, zone, schedule, referenc
 
 export default function LoadCard({load, route, routeError, stopControls, arrivalActive, status, podStatus, controls, initialOpen, gross, children}) {
   const [detentionSummary,setDetentionSummary] = useState(null);
+  const {queue, entries} = useArrivalSnapshot();
   const rehearsal = load.id === trainingCardLoadId && load.status === 'assigned';
-  const pickup = locality(load.pickup_address);
-  const delivery = locality(load.delivery_address);
   const stops = route?.length ? route : stopControls && !routeError ? [] : [
     {kind:'pickup', number:1, address:load.pickup_address, at:load.pickup_at, zone:load.pickup_timezone, reference:load.pickup_number},
     {kind:'delivery', number:1, address:load.delivery_address, at:load.delivery_at, zone:load.delivery_timezone, reference:load.delivery_number},
@@ -86,38 +90,53 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
   const pickups = stops.filter(s => s.kind === 'pickup').length;
   const deliveries = stops.length - pickups;
   const active = load.load_type !== 'TONU' && ['assigned','picked_up','staging'].includes(load.status);
-  const expected = active ? stops.find(stop => stopStillOpen(stop, stops, load.status)) : null;
+  function reportedAt(stop) {
+    if (stop.arrivedAt || !stop.key || !queue) return stop.arrivedAt;
+    const entry = entries[queue.lookup(load.id, stop.key)];
+    if (entry?.state !== 'review' && !stop.arrivalNeedsReview) return entry?.arrivedAt || entry?.reportedAt;
+  }
+  const openStops = active ? stops.filter(stop => stopStillOpen(stop, stops, load.status)) : [];
+  const expected = openStops[0];
+  const atStop = openStops.find(stop => reportedAt(stop));
   const correction = stops.find(stop => stop.pods?.some(p => p.rejected) && !stop.pods?.some(p => !p.rejected));
-  const focus = expected || correction || (!active && load.load_type !== 'TONU' ? stops.at(-1) : null);
-  const current = focus ? stops.indexOf(focus) + 1 : 0;
+  const focus = atStop || expected || correction || (!active && load.load_type !== 'TONU' ? stops.at(-1) : null);
+  // Keep the actionable stop above the earlier stops on a long route. Its
+  // original route number and stable key still identify every action and POD.
+  const first = active && focus ? focus : null;
+  const displayed = first ? [first, ...stops.filter(stop => stop !== first)] : stops;
+  function endpoint(stop, fallback) {
+    return locality(stop?.address) || stop?.place || locality(fallback) || stop?.address || fallback;
+  }
+  const routeTitle = [endpoint(stops[0], load.pickup_address), endpoint(stops.at(-1), load.delivery_address)].filter(Boolean).join(' → ');
   const stage = focus ? (focus.pods?.some(p => p.rejected) && !focus.pods?.some(p => !p.rejected) ? 'POD correction' : !active ? status :
     focus.doneAt || focus.pods?.some(p => !p.rejected) ? 'Stop complete' :
-    focus.arrivedAt ? 'At ' + focus.kind : 'Next: ' + focus.kind) : (active ? 'Route pending' : status);
+    reportedAt(focus) ? 'At ' + focus.kind : 'Next: ' + focus.kind) : (active ? 'Route pending' : status);
   return <details className={css.card} open={initialOpen}>
     <summary className={css.summary}>
-      <span className={css.status} data-accepted={status === 'Accepted'}>{status}</span>
-      <strong className={css.route}>{route?.length > 2 ? stops.map(s => locality(s.address) || s.place || s.address || (s.kind === 'pickup' ? 'Pickup' : 'Delivery')).join(' → ') : pickup && delivery ? pickup + ' → ' + delivery : [load.pickup_address,load.delivery_address].filter(Boolean).join(' → ') || load.load_number}</strong>
-      <span className={css.id}>{load.broker_name} · {load.load_number}</span>
+      <span className={css.loadLine}>
+        <span className={css.id}>{load.broker_name} · {load.load_number}</span>
+        <span className={css.status} data-accepted={status === 'Accepted'}>{status}</span>
+      </span>
+      <strong className={css.route}>{routeTitle || load.load_number}</strong>
       <span className={css.detentionSummary} ref={setDetentionSummary}/>
       {podStatus && <strong>{podStatus}</strong>}
       <span className={css.next}>{focus ? stage : 'Pickup'} <b>{focus ? focus.schedule || when(focus.at, focus.zone) : when(load.pickup_at, load.pickup_timezone)}</b></span>
     </summary>
     <div className={css.inside}>
-      {focus && <div className={css.stage} aria-label="Current route stage"><strong>{stage}</strong><span>Stop {current} of {stops.length}</span><div className={css.progress} aria-hidden="true">{stops.map((s,i)=><span key={s.key || i} data-state={i === current-1 ? 'current' : !stopStillOpen(s,stops,load.status) ? 'complete' : 'upcoming'}/>)}</div></div>}
       {(!route?.length || !arrivalActive) && (load.steps || []).filter(s => /lot|staging|check[ -]?in/i.test(s.title)).map((s,i)=><p key={i} className={css.note}><b>{s.title}</b> {s.detail}</p>)}
       {!stops.length && <p role="status">Loading route…</p>}
       <DetentionSummaryTarget.Provider value={detentionSummary}><ol className={css.timeline} role="list" aria-label="Route stops">
-        {stops.map(stop => {
+        {displayed.map(stop => {
           const isPickup = stop.kind === 'pickup';
           const label = isPickup ? (pickups > 1 ? 'Pickup ' + stop.number : 'Pickup') : (deliveries > 1 ? 'Delivery ' + stop.number : 'Delivery');
           const trainingPlace = isPickup ? 'Rockford Foam' : 'Owens Corning · Tallmadge Plant';
           const {key,...details} = stop;
           const openStop = stopStillOpen(stop,stops,load.status);
           const needsCorrection = stop.pods?.some(p => p.rejected) && !stop.pods?.some(p => !p.rejected);
-          const focused = stop === focus || (active && openStop && Boolean(stop.arrivedAt || stop.arrivalNeedsReview)) || Boolean(needsCorrection) || !route?.length;
+          const focused = stop === focus || (active && openStop && Boolean(reportedAt(stop) || stop.arrivalNeedsReview)) || Boolean(needsCorrection) || !route?.length;
           const progress = needsCorrection ? 'POD correction' : stop.doneAt || (!openStop && !stop.pods?.length) ? 'Complete' :
-            stop.pods?.some(p => !p.rejected) ? 'POD received' : stop.arrivedAt ? 'Arrived' : stop === expected ? 'Next stop' : 'Upcoming';
-          return <TrainingStop key={key || stop.kind} {...details} label={label} focused={focused} progress={progress} guided={Boolean(stop.key && (arrivalActive || stop.arrivedAt))} place={stop.place || (rehearsal ? trainingPlace : null)}>
+            stop.pods?.some(p => !p.rejected) ? 'POD received' : reportedAt(stop) ? 'Arrived' : stop === expected ? 'Next stop' : 'Upcoming';
+          return <TrainingStop key={key || stop.kind} {...details} label={label} current={stop === first} position={stops.indexOf(stop) + 1} total={stops.length} focused={focused} progress={progress} guided={Boolean(stop.key && (arrivalActive || stop.arrivedAt))} place={stop.place || (rehearsal ? trainingPlace : null)}>
             {rehearsal && !isPickup && <p className={css.note}>Check in at <b>Lot 2</b>. Wait for release before going to the plant.</p>}
             {stop.key && stopControls?.(stop,label)}
           </TrainingStop>;
