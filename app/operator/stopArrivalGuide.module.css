@@ -26,3 +26,27 @@
 .detentionActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .detentionActions a { min-height: 44px; align-content: center; overflow-wrap: anywhere; }
 .confirm input, .confirm select { display: block; max-width: 100%; margin-top: 4px; }
+
+.arrival { margin-top: 2px; gap: 7px; }
+.recorded { border: 1px solid var(--valid, var(--accent)); border-radius: 10px; padding: 9px 10px; gap: 2px; background: var(--surface); }
+.recorded strong { font-size: 1rem; }
+.recorded small { font-size: .78rem; }
+.guide, .confirm { padding: 9px; gap: 6px; border-radius: 10px; }
+.guide[data-priority] { border-inline-start: 3px solid var(--warn); }
+.guide[data-priority] h4 { color: var(--warn); }
+.guide h4 small { color: var(--muted); font-size: .75rem; }
+.guide .instruction { margin: 0; font-size: .96rem; line-height: 1.4; }
+.rule + .rule { border-top: 1px solid var(--line); padding-top: 7px; }
+.rule .actions { margin-top: 5px; }
+.arrival button.ruleLauncher { display: flex; gap: 6px; align-items: center; justify-content: center; border-color: var(--warn); color: var(--fg); font-size: .9rem; }
+.detentionActions { gap: 6px; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,125px),1fr)); }
+.detentionActions a, .detentionActions button { min-height: 44px; text-align: center; font-size: .85rem; line-height: 1.2; }
+.detentionActions small { grid-column: 1/-1; }
+.guide[data-detention-stage="soon"] { border-color: var(--warn); border-inline-start: 4px solid var(--warn); }
+.guide[data-detention-stage="due"] { border-color: var(--bad); border-inline-start: 4px solid var(--bad); }
+.guide[data-detention-stage="due"] h4 { color: var(--bad); }
+.guide[data-detention-stage="soon"] h4 { color: var(--warn); }
+.guide[data-detention-stage="contacted"] h4 { color: var(--valid, var(--accent)); }
+.deadline { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+.deadline strong { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+.detentionActions .contactIcon { display: inline-block; margin-inline-end: 4px; font-weight: 800; }
