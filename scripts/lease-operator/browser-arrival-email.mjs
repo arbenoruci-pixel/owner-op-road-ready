@@ -1,3 +1,4 @@
+// Run against a local RoadReady server. All data calls and email handoffs use synthetic fixtures.
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
 
@@ -44,13 +45,8 @@ async function visit(browser, viewport, options = {}) {
   if (options.arrived) stops[0].arrivedAt = '2026-12-02T16:00:00Z';
   if (options.timeEnabled === false) stops[0].arrivalTimeEnabled = false;
   let arrivals = 0;
-  let unexpected = [];
+  const unexpected = [];
   const errors = [];
-  if (process.env.DEBUG_ARRIVAL_TEST) {
-    page.on('console', m => console.log('browser',m.type(),m.text()));
-    page.on('requestfailed', r => console.log('failed',r.url(),r.failure()));
-    page.on('response', r => console.log('response',r.url().split('?')[0],r.status()));
-  }
   page.on('pageerror', error => errors.push(error.message));
   await context.routeWebSocket('**/*', ws => {
     if (new URL(ws.url()).host === new URL(origin).host) ws.connectToServer();
@@ -62,8 +58,8 @@ async function visit(browser, viewport, options = {}) {
     const name = url.pathname.split('/').pop();
     let data;
     if (!url.hostname.endsWith('.supabase.co')) {
-      if (url.origin === origin && url.pathname.startsWith('/api/') && req.method() === 'GET') return route.fulfill({json:{}});
-      else {unexpected.push(req.method() + ' ' + url.pathname); return route.abort();}
+      unexpected.push(req.method() + ' ' + url.pathname);
+      return route.abort();
     }
     if (req.method() === 'OPTIONS') return route.fulfill({status:204});
     switch (name) {
@@ -92,7 +88,10 @@ async function visit(browser, viewport, options = {}) {
   await page.getByText(pickup.place, {exact:true}).first().waitFor({timeout:15000}).catch(async error => {
     console.error(await page.locator('body').innerText(), unexpected, errors); throw error;
   });
-  return {page, context, arrivals:() => arrivals, check:() => { assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]); }};
+  return {page, context, arrivals:() => arrivals, check() {
+    assert.deepEqual(errors,[]);
+    assert.deepEqual(unexpected,[]);
+  }};
 }
 
 async function checkButton(page, button) {
@@ -113,19 +112,7 @@ try {
   for (const viewport of [{width:390,height:844},{width:375,height:667}]) {
     const {page,context,arrivals,check} = await visit(browser,viewport);
     const arrive = page.getByRole('button',{name:'Arrive at shipper',exact:true});
-    if (process.env.MEASURE_ONLY) {
-      await page.screenshot({path:process.env.QA_SCREEN_DIR + '/old-' + viewport.width + '.png'});
-      const previous = page.getByRole('button',{name:/arriv(?:e|ed) at (shipper|pickup)/i});
-      console.log('Before',viewport,await previous.boundingBox());
-      await previous.click();
-      const oldEmail = page.getByRole('link',{name:'Email broker about arrival'});
-      await oldEmail.waitFor();
-      console.log('After tap, click scrolled to',await page.evaluate(() => window.scrollY),'email at',await oldEmail.boundingBox(),'dialog count',await page.getByRole('dialog').count());
-      await context.close();
-      continue;
-    }
     await arrive.waitFor();
-    if (process.env.QA_SCREEN_DIR) await page.screenshot({path:process.env.QA_SCREEN_DIR + '/current-' + viewport.width + '.png'});
     console.log('Arrival', viewport, await checkButton(page,arrive));
     assert.equal(arrivals(),0);
     await arrive.click();
@@ -136,7 +123,6 @@ try {
     assert.equal(decodeURIComponent(mail.pathname),'assigned@example.test');
     assert.match(mail.searchParams.get('subject'),/FIX-100/);
     assert.match(mail.searchParams.get('body'),/Fixture Cold Storage/);
-    if (process.env.QA_SCREEN_DIR) await page.screenshot({path:process.env.QA_SCREEN_DIR + '/draft-' + viewport.width + '.png'});
     const box = await open.boundingBox();
     assert.ok(box && box.y >= 0 && box.y + box.height <= viewport.height,'Draft action is visible on phone.');
     await draft.getByRole('button',{name:'Shipper',exact:true}).click();
@@ -162,27 +148,45 @@ try {
     check();
     await context.close();
   }
-  if (!process.env.MEASURE_ONLY) {
-    for (const options of [{arrived:true,facility:true},{broker:false,timeEnabled:false}]) {
-      const {page,context,arrivals,check} = await visit(browser,{width:390,height:844},options);
-      const action = options.arrived ? 'Email arrival update' : 'Arrive at shipper';
-      await page.getByRole('button',{name:action,exact:true}).first().click();
-      const draft = page.getByRole('dialog',{name:'Arrival email'});
-      await draft.waitFor();
-      if (options.facility) {
-        assert.equal(new URL(await draft.getByRole('link',{name:'Open in Mail'}).getAttribute('href')).pathname,'shipper@example.test');
-        assert.equal(arrivals(),0);
-      } else {
-        assert.equal(await draft.getByRole('textbox',{name:'Shipper email'}).inputValue(),'');
-        assert.equal(await draft.getByRole('button',{name:'Open in Mail'}).isDisabled(),true);
-        await draft.getByRole('button',{name:'Assigned broker'}).click();
-        assert.match(await draft.innerText(),/confirm the broker email/);
-        assert.equal(arrivals(),1);
-      }
-      check();
-      await context.close();
+  for (const options of [{arrived:true,facility:true},{broker:false,timeEnabled:false}]) {
+    const {page,context,arrivals,check} = await visit(browser,{width:390,height:844},options);
+    const action = options.arrived ? 'Email arrival update' : 'Arrive at shipper';
+    await page.getByRole('button',{name:action,exact:true}).first().click();
+    const draft = page.getByRole('dialog',{name:'Arrival email'});
+    await draft.waitFor();
+    if (options.facility) {
+      assert.equal(new URL(await draft.getByRole('link',{name:'Open in Mail'}).getAttribute('href')).pathname,'shipper@example.test');
+      assert.equal(arrivals(),0);
+    } else {
+      assert.equal(await draft.getByRole('textbox',{name:'Shipper email'}).inputValue(),'');
+      assert.equal(await draft.getByRole('button',{name:'Open in Mail'}).isDisabled(),true);
+      await draft.getByRole('button',{name:'Assigned broker'}).click();
+      assert.match(await draft.innerText(),/confirm the broker email/);
+      assert.equal(arrivals(),1);
     }
+    check();
+    await context.close();
   }
+  // An out-of-order stop keeps its own confirmation, draft and first offline timestamp.
+  const {page,context,arrivals,check} = await visit(browser,{width:390,height:844});
+  const receiver = page.getByRole('listitem').filter({hasText:delivery.place});
+  await receiver.locator('summary').first().click();
+  await receiver.getByRole('button',{name:'Arrive at receiver'}).click();
+  await receiver.getByRole('button',{name:'Back',exact:true}).click();
+  assert.equal(arrivals(),0);
+  await context.setOffline(true);
+  await receiver.getByRole('button',{name:'Arrive at receiver'}).click();
+  await receiver.getByRole('button',{name:'Confirm arrival'}).click();
+  const draft = page.getByRole('dialog',{name:'Arrival email'});
+  await draft.waitFor();
+  assert.match(await draft.innerText(),/Saved on this phone/);
+  assert.match(await draft.innerText(),/Fixture Receiving/);
+  assert.equal(arrivals(),0);
+  await context.setOffline(false);
+  await draft.getByText('Dispatch email queued.').waitFor();
+  assert.equal(arrivals(),1);
+  check();
+  await context.close();
 } finally {
   await browser.close();
 }
