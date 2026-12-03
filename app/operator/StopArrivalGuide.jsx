@@ -264,7 +264,7 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
         <button type="button" className={css.primary} disabled={busy} onClick={arrive}>{busy ? 'Saving arrival…' : 'Confirm arrival'}</button>
       </div>
     </section> : <button type="button" className={css.arriveAction} data-expected={isExpected || undefined} disabled={busy}
-        onClick={() => isExpected || beforeArrival ? arrive() : setConfirm(true)}>
+        onClick={() => isExpected ? arrive() : setConfirm(true)}>
         <ActionIcon/>{busy ? 'Saving arrival…' : 'Arrive at ' + facility}
       </button>)}
     {error && <p role="alert">{error}</p>}

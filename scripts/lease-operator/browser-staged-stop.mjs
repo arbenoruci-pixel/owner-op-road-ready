@@ -269,10 +269,11 @@ async function stagedDelivery(browser) {
     await stagedAction(page,button(delivery,'Add POD'));
     await button(delivery,'Arrive at receiver').click();
     await button(delivery,'Confirm arrival').waitFor();
-    assert.deepEqual(requests,[],'Reviewing an upcoming delivery must not report arrival.');
+    assert.deepEqual(requests,[],'Checking a later stop must not yet start the load or record arrival.');
     await button(delivery,'Confirm arrival').click();
     const start=startDialog(page);
     await start.waitFor();
+    await start.getByText(/record your arrival at delivery 3.*Receiving 3/i).waitFor();
     assert.deepEqual(requests,[],'Future-stop confirmation also requires a deliberate load start.');
     await button(start,'Start load').click();
     await assertArrivalDraft(page,false);
