@@ -82,7 +82,7 @@ async function deliver(job, call, getToken, deps) {
   }
   if (!arrival) {
     try {original=await officePodAttachment(job,call,deps);}
-    catch {original={status:'unavailable',copy:false};}
+    catch {await mark('retry','original_lookup_failed');return;}
     if (original.copy && !original.file) {
       await mark('review','Requested original copy unavailable; open RoadReady and review.');
       return;
