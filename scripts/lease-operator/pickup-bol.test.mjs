@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {bolReviewDraft,captureBolMailGesture,prepareBolReview} from '../../app/operator/bolReviewEmail.js';
 import {bolMime, filePickupBol, MAX_BOL_BYTES} from '../../app/operator/pickupBol.js';
 
 test('pickup BOL validation supports mobile files with no MIME and rejects oversize or non-document originals', () => {
@@ -26,4 +27,74 @@ test('filing sends the exact selected bytes for the displayed pickup and does no
     p_file_name:'BOL.pdf',p_mime:'application/pdf',p_base64:bytes.toString('base64'),p_sha256:hash}}]);
   const wrongLoad = {rpc:async () => ({data:{id:'doc-b',kind:'bol',load_id:'load-b',sha256:hash}})};
   await assert.rejects(filePickupBol(wrongLoad,'load-a','pickup-2',file,'request-a'), /Could not confirm/);
+});
+
+test('the saved BOL opens a driver draft with an expiring original link, the assigned broker and the Narta office copy', async () => {
+  const id = '00112233-4455-4677-8899-aabbccddeeff';
+  const origin = 'https://driver.example.test';
+  const load = 'L-74';
+  const stop = 'pickup-a';
+  const expiresAt = new Date(Date.now() + 2*86400000).toISOString();
+  const recipient = 'de.sk+night@example.test';
+  const cc = 'nartaexpress@hotmail.com';
+  const requestApi = async (client, path, args) => {
+    assert.equal(path,'bol/review-link');
+    assert.deepEqual(args,{loadId:load,stopKey:stop,documentId:'original'});
+    return {url:'/bol-review#'+id,recipient,cc,expiresAt};
+  };
+  const result = await prepareBolReview({client:{},requestApi,origin,loadId:load,stopKey:stop,documentId:'original'});
+  assert.equal(result.url,origin+'/bol-review#'+id);
+  const draft = bolReviewDraft({...result,loadNumber:load,stopLabel:'Pickup 2',place:'Example warehouse'});
+  const target = new URL(draft.href);
+  assert.equal(decodeURIComponent(target.pathname),recipient);
+  assert.equal(target.searchParams.get('cc'),cc);
+  assert.match(target.searchParams.get('subject'),/L-74/);
+  assert.match(target.searchParams.get('body'),/Pickup 2 · Example warehouse/);
+  assert.ok(target.searchParams.get('body').includes(result.url));
+  assert.match(target.searchParams.get('body'),/confirm everything is in order and I am cleared to depart/);
+  assert.equal(target.searchParams.has('from'),false);
+});
+
+test('manual BOL attachment requires a verified broker and Narta, and retains the original when secure sharing fails', async () => {
+  const origin = 'https://driver.example.test';
+  const recipient = 'assigned@example.test';
+  const cc = 'nartaexpress@hotmail.com';
+  const args = {origin,loadId:'load',stopKey:'pickup',documentId:'doc'};
+  const client = {rpc:async (name, params) => {
+    assert.equal(name,'rr_driver_bol_mail_status');
+    assert.deepEqual(params,{p_load_id:'load',p_stop_key:'pickup',p_document_id:'doc'});
+    return {data:{status:'ready',recipient}};
+  }};
+  for (const url of ['https://another.example/bol-review#stolen','javascript:alert(1)','/bol-review#invalid']) {
+    const result = await prepareBolReview({...args,client,requestApi:async () => ({recipient,cc,url,expiresAt:'2099-01-01'})});
+    assert.deepEqual(result,{recipient,cc,attachmentOnly:true});
+  }
+  const fallback = await prepareBolReview({...args,client,requestApi:async () => {throw Error('offline');}});
+  const draft = bolReviewDraft({...fallback,loadNumber:'123',stopLabel:'Pickup'});
+  assert.doesNotMatch(new URL(draft.href).searchParams.get('body'),/https?:|attached/i);
+  assert.equal(bolReviewDraft({...fallback,recipient:recipient+'\r\nBcc: injected@example.test'}),null);
+  assert.equal(bolReviewDraft({...fallback,cc:'wrong@example.test'}),null);
+  const blocked = await prepareBolReview({...args,client:{rpc:async () => ({data:{status:'unavailable',recipient}})},requestApi:async () => {throw Error();}});
+  assert.ok(blocked.error);
+  assert.equal(blocked.recipient,undefined);
+});
+
+test('only the original still-active save gesture can hand a new BOL to Mail once', () => {
+  const browser = new EventTarget();
+  browser.document = new EventTarget();
+  browser.document.visibilityState = 'visible';
+  const activation = {isActive:true};
+  browser.navigator = {userActivation:activation};
+  const immediate = captureBolMailGesture(browser);
+  assert.equal(immediate.take(),true);
+  assert.equal(immediate.take(),false);
+  for (const event of ['pointerdown','keydown','visibilitychange','blur','pagehide']) {
+    const gesture = captureBolMailGesture(browser);
+    (['blur','pagehide'].includes(event) ? browser : browser.document).dispatchEvent(new Event(event));
+    assert.equal(gesture.take(),false);
+  }
+  const delayed = captureBolMailGesture(browser);
+  activation.isActive = false;
+  assert.equal(delayed.take(),false);
+  assert.equal(captureBolMailGesture(browser),null);
 });

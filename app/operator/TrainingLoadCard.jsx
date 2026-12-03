@@ -3,6 +3,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {appointment} from './portalData.js';
 import {stopStillOpen} from './stopGuide.js';
+import {stopPresentation} from './stopPresentation.js';
 import {useArrivalSnapshot} from './PendingStopArrivals.jsx';
 import {DetentionSummaryTarget} from './DetentionReminder.jsx';
 import css from './trainingLoadCard.module.css';
@@ -33,28 +34,46 @@ function StopIcon({kind}) {
   </svg>;
 }
 
-function CopyReference({reference, label}) {
-  const [message,setMessage] = useState('');
+function CopyButton({value,label,children}) {
+  const [result,setResult] = useState('');
   async function copy() {
     try {
-      await navigator.clipboard.writeText(String(reference));
-      setMessage('Copied');
+      await navigator.clipboard.writeText(value);
+      setResult('Copied');
     } catch {
-      setMessage('Select the number to copy');
+      setResult('Select the text to copy');
     }
   }
-  return <div className={css.reference}>
-    <div><small>{label} number</small><strong>{reference}</strong></div>
-    <button type="button" className={css.copy} onClick={copy} aria-label={'Copy ' + label.toLowerCase() + ' reference'}><StopIcon kind="copy"/> Copy</button>
-    {message && <small className={css.copyStatus} role="status">{message}</small>}
+  return <button type="button" className={children ? css.refButton : css.copy} onClick={copy} aria-label={'Copy ' + label}>
+    {children}<StopIcon kind="copy"/><span aria-live="polite">{result || (!children && 'Copy')}</span>
+  </button>;
+}
+
+function References({rows,label}) {
+  if (!rows.length) return <small className={css.noReference}>{label} reference not provided</small>;
+  function number(row) {
+    const primary = row.label.split(' ')[0].toLowerCase() === label.split(' ')[0].toLowerCase();
+    const copyLabel = label.toLowerCase() + ' ' + (primary ? 'number' : row.label.toLowerCase());
+    if (rows.length > 1) return <CopyButton key={row.label + ':' + row.value} value={row.value} label={copyLabel}>
+      <small>{row.label}</small><strong>{row.value}</strong>
+    </CopyButton>;
+    return <div className={css.reference} key={row.label + ':' + row.value}>
+      <div><small>{row.label}</small><strong>{row.value}</strong></div>
+      <CopyButton value={row.value} label={copyLabel}/>
+    </div>;
+  }
+  return <div className={css.numbers} data-multiple={rows.length > 1 || undefined}>
+    {rows.slice(0,2).map(number)}
+    {rows.length > 2 && <details className={css.moreNumbers}><summary>{rows.length - 2} more {rows.length === 3 ? 'reference' : 'references'}</summary>
+      {rows.slice(2).map(number)}
+    </details>}
   </div>;
 }
 
-function TrainingStop({label, kind, place, address, at, zone, schedule, reference, note, guided,
-  expanded, current, position, total, progress, finished, onExpand, onCollapse, summaryRef, brokerAction, children}) {
+function TrainingStop({label, kind, place, view, at, zone, schedule, note, guided,
+  expanded, current, position, total, progress, finished, onExpand, onCollapse, summaryRef, children}) {
+  const {address,mapsHref,rawAddress,references} = view;
   const city = locality(address);
-  const split = city ? address.lastIndexOf(', ' + city) : -1;
-  const addressLines = split > 0 ? <>{address.slice(0, split)}<br/>{address.slice(split + 2)}</> : address;
   return <li className={css.stop} value={position} data-current={current || undefined} data-finished={finished || undefined} data-progress={progress}>
     <details className={css.stopDetails} open={expanded} onToggle={event => {
       // Notification deep links can also open a stop through its native disclosure.
@@ -74,14 +93,17 @@ function TrainingStop({label, kind, place, address, at, zone, schedule, referenc
       </summary>
       <div className={css.stopBody}>
         <div className={css.placeRow}>
-          {address ? <a className={css.maps} aria-label={'Open ' + label.toLowerCase() + ' in Google Maps: ' + address}
-            href={'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(address)} target="_blank" rel="noreferrer">
+          {mapsHref ? <a className={css.maps} aria-label={'Open ' + label.toLowerCase() + ' in Google Maps: ' + address}
+            href={mapsHref} target="_blank" rel="noreferrer">
             <span className={css.mapLabel}><StopIcon kind="maps"/>Maps</span>
-            <span className={css.address}>{addressLines}</span>
-          </a> : <span className={css.address}>Address pending</span>}
-          {brokerAction}
+            <span className={css.address}>{address}</span>
+          </a> : <span className={css.address}>
+            {rawAddress && rawAddress !== place && <span>{rawAddress}<br/></span>}
+            Confirm the street address with dispatch.
+          </span>}
+          {address && <CopyButton value={address} label={label.toLowerCase() + ' address'}/>}
         </div>
-        {reference ? <CopyReference reference={reference} label={label}/> : <small className={css.noReference}>{label} reference not provided</small>}
+        <References rows={references} label={label}/>
         {note && !guided && <p className={css.note}>{note}</p>}
         {children}
       </div>
@@ -225,14 +247,16 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
           const trainingPlace = isPickup ? 'Rockford Foam' : 'Owens Corning · Tallmadge Plant';
           const {key,...details} = stop;
           const finished = isFinished(stop);
+          const view = stopPresentation(load,stop,stops);
+          const phoneTools = brokerAction?.(stop,view.facilityCalls);
           const progress = needsCorrection(stop) ? 'POD correction' : finished ? 'Completed' :
             stop.arrivalNeedsReview ? 'Review arrival' : reportedAt(stop) ? 'Arrived' : stop === expected ? 'Next stop' : 'Upcoming';
           return <TrainingStop key={stopKey(stop)} {...details} label={label} current={stop === first}
             position={stops.indexOf(stop) + 1} total={stops.length} expanded={expandedKey === stopKey(stop)}
             onExpand={() => selectStop(stopKey(stop))} onCollapse={() => selectStop(stopKey(stop) === currentKey ? null : currentKey)}
-            summaryRef={stop === first ? currentHeading : stop === lastFinished ? completedHeading : undefined} finished={finished} progress={progress} brokerAction={brokerAction?.(stop)} guided={Boolean(stop.key && (arrivalActive || stop.arrivedAt))} place={stop.place || (rehearsal ? trainingPlace : null)}>
+            summaryRef={stop === first ? currentHeading : stop === lastFinished ? completedHeading : undefined} finished={finished} progress={progress} view={view} guided={Boolean(stop.key && (arrivalActive || stop.arrivedAt))} place={view.place || (rehearsal ? trainingPlace : null)}>
             {rehearsal && !isPickup && <p className={css.note}>Check in at <b>Lot 2</b>. Wait for release before going to the plant.</p>}
-            {stop.key && stopControls?.(stop,label)}
+            {stop.key && stopControls ? stopControls(stop,label,phoneTools) : phoneTools}
           </TrainingStop>;
         })}
       </ol></DetentionSummaryTarget.Provider>

@@ -242,3 +242,31 @@
 }
 .weekFilter { justify-self: start; color: var(--muted); font-size: .875rem; }
 .weekFilter summary { cursor: pointer; min-height: 44px; align-content: center; }
+
+.stopTools {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(82px,100%),1fr));
+  align-items: start;
+  gap: 4px;
+  max-width: 28rem;
+}
+.stopTools > details { min-width: 0; }
+.stopTools > details[open] { grid-column: 1/-1; }
+.stopTools > details > summary { width: 100%; box-sizing: border-box; }
+.shell .stopTools > a, .shell .stopTools summary, .shell .stopTools > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: 44px;
+  padding: 5px 3px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--accent);
+  font-size: .83rem;
+  font-weight: 650;
+  line-height: 1.2;
+  text-decoration: none;
+}

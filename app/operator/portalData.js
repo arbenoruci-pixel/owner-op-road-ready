@@ -1,7 +1,6 @@
 import { createClient } from '@supabase/supabase-js';
 
-const project = 'https://ghwkcgczuwctzxsxmqzx.supabase.co';
-const publicKey = 'sb_publishable_YP8uKzWiV-l-ZiJhy9smbQ_hmbEPBrb';
+import {portalProject as project, portalPublicKey as publicKey} from '../../lib/rr-lease/portal-project.js';
 
 async function operatorFetch(input, init) {
   const url = new URL(typeof input === 'string' ? input : input.url || input.href);
