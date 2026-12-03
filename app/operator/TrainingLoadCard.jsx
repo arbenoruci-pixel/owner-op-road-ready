@@ -88,9 +88,9 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
   const active = load.load_type !== 'TONU' && ['assigned','picked_up','staging'].includes(load.status);
   const expected = active ? stops.find(stop => stopStillOpen(stop, stops, load.status)) : null;
   const correction = stops.find(stop => stop.pods?.some(p => p.rejected) && !stop.pods?.some(p => !p.rejected));
-  const focus = expected || correction || (!active ? stops.at(-1) : null);
+  const focus = expected || correction || (!active && load.load_type !== 'TONU' ? stops.at(-1) : null);
   const current = focus ? stops.indexOf(focus) + 1 : 0;
-  const stage = focus ? (focus.pods?.some(p => p.rejected) && !focus.pods?.some(p => !p.rejected) ? 'POD correction' :
+  const stage = focus ? (focus.pods?.some(p => p.rejected) && !focus.pods?.some(p => !p.rejected) ? 'POD correction' : !active ? status :
     focus.doneAt || focus.pods?.some(p => !p.rejected) ? 'Stop complete' :
     focus.arrivedAt ? 'At ' + focus.kind : 'Next: ' + focus.kind) : (active ? 'Route pending' : status);
   return <details className={css.card} open={initialOpen}>
