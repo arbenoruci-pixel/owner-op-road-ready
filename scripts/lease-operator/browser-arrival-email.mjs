@@ -44,6 +44,13 @@ async function visit(browser, viewport, options = {}) {
   }, {sessionUser});
   const stops = [{...pickup}, {...delivery}];
   if (options.multiStop) stops.push({...delivery,key:'delivery-2',number:2,place:'Westside Distribution',address:'300 Fixture Lane, Madison, WI 53704',reference:'DEL-200'});
+  if (options.podDates) {
+    const {prior,current,corrected} = options.podDates;
+    stops[0].doneAt = prior;
+    stops[1].pods = [{id:'first-pod',name:'first.pdf',attachedAt:prior}];
+    stops[2].pods = [{id:'last-pod',name:'last.pdf',attachedAt:corrected ? prior : current}];
+    if (corrected) stops[2].pods.push({id:'replacement-pod',name:'correction.pdf',attachedAt:current});
+  }
   const completions = [];
   let failCompletion = Boolean(options.failCompletion);
   if (options.facility) stops[0].note += '\nShipper email: shipper@example.test';
@@ -124,13 +131,36 @@ async function visit(browser, viewport, options = {}) {
     return route.fulfill({json:data});
   });
   await page.goto(origin + '/operator',{waitUntil:'domcontentloaded',timeout:30000});
-  await page.getByText(pickup.place, {exact:true}).first().waitFor({timeout:15000}).catch(async error => {
+  const ready = options.podDates ? 'No assigned loads.' : pickup.place;
+  await page.getByText(ready,{exact:true}).first().waitFor({timeout:15000}).catch(async error => {
     console.error(await page.locator('body').innerText(), unexpected, errors); throw error;
   });
   return {page, context, completions, arrivals:() => arrivals, check() {
     assert.deepEqual(errors,[]);
     assert.deepEqual(unexpected,[]);
   }};
+}
+
+async function historyWeekForPods(browser) {
+  const current = new Date();
+  const prior = new Date(current.getTime() - 7 * 86400000);
+  for (const corrected of [false,true]) {
+    const {page,context,check} = await visit(browser,{width:375,height:667},{
+      multiStop:true,podDates:{prior:prior.toISOString(),current:current.toISOString(),corrected},
+    });
+    try {
+      const completed = page.locator('details[data-compact] > summary').filter({hasText:load.load_number});
+      const emptyWeek = page.getByText('No completed loads in this week.');
+      await (corrected ? emptyWeek : completed).waitFor();
+      await page.locator('summary').filter({hasText:/^Week of/}).click();
+      const week = page.getByLabel('Week',{exact:true});
+      const lastWeek = new Date((await week.inputValue()) + 'T12:00:00Z');
+      lastWeek.setUTCDate(lastWeek.getUTCDate()-7);
+      await week.fill(lastWeek.toISOString().slice(0,10));
+      await (corrected ? completed : emptyWeek).waitFor();
+      check();
+    } finally {await context.close();}
+  }
 }
 
 async function acceptTrainingLoad(browser) {
@@ -333,6 +363,7 @@ try {
   await guidedStops(browser,false);
   await guidedStops(browser,true);
   await acceptTrainingLoad(browser);
+  await historyWeekForPods(browser);
   // An out-of-order stop keeps its own confirmation, draft and first offline timestamp.
   const {page,context,arrivals,check} = await visit(browser,{width:390,height:844});
   const receiver = page.getByRole('listitem').filter({hasText:delivery.place});
@@ -348,13 +379,15 @@ try {
   assert.match(await draft.innerText(),/Saved on this phone/);
   assert.match(await draft.innerText(),/Fixture Receiving/);
   assert.equal(arrivals(),0);
-  const completeDelivery = receiver.getByRole('button',{name:'Complete delivery',exact:true,includeHidden:true});
-  assert.equal(await completeDelivery.isDisabled(),true,'Completion waits for the pending arrival to sync.');
+  await draft.getByRole('button',{name:'Close arrival email'}).click();
+  const waiting = receiver.getByRole('button',{name:'Waiting for arrival to sync…',exact:true});
+  assert.equal(await waiting.isDisabled(),true,'Completion waits for the pending arrival to sync.');
+  await receiver.getByRole('button',{name:'Email arrival update'}).click();
   await context.setOffline(false);
   await draft.getByText('Dispatch email queued.').waitFor();
   assert.equal(arrivals(),1);
   await draft.getByRole('button',{name:'Close arrival email'}).click();
-  assert.equal(await completeDelivery.isEnabled(),true);
+  assert.equal(await receiver.getByRole('button',{name:'Complete delivery',exact:true}).isEnabled(),true);
   check();
   await context.close();
 } finally {

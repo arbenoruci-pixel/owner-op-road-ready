@@ -288,8 +288,14 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
  useEffect(() => {
    if (!onProgress || !stops?.length || load.load_type !== 'FREIGHT') return;
    const finished = stops.every(stop => !stopStillOpen(stop,stops,load.status));
-   const times = [load.pod_received_at,...stops.map(stop => stop.doneAt)].map(value => Date.parse(value)).filter(Number.isFinite);
-   const finishDay = finished && times.length ? chicagoDay(new Date(Math.max(...times))) : null;
+   // Each stop first closes on a completion or its first attached POD.
+   // A corrected POD can arrive later without changing the week of delivery.
+   const times = stops.map(stop => {
+     const receipts = [stop.doneAt,...(stop.pods || []).map(pod => pod.attachedAt)].map(Date.parse).filter(Number.isFinite);
+     return receipts.length ? Math.min(...receipts) : NaN;
+   }).filter(Number.isFinite);
+   const lastDone = times.length ? Math.max(...times) : Date.parse(load.pod_received_at);
+   const finishDay = finished && Number.isFinite(lastDone) ? chicagoDay(new Date(lastDone)) : null;
    onProgress(load, finished, finishDay);
  }, [onProgress, stops, load]);
  const routePodStatus = deliveries.length > 1 ? (documented ? 'PODs received · ' + documented + '/' + deliveries.length : '') : podStatus;
@@ -379,10 +385,11 @@ function Loads({operator,driverView,personalLayout,refresh,done,transportFile,on
  const history = loads.filter(load => {
    if (active.includes(load)) return false;
    const rejected = pods.some(p => p.load_id === load.id && p.review_status === 'REJECTED');
+   const fallbackTime = personalLayout ? Date.parse(load.pod_received_at || load.updated_at) : NaN;
    const date = load.actual_delivery_date || load.cancelled_at?.slice(0,10) ||
      (isOperationallyFinished(load) ? routeProgress[load.id].day : null) ||
-     (personalLayout && (load.pod_received_at || load.updated_at || '').slice(0,10));
-   if (!load.actual_delivery_date && rejected) return true;
+     (Number.isFinite(fallbackTime) ? chicagoDay(new Date(fallbackTime)) : null);
+   if (!load.actual_delivery_date && rejected && !isOperationallyFinished(load)) return true;
    return date ? date >= week && date < moveDay(week,7) : personalLayout;
  });
  const card=(load,completed=false)=><LoadDetails initialOpen={!completed && load.id===active[0]?.id}
