@@ -3,7 +3,7 @@ import test from 'node:test';
 import {PDFDict, PDFDocument, PDFName, PDFRawStream} from 'pdf-lib';
 import {uploadReviewedPod} from '../../app/operator/podUpload.js';
 import {buildPodScanPdf} from '../../app/operator/podScanPdf.js';
-import {MAX_PHOTO_PAGES} from '../v110328/scanIntake.js';
+import {MAX_PHOTO_PAGES, MAX_POD_PHOTO_PAGES, MAX_POD_SOURCE_BYTES, validateSelection} from '../v110328/scanIntake.js';
 
 // 4 × 6 RGB JPEG. Add a comment byte to distinguish each prepared page.
 const jpeg = Buffer.from(
@@ -26,7 +26,7 @@ test('one photographed POD page becomes a PDF with a safe load-specific name', a
 });
 
 test('the PDF embeds every prepared JPEG byte-for-byte in reviewed order', async () => {
-  const inReviewOrder = Array.from({length: MAX_PHOTO_PAGES}, (_, i) => page(MAX_PHOTO_PAGES - i));
+  const inReviewOrder = Array.from({length: MAX_POD_PHOTO_PAGES}, (_, i) => page(MAX_POD_PHOTO_PAGES - i));
   const pdf = await buildPodScanPdf(inReviewOrder);
   const doc = await PDFDocument.load(await pdf.arrayBuffer());
   assert.equal(doc.getPageCount(), inReviewOrder.length);
@@ -39,7 +39,7 @@ test('the PDF embeds every prepared JPEG byte-for-byte in reviewed order', async
 
 test('empty or over-limit scans cannot become an incomplete POD attachment', async () => {
   await assert.rejects(buildPodScanPdf([]), /Choose between 1 and/);
-  const tooMany = Array.from({length: MAX_PHOTO_PAGES + 1}, (_, i) => page(i));
+  const tooMany = Array.from({length: MAX_POD_PHOTO_PAGES + 1}, (_, i) => page(i));
   await assert.rejects(buildPodScanPdf(tooMany), /Choose between 1 and/);
 });
 
@@ -83,4 +83,24 @@ test('pickup BOL uses a distinct file name and keeps the scan pages in order', a
   assert.match(pdf.name, /^BOL-0123-Pickup-2-\d{4}-\d{2}-\d{2}\.pdf$/);
   assert.equal((await PDFDocument.load(await pdf.arrayBuffer())).getPageCount(), 2);
   assert.ok(pdf.size <= 2900000);
+});
+
+
+test('17 iPhone photos can be selected together and all 17 pages are exported', async () => {
+  const limits = {maxPages: MAX_POD_PHOTO_PAGES, maxBytes: MAX_POD_SOURCE_BYTES};
+  const originals = Array.from({length:17}, () => ({type:'image/jpeg',size:5*1024*1024}));
+  assert.doesNotThrow(() => validateSelection([], originals, limits));
+  assert.doesNotThrow(() => validateSelection(originals.slice(0,8), originals.slice(8), limits));
+  assert.throws(() => validateSelection([], originals), /Choose up to 8/);
+  assert.throws(() => validateSelection([], Array.from({length:31}, () => originals[0]), limits), /Choose up to 30/);
+  assert.throws(() => validateSelection([], Array.from({length:30}, () => ({type:'image/jpeg',size:6*1024*1024})), limits), /150 MB/);
+  const pdf = await buildPodScanPdf(Array.from({length:17}, (_, i) => page(i+1)), 'TEST-17');
+  assert.equal((await PDFDocument.load(await pdf.arrayBuffer())).getPageCount(),17);
+  assert.ok(pdf.size <= 3*1024*1024);
+});
+
+test('BOL and maintenance retain their existing eight-page limit', async () => {
+  const pages = Array.from({length:9}, (_,i) => page(i+1));
+  await assert.rejects(buildPodScanPdf(pages,'TEST','bol'), /Choose between 1 and 8/);
+  await assert.rejects(buildPodScanPdf(pages,'TEST','maintenance'), /Choose between 1 and 8/);
 });
