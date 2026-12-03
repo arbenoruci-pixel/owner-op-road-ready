@@ -1,4 +1,7 @@
 export const MAX_PHOTO_PAGES = 8;
+// Driver PODs can include many delivery receipts; keep other readers at their existing limits.
+export const MAX_POD_PHOTO_PAGES = 30;
+export const MAX_POD_SOURCE_BYTES = 150 * 1024 * 1024;
 export const MAX_DOCUMENT_BYTES = 25 * 1024 * 1024;
 export const FULL_PAGE = Object.freeze([{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}]);
 export const PHOTO_ACCEPT = 'image/jpeg,image/png,image/webp,image/heic,image/heif,image/avif,.heic,.heif';
@@ -29,13 +32,13 @@ export async function normalizeScanFile(file) {
   if (!type) throw new Error('Choose a photo, PDF, TXT or CSV file. This file format could not be opened.');
   return file.type === type ? file : new File([file],file.name,{type,lastModified:file.lastModified});
 }
-export function validateSelection(current, incoming) {
+export function validateSelection(current, incoming, {maxPages = MAX_PHOTO_PAGES, maxBytes = MAX_DOCUMENT_BYTES} = {}) {
   if (!incoming.length) return;
   const combined = [...current,...incoming];
   const images = combined.every(file => file.type.startsWith('image/'));
   if (!images && combined.length > 1) throw new Error('Keep one document per scan. Remove the current pages before choosing a PDF or another file.');
-  if (images && combined.length > MAX_PHOTO_PAGES) throw new Error(`Choose up to ${MAX_PHOTO_PAGES} photos for one document. No pages were added.`);
-  if (combined.reduce((size,file) => size + file.size,0) > MAX_DOCUMENT_BYTES) throw new Error('The selected document is over 25 MB. Choose smaller photos or a smaller PDF.');
+  if (images && combined.length > maxPages) throw new Error(`Choose up to ${maxPages} photos for one document. No pages were added.`);
+  if (combined.reduce((size,file) => size + file.size,0) > maxBytes) throw new Error(`The selected document is over ${maxBytes / (1024 * 1024)} MB. Choose smaller photos or a smaller PDF.`);
 }
 export function movePage(pages, id, direction) {
   const from = pages.findIndex(page => page.id === id), to = from + direction;
