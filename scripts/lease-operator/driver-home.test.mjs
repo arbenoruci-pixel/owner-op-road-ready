@@ -85,7 +85,7 @@ test('load card puts actual stops and assigned POD controls ahead of broker copy
 test('an arrived stop leads the route while preserving its number, key and controls', () => {
   const load = {id:'fixture',load_number:'RC-168',status:'assigned',load_type:'FREIGHT',steps:[]};
   const stops = [
-    {key:'p-1',kind:'pickup',number:1,place:'First shipper'},
+    {key:'p-1',kind:'pickup',number:1,place:'First shipper',arrivedAt:'2026-12-02T10:00:00Z'},
     {key:'d-1',kind:'delivery',number:1,place:'First receiver'},
     {key:'d-2',kind:'delivery',number:2,place:'Second receiver',arrivedAt:'2026-12-02T12:00:00Z'},
   ];

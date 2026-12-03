@@ -97,7 +97,16 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
   }
   const openStops = active ? stops.filter(stop => stopStillOpen(stop, stops, load.status)) : [];
   const expected = openStops[0];
-  const atStop = openStops.find(stop => reportedAt(stop));
+  // A previous stop can still be open when the driver checks in at the next one.
+  let atStop = null;
+  let latestArrival = -Infinity;
+  for (const stop of openStops) {
+    const time = Date.parse(reportedAt(stop));
+    if (time >= latestArrival) {
+      latestArrival = time;
+      atStop = stop;
+    }
+  }
   const correction = stops.find(stop => stop.pods?.some(p => p.rejected) && !stop.pods?.some(p => !p.rejected));
   const focus = atStop || expected || correction || (!active && load.load_type !== 'TONU' ? stops.at(-1) : null);
   // Keep the actionable stop above the earlier stops on a long route. Its
