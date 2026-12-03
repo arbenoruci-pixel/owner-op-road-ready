@@ -5,7 +5,7 @@ import CameraAdapterV3 from '../../source/src/modules/scan/v3/CameraAdapterV3.js
 import ReviewScreenV3 from '../../source/src/modules/scan/v3/ReviewScreenV3.jsx';
 import {scannerEngineV3} from '../../source/src/modules/scan/v3/ScannerEngineV3.js';
 import {finalizePodCrop, preparePodCrop, processPodPage} from './podPageClient.js';
-import {MAX_PHOTO_PAGES, PHOTO_ACCEPT, normalizeScanFile, validateSelection} from '../../scripts/v110328/scanIntake.js';
+import {MAX_PHOTO_PAGES, MAX_POD_PHOTO_PAGES, MAX_POD_SOURCE_BYTES, PHOTO_ACCEPT, normalizeScanFile, validateSelection} from '../../scripts/v110328/scanIntake.js';
 import {buildPodScanPdf} from './podScanPdf.js';
 import {rememberReceiptPhotos,rememberReceiptPhotoSource} from './maintenanceReceiptPhotos.js';
 import {uploadReviewedPod} from './podUpload.js';
@@ -52,6 +52,8 @@ function scannedPage(original, result, corners, rotation, smallPrintReview) {
 export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel, purpose = 'pod'}) {
   const receipt = purpose === 'maintenance';
   const bol = purpose === 'bol';
+  const pageLimit = receipt || bol ? MAX_PHOTO_PAGES : MAX_POD_PHOTO_PAGES;
+  const selectionLimits = receipt || bol ? undefined : {maxPages: pageLimit, maxBytes: MAX_POD_SOURCE_BYTES};
   const documentLabel = bol ? 'BOL' : 'POD';
   const scanLabel = receipt ? 'Receipt scanner' : documentLabel + ' scanner';
   const submitStatus = receipt ? 'Preparing receipt…' : bol ? 'Saving BOL…' : 'Uploading POD…';
@@ -127,7 +129,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
         if (!photo.type.startsWith('image/')) throw new Error('Choose a photo here. To attach an existing PDF, close the scanner and choose a file.');
         incoming.push(photo);
       }
-      validateSelection(pages.filter((_, i) => i !== replaceIndex).map(page => page.original), incoming);
+      validateSelection(pages.filter((_, i) => i !== replaceIndex).map(page => page.original), incoming, selectionLimits);
       const added = [];
       for (const photo of incoming) {
         if (!mounted.current) return;
@@ -212,7 +214,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
 
   const review = view === 'pages' && current;
   const uploading = busy === submitStatus;
-  const canAdd = pages.length < MAX_PHOTO_PAGES;
+  const canAdd = pages.length < pageLimit;
   const reviewNote = [
     current?.needsReview && (receipt ? 'Full photo kept. Check that every item and the total are visible.' : 'Full photo kept. Check the edges and signature.'),
     current?.smallPrintReview ? 'Check small print before using this PDF.' : current?.issue,
