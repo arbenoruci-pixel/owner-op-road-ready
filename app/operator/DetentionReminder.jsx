@@ -54,16 +54,16 @@ export function DetentionCard({state,load,stop,label,now,edit,beginEdit,cancelEd
   const email = detentionEmail(load,stop,label,state.checkInAt);
   const phones = stepPhones({label:'Broker contact',body:'Call the broker.'},load);
   const contact = <div className={css.detentionActions}>
-    {email && <a href={email.href}>Email broker about detention</a>}
+    {email && <a href={email.href}><span className={css.contactIcon} aria-hidden="true">✉</span>Email broker about detention</a>}
     {phones.map(phone => <a key={phone.href} href={phone.href}>Call broker · {phone.label}</a>)}
     {!email && !phones.length && <small>Ask dispatch for the broker’s contact information.</small>}
-    <button type="button" disabled={busy} onClick={markContacted}>Mark broker notified</button>
+    <button type="button" disabled={busy} onClick={markContacted}><span className={css.contactIcon} aria-hidden="true">✓</span>Mark broker notified</button>
   </div>;
-  return <section className={css.guide} aria-label={label + ' detention reminder'} data-detaining={!notified && stage.kind !== 'waiting' || undefined}>
+  return <section className={css.guide} aria-label={label + ' detention reminder'} data-detention-stage={stage.kind} data-detaining={!notified && stage.kind !== 'waiting' || undefined}>
     {summaryTarget && ['soon','due'].includes(stage.kind) && createPortal(<strong>{label} · {heading}</strong>,summaryTarget)}
     <h4 role="status">{heading}</h4>
     {notified ? <small>{stopArrivalTime(state.contactedAt,stop.zone)}</small> : <>
-      <div>Notify by <strong>{stopArrivalTime(state.notifyAt,stop.zone)}</strong></div>
+      <div className={css.deadline}>Notify by <strong>{stopArrivalTime(state.notifyAt,stop.zone)}</strong></div>
       <small>{state.noticeSource === 'broker' ? 'Broker notification rule' : 'Company reminder'} · {state.noticeMinutes} min after check-in</small>
       {state.noticeSource === 'company' && <small>Confirm the broker’s detention terms.</small>}
       {stage.kind === 'waiting' ? <details><summary>Contact broker early</summary>{contact}</details> : contact}
