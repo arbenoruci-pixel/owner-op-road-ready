@@ -96,7 +96,7 @@ async function visit(browser, viewport, options = {}) {
       case 'rr_lease_open_driver_workspace':
         data = [options.owner ? {...operator,workspace_kind:'carrier',driver_user_id:null,carrier_user_id:uid} : operator];
         break;
-      case 'rr_lease_loads': data = [{...load,load_number:options.ratecon ? 'TEST-FIX-100' : load.load_number,broker_rules:{
+      case 'rr_lease_loads': data = [{...load,status:options.staging ? 'staging' : load.status,load_number:options.ratecon ? 'TEST-FIX-100' : load.load_number,broker_rules:{
         ...(options.broker === false ? {} : load.broker_rules),
         ...(options.phone ? {brokerPhone:options.phone} : {}),
       }}]; break;
@@ -493,6 +493,22 @@ try {
     assert.equal(new URL(await launch.getAttribute('href')).pathname,'shipper@example.test');
     check();
     await context.close();
+  }
+  for (const owner of [false,true]) {
+    const {page,context,arrivals,check} = await visit(browser,{width:390,height:844},{staging:true,owner});
+    try {
+      const pickupRow = page.getByRole('listitem').filter({hasText:pickup.place});
+      const email = pickupRow.getByRole('link',{name:'Email broker',exact:true});
+      await email.waitFor();
+      const draft = new URL(await email.getAttribute('href'));
+      assert.equal(draft.pathname,'assigned@example.test');
+      assert.equal(draft.searchParams.get('subject'),'Load #' + load.load_number);
+      await pickupRow.getByText(/Rate confirmation pending/).waitFor();
+      assert.equal(await pickupRow.getByRole('button',{name:'Arrive at shipper',exact:true}).count(),0);
+      assert.equal(await pickupRow.getByRole('button',{name:'Add BOL',exact:true}).count(),0);
+      assert.equal(arrivals(),0);
+      check();
+    } finally {await context.close();}
   }
   await pickupBolHandoff(browser);
   await guidedStops(browser,false);
