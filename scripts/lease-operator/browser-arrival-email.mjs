@@ -1,5 +1,6 @@
 // Run against a local RoadReady server. All data calls and email handoffs use synthetic fixtures.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 
 const {chromium} = await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright');
@@ -26,13 +27,14 @@ const delivery = {...pickup,key:'delivery-1',kind:'delivery',place:'Fixture Rece
 async function visit(browser, viewport, options = {}) {
   const context = await browser.newContext({viewport, isMobile:true, hasTouch:true, serviceWorkers:'block'});
   const page = await context.newPage();
+  page.setDefaultTimeout(8000);
   const sessionUser = {id:uid, email:'driver@example.test', aud:'authenticated', role:'authenticated', app_metadata:{}, user_metadata:{}};
   await context.addInitScript(({sessionUser}) => {
     document.addEventListener('click', event => {
-      const anchor = event.target.closest?.('a[href^="mailto:"]');
+      const anchor = event.target.closest?.('a[href^="mailto:"],a[href^="tel:"]');
       if (anchor) {
         event.preventDefault();
-        window.fixtureMailHandoffs = [...(window.fixtureMailHandoffs || []), anchor.href];
+        window.fixtureHandoffs = [...(window.fixtureHandoffs || []), anchor.href];
       }
     }, true);
     const expires_at = Math.floor(Date.now()/1000) + 3600;
@@ -41,6 +43,9 @@ async function visit(browser, viewport, options = {}) {
     localStorage.setItem('road-ready-leased-operator-v1',JSON.stringify({access_token:token,refresh_token:'fixture',token_type:'bearer',expires_in:3600,expires_at,user:sessionUser}));
   }, {sessionUser});
   const stops = [{...pickup}, {...delivery}];
+  if (options.multiStop) stops.push({...delivery,key:'delivery-2',number:2,place:'Westside Distribution',address:'300 Fixture Lane, Madison, WI 53704',reference:'DEL-200'});
+  const completions = [];
+  let failCompletion = Boolean(options.failCompletion);
   if (options.facility) stops[0].note += '\nShipper email: shipper@example.test';
   if (options.arrived) stops[0].arrivedAt = '2026-12-02T16:00:00Z';
   if (options.timeEnabled === false) stops[0].arrivalTimeEnabled = false;
@@ -63,12 +68,46 @@ async function visit(browser, viewport, options = {}) {
     }
     if (req.method() === 'OPTIONS') return route.fulfill({status:204});
     switch (name) {
-      case 'rr_lease_open_driver_workspace': data = [operator]; break;
-      case 'rr_lease_loads': data = [{...load, broker_rules:options.broker === false ? {} : load.broker_rules}]; break;
+      case 'rr_lease_open_driver_workspace':
+        data = [options.owner ? {...operator,workspace_kind:'carrier',driver_user_id:null,carrier_user_id:uid} : operator];
+        break;
+      case 'rr_lease_loads': data = [{...load,load_number:options.ratecon ? 'TEST-FIX-100' : load.load_number,broker_rules:{
+        ...(options.broker === false ? {} : load.broker_rules),
+        ...(options.phone ? {brokerPhone:options.phone} : {}),
+      }}]; break;
       case 'rr_lease_driver_route': data = stops; break;
       case 'rr_driver_notices': data = {items:[],total:0}; break;
-      case 'rr_lease_documents': case 'rr_driver_detention_stops': case 'rr_pickup_bol_list':
+      case 'rr_lease_documents':
+        data = url.searchParams.has('kind') ? (options.ratecon?.doc || null) : options.ratecon ? [options.ratecon.doc] : [];
+        break;
+      case 'rr_lease_download_chunk':
+        assert.equal(req.postDataJSON().p_document_id,options.ratecon.doc.id);
+        data = options.ratecon.encoded;
+        break;
+      case 'rr_ratecon_driver_test': {
+        const args = req.postDataJSON();
+        assert.equal(args.p_document,options.ratecon.doc.id);
+        assert.equal(args.p_hash,options.ratecon.doc.sha256);
+        if (args.p_signer) options.ratecon.receipt = {signer:args.p_signer,accepted_at:new Date().toISOString()};
+        data = options.ratecon.receipt;
+        break;
+      }
+      case 'rr_driver_detention_stops': case 'rr_pickup_bol_list':
       case 'rr_lease_step3_pod_status': case 'rr_lease_pod_correction_loads': data = []; break;
+      case 'rr_lease_driver_stop_done': {
+        const body = req.postDataJSON();
+        assert.equal(body.p_load_id,loadId);
+        const stop = stops.find(stop => stop.key === body.p_stop_key);
+        assert.ok(stop);
+        if (failCompletion) {
+          failCompletion = false;
+          return route.fulfill({status:409,json:{code:'40001',message:'Fixture stop was not saved. Retry.'}});
+        }
+        stop.doneAt ||= new Date().toISOString();
+        completions.push(stop.key);
+        data = true;
+        break;
+      }
       case 'rr_lease_driver_stop_arrive': case 'rr_lease_driver_stop_arrive_at': {
         const body = req.postDataJSON();
         assert.equal(body.p_load_id,loadId);
@@ -84,14 +123,47 @@ async function visit(browser, viewport, options = {}) {
     }
     return route.fulfill({json:data});
   });
-  await page.goto(origin + '/operator');
+  await page.goto(origin + '/operator',{waitUntil:'domcontentloaded',timeout:30000});
   await page.getByText(pickup.place, {exact:true}).first().waitFor({timeout:15000}).catch(async error => {
     console.error(await page.locator('body').innerText(), unexpected, errors); throw error;
   });
-  return {page, context, arrivals:() => arrivals, check() {
+  return {page, context, completions, arrivals:() => arrivals, check() {
     assert.deepEqual(errors,[]);
     assert.deepEqual(unexpected,[]);
   }};
+}
+
+async function acceptTrainingLoad(browser) {
+  const {PDFDocument} = await import('pdf-lib');
+  const pdf = await PDFDocument.create();
+  pdf.addPage().drawText('Synthetic rate confirmation');
+  const bytes = Buffer.from(await pdf.save());
+  const ratecon = {
+    doc:{id:'00000000-0000-4000-8000-000000000004',file_name:'fixture-rate.pdf',kind:'ratecon',is_current:true,
+      revision:1,storage_backend:'database',is_ready:true,chunk_count:1,mime_type:'application/pdf',
+      byte_size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')},
+    encoded:bytes.toString('base64'),receipt:{accepted_at:null},
+  };
+  const {page,context,check} = await visit(browser,{width:375,height:667},{ratecon});
+  try {
+    await page.getByText('Needs your review',{exact:true}).waitFor();
+    const receiver = page.getByRole('listitem').filter({hasText:delivery.place});
+    await receiver.locator('summary').first().tap();
+    await page.getByRole('button',{name:'Rate Con PDF'}).tap();
+    const dialog = page.getByRole('dialog',{name:'Rate confirmation'});
+    await dialog.getByRole('img',{name:'Page 1 of 1'}).waitFor({timeout:30000});
+    await dialog.getByRole('button',{name:'Close',exact:true}).tap();
+    await page.getByRole('textbox',{name:'Your full name'}).fill('Example Driver');
+    await page.getByRole('checkbox',{name:/I reviewed this rate/}).check();
+    await page.getByRole('button',{name:'Agree & sign test confirmation'}).tap();
+    await page.getByText('Accepted',{exact:true}).waitFor();
+    const pickupRow = page.getByRole('listitem').filter({hasText:pickup.place});
+    await pickupRow.locator(':scope > details[open]').waitFor();
+    assert.equal(await receiver.locator(':scope > details[open]').count(),0);
+    await checkButton(page,pickupRow.getByRole('button',{name:'Arrive at shipper'}));
+    assert.equal(ratecon.receipt.signer,'Example Driver');
+    check();
+  } finally {await context.close();}
 }
 
 async function checkButton(page, button) {
@@ -105,6 +177,97 @@ async function checkButton(page, button) {
     return el.contains(document.elementFromPoint(x + width/2,y + height/2));
   }), 'The action is unobstructed.');
   return {y:Math.round(box.y),height:Math.round(box.height)};
+}
+
+async function guidedStops(browser, owner) {
+  const {page,context,completions,check} = await visit(browser,{width:375,height:667},{
+    owner, multiStop:true, phone:owner ? null : '(312) 555-0187 ext 24', failCompletion:!owner,
+  });
+  const timeline = page.getByRole('list',{name:'Route stops'});
+  const pickupRow = timeline.getByRole('listitem').filter({hasText:pickup.place});
+  const firstDelivery = timeline.getByRole('listitem').filter({hasText:delivery.place});
+  const lastDelivery = timeline.getByRole('listitem').filter({hasText:'Westside Distribution'});
+  const openRows = timeline.locator('li > details[open]');
+  async function verifyFocus(row) {
+    await row.locator(':scope > details[open]').waitFor();
+    assert.equal(await openRows.count(),1,'Only the selected stop is expanded.');
+    const current = timeline.locator('li[data-current]');
+    assert.equal(await current.count(),1);
+    assert.ok(await current.locator('details').first().evaluate(el => el.open));
+  }
+  async function screenshot(name) {
+    if (process.env.QA_SCREEN_DIR && !owner) {
+      await page.screenshot({path:process.env.QA_SCREEN_DIR + '/guided-' + name + '.png',style:'nextjs-portal {display:none !important}'});
+    }
+  }
+  try {
+    await verifyFocus(pickupRow);
+    await page.getByText('0 of 3 stops complete').waitFor();
+    await checkButton(page,pickupRow.getByRole('button',{name:'Arrive at shipper'}));
+    const broker = pickupRow.getByRole('link',{name:/call broker/i});
+    if (owner) {
+      assert.equal(await broker.count(),0,'A missing broker number never produces a dial link.');
+      const options = pickupRow.locator('summary').getByText('Call broker',{exact:true});
+      await options.tap();
+      await pickupRow.getByText('No assigned broker phone on this load.').waitFor();
+      const entry = pickupRow.getByRole('textbox',{name:'Broker phone'});
+      await entry.fill('312-555-0144');
+      const dial = pickupRow.getByRole('link',{name:'Call 312-555-0144'});
+      assert.equal(await dial.getAttribute('href'),'tel:+13125550144');
+      await options.tap();
+    } else {
+      assert.equal(await broker.getAttribute('href'),'tel:+13125550187;ext=24');
+      await broker.tap();
+      assert.deepEqual(await page.evaluate(() => window.fixtureHandoffs),['tel:+13125550187;ext=24']);
+    }
+    await screenshot('pickup');
+    await pickupRow.getByRole('button',{name:'Arrive at shipper'}).tap();
+    await page.getByRole('button',{name:'Close arrival email'}).tap();
+    const completePickup = pickupRow.getByRole('button',{name:'Complete pickup',exact:true});
+    await completePickup.tap();
+    if (!owner) {
+      await pickupRow.getByRole('alert').waitFor();
+      await verifyFocus(pickupRow);
+      assert.deepEqual(completions,[]);
+      await completePickup.tap();
+    }
+    await verifyFocus(firstDelivery);
+    assert.deepEqual(completions,['pickup-1']);
+    await page.getByText('1 of 3 stops complete').waitFor();
+    assert.match(await pickupRow.locator('summary').first().innerText(),/completed/i);
+    await screenshot('delivery');
+    await page.getByRole('button',{name:'Review completed pickup',exact:true}).tap();
+    await pickupRow.getByRole('button',{name:'Email arrival update'}).waitFor();
+    assert.equal(await openRows.count(),1);
+    await pickupRow.locator('summary').first().tap();
+    await verifyFocus(firstDelivery);
+    await page.reload();
+    await verifyFocus(firstDelivery);
+    assert.deepEqual(completions,['pickup-1']);
+    await firstDelivery.getByRole('button',{name:'Complete delivery 1',exact:true}).tap();
+    await verifyFocus(lastDelivery);
+    await page.getByText('2 of 3 stops complete').waitFor();
+    await lastDelivery.getByRole('button',{name:'Complete delivery 2',exact:true}).tap();
+    const completed = page.locator('summary').filter({hasText:load.load_number}).filter({hasText:/completed/i});
+    await completed.waitFor({state:'attached'});
+    const completedCard = completed.locator('..');
+    assert.equal(await completedCard.evaluate(card => card.open),false);
+    const row = await completed.textContent();
+    assert.match(row,/FIX-100/);
+    assert.doesNotMatch(row,/Appointment|Pickup number|Next stop|\$|Delivery 2/);
+    await completed.waitFor({state:'visible'});
+    await screenshot('completed');
+    await completed.tap();
+    assert.equal(await completedCard.evaluate(card => card.open),true);
+    await completed.tap();
+    await page.reload();
+    await completed.waitFor({state:'attached'});
+    assert.equal(await completedCard.evaluate(card => card.open),false);
+    assert.deepEqual(completions,['pickup-1','delivery-1','delivery-2']);
+    check();
+  } finally {
+    await context.close();
+  }
 }
 
 const browser = await chromium.launch({headless:true, executablePath:process.env.TEST_CHROMIUM_PATH || undefined});
@@ -130,7 +293,7 @@ try {
     await draft.getByRole('textbox',{name:'Shipper email'}).fill('dock@example.test');
     assert.equal(new URL(await open.getAttribute('href')).pathname,'dock@example.test');
     await open.click();
-    assert.equal(await page.evaluate(() => new URL(window.fixtureMailHandoffs.at(-1)).pathname),'dock@example.test');
+    assert.equal(await page.evaluate(() => new URL(window.fixtureHandoffs.at(-1)).pathname),'dock@example.test');
     await draft.getByRole('button',{name:'Assigned broker'}).click();
     assert.equal(new URL(await open.getAttribute('href')).pathname,'assigned@example.test');
     await page.keyboard.press('Escape');
@@ -167,6 +330,9 @@ try {
     check();
     await context.close();
   }
+  await guidedStops(browser,false);
+  await guidedStops(browser,true);
+  await acceptTrainingLoad(browser);
   // An out-of-order stop keeps its own confirmation, draft and first offline timestamp.
   const {page,context,arrivals,check} = await visit(browser,{width:390,height:844});
   const receiver = page.getByRole('listitem').filter({hasText:delivery.place});
@@ -182,9 +348,13 @@ try {
   assert.match(await draft.innerText(),/Saved on this phone/);
   assert.match(await draft.innerText(),/Fixture Receiving/);
   assert.equal(arrivals(),0);
+  const completeDelivery = receiver.getByRole('button',{name:'Complete delivery',exact:true,includeHidden:true});
+  assert.equal(await completeDelivery.isDisabled(),true,'Completion waits for the pending arrival to sync.');
   await context.setOffline(false);
   await draft.getByText('Dispatch email queued.').waitFor();
   assert.equal(arrivals(),1);
+  await draft.getByRole('button',{name:'Close arrival email'}).click();
+  assert.equal(await completeDelivery.isEnabled(),true);
   check();
   await context.close();
 } finally {

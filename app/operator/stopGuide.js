@@ -125,6 +125,44 @@ function phoneLink(raw, extension) {
   return {label: raw.trim(), href: 'tel:+1' + national + (extension ? ';ext=' + extension : '')};
 }
 
+export function brokerDialNumber(value) {
+  const raw = text(value);
+  const match = [...raw.matchAll(phoneInText)][0];
+  if (!match || match[0] !== raw) return null;
+  return phoneLink(raw, match[1]);
+}
+
+export function brokerCallOptions(load, stop) {
+  const rules = load.broker_rules || {};
+  const contacts = (Array.isArray(load.steps) ? load.steps : []).filter(step => /^broker contact$/i.test(text(step?.title)));
+  const raw = [rules.brokerPhone, rules.broker_phone, rules.brokerContact?.phone, ...contacts.map(step => step.brokerPhone)].filter(value => text(value));
+  const numbers = raw.map(brokerDialNumber).filter(Boolean);
+  if (raw.length) {
+    const distinct = new Set(numbers.map(number => number.href));
+    return numbers.length === raw.length && distinct.size === 1 ? {assigned:numbers[0]} : {};
+  }
+  // A stop may name a broker desk only for a particular event. Keep that
+  // instruction with the number and never promote it to the assigned contact.
+  const broker = text(load.broker_name).toLowerCase();
+  const firstWord = broker.split(/\s+/)[0];
+  const names = ['the broker', 'broker', broker];
+  if (firstWord.length >= 4 && !['logistics','transport','freight','truck','global','north','south','east','west'].includes(firstWord)) names.push(firstWord);
+  const directions = [];
+  for (const item of stopGuideItems(load,stop)) {
+    // Bind the dialed number to the named broker within the same clause.
+    for (const clause of item.body.split(/[,;]|\band\s+(?=(?:call|contact|dial|text)\b)/i)) {
+      const action = /(?:^|[.!?]\s+)(?:please\s+)?(?:call|contact|dial)\s+(.+)/i.exec(clause.trim());
+      if (!action || !names.some(name => name && (action[1].toLowerCase()+' ').startsWith(name+' '))) continue;
+      const matches = [...action[1].matchAll(phoneInText)];
+      if (matches.length === 1) {
+        const phone = phoneLink(matches[0][0],matches[0][1]);
+        if (phone) directions.push({phone,detail:item.body});
+      }
+    }
+  }
+  return {directions};
+}
+
 export function stepPhones(item, load, channel = 'call') {
   const sms = channel === 'sms';
   const action = sms ? /\b(?:text|sms)\b/i : /\b(?:call|phone|telephone|contact|tel|dial)\b/i;

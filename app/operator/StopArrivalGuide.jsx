@@ -177,7 +177,7 @@ function ArrivalEmailSheet({load, stop, label, at, open, close, status}) {
   </dialog>;
 }
 
-export default function StopArrivalGuide({load, stop, label, canArrive, isExpected, recordArrival, onRecorded}) {
+export default function StopArrivalGuide({load, stop, label, canArrive, isExpected, recordArrival, onRecorded, completionAction}) {
   const items = stopGuideItems(load, stop);
   const timed = items.find(item => /\b(?:ahead|in advance|before arriv\w*|prior to arriv\w*|before check[ -]?in|en route|before pickup|before delivery|minutes? (?:out|away|prior)|hours? (?:out|away|prior))\b/i.test(item.body));
   const localRule = items.find(item => /^(At this stop|Pickup instruction|Delivery instruction|Reefer instructions)$/i.test(item.label) || /\b(check[ -]?in|dock|gate|appointment|pickup|delivery|temperature|seal|lumpers?)\b/i.test(item.label));
@@ -230,13 +230,22 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
   }
   function closeEmail() {
     setMailOpen(false);
-    requestAnimationFrame(() => mailLauncher.current?.focus({preventScroll:true}));
+    requestAnimationFrame(() => {
+      const button = mailLauncher.current;
+      if (!button) return;
+      button.focus({preventScroll:true});
+      const box = button.getBoundingClientRect();
+      const dock = document.querySelector('[data-operator-navigation]')?.getBoundingClientRect();
+      const bottom = dock && dock.top > 0 ? Math.min(window.innerHeight,dock.top) : window.innerHeight;
+      if (box.top < 0 || box.bottom > bottom) button.scrollIntoView({block:'center',behavior:'instant'});
+    });
   }
   function closeGuide() {
     setOpen(false);
     requestAnimationFrame(() => launcher.current?.focus({preventScroll:true}));
   }
-  if (!reportedAt && !available && !items.length && !stop.arrivalNeedsReview) return null;
+  const finish = completionAction?.(Boolean(!arrivedAt && ['local','checking'].includes(pending?.state)));
+  if (!reportedAt && !available && !items.length && !stop.arrivalNeedsReview) return finish || null;
   return <div className={css.arrival} data-operator-update-pending={busy || open || mailOpen || confirm ? 'true' : undefined}>
     {stop.arrivalNeedsReview && !arrivedAt && <small role="status">Route changed. Dispatch needs to confirm the earlier arrival.</small>}
     {!reportedAt && available && (confirm ? <section className={css.confirm}>
@@ -257,6 +266,7 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
       </button>
       <ArrivalEmailSheet load={load} stop={stop} label={label} at={reportedAt} open={mailOpen} close={closeEmail} status={officeStatus}/>
     </>}
+    {reportedAt && finish}
     {reportedAt && <div className={css.recorded} role="status">
       <strong>{arrivedAt ? 'Arrived' : 'Arrival reported'} · {stopArrivalTime(reportedAt, stop.zone)}</strong>
       {officeStatus && <small>{officeStatus}</small>}
@@ -275,5 +285,6 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
       {showEmail && canArrive && !stop.doneAt && !stop.pods?.length && <DetentionReminder
         load={load} stop={stop} label={label} recordedAt={reportedAt} synced={Boolean(arrivedAt)}/>}
     </div>
+    {!reportedAt && finish}
   </div>;
 }
