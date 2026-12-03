@@ -178,7 +178,7 @@ function ArrivalEmailSheet({load, stop, label, at, open, close, status}) {
   </dialog>;
 }
 
-export default function StopArrivalGuide({load, stop, label, canArrive, isExpected, recordArrival, onRecorded, completionAction, quickTools}) {
+export default function StopArrivalGuide({load, stop, label, canArrive, isExpected, beforeArrival, recordArrival, onRecorded, completionAction, quickTools}) {
   const items = stopGuideItems(load, stop);
   const timed = items.find(item => /\b(?:ahead|in advance|before arriv\w*|prior to arriv\w*|before check[ -]?in|en route|before pickup|before delivery|minutes? (?:out|away|prior)|hours? (?:out|away|prior))\b/i.test(item.body));
   const localRule = items.find(item => /^(At this stop|Pickup instruction|Delivery instruction|Reefer instructions)$/i.test(item.label) || /\b(check[ -]?in|dock|gate|appointment|pickup|delivery|temperature|seal|lumpers?)\b/i.test(item.label));
@@ -209,6 +209,7 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
     setBusy(true);
     setError('');
     try {
+      if (beforeArrival && !await beforeArrival()) return;
       let mailTime = null;
       if (queue && stop.arrivalTimeEnabled) {
         const receipt = queue.capture(load.id, stop.key);
@@ -263,7 +264,7 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
         <button type="button" className={css.primary} disabled={busy} onClick={arrive}>{busy ? 'Saving arrival…' : 'Confirm arrival'}</button>
       </div>
     </section> : <button type="button" className={css.arriveAction} data-expected={isExpected || undefined} disabled={busy}
-        onClick={() => isExpected ? arrive() : setConfirm(true)}>
+        onClick={() => isExpected || beforeArrival ? arrive() : setConfirm(true)}>
         <ActionIcon/>{busy ? 'Saving arrival…' : 'Arrive at ' + facility}
       </button>)}
     {error && <p role="alert">{error}</p>}

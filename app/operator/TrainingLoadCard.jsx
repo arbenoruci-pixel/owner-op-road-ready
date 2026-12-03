@@ -104,8 +104,10 @@ function TrainingStop({label, kind, place, view, at, zone, schedule, note, guide
           {address && <CopyButton value={address} label={label.toLowerCase() + ' address'}/>}
         </div>
         <References rows={references} label={label}/>
-        {note && !guided && <p className={css.note}>{note}</p>}
         {children}
+        {note && !guided && <details className={css.stopNotes}>
+          <summary>{label} instructions</summary><p>{note}</p>
+        </details>}
       </div>
     </details>
   </li>;
@@ -238,7 +240,6 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
         </div>
         <small>{finishedCount} of {stops.length} stops complete</small>
       </div>}
-      {(!route?.length || !arrivalActive) && (load.steps || []).filter(s => /lot|staging|check[ -]?in/i.test(s.title)).map((s,i)=><p key={i} className={css.note}><b>{s.title}</b> {s.detail}</p>)}
       {!stops.length && <p role="status">Loading route…</p>}
       <DetentionSummaryTarget.Provider value={detentionSummary}><ol className={css.timeline} role="list" aria-label="Route stops">
         {displayed.map(stop => {
@@ -255,8 +256,8 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
             position={stops.indexOf(stop) + 1} total={stops.length} expanded={expandedKey === stopKey(stop)}
             onExpand={() => selectStop(stopKey(stop))} onCollapse={() => selectStop(stopKey(stop) === currentKey ? null : currentKey)}
             summaryRef={stop === first ? currentHeading : stop === lastFinished ? completedHeading : undefined} finished={finished} progress={progress} view={view} guided={Boolean(stop.key && (arrivalActive || stop.arrivedAt))} place={view.place || (rehearsal ? trainingPlace : null)}>
-            {rehearsal && !isPickup && <p className={css.note}>Check in at <b>Lot 2</b>. Wait for release before going to the plant.</p>}
             {stop.key && stopControls ? stopControls(stop,label,phoneTools) : phoneTools}
+            {rehearsal && !isPickup && <p className={css.note}>Check in at <b>Lot 2</b>. Wait for release before going to the plant.</p>}
           </TrainingStop>;
         })}
       </ol></DetentionSummaryTarget.Provider>
