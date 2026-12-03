@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {register} from 'node:module';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import {arrivalEmail, brokerEmail, facilityEmail, guideStorageKey, requestsBrokerBol, stepPhones, stopGuideItems, stopStillOpen} from '../../app/operator/stopGuide.js';
+import {arrivalEmail, brokerCallOptions, brokerDialNumber, brokerEmail, facilityEmail, guideStorageKey, requestsBrokerBol, stepPhones, stopGuideItems, stopStillOpen} from '../../app/operator/stopGuide.js';
 
 test('a pickup instruction can open the BOL panel without sending the document', () => {
   assert.equal(requestsBrokerBol({body:'Email a signed bill of lading to the broker before leaving.'}), true);
@@ -58,6 +58,21 @@ test('phone actions use source instruction or explicit broker contact including 
   assert.deepEqual(stepPhones({label:'Stop',body:'Text the broker.'},load,'sms'),[]); // Voice line with extension
   assert.deepEqual(stepPhones({label:'Stop',body:'Call the broker.'},{}),[]);
   assert.deepEqual(stepPhones({label:'Stop',body:'Call the broker.'},{broker_rules:{brokerPhone:'javascript:1234567890'}}),[]);
+});
+
+test('Call broker dials a single assigned contact and retains context for stop-specific numbers', () => {
+  const assigned = brokerCallOptions(load,pickup);
+  assert.equal(assigned.assigned.href,'tel:+13125550199;ext=47');
+  const conflicting = {...load,broker_rules:{brokerPhone:'312-555-0102'}};
+  assert.equal(brokerCallOptions(conflicting,pickup).assigned,undefined);
+  assert.equal(brokerDialNumber('312-555-0199 and 312-555-0102'),null);
+  assert.equal(brokerDialNumber('(312) 555-0199 ext. 47').href,assigned.assigned.href);
+
+  const directions = 'Call the broker at 312-555-0133 if the trailer is rejected.';
+  const stop = {...pickup,note:'Call receiving at 312-555-0142. ' + directions};
+  const contacts = brokerCallOptions({broker_name:'Example brokerage'},stop);
+  assert.equal(contacts.assigned,undefined);
+  assert.deepEqual(contacts.directions.map(item => [item.phone.href,item.detail]),[['tel:+13125550133',directions]]);
 });
 
 test('broker draft uses the explicitly recorded contact and correct stop, guards ambiguity and header injection', () => {

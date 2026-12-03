@@ -6,9 +6,10 @@ import {confirmedPodMessage, podUploadMessage, sendReservedPod} from './podUploa
 import PilotRateconReview, {PdfDialog} from './PilotRateconReview.jsx';
 import {usePortalClient} from './PortalSession.jsx';
 import {allRows,rows,loadOriginal,appointment,loadFields} from './portalData.js';
-import {currentWeek,moveDay,formatDay,weekStart} from './financials.js';
+import {currentWeek,moveDay,formatDay,weekStart,chicagoDay} from './financials.js';
 import DriverPay, {OwnPay} from './DriverPay.jsx';
 import StopArrivalGuide from './StopArrivalGuide.jsx';
+import BrokerCall from './BrokerCall.jsx';
 import PickupBol from './PickupBol.jsx';
 import {stopStillOpen} from './stopGuide.js';
 import {PendingArrivalProvider, PendingArrivalStatus} from './PendingStopArrivals.jsx';
@@ -44,9 +45,9 @@ export function useRead(reader,deps,{keepWhileRefreshing=false}={}){
  return state;
 }
 export function ReadState({state,children}){return state.error?<p role="alert">{state.error}</p>:state.value===null?<p role="status">Loading…</p>:children(state.value)}
-export function Action({children,run,done,className}){
+export function Action({children,run,done,className,disabled=false}){
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');const lock=useRef(false);
- return <div className={css.action}><button className={className||css.primary} type="button" disabled={busy} onClick={async()=>{if(lock.current)return;lock.current=true;setBusy(true);setError('');setMessage('');try{await run();setMessage('Saved');done?.()}catch(e){setError(e.message||'Review required')}finally{lock.current=false;setBusy(false)}}}>{busy?'Working…':children}</button>{error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}</div>;
+ return <div className={css.action}><button className={className||css.primary} type="button" disabled={busy||disabled} onClick={async()=>{if(lock.current)return;lock.current=true;setBusy(true);setError('');setMessage('');try{await run();setMessage('Saved');done?.()}catch(e){setError(e.message||'Review required')}finally{lock.current=false;setBusy(false)}}}>{busy?'Working…':children}</button>{error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}</div>;
 }
 export function OriginalLink({id,operatorId,wallet=false,label='Open original'}){
  const c=usePortalClient(),[file,setFile]=useState(null),[err,setErr]=useState(''),[busy,setBusy]=useState(false);
@@ -254,7 +255,7 @@ function PodUpload({loadId, loadNumber, brokerName, stop, stopLabel, done, adden
 function Stop({label,address,at,zone,schedule,reference}){
  return <section className={css.stop}><small>{label}</small><strong>{address||'Address pending'}</strong><p>{schedule||appointment(at,zone)||'Appointment pending'}</p>{reference&&<p>Reference: {reference}</p>}{address&&<a target="_blank" rel="noreferrer" href={'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(address)}>Open in Google Maps</a>}</section>;
 }
-function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked}){
+function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked,completed=false,onProgress}){
  const c=usePortalClient(),docs=useRead(()=>rows(c.from('rr_lease_documents').select(docFields).eq('load_id',load.id).eq('is_ready',true).order('is_current',{ascending:false}).order('id')),[c,load.id,refresh]);
  const [routeVersion,setRouteVersion]=useState(0);
  const route=useRead(()=>rpc(c,'rr_lease_driver_route',{p_load_id:load.id}),[c,load.id,refresh,routeVersion],{keepWhileRefreshing:true});
@@ -283,21 +284,41 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
  const documented = deliveries.filter(stop=>stop.pods.some(p=>!p.rejected)).length;
  const arrivalActive = personalLayout && load.load_type === 'FREIGHT' && ['assigned', 'picked_up'].includes(load.status);
  const expectedStop = route.value?.find(stop => stopStillOpen(stop,route.value,load.status));
+ const stops = route.value;
+ useEffect(() => {
+   if (!onProgress || !stops?.length || load.load_type !== 'FREIGHT') return;
+   const finished = stops.every(stop => !stopStillOpen(stop,stops,load.status));
+   // Each stop first closes on a completion or its first attached POD.
+   // A corrected POD can arrive later without changing the week of delivery.
+   const times = stops.map(stop => {
+     const receipts = [stop.doneAt,...(stop.pods || []).map(pod => pod.attachedAt)].map(Date.parse).filter(Number.isFinite);
+     return receipts.length ? Math.min(...receipts) : NaN;
+   }).filter(Number.isFinite);
+   const lastDone = times.length ? Math.max(...times) : Date.parse(load.pod_received_at);
+   const finishDay = finished && Number.isFinite(lastDone) ? chicagoDay(new Date(lastDone)) : null;
+   onProgress(load, finished, finishDay);
+ }, [onProgress, stops, load]);
  const routePodStatus = deliveries.length > 1 ? (documented ? 'PODs received · ' + documented + '/' + deliveries.length : '') : podStatus;
  function stopControls(stop,label) {
+   const guide = personalLayout && (arrivalActive || stop.arrivedAt);
+   const canComplete = personalLayout && activeFreight && !completed && stopStillOpen(stop,route.value,load.status);
+   const completion = (waiting=false) => canComplete && <Action className={css.stopDone} disabled={waiting} run={async () => {
+       const saved = await rpc(c,'rr_lease_driver_stop_done',{p_load_id:load.id,p_stop_key:stop.key});
+       if (saved !== true) throw Error('Completion could not be confirmed. Refresh this load and try again.');
+     }} done={() => setRouteVersion(v => v+1)}>{waiting ? 'Waiting for arrival to sync…' : 'Complete ' + label.toLowerCase()}</Action>;
    return <div className={css.stack} id={'rr-detention-'+load.id+'-'+stop.key}>
-     {personalLayout && (arrivalActive || stop.arrivedAt) && <StopArrivalGuide key={load.id + ':' + stop.key}
-       load={load} stop={stop} label={label} canArrive={arrivalActive && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
+     {guide && <StopArrivalGuide key={load.id + ':' + stop.key}
+       load={load} stop={stop} label={label} completionAction={completion} canArrive={arrivalActive && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
        recordArrival={() => rpc(c, 'rr_lease_driver_stop_arrive', {p_load_id:load.id, p_stop_key:stop.key})}
        onRecorded={() => setRouteVersion(version => version + 1)}/>}
      {personalLayout && activeFreight && stop.kind === 'pickup' && <PickupBol key={'bol-'+load.id+'-'+stop.key}
        load={load} stop={stop} label={label} transportFile={transportFile} onFilePicked={onFilePicked}/>}
-     {stop.doneAt ? <strong className={css.green}>{label} done ✓</strong> : driverView && activeFreight &&
-       <Action className={personalLayout ? css.stopDone : undefined} run={()=>rpc(c,'rr_lease_driver_stop_done',{p_load_id:load.id,p_stop_key:stop.key})} done={()=>setRouteVersion(v=>v+1)}>Mark {label.toLowerCase()} done</Action>}
+     {!guide && completion()}
+     {!personalLayout && stop.doneAt && <strong className={css.green}>{label} done ✓</strong>}
      {stop.pods.map(p=><div key={p.id}>
        {p.original ? <OriginalLink id={p.id} label={(p.rejected ? 'Rejected POD · ' : 'View POD · ') + p.name}/> : <small>{p.name} · Received for review</small>}
      </div>)}
-     {driverView && canUpload && stop.kind==='delivery' && <PodUpload loadId={load.id} loadNumber={load.load_number} brokerName={load.broker_name}
+     {personalLayout && canUpload && stop.kind==='delivery' && <PodUpload loadId={load.id} loadNumber={load.load_number} brokerName={load.broker_name}
        stop={stop} stopLabel={label} needsCorrection={stop.pods.some(p=>p.rejected) && !stop.pods.some(p=>!p.rejected)}
        addendum={acceptsAddendum} done={done} transportFile={transportFile} onFilePicked={onFilePicked}/>}
    </div>;
@@ -313,9 +334,10 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
    const controls = <>
      {acceptance?.control || (ratecon && <PilotRateconReview key={ratecon.id} client={c} doc={ratecon} review={review?.id===ratecon.id?review:null} onReviewed={cacheReview} label="Rate Con PDF"/>)}
      {acceptance?.issue}
-     {!driverView && pod}
+     {!driverView && !deliveries.length && pod}
    </>;
-   return <LoadCard load={load} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen} gross={money(load.gross_cents)}>
+   return <LoadCard load={load} completed={completed} correction={rejected}
+     brokerAction={stop => <BrokerCall load={load} stop={stop}/>} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen} gross={money(load.gross_cents)}>
      {acceptance?.broker}{more}
    </LoadCard>;
  }
@@ -330,7 +352,7 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
  </div></details>;
 }
 function Loads({operator,driverView,personalLayout,refresh,done,transportFile,onFilePicked}){
- const c=usePortalClient(),state=useRead(async()=>{const [loads,pods]=await Promise.all([allRows(()=>c.from('rr_lease_loads').select(loadFields+',billing_channel,broker_rules,final_pod_id,ledger_mode,cancelled_at,load_type,tonu_confirmation_id').eq('operator_id',operator.id).order('updated_at',{ascending:false}).order('id')),rpc(c,'rr_lease_step3_pod_status',{p_operator_id:operator.id})]);return {loads,pods}},[c,operator.id,refresh],{keepWhileRefreshing:true});
+ const c=usePortalClient(),state=useRead(async()=>{const [loads,pods]=await Promise.all([allRows(()=>c.from('rr_lease_loads').select(loadFields+',billing_channel,broker_rules,final_pod_id,ledger_mode,cancelled_at,load_type,tonu_confirmation_id,pod_received_at,updated_at').eq('operator_id',operator.id).order('updated_at',{ascending:false}).order('id')),rpc(c,'rr_lease_step3_pod_status',{p_operator_id:operator.id})]);return {loads,pods}},[c,operator.id,refresh],{keepWhileRefreshing:true});
  const corrections = useRead(async () => {
    const {data, error} = await c.rpc('rr_lease_pod_correction_loads', {p_operator_id:operator.id});
    if (error?.code === 'PGRST202' || error?.code === '42883') return [];
@@ -338,6 +360,15 @@ function Loads({operator,driverView,personalLayout,refresh,done,transportFile,on
    return data || [];
  }, [c,operator.id,refresh], {keepWhileRefreshing:true});
  const [week,setWeek]=useState(()=>currentWeek());
+ const [routeProgress,setRouteProgress]=useState({});
+ const reportProgress = React.useCallback((load,finished,day) => {
+   setRouteProgress(previous => {
+     const known = previous[load.id];
+     const revision = load.updated_at || load;
+     if (known?.revision === revision && known.finished === finished && known.day === day) return previous;
+     return {...previous,[load.id]:{revision,finished,day}};
+   });
+ },[]);
  const unassignedUpload = <details className={css.panel}><summary>Add POD without a load</summary><div className={css.detail}><PodUpload done={done}/></div></details>;
  return <div className={css.stack}>
  {transportFile && <aside className={css.podReceipt} data-operator-update-pending="true">
@@ -346,14 +377,39 @@ function Loads({operator,driverView,personalLayout,refresh,done,transportFile,on
  </aside>}
  {!personalLayout && unassignedUpload}
  <ReadState state={state}>{({loads,pods})=>{
- const active=loads.filter(l=>['staging','assigned','picked_up'].includes(l.status));
- const history=loads.filter(l=>!active.includes(l)&&(((l.actual_delivery_date||l.cancelled_at?.slice(0,10))>=''+week&&(l.actual_delivery_date||l.cancelled_at?.slice(0,10))<moveDay(week,7))||(!l.actual_delivery_date&&pods.some(p=>p.load_id===l.id&&p.review_status==='REJECTED'))));
- const card=l=><LoadDetails initialOpen={l.id===active[0]?.id} acceptsAddendum={corrections.value?.includes(l.id) || false} key={l.id} load={l} transportFile={transportFile} onFilePicked={onFilePicked} pods={pods.filter(p=>p.load_id===l.id)} driverView={driverView} personalLayout={personalLayout} refresh={refresh} done={done}/>;
+ const isOperationallyFinished = load => {
+   const progress = routeProgress[load.id];
+   return personalLayout && progress?.revision === (load.updated_at || load) && progress.finished;
+ };
+ const active = loads.filter(load => ['staging','assigned','picked_up'].includes(load.status) && !isOperationallyFinished(load));
+ const history = loads.filter(load => {
+   if (active.includes(load)) return false;
+   const rejected = pods.some(p => p.load_id === load.id && p.review_status === 'REJECTED');
+   const fallbackTime = personalLayout ? Date.parse(load.pod_received_at || load.updated_at) : NaN;
+   const date = load.actual_delivery_date || load.cancelled_at?.slice(0,10) ||
+     (isOperationallyFinished(load) ? routeProgress[load.id].day : null) ||
+     (Number.isFinite(fallbackTime) ? chicagoDay(new Date(fallbackTime)) : null);
+   if (!load.actual_delivery_date && rejected && !isOperationallyFinished(load)) return true;
+   return date ? date >= week && date < moveDay(week,7) : personalLayout;
+ });
+ const card=(load,completed=false)=><LoadDetails initialOpen={!completed && load.id===active[0]?.id}
+   completed={completed} onProgress={personalLayout ? reportProgress : undefined}
+   acceptsAddendum={corrections.value?.includes(load.id) || false} key={load.id} load={load}
+   transportFile={transportFile} onFilePicked={onFilePicked} pods={pods.filter(p=>p.load_id===load.id)}
+   driverView={driverView} personalLayout={personalLayout} refresh={refresh} done={done}/>;
  const historyWeek=<label>Week<input type="date" value={week} onChange={e=>{if(e.target.value)setWeek(weekStart(e.target.value))}}/></label>;
- const previous=<>{corrections.error&&<p role="alert">{corrections.error}</p>}{history.length?history.map(card):<p>No completed loads in this week.</p>}</>;
- return <><h2>Active loads</h2>{active.length?active.map(card):<p>No assigned loads.</p>}
-   {personalLayout ? <details className={css.panel}><summary>Delivery history</summary><div className={css.detail}>{historyWeek}{previous}</div></details>
-     : <>{historyWeek}<h2>Delivery history</h2>{previous}</>}
+ const previous=history.map(load => card(load,personalLayout));
+ if (!personalLayout) return <><h2>Active loads</h2>{active.length ? active.map(load => card(load)) : <p>No assigned loads.</p>}
+   {historyWeek}<h2>Delivery history</h2>{corrections.error && <p role="alert">{corrections.error}</p>}
+   {previous.length ? previous : <p>No completed loads in this week.</p>}</>;
+ return <>{[
+   <h2 key="active-title">Active loads</h2>,
+   ...(active.length ? active.map(load => card(load)) : [<p key="no-active">No assigned loads.</p>]),
+   <h2 key="history-title">Completed loads</h2>,
+   <details key="week" className={css.weekFilter}><summary>Week of {formatDay(week)}</summary>{historyWeek}</details>,
+   corrections.error && <p key="corrections-error" role="alert">{corrections.error}</p>,
+   ...(previous.length ? previous : [<p key="no-history">No completed loads in this week.</p>]),
+ ]}
  </>}}</ReadState>{personalLayout && unassignedUpload}</div>;
 }
 export function CompanyNumbers({week,refresh,ownOnly=false}){

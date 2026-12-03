@@ -213,3 +213,32 @@
   color: var(--fg);
   padding-inline: 14px;
 }
+
+.shell a.callBroker, .shell summary.callBroker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 44px;
+  padding: 0 6px;
+  color: var(--accent);
+  font-size: .875rem;
+  font-weight: 650;
+  text-decoration: none;
+  cursor: pointer;
+  list-style: none;
+}
+.callBroker::-webkit-details-marker { display: none; }
+.callOptions { position: relative; }
+.callOptions[open] { flex: 1 1 100%; }
+.callFields { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+.callFields label { font-size: .875rem; }
+.callFields input { width: 100%; min-width: 0; }
+.shell button.stopDone {
+  width: 100%;
+  border-color: var(--accent);
+  color: var(--fg);
+  min-height: 48px;
+}
+.weekFilter { justify-self: start; color: var(--muted); font-size: .875rem; }
+.weekFilter summary { cursor: pointer; min-height: 44px; align-content: center; }

@@ -67,4 +67,22 @@ do $$begin
   assert (select count(*)=3 from rr_lease_private.pod_mail_outbox where load_id='c0000000-0000-4000-a000-000000000001');
   assert exists(select from public.rr_lease_loads where load_number='STOP-001' and status='assigned' and final_pod_id is null);
 end $$;
+
+-- A weekend run may span two history weeks. Keep each POD's own receipt time.
+with stops as (
+  select s.stop->>'key' as key,s.ord
+    from public.rr_lease_loads l cross join lateral rr_lease_private.route_stops(l) with ordinality s(stop,ord)
+   where l.id='c0000000-0000-4000-a000-000000000001'
+)
+update rr_lease_private.driver_stop_pods p
+   set attached_at=timestamptz '2026-11-28 10:00-06' + ((s.ord-2) * interval '1 day')
+  from stops s where p.load_id='c0000000-0000-4000-a000-000000000001' and p.stop_key=s.key;
+set local role authenticated;
+select set_config('request.jwt.claims','{"sub":"a0000000-0000-4000-a000-000000000002"}',true);
+do $$
+declare r jsonb := public.rr_lease_driver_route('c0000000-0000-4000-a000-000000000001');
+begin
+  assert (r->2->'pods'->0->>'attachedAt')::timestamptz = timestamptz '2026-11-29 10:00-06';
+  assert (r->3->'pods'->0->>'attachedAt')::timestamptz = timestamptz '2026-11-30 10:00-06';
+end $$;
 rollback;

@@ -96,9 +96,28 @@ test('an arrived stop leads the route while preserving its number, key and contr
   const stopsHtml = html.split('aria-label="Route stops"')[1].split('</ol>')[0];
   const items = [...stopsHtml.matchAll(/<li\b[^>]*>(.*?)<\/li>/gs)].map(match => match[1]);
   assert.equal(items.length,3);
+  assert.equal(items.filter(item => /<details[^>]*\bopen\b/.test(item)).length,1, 'Earlier arrivals stay folded while another stop is current.');
   assert.match(items[0],/<details[^>]*open[^>]*>.*Delivery 2.*Stop 3 of 3 · Arrived.*Second receiver/s);
   assert.match(items[0],/data-stop-key="d-2">Delivery 2 action/);
   assert.match(items[1],/Stop 1 of 3.*First shipper/s);
   assert.match(items[2],/Stop 2 of 3.*First receiver/s);
   for (const stop of stops) assert.equal(stopsHtml.split('data-stop-key="'+stop.key+'"').length-1,1);
+});
+
+test('completed freight has a collapsed name and status row with accessible document exceptions', () => {
+  const load = {id:'fixture',load_number:'RC-168',broker_name:'Sample broker',status:'delivered',
+    load_type:'FREIGHT',billing_channel:'FIRSTLINE_FACTORED',steps:[]};
+  const route = [
+    {key:'p',kind:'pickup',number:1,place:'Shipper',doneAt:'2026-12-02T10:00:00Z',pods:[]},
+    {key:'d',kind:'delivery',number:1,place:'Receiver',doneAt:'2026-12-02T12:00:00Z',pods:[]},
+  ];
+  function summary(override = {}) {
+    const html = renderToStaticMarkup(React.createElement(LoadCard,
+      {load,route,completed:true,initialOpen:true,status:'Delivered',...override}));
+    assert.match(html,/^<details\b(?![^>]*\bopen\b)[^>]*data-compact/);
+    return html.split('</summary>')[0].replaceAll(/<[^>]+>/g,'').trim();
+  }
+  assert.equal(summary(),'Sample broker · #RC-168Completed');
+  assert.equal(summary({route:[route[0],{...route[1],pods:[{id:'pod',rejected:true}]}]}),'Sample broker · #RC-168POD correction');
+  assert.equal(summary({load:{...load,load_type:'TONU'}}),'Sample broker · #RC-168Cancelled');
 });
