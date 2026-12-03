@@ -30,6 +30,7 @@ async function visit(browser, viewport, options = {}) {
   page.setDefaultTimeout(8000);
   const sessionUser = {id:uid, email:'driver@example.test', aud:'authenticated', role:'authenticated', app_metadata:{}, user_metadata:{}};
   await context.addInitScript(({sessionUser}) => {
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.fixtureClipboard=text;}}});
     document.addEventListener('click', event => {
       const anchor = event.target.closest?.('a[href^="mailto:"],a[href^="tel:"]');
       if (anchor) {
@@ -43,6 +44,11 @@ async function visit(browser, viewport, options = {}) {
     localStorage.setItem('road-ready-leased-operator-v1',JSON.stringify({access_token:token,refresh_token:'fixture',token_type:'bearer',expires_in:3600,expires_at,user:sessionUser}));
   }, {sessionUser});
   const stops = [{...pickup}, {...delivery}];
+  if (options.pickupTools) {
+    stops[0].address = pickup.place + ', ' + pickup.address;
+    stops[0].note = 'PO # 000781. Call shipper at 312-555-0136 before arrival. Call broker at 312-555-0101 for a delay.';
+    stops[1].note = 'Receiving desk 608-555-0190. Ask for receiving.';
+  }
   if (options.multiStop) stops.push({...delivery,key:'delivery-2',number:2,place:'Westside Distribution',address:'300 Fixture Lane, Madison, WI 53704',reference:'DEL-200'});
   if (options.podDates) {
     const {prior,current,corrected} = options.podDates;
@@ -52,6 +58,11 @@ async function visit(browser, viewport, options = {}) {
     if (corrected) stops[2].pods.push({id:'replacement-pod',name:'correction.pdf',attachedAt:current});
   }
   const completions = [];
+  const bolRequests = [];
+  const savedBols = new Map();
+  const reviewRequests = [];
+  const bolId = '00000000-0000-4000-8000-000000000005';
+  const reviewUrl = 'https://owner-op-road-ready.vercel.app/bol-review#00000000-0000-4000-8000-000000000099';
   let failCompletion = Boolean(options.failCompletion);
   if (options.facility) stops[0].note += '\nShipper email: shipper@example.test';
   if (options.arrived) stops[0].arrivedAt = '2026-12-02T16:00:00Z';
@@ -67,6 +78,13 @@ async function visit(browser, viewport, options = {}) {
   await context.route('**/*', async route => {
     const req = route.request(), url = new URL(req.url());
     if (url.origin === origin && (req.method() === 'GET' || url.pathname.startsWith('/__nextjs')) && !url.pathname.startsWith('/api/')) return route.continue();
+    if (url.origin === origin && url.pathname === '/api/operator/bol/review-link' && req.method() === 'POST') {
+      assert.deepEqual(req.postDataJSON(),{loadId,stopKey:pickup.key,documentId:bolId});
+      assert.ok([...savedBols.values()].some(doc => doc.id === bolId),'Only a durable pickup BOL may be shared.');
+      reviewRequests.push(req.postDataJSON());
+      return route.fulfill({json:{url:reviewUrl,recipient:'assigned@example.test',cc:'nartaexpress@hotmail.com',
+        expiresAt:new Date(Date.now()+72*3600_000).toISOString()}});
+    }
     const name = url.pathname.split('/').pop();
     let data;
     if (!url.hostname.endsWith('.supabase.co')) {
@@ -105,7 +123,26 @@ async function visit(browser, viewport, options = {}) {
           {load_id:loadId,document_id:'replacement-pod',review_status:'PENDING'},
         ] : [];
         break;
-      case 'rr_driver_detention_stops': case 'rr_pickup_bol_list':
+      case 'rr_pickup_bol_list':
+        data = req.postDataJSON().p_stop_key === pickup.key ? [...savedBols.values()] : [];
+        break;
+      case 'rr_pickup_bol_file': {
+        const body = req.postDataJSON();
+        assert.equal(body.p_load_id,loadId);
+        assert.equal(body.p_stop_key,pickup.key);
+        assert.equal(body.p_sha256,createHash('sha256').update(Buffer.from(body.p_base64,'base64')).digest('hex'));
+        assert.equal(body.p_mime,'application/pdf');
+        bolRequests.push(body.p_request_id);
+        const existing = savedBols.get(body.p_request_id);
+        if (existing) assert.equal(existing.sha256,body.p_sha256);
+        else savedBols.set(body.p_request_id,{id:bolId,load_id:loadId,kind:'bol',file_name:body.p_file_name,
+          mime_type:body.p_mime,byte_size:Buffer.from(body.p_base64,'base64').length,sha256:body.p_sha256,is_ready:true});
+        // File landed on the server, but the first upload confirmation did not reach the driver.
+        if (options.retryBol && bolRequests.length === 1) return route.fulfill({status:503,json:{message:'Fixture upload receipt unavailable'}});
+        data = savedBols.get(body.p_request_id);
+        break;
+      }
+      case 'rr_driver_detention_stops':
       case 'rr_lease_pod_correction_loads': data = []; break;
       case 'rr_lease_driver_stop_done': {
         const body = req.postDataJSON();
@@ -141,7 +178,7 @@ async function visit(browser, viewport, options = {}) {
   await page.getByText(ready,{exact:true}).first().waitFor({timeout:15000}).catch(async error => {
     console.error(await page.locator('body').innerText(), unexpected, errors); throw error;
   });
-  return {page, context, completions, arrivals:() => arrivals, check() {
+  return {page, context, completions, bolRequests, savedBols, reviewRequests, reviewUrl, arrivals:() => arrivals, check() {
     assert.deepEqual(errors,[]);
     assert.deepEqual(unexpected,[]);
   }};
@@ -213,6 +250,93 @@ async function checkButton(page, button) {
     return el.contains(document.elementFromPoint(x + width/2,y + height/2));
   }), 'The action is unobstructed.');
   return {y:Math.round(box.y),height:Math.round(box.height)};
+}
+
+async function pickupBolHandoff(browser) {
+  const {page,context,check,bolRequests,savedBols,reviewRequests,reviewUrl,arrivals} = await visit(browser,
+    {width:375,height:667},{pickupTools:true,phone:'312-555-0101',multiStop:true,retryBol:true,facility:true});
+  try {
+    const pickupRow = page.getByRole('listitem').filter({hasText:pickup.place});
+    const maps = pickupRow.getByRole('link',{name:/Open pickup in Google Maps/i});
+    const destination = new URL(await maps.getAttribute('href'));
+    assert.equal(destination.searchParams.get('destination'),pickup.address);
+    assert.ok(!(await maps.innerText()).includes(pickup.place));
+    await pickupRow.getByText(pickup.reference,{exact:true}).waitFor();
+    await pickupRow.getByText('000781',{exact:true}).waitFor();
+    const shipper = pickupRow.getByRole('link',{name:'Call shipper',exact:true});
+    assert.equal(await shipper.getAttribute('href'),'tel:+13125550136');
+    assert.equal(await pickupRow.getByRole('link',{name:'Call broker',exact:true}).getAttribute('href'),'tel:+13125550101');
+    const arrive = pickupRow.getByRole('button',{name:'Arrive at shipper',exact:true});
+    const addBol = pickupRow.getByRole('button',{name:'Add BOL',exact:true});
+    console.log('Pickup with PO and calls',await checkButton(page,arrive),'BOL tool',await checkButton(page,addBol));
+    if (process.env.QA_SCREEN_DIR) await page.screenshot({path:process.env.QA_SCREEN_DIR+'/pickup-tools.png',style:'nextjs-portal {display:none !important}'});
+    await pickupRow.getByRole('button',{name:'Copy pickup address',exact:true}).tap();
+    assert.equal(await page.evaluate(() => window.fixtureClipboard),pickup.address);
+    await arrive.tap();
+    const arrival = page.getByRole('dialog',{name:'Arrival email'});
+    const arrived = new URL(await arrival.getByRole('link',{name:'Open in Mail'}).getAttribute('href'));
+    assert.equal(arrived.pathname,'assigned@example.test');
+    if (process.env.QA_SCREEN_DIR) await page.screenshot({path:process.env.QA_SCREEN_DIR+'/arrival-draft.png',style:'nextjs-portal {display:none !important}'});
+    await arrival.getByRole('button',{name:'Close arrival email'}).tap();
+    assert.equal(arrivals(),1);
+    const arrivalHandoffs = await page.evaluate(() => window.fixtureHandoffs || []);
+    assert.equal(arrivalHandoffs.length,1);
+    assert.equal(new URL(arrivalHandoffs[0]).pathname,'assigned@example.test');
+
+    await addBol.tap();
+    const file = {name:'pickup-fixture.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4\nFixture BOL only\n%%EOF')};
+    await pickupRow.locator('input[type=file][aria-label="Choose pickup BOL file"]').setInputFiles(file);
+    const save = pickupRow.getByRole('button',{name:'Save BOL',exact:true});
+    await save.tap();
+    await pickupRow.getByRole('alert').filter({hasText:/confirm.*saved/i}).waitFor();
+    const draft = page.getByRole('dialog',{name:'BOL review email'});
+    assert.equal(await draft.isVisible(),false,'A driver cannot email unconfirmed paperwork.');
+    assert.equal(reviewRequests.length,0);
+    assert.deepEqual(await page.evaluate(() => window.fixtureHandoffs),arrivalHandoffs);
+    await save.tap();
+    await draft.waitFor();
+    const open = draft.getByRole('link',{name:'Open in Mail'});
+    const href = await open.getAttribute('href');
+    const mail = new URL(href);
+    assert.equal(mail.protocol,'mailto:');
+    assert.equal(mail.pathname,'assigned@example.test');
+    assert.equal(mail.searchParams.get('cc'),'nartaexpress@hotmail.com');
+    assert.match(mail.searchParams.get('subject'),/FIX-100/);
+    const body = mail.searchParams.get('body');
+    assert.ok(body.includes(reviewUrl));
+    assert.match(body,/review|check/i);
+    assert.match(body,/depart|leave|proceed/i);
+    if (process.env.QA_SCREEN_DIR) await page.screenshot({path:process.env.QA_SCREEN_DIR+'/bol-draft.png',style:'nextjs-portal {display:none !important}'});
+    assert.equal(savedBols.size,1);
+    assert.equal(bolRequests.length,2);
+    assert.equal(bolRequests[0],bolRequests[1]);
+    assert.equal(arrivals(),1);
+    const automatic = await page.evaluate(() => window.fixtureHandoffs.slice(1));
+    assert.ok(automatic.length <= 1,'Saving one original launches at most one native review draft.');
+    if (automatic.length) assert.equal(automatic[0],href);
+    const attach = draft.getByRole('button',{name:'Attach the original file instead'});
+    await attach.tap();
+    const download = draft.getByRole('link',{name:'Save original file'});
+    await download.waitFor();
+    assert.equal(await download.getAttribute('download'),file.name);
+    await draft.getByRole('button',{name:'Use the BOL link'}).tap();
+    await open.tap();
+    assert.equal(await page.evaluate(() => window.fixtureHandoffs.at(-1)),href);
+    await draft.getByRole('button',{name:/close/i}).tap();
+    await page.reload();
+    await addBol.tap();
+    await pickupRow.getByRole('button',{name:'Email BOL to broker'}).tap();
+    await draft.waitFor();
+    assert.equal(new URL(await draft.getByRole('link',{name:'Open in Mail'}).getAttribute('href')).pathname,'assigned@example.test');
+    assert.equal(bolRequests.length,2,'Reopening the review email never resubmits the upload.');
+    assert.deepEqual(await page.evaluate(() => window.fixtureHandoffs || []),[],'Reviewing a previously saved BOL never auto-launches Mail.');
+    await draft.getByRole('button',{name:/close/i}).tap();
+    await pickupRow.getByRole('button',{name:'Complete pickup',exact:true}).tap();
+    const next = page.getByRole('listitem').filter({hasText:delivery.place});
+    await next.locator('details[open]').first().waitFor();
+    assert.equal(await next.getByRole('link',{name:'Call receiver',exact:true}).count(),0,'A listed phone without a call instruction is not a quick dial.');
+    check();
+  } finally {await context.close();}
 }
 
 async function guidedStops(browser, owner) {
@@ -347,25 +471,30 @@ try {
     check();
     await context.close();
   }
-  for (const options of [{arrived:true,facility:true},{broker:false,timeEnabled:false}]) {
+  for (const options of [{arrived:true,facility:true},{broker:false,timeEnabled:false,facility:true}]) {
     const {page,context,arrivals,check} = await visit(browser,{width:390,height:844},options);
     const action = options.arrived ? 'Email arrival update' : 'Arrive at shipper';
     await page.getByRole('button',{name:action,exact:true}).first().click();
     const draft = page.getByRole('dialog',{name:'Arrival email'});
     await draft.waitFor();
-    if (options.facility) {
-      assert.equal(new URL(await draft.getByRole('link',{name:'Open in Mail'}).getAttribute('href')).pathname,'shipper@example.test');
-      assert.equal(arrivals(),0);
-    } else {
-      assert.equal(await draft.getByRole('textbox',{name:'Shipper email'}).inputValue(),'');
-      assert.equal(await draft.getByRole('button',{name:'Open in Mail'}).isDisabled(),true);
-      await draft.getByRole('button',{name:'Assigned broker'}).click();
-      assert.match(await draft.innerText(),/confirm the broker email/);
+    const launch = draft.getByRole('link',{name:'Open in Mail'});
+    const assigned = draft.getByRole('button',{name:'Assigned broker'});
+    assert.equal(await assigned.getAttribute('aria-pressed'),'true');
+    if (options.broker === false) {
+      await draft.getByText(/confirm the broker email/i).waitFor();
+      assert.equal(await launch.count(),0,'A listed facility is never silently substituted for a missing broker.');
       assert.equal(arrivals(),1);
+      assert.deepEqual(await page.evaluate(() => window.fixtureHandoffs || []),[]);
+    } else {
+      assert.equal(new URL(await launch.getAttribute('href')).pathname,'assigned@example.test');
+      assert.equal(arrivals(),0);
     }
+    await draft.getByRole('button',{name:'Shipper',exact:true}).click();
+    assert.equal(new URL(await launch.getAttribute('href')).pathname,'shipper@example.test');
     check();
     await context.close();
   }
+  await pickupBolHandoff(browser);
   await guidedStops(browser,false);
   await guidedStops(browser,true);
   await acceptTrainingLoad(browser);

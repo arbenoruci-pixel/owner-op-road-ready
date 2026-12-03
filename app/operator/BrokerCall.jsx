@@ -11,7 +11,7 @@ function PhoneIcon() {
   </svg>;
 }
 
-export default function BrokerCall({load,stop}) {
+function BrokerNumber({load,stop}) {
   const [number,setNumber] = useState('');
   const {assigned,directions} = brokerCallOptions(load,stop);
   if (assigned) return <a className={css.callBroker} href={assigned.href} title={assigned.label}><PhoneIcon/> Call broker</a>;
@@ -26,4 +26,21 @@ export default function BrokerCall({load,stop}) {
       {entered && <a className={css.callBroker} href={entered.href}>Call {entered.label}</a>}
     </div>
   </details>;
+}
+
+export default function BrokerCall({load,stop,facilityCalls=[]}) {
+  const label = stop.kind === 'pickup' ? 'Call shipper' : 'Call receiver';
+  return <>
+    <BrokerNumber load={load} stop={stop}/>
+    {facilityCalls.length === 1 && <a className={css.callBroker} href={facilityCalls[0].href} title={facilityCalls[0].detail}>
+      <PhoneIcon/> {label}
+    </a>}
+    {facilityCalls.length > 1 && <details className={css.callOptions}>
+      <summary className={css.callBroker}><PhoneIcon/> {label}</summary>
+      <div className={css.callFields}>
+        {facilityCalls.map(phone => <div key={phone.href}><small>{phone.detail}</small>
+          <a className={css.callBroker} href={phone.href}>Call {phone.label}</a></div>)}
+      </div>
+    </details>}
+  </>;
 }

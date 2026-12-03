@@ -12,6 +12,7 @@ import StopArrivalGuide from './StopArrivalGuide.jsx';
 import BrokerCall from './BrokerCall.jsx';
 import PickupBol from './PickupBol.jsx';
 import {stopStillOpen} from './stopGuide.js';
+import {stopPresentation} from './stopPresentation.js';
 import {PendingArrivalProvider, PendingArrivalStatus} from './PendingStopArrivals.jsx';
 import OperatorWallet from './OperatorWallet.jsx';
 import CarrierControl from './Step3Carrier.jsx';
@@ -246,8 +247,9 @@ function PodUpload({loadId, loadNumber, brokerName, stop, stopLabel, done, adden
     {Scanner && <Scanner loadLabel={[loadNumber || number.trim(),stopLabel].filter(Boolean).join(' · ')} onChooseFile={chooseOriginalFromScanner} onCancel={() => closeScanner(scanButton)} onUpload={uploadScan}/>}
   </>;
   if (!loadId) return content;
-  if (file) return <div className={css.uploadControl}>{content}</div>;
-  return <details className={css.uploadControl}>
+  const panelId = stop ? 'rr-delivery-pod-'+loadId+'-'+stop.key : undefined;
+  if (file) return <div id={panelId} className={css.uploadControl}>{content}</div>;
+  return <details id={panelId} className={css.uploadControl}>
     <summary onClick={openAssignedUpload}>{addendum || needsCorrection ? 'Add corrected POD' : 'Add POD'}{stopLabel && ' for ' + stopLabel}</summary>
     {content}
   </details>;
@@ -299,8 +301,27 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
    onProgress(load, finished, finishDay);
  }, [onProgress, stops, load]);
  const routePodStatus = deliveries.length > 1 ? (documented ? 'PODs received · ' + documented + '/' + deliveries.length : '') : podStatus;
- function stopControls(stop,label) {
+ function stopControls(stop,label,phoneTools) {
    const guide = personalLayout && (arrivalActive || stop.arrivedAt);
+   const pickup = stop.kind === 'pickup';
+   const hasDocumentTool = personalLayout && (pickup ? activeFreight : canUpload);
+   const panelId = (pickup ? 'rr-pickup-bol-' : 'rr-delivery-pod-') + load.id + '-' + stop.key;
+   function openPaperwork() {
+     const panel = document.getElementById(panelId);
+     if (!panel) return;
+     // The same disclosure serves the quick action and the full paperwork section.
+     if (panel.tagName === 'DETAILS') panel.open = true;
+     const target = panel.querySelector('summary,button,input');
+     target?.focus({preventScroll:true});
+     panel.scrollIntoView({block:'center'});
+   }
+   const quickTools = personalLayout && (phoneTools || hasDocumentTool) && <div className={css.stopTools} role="group" aria-label={label + ' tools'}>
+     {phoneTools}
+     {hasDocumentTool && <button type="button" aria-controls={panelId} onClick={openPaperwork}>
+       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M14 3H5v18h14V8zM14 3v6h5M8 14h7m-3.5-3.5v7"/></svg>
+       {pickup ? 'Add BOL' : 'Add POD'}
+     </button>}
+   </div>;
    const canComplete = personalLayout && activeFreight && !completed && stopStillOpen(stop,route.value,load.status);
    const completion = (waiting=false) => canComplete && <Action className={css.stopDone} disabled={waiting} run={async () => {
        const saved = await rpc(c,'rr_lease_driver_stop_done',{p_load_id:load.id,p_stop_key:stop.key});
@@ -308,12 +329,12 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
      }} done={() => setRouteVersion(v => v+1)}>{waiting ? 'Waiting for arrival to sync…' : 'Complete ' + label.toLowerCase()}</Action>;
    return <div className={css.stack} id={'rr-detention-'+load.id+'-'+stop.key}>
      {guide && <StopArrivalGuide key={load.id + ':' + stop.key}
-       load={load} stop={stop} label={label} completionAction={completion} canArrive={arrivalActive && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
+       load={load} stop={{...stop,address:stopPresentation(load,stop,stops).address}} label={label} quickTools={quickTools} completionAction={completion} canArrive={arrivalActive && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
        recordArrival={() => rpc(c, 'rr_lease_driver_stop_arrive', {p_load_id:load.id, p_stop_key:stop.key})}
        onRecorded={() => setRouteVersion(version => version + 1)}/>}
      {personalLayout && activeFreight && stop.kind === 'pickup' && <PickupBol key={'bol-'+load.id+'-'+stop.key}
-       load={load} stop={stop} label={label} transportFile={transportFile} onFilePicked={onFilePicked}/>}
-     {!guide && completion()}
+       requestApi={api} load={load} stop={stop} label={label} transportFile={transportFile} onFilePicked={onFilePicked}/>}
+     {!guide && <>{quickTools}{completion()}</>}
      {!personalLayout && stop.doneAt && <strong className={css.green}>{label} done ✓</strong>}
      {stop.pods.map(p=><div key={p.id}>
        {p.original ? <OriginalLink id={p.id} label={(p.rejected ? 'Rejected POD · ' : 'View POD · ') + p.name}/> : <small>{p.name} · Received for review</small>}
@@ -337,7 +358,7 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
      {!driverView && !deliveries.length && pod}
    </>;
    return <LoadCard load={load} completed={completed} correction={rejected}
-     brokerAction={stop => <BrokerCall load={load} stop={stop}/>} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen} gross={money(load.gross_cents)}>
+     brokerAction={(stop,facilityCalls) => <BrokerCall load={load} stop={stop} facilityCalls={facilityCalls}/>} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen} gross={money(load.gross_cents)}>
      {acceptance?.broker}{more}
    </LoadCard>;
  }

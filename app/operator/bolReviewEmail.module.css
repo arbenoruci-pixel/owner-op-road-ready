@@ -1,0 +1,18 @@
+.saved { color: var(--valid); }
+.recipients { display: grid; gap: 5px; }
+.recipients > div { display: grid; grid-template-columns: 2rem minmax(0,1fr); gap: 8px; align-items: baseline; overflow-wrap: anywhere; }
+.recipients small { color: var(--muted); }
+.mail {
+  display: grid;
+  min-height: 50px;
+  place-items: center;
+  padding: 8px 14px;
+  border-radius: 12px;
+  background: var(--primary, #185ed8);
+  color: var(--on-primary, white) !important;
+  text-decoration: none;
+  font-weight: 750;
+}
+.file { display: grid; gap: 5px; }
+.file a { display: inline-flex; align-items: center; min-height: 44px; }
+.switchMode { font-size: .875rem; }

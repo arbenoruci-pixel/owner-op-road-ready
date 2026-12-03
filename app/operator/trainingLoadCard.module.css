@@ -78,7 +78,7 @@
 .placeRow > .address { flex: 1; }
 .placeRow > details[open] { flex-basis: 100%; }
 .address { color: var(--muted); font-size: .9375rem; line-height: 1.35; }
-.card .maps, .reference button.copy {
+.card .maps, .card button.copy {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -94,7 +94,21 @@
 }
 .card .maps { flex: 1 1 9rem; justify-content: flex-start; gap: 8px; padding-inline: 0; }
 .mapLabel { display: grid; flex: none; justify-items: center; gap: 1px; font-size: .8rem; }
-.maps .address { color: var(--fg); font-weight: 400; }
+.maps .address { color: var(--fg); font-weight: 600; user-select: text; }
+.numbers { display: grid; gap: 4px; }
+.numbers[data-multiple] { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.numbers .moreNumbers { grid-column: 1 / -1; }
+.card button.refButton {
+  display: grid; grid-template-columns: minmax(0,1fr) 16px; align-items: center;
+  gap: 1px 4px; min-height: 48px; padding: 5px 8px; width: 100%; text-align: start;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--fg);
+}
+.refButton small { color: var(--muted); font-size: .8rem; font-weight: 550; }
+.refButton .icon { grid-area: 1 / 2; width: 15px; height: 15px; color: var(--accent); }
+.refButton strong { grid-column: 1/-1; font-size: 1.15rem; line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; user-select: text; }
+.refButton span:not(:empty) { grid-column: 1/-1; font-size: .85rem; }
+.moreNumbers > summary { min-height: 44px; align-content: center; color: var(--accent); font-size: .875rem; }
+.moreNumbers .refButton { margin: 4px 0; }
 .reference {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

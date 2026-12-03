@@ -1,6 +1,7 @@
 'use client';
 
 import React, {useEffect, useRef, useState} from 'react';
+import {openDriverMail} from './driverMail.js';
 import {arrivalEmail, brokerEmail, facilityEmail, guideStorageKey, requestsBrokerBol, stepPhones, stopArrivalTime, stopGuideItems} from './stopGuide.js';
 import {usePendingStop} from './PendingStopArrivals.jsx';
 import DetentionReminder from './DetentionReminder.jsx';
@@ -129,7 +130,7 @@ function ArrivalEmailSheet({load, stop, label, at, open, close, status}) {
   const facility = stop.kind === 'pickup' ? 'Shipper' : 'Receiver';
   const assigned = brokerEmail(load);
   const listedFacility = facilityEmail(stop);
-  const [recipientRole, setRecipientRole] = useState(() => assigned && !listedFacility ? 'broker' : 'facility');
+  const [recipientRole, setRecipientRole] = useState('broker');
   const [enteredAddress, setEnteredAddress] = useState(null);
   const facilityAddress = enteredAddress ?? listedFacility;
   const isBroker = recipientRole === 'broker';
@@ -177,7 +178,7 @@ function ArrivalEmailSheet({load, stop, label, at, open, close, status}) {
   </dialog>;
 }
 
-export default function StopArrivalGuide({load, stop, label, canArrive, isExpected, recordArrival, onRecorded, completionAction}) {
+export default function StopArrivalGuide({load, stop, label, canArrive, isExpected, recordArrival, onRecorded, completionAction, quickTools}) {
   const items = stopGuideItems(load, stop);
   const timed = items.find(item => /\b(?:ahead|in advance|before arriv\w*|prior to arriv\w*|before check[ -]?in|en route|before pickup|before delivery|minutes? (?:out|away|prior)|hours? (?:out|away|prior))\b/i.test(item.body));
   const localRule = items.find(item => /^(At this stop|Pickup instruction|Delivery instruction|Reefer instructions)$/i.test(item.label) || /\b(check[ -]?in|dock|gate|appointment|pickup|delivery|temperature|seal|lumpers?)\b/i.test(item.label));
@@ -208,17 +209,23 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
     setBusy(true);
     setError('');
     try {
+      let mailTime = null;
       if (queue && stop.arrivalTimeEnabled) {
-        queue.capture(load.id, stop.key);
+        const receipt = queue.capture(load.id, stop.key);
+        if (receipt?.state !== 'review' && receipt?.durable !== false) mailTime = receipt?.arrivedAt || receipt?.reportedAt;
       } else {
         const result = await recordArrival();
         if (!result?.arrivedAt) throw Error('Arrival could not be confirmed.');
         setSaved(result);
         onRecorded();
+        if (navigator.userActivation?.isActive) mailTime = result.arrivedAt;
       }
       setConfirm(false);
       setMailOpen(true);
       setOpen(items.length > 0);
+      const assigned = brokerEmail(load);
+      const email = assigned && mailTime && arrivalEmail(load,stop,label,mailTime,assigned);
+      if (email) openDriverMail(email.href);
     } catch (failure) {
       setError(/route changed|arrival.*review|stop.*changed/i.test(failure?.message || '') ?
         'This stop changed. Refresh the route before recording arrival.' :
@@ -245,7 +252,7 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
     requestAnimationFrame(() => launcher.current?.focus({preventScroll:true}));
   }
   const finish = completionAction?.(Boolean(!arrivedAt && ['local','checking'].includes(pending?.state)));
-  if (!reportedAt && !available && !items.length && !stop.arrivalNeedsReview) return finish || null;
+  if (!reportedAt && !available && !items.length && !stop.arrivalNeedsReview) return <>{quickTools}{finish}</>;
   return <div className={css.arrival} data-operator-update-pending={busy || open || mailOpen || confirm ? 'true' : undefined}>
     {stop.arrivalNeedsReview && !arrivedAt && <small role="status">Route changed. Dispatch needs to confirm the earlier arrival.</small>}
     {!reportedAt && available && (confirm ? <section className={css.confirm}>
@@ -266,6 +273,7 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
       </button>
       <ArrivalEmailSheet load={load} stop={stop} label={label} at={reportedAt} open={mailOpen} close={closeEmail} status={officeStatus}/>
     </>}
+    {quickTools}
     {reportedAt && finish}
     {reportedAt && <div className={css.recorded} role="status">
       <strong>{arrivedAt ? 'Arrived' : 'Arrival reported'} · {stopArrivalTime(reportedAt, stop.zone)}</strong>
