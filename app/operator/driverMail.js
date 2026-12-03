@@ -5,5 +5,12 @@ export function openDriverMail(href) {
   link.href = href;
   link.hidden = true;
   document.body.append(link);
-  try {link.click();} finally {link.remove();}
+  try {
+    link.click();
+  } catch {
+    // Embedded browsers may block an external mail handler. The addressed
+    // draft stays open so the driver can use its explicit Open in Mail link.
+  } finally {
+    link.remove();
+  }
 }
