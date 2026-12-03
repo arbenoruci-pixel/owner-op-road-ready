@@ -11,7 +11,7 @@ import DriverPay, {OwnPay} from './DriverPay.jsx';
 import StopArrivalGuide from './StopArrivalGuide.jsx';
 import BrokerCall from './BrokerCall.jsx';
 import PickupBol from './PickupBol.jsx';
-import {stopStillOpen} from './stopGuide.js';
+import {brokerEmail,stopStillOpen} from './stopGuide.js';
 import {stopPresentation} from './stopPresentation.js';
 import {PendingArrivalProvider, PendingArrivalStatus} from './PendingStopArrivals.jsx';
 import OperatorWallet from './OperatorWallet.jsx';
@@ -305,6 +305,9 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
    const guide = personalLayout && (arrivalActive || stop.arrivedAt);
    const pickup = stop.kind === 'pickup';
    const hasDocumentTool = personalLayout && (pickup ? activeFreight : canUpload);
+   const staging = personalLayout && load.load_type === 'FREIGHT' && load.status === 'staging';
+   const contact = personalLayout && load.load_type === 'FREIGHT' && ['staging','assigned','picked_up'].includes(load.status) ? brokerEmail(load) : '';
+   const brokerMail = contact ? 'mailto:' + contact + '?subject=' + encodeURIComponent('Load #' + load.load_number) : '';
    const panelId = (pickup ? 'rr-pickup-bol-' : 'rr-delivery-pod-') + load.id + '-' + stop.key;
    function openPaperwork() {
      const panel = document.getElementById(panelId);
@@ -315,8 +318,12 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
      target?.focus({preventScroll:true});
      panel.scrollIntoView({block:'center'});
    }
-   const quickTools = personalLayout && (phoneTools || hasDocumentTool) && <div className={css.stopTools} role="group" aria-label={label + ' tools'}>
+   const quickTools = personalLayout && (phoneTools || hasDocumentTool || brokerMail) && <div className={css.stopTools} role="group" aria-label={label + ' tools'}>
      {phoneTools}
+     {brokerMail && <a className={css.callBroker} href={brokerMail} title={contact}>
+       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>
+       Email broker
+     </a>}
      {hasDocumentTool && <button type="button" aria-controls={panelId} onClick={openPaperwork}>
        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M14 3H5v18h14V8zM14 3v6h5M8 14h7m-3.5-3.5v7"/></svg>
        {pickup ? 'Add BOL' : 'Add POD'}
@@ -335,6 +342,7 @@ function LoadDetails({load,pods,driverView,personalLayout,refresh,done,acceptsAd
      {personalLayout && activeFreight && stop.kind === 'pickup' && <PickupBol key={'bol-'+load.id+'-'+stop.key}
        requestApi={api} load={load} stop={stop} label={label} transportFile={transportFile} onFilePicked={onFilePicked}/>}
      {!guide && <>{quickTools}{completion()}</>}
+     {staging && expectedStop?.key === stop.key && <p role="status" className={css.yellow}>Rate confirmation pending. Dispatch must file and verify the original before check-in and BOL upload are enabled.{!brokerMail && ' Broker email is not confirmed; ask dispatch.'}</p>}
      {!personalLayout && stop.doneAt && <strong className={css.green}>{label} done ✓</strong>}
      {stop.pods.map(p=><div key={p.id}>
        {p.original ? <OriginalLink id={p.id} label={(p.rejected ? 'Rejected POD · ' : 'View POD · ') + p.name}/> : <small>{p.name} · Received for review</small>}
