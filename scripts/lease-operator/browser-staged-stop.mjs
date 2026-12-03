@@ -259,10 +259,35 @@ async function stagedDocument(browser,kind) {
   } finally {await context.close();}
 }
 
+async function stagedDelivery(browser) {
+  const {page,requests,context,stops,check}=await visit(browser,'staging',667);
+  try {
+    const delivery=stopAt(page,3);
+    await delivery.locator(':scope > details > summary').click();
+    await delivery.getByRole('link',{name:'Call receiver'}).waitFor();
+    await neutralEmail(page,delivery,requests);
+    await stagedAction(page,button(delivery,'Add POD'));
+    await button(delivery,'Arrive at receiver').click();
+    await button(delivery,'Confirm arrival').waitFor();
+    assert.deepEqual(requests,[],'Reviewing an upcoming delivery must not report arrival.');
+    await button(delivery,'Confirm arrival').click();
+    const start=startDialog(page);
+    await start.waitFor();
+    assert.deepEqual(requests,[],'Future-stop confirmation also requires a deliberate load start.');
+    await button(start,'Start load').click();
+    await assertArrivalDraft(page,false);
+    assert.deepEqual(requests.filter(r=>r.name.includes('_arrive')).map(r=>r.stop),[stops[3].key]);
+    assert.equal(requests.filter(r=>r.name==='rr_start_my_staged_freight').length,1);
+    check();
+    console.log('PASS directly opened staged delivery retains deliberate start and its own arrival.');
+  } finally {await context.close();}
+}
+
 const browser=await chromium.launch({executablePath:process.env.TEST_CHROMIUM_PATH||undefined,headless:true});
 try {
   await activeRoute(browser,'staging',812);
   await activeRoute(browser,'assigned',667);
   await stagedDocument(browser,'bol');
   await stagedDocument(browser,'pod');
+  await stagedDelivery(browser);
 } finally {await browser.close();}
