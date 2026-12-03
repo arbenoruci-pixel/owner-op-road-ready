@@ -31,6 +31,10 @@ function setup(options = {}) {
             return Response.json(accepted);
           }
           case 'rr_office_notice_claim': return Response.json(queue.shift() || null);
+          case 'rr_office_pod_attachment':
+            assert.equal(body.p_document,job.document_id);
+            assert.equal(body.p_claim,job.claim_id);
+            return Response.json(options.original || {status:'too_large'});
           case 'rr_office_pod_sender_grant': return Response.json(reads++ ? options.current || null : grant);
           case 'rr_operator_mail_save':
             writes.push(body);
@@ -152,4 +156,29 @@ test('reconnected arrival shows the driver tap and later server receipt in Chica
   assert.match(message.body.content,/Arrived: Nov 25, 2026, 9:30 AM \(Chicago time\)/);
   assert.match(message.body.content,/RoadReady received the driver's report: Nov 26, 2026, 7:10 PM \(Chicago time\)/);
   assert.deepEqual(message.toRecipients,[{emailAddress:{address:office}}]);
+});
+
+test('verified original is sent as an exact file attachment to the office only',async()=>{
+  const bytes=Buffer.from('synthetic POD');
+  const sha=Buffer.from(await crypto.subtle.digest('SHA-256',bytes)).toString('hex');
+  const original={status:'ready',size:bytes.length,name:'fixture.pdf',mime:'application/pdf',sha256:sha,backend:'database',bytes:bytes.toString('base64')};
+  const state=setup({original});
+  assert.equal((await handleOfficeNotice(req(),state.deps)).status,204);
+  const {message}=state.messages[0];
+  assert.deepEqual(message.toRecipients,[{emailAddress:{address:office}}]);
+  assert.equal(message.attachments[0].contentBytes,original.bytes);
+  assert.equal(message.attachments[0].name,'fixture.pdf');
+  assert.match(message.body.content,/Original POD attached/);
+  assert.deepEqual(state.statuses,['sending','accepted']);
+  const invalid=setup({original:{...original,sha256:'0'.repeat(64)}});
+  await handleOfficeNotice(req(),invalid.deps);
+  assert.equal(invalid.messages[0].message.attachments,undefined);
+  assert.match(invalid.messages[0].message.body.content,/could not be attached/);
+  const copy=setup({original:{...original,copy:true}});
+  await handleOfficeNotice(req(),copy.deps);
+  assert.match(copy.messages[0].message.subject,/POD original copy/);
+  const copyBad=setup({original:{status:'unavailable',copy:true}});
+  await handleOfficeNotice(req(),copyBad.deps);
+  assert.equal(copyBad.messages.length,0);
+  assert.deepEqual(copyBad.statuses,['review']);
 });
