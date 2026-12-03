@@ -119,7 +119,9 @@ const noticeStatus = {
 export default function StopArrivalGuide({load, stop, label, canArrive, isExpected, recordArrival, onRecorded}) {
   const items = stopGuideItems(load, stop);
   const timed = items.filter(item => /\b(?:ahead|in advance|before arriv\w*|prior to arriv\w*|before check[ -]?in|en route|before pickup|before delivery|minutes? (?:out|away|prior)|hours? (?:out|away|prior))\b/i.test(item.body));
-  const priority = timed.length ? timed : items.slice(0, 1);
+  const localRules = items.filter(item => /^(At this stop|Pickup instruction|Delivery instruction|Reefer instructions)$/i.test(item.label) || /\b(check[ -]?in|dock|gate|appointment|pickup|delivery|temperature|seal|lumpers?)\b/i.test(item.label));
+  const priority = [...new Set([...timed, ...localRules])];
+  if (!priority.length && items.length) priority.push(items[0]);
   const {queue, pending} = usePendingStop(load.id, stop.key);
   const [saved, setSaved] = useState(null);
   const [open, setOpen] = useState(false);
@@ -166,9 +168,10 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
   }
   if (!reportedAt && !available && !items.length && !stop.arrivalNeedsReview) return null;
   return <div className={css.arrival} data-operator-update-pending={busy || open || confirm ? 'true' : undefined}>
-    {!reportedAt && !open && priority.length > 0 && <section className={css.guide} aria-label={label + ' special instructions'}>
-      <h4>{timed.length ? 'Before arrival' : label + ' instructions'}</h4>
-      {priority.map(item => <div key={item.body}><p className={css.instruction}>{item.body}</p><InstructionActions item={item} load={load} stop={stop}/></div>)}
+    {!reportedAt && !open && priority.length > 0 && <section className={css.guide} aria-label={label + ' special instructions'} data-priority="true">
+      <h4>{timed.length ? 'Before arrival' : label + ' instructions'} <small>· {items.length} total</small></h4>
+      {priority.map(item => <div key={item.body} className={css.rule}><p className={css.instruction}>{item.body}</p><InstructionActions item={item} load={load} stop={stop}/></div>)}
+      {items.length > priority.length && <small>Open the instructions to review every broker requirement.</small>}
     </section>}
     {arrivedAt && <div className={css.recorded} role="status">
       <strong>Arrived · {stopArrivalTime(arrivedAt, stop.zone)}</strong>
@@ -200,8 +203,8 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
         <small>To: {email.recipient}</small>
       </> : <small>Ask dispatch to confirm the broker email for this load.</small>}
     </div>}
-    {items.length > 0 && !open && <button type="button" ref={launcher} onClick={() => setOpen(true)}>
-      {reportedAt ? 'Review stop instructions' : 'Preview stop instructions'}
+    {items.length > 0 && !open && <button type="button" className={css.ruleLauncher} ref={launcher} onClick={() => setOpen(true)}>
+      <span aria-hidden="true">≡</span> {reportedAt ? 'Review stop instructions' : 'Preview stop instructions'} <small>({items.length})</small>
     </button>}
     {open && items.length > 0 && <Instructions key={(reportedAt ? 'arrived' : 'preview') + guideStorageKey(load.id, stop.key, items)}
       items={items} load={load} stop={stop} label={label} arrived={Boolean(reportedAt)} close={closeGuide}/>}
