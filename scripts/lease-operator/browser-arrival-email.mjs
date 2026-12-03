@@ -48,7 +48,7 @@ async function visit(browser, viewport, options = {}) {
     const {prior,current,corrected} = options.podDates;
     stops[0].doneAt = prior;
     stops[1].pods = [{id:'first-pod',name:'first.pdf',attachedAt:prior}];
-    stops[2].pods = [{id:'last-pod',name:'last.pdf',attachedAt:corrected ? prior : current}];
+    stops[2].pods = [{id:'last-pod',name:'last.pdf',attachedAt:corrected ? prior : current,rejected:corrected}];
     if (corrected) stops[2].pods.push({id:'replacement-pod',name:'correction.pdf',attachedAt:current});
   }
   const completions = [];
@@ -99,8 +99,14 @@ async function visit(browser, viewport, options = {}) {
         data = options.ratecon.receipt;
         break;
       }
+      case 'rr_lease_step3_pod_status':
+        data = options.podDates?.corrected ? [
+          {load_id:loadId,document_id:'last-pod',review_status:'REJECTED'},
+          {load_id:loadId,document_id:'replacement-pod',review_status:'PENDING'},
+        ] : [];
+        break;
       case 'rr_driver_detention_stops': case 'rr_pickup_bol_list':
-      case 'rr_lease_step3_pod_status': case 'rr_lease_pod_correction_loads': data = []; break;
+      case 'rr_lease_pod_correction_loads': data = []; break;
       case 'rr_lease_driver_stop_done': {
         const body = req.postDataJSON();
         assert.equal(body.p_load_id,loadId);
