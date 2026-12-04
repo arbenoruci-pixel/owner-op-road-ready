@@ -7,7 +7,9 @@ import {settlementDisplay} from '../../lib/rr-lease/intake-contract.js';
 import {payWeek, payoutLabel, loadPayLines, deductionLabel} from './payPresentation.js';
 import {money, OriginalLink, ReadState, rpc, useRead} from './Step3Workspace.jsx';
 import WeeklyActivity from './WeeklyActivity.jsx';
-import {relayPayPeriods, relayReportsForWeek} from './relayPayPeriod.js';
+import {relayPayPeriods} from './relayPayPeriod.js';
+import {settlementInbox} from './payInbox.js';
+import RelayWeekDetail from './RelayWeekDetail.jsx';
 import {WalletProof} from './OperatorWallet.jsx';
 import css from './payWallet.module.css';
 
@@ -107,23 +109,27 @@ function Settlement({operator, statement, refresh, driverPreview}) {
   </>;
 }
 
-export function RelaySettlement({period, operatorId}) {
-  const {report,draft,invoiceId,periodStart,periodEnd,grossCents,netCents} = period;
-  return <article className={css.trip}>
-    <strong>{periodStart && periodEnd ? formatDay(periodStart) + ' – ' + formatDay(periodEnd) : report.title}</strong>
-    <small>Relay invoice {invoiceId}</small>
-    {(grossCents != null || netCents != null) && <dl>
-      {grossCents != null && <AmountRow label="Relay gross" value={money(grossCents)}/>}
-      {netCents != null && <AmountRow label={draft ? 'Driver settlement net · draft' : 'Reported net'} value={money(netCents)}/>}
-    </dl>}
-    {draft && <OriginalLink id={draft.id} operatorId={operatorId} wallet label="Open driver settlement"/>}
-    <OriginalLink id={report.id} operatorId={operatorId} wallet label="Open Amazon report"/>
-  </article>;
+export {default as RelaySettlement} from './RelayWeekDetail.jsx';
+
+function readMarkers(storageKey) {
+  try { return JSON.parse(localStorage.getItem(storageKey)) || {}; }
+  catch { return {}; }
 }
 
-export default function DriverPay({operator, refresh, driverPreview=false}) {
+export default function DriverPay({operator, refresh, driverPreview=false, viewerId}) {
   const client = usePortalClient();
-  const [week, setWeek] = useState(() => currentWeek());
+  const [selectedWeek, setWeek] = useState(null);
+  const storageKey = 'roadready.pay.read.' + viewerId + '.' + operator.id;
+  const [seen, setSeen] = useState(() => readMarkers(storageKey));
+  function openWeek(row) {
+    if (row.version) {
+      const next = {...readMarkers(storageKey), ...seen, [row.key]:row.version};
+      setSeen(next);
+      try { localStorage.setItem(storageKey,JSON.stringify(next)); } catch { /* Keep session read marks. */ }
+    }
+    setWeek(row.key);
+    window.scrollTo(0,0);
+  }
   const weeks = useRead(() => allRows(() => client.from('rr_lease_settlement_totals').select('*')
     .eq('operator_id', operator.id).order('week_start', {ascending:false}).order('settlement_id')), [client, operator.id, refresh]);
   const relayReports = useRead(async () => {
@@ -140,49 +146,58 @@ export default function DriverPay({operator, refresh, driverPreview=false}) {
   const taxes = useRead(() => allRows(() => client.from('rr_lease_adjustments')
     .select('id,description,amount_cents,intake_status,wallet_document_id').eq('operator_id', operator.id)
     .eq('paid_by','operator').order('id')), [client, operator.id, refresh]);
-  return <div className={css.screen}><h2>Weekly pay</h2>
-    <ReadState state={weeks}>{list => {
-      const current = list.find(row => row.week_start === week);
-      const periods = relayReports.value || [];
-      const matching = relayReportsForWeek(periods, week);
-      const otherWeeks = [...new Set([...list.map(row => row.week_start),
-        ...periods.filter(row => row.periodEnd).map(row => weekStart(row.periodEnd))])]
-        .filter(date => date !== week).sort().reverse();
-      return <><label>Week starting<input type="date" value={week} onChange={event => {
-        if (event.target.value) setWeek(weekStart(event.target.value));
-      }}/></label>
-      {matching.length > 0 && <section aria-label="Amazon Relay settlements for this week">
-        <h3>Amazon Relay settlements</h3>
-        <div className={css.cards}>{matching.map(period =>
-          <RelaySettlement key={period.report.id} period={period} operatorId={operator.id}/>)}</div>
-      </section>}
-      {current ? <Settlement key={current.settlement_id} operator={operator} statement={current} refresh={refresh} driverPreview={driverPreview}/> : <>
-        <WeeklyActivity key={week} operator={operator} week={week} refresh={refresh}/>
-        <p>No RoadReady ledger statement for {payWeek(week)}.</p>
-      </>}
-      {otherWeeks.length > 0 && <details className={css.disclosure}><summary>Other settlement weeks</summary>
-        <div className={css.cards}>{otherWeeks.map(date =>
-          <button type="button" key={date} onClick={() => setWeek(date)}>{payWeek(date)}</button>)}</div>
-      </details>}</>;
-    }}</ReadState>
-    {relayReports.error && <p role="alert">Could not load Amazon Relay settlements. Tap Refresh to try again.</p>}
-    {relayReports.value?.some(row => !row.periodEnd) && <details className={css.disclosure}><summary>Relay reports without coverage dates</summary>
-      {relayReports.value.filter(row => !row.periodEnd).map(period =>
-        <RelaySettlement key={period.report.id} period={period} operatorId={operator.id}/>)}
+  const rows = settlementInbox(relayReports.value || [],weeks.value || []);
+  const active = rows.find(row => row.key === selectedWeek);
+  const loading = (!weeks.value && !weeks.error) || (!relayReports.value && !relayReports.error);
+  const errors = <>{weeks.error && <p role="alert">Could not load RoadReady settlements. Tap Refresh to try again.</p>}
+    {relayReports.error && <p role="alert">Could not load Amazon settlements. Tap Refresh to try again.</p>}</>;
+  if (selectedWeek) return <div className={css.screen}>
+    <button type="button" className={css.payBack} aria-label="Back to Pay" onClick={() => setWeek(null)}>‹ Pay</button>
+    {errors}
+    <h2 className={css.weekTitle}>{active?.date || (selectedWeek.startsWith('report-') ? 'Settlement' : payWeek(selectedWeek))}</h2>
+    {loading && <p role="status">Loading pay…</p>}
+    {active?.periods.map(period => <RelayWeekDetail key={period.report.id} period={period} operatorId={operator.id}/>)}
+    {active?.statements.map(statement => <Settlement key={statement.settlement_id} operator={operator} statement={statement}
+      refresh={refresh} driverPreview={driverPreview}/>)}
+    {!loading && !active?.statements.length && !selectedWeek.startsWith('report-') && <details className={css.disclosure}>
+      <summary>Work &amp; fuel</summary><WeeklyActivity operator={operator} week={selectedWeek} refresh={refresh}/>
     </details>}
+  </div>;
+  return <div className={css.screen}><h2 className={css.inboxTitle}>Pay</h2>
+    <section><h3>Settlements</h3>{errors}
+      {loading && <p role="status">Loading pay…</p>}
+      {!loading && !rows.length && !weeks.error && !relayReports.error && <p>No settlements yet.</p>}
+      <div className={css.inbox}>{rows.map(row => {
+        const unread = seen[row.key] !== row.version;
+        return <button type="button" className={css.inboxRow} key={row.key} data-unread={unread}
+          aria-label={[unread && 'Unread',row.date,row.source,row.status,row.amount != null && money(row.amount)].filter(Boolean).join(', ')}
+          onClick={() => openWeek(row)}>
+          <span className={css.dot} aria-hidden="true">{unread ? '●' : ''}</span>
+          <span className={css.rowText}><strong>{row.date}</strong><small>{[row.source,row.status].filter(Boolean).join(' · ')}</small></span>
+          {row.amount != null && <b>{money(row.amount)}</b>}<span aria-hidden="true" className={css.chevron}>›</span>
+        </button>;
+      })}</div>
+    </section>
+    <details className={css.disclosure}><summary>More pay options</summary>
+      <label>Work &amp; fuel by week<input type="date" aria-label="Week starting" onChange={event => {
+        if (event.target.value) {
+          const key = weekStart(event.target.value);
+          openWeek(rows.find(row => row.key === key) || {key});
+        }
+      }}/></label>
     {transfers.error && <p role="alert">Could not load payment history. Tap Refresh to try again.</p>}
-    {transfers.value?.length > 0 && <section aria-label="Payment history">
-      <h3>Payment history · all weeks</h3>
+    {transfers.value?.length > 0 && <details className={css.disclosure}><summary>Payment history · all weeks</summary>
       <div className={css.cards}>{transfers.value.map(transfer => <article key={transfer.id} className={css.trip}>
         <div className={css.sectionHead}><strong>{transfer.title}</strong><time dateTime={transfer.issued_on}>{formatDay(transfer.issued_on)}</time></div>
         <WalletProof documentId={transfer.id} operatorId={operator.id}/>
       </article>)}</div>
-    </section>}
-    <details className={css.disclosure}><summary>Driver-paid adjustments · all weeks</summary>
+    </details>}
+    {(taxes.error || taxes.value?.length > 0) && <details className={css.disclosure}><summary>Driver-paid adjustments · all weeks</summary>
       <ReadState state={taxes}>{entries => entries.length ? entries.map(row => <article className={css.trip} key={row.id}>
         <strong>{row.description} · {money(row.amount_cents)}</strong><small>{row.intake_status} · No settlement deduction</small>
         {row.wallet_document_id && <WalletProof documentId={row.wallet_document_id} operatorId={operator.id}/>}
       </article>) : <p>No driver-paid adjustments recorded.</p>}</ReadState>
+    </details>}
     </details>
   </div>;
 }
