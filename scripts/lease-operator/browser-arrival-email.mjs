@@ -52,7 +52,8 @@ async function visit(browser, viewport, options = {}) {
   if (options.multiStop) stops.push({...delivery,key:'delivery-2',number:2,place:'Westside Distribution',address:'300 Fixture Lane, Madison, WI 53704',reference:'DEL-200'});
   if (options.podDates) {
     const {prior,current,corrected} = options.podDates;
-    stops[0].doneAt = prior;
+    // An older assignment can still show an arrived pickup after every delivery has its POD.
+    stops[0].arrivedAt = prior;
     stops[1].pods = [{id:'first-pod',name:'first.pdf',attachedAt:prior}];
     stops[2].pods = [{id:'last-pod',name:'last.pdf',attachedAt:corrected ? prior : current,rejected:corrected}];
     if (corrected) stops[2].pods.push({id:'replacement-pod',name:'correction.pdf',attachedAt:current});
@@ -192,15 +193,17 @@ async function historyWeekForPods(browser) {
       multiStop:true,podDates:{prior:prior.toISOString(),current:current.toISOString(),corrected},
     });
     try {
-      const completed = page.locator('details[data-compact] > summary').filter({hasText:load.load_number});
+      const completed = page.locator('details[data-compact] > summary').filter({hasText:'Chicago, IL → Madison, WI'});
       const emptyWeek = page.getByText('No completed loads in this week.');
       await (corrected ? emptyWeek : completed).waitFor();
+      if (!corrected) await completed.getByText('Pickup completion missing').waitFor();
       await page.locator('summary').filter({hasText:/^Week of/}).click();
       const week = page.getByLabel('Week',{exact:true});
       const lastWeek = new Date((await week.inputValue()) + 'T12:00:00Z');
       lastWeek.setUTCDate(lastWeek.getUTCDate()-7);
       await week.fill(lastWeek.toISOString().slice(0,10));
       await (corrected ? completed : emptyWeek).waitFor();
+      if (corrected) await completed.getByText('Pickup completion missing').waitFor();
       check();
     } finally {await context.close();}
   }
@@ -408,17 +411,19 @@ async function guidedStops(browser, owner) {
     await verifyFocus(lastDelivery);
     await page.getByText('2 of 3 stops complete').waitFor();
     await lastDelivery.getByRole('button',{name:'Complete delivery 2',exact:true}).tap();
-    const completed = page.locator('summary').filter({hasText:load.load_number}).filter({hasText:/completed/i});
+    const completed = page.locator('details[data-compact] > summary').filter({hasText:'Chicago, IL → Madison, WI'});
     await completed.waitFor({state:'attached'});
     const completedCard = completed.locator('..');
     assert.equal(await completedCard.evaluate(card => card.open),false);
     const row = await completed.textContent();
-    assert.match(row,/FIX-100/);
-    assert.doesNotMatch(row,/Appointment|Pickup number|Next stop|\$|Delivery 2/);
+    assert.match(row,/Completed/);
+    assert.match(row,/POD missing/);
+    assert.doesNotMatch(row,/FIX-100|Fixture brokerage|Appointment|Pickup number|Next stop|\$/);
     await completed.waitFor({state:'visible'});
     await screenshot('completed');
     await completed.tap();
     assert.equal(await completedCard.evaluate(card => card.open),true);
+    await completedCard.getByText(/Fixture brokerage.*FIX-100/).first().waitFor();
     await completed.tap();
     await page.reload();
     await completed.waitFor({state:'attached'});

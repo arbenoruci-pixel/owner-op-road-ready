@@ -104,20 +104,35 @@ test('an arrived stop leads the route while preserving its number, key and contr
   for (const stop of stops) assert.equal(stopsHtml.split('data-stop-key="'+stop.key+'"').length-1,1);
 });
 
-test('completed freight has a collapsed name and status row with accessible document exceptions', () => {
+test('completed freight folds to the route and completion mark, with document exceptions visible', () => {
   const load = {id:'fixture',load_number:'RC-168',broker_name:'Sample broker',status:'delivered',
     load_type:'FREIGHT',billing_channel:'FIRSTLINE_FACTORED',steps:[]};
   const route = [
-    {key:'p',kind:'pickup',number:1,place:'Shipper',doneAt:'2026-12-02T10:00:00Z',pods:[]},
-    {key:'d',kind:'delivery',number:1,place:'Receiver',doneAt:'2026-12-02T12:00:00Z',pods:[]},
+    {key:'p',kind:'pickup',number:1,place:'Shipper',address:'100 Fixture St, Mexico, MO 65265',arrivedAt:'2026-12-02T10:00:00Z',pods:[]},
+    {key:'d',kind:'delivery',number:1,place:'Receiver',address:'200 Fixture St, Farmingdale, NY 11735',doneAt:'2026-12-02T12:00:00Z',pods:[]},
   ];
   function summary(override = {}) {
     const html = renderToStaticMarkup(React.createElement(LoadCard,
       {load,route,completed:true,initialOpen:true,status:'Delivered',...override}));
     assert.match(html,/^<details\b(?![^>]*\bopen\b)[^>]*data-compact/);
-    return html.split('</summary>')[0].replaceAll(/<[^>]+>/g,'').trim();
+    return html.slice(0,html.indexOf('</summary>'));
   }
-  assert.equal(summary(),'Sample broker · #RC-168Completed');
-  assert.equal(summary({route:[route[0],{...route[1],pods:[{id:'pod',rejected:true}]}]}),'Sample broker · #RC-168POD correction');
-  assert.equal(summary({load:{...load,load_type:'TONU'}}),'Sample broker · #RC-168Cancelled');
+  const done = summary();
+  assert.match(done,/Mexico, MO → Farmingdale, NY/);
+  assert.match(done,/<svg\b/);
+  assert.match(done,/Completed/);
+  assert.doesNotMatch(done,/Sample broker|RC-168|Next:|Arrived|Complete pickup/);
+  const completionIssues = ['Pickup completion missing','POD missing'];
+  const needsPaperwork = summary({completionIssues});
+  assert.match(needsPaperwork,/Mexico, MO → Farmingdale, NY/);
+  assert.match(needsPaperwork,/Completed/);
+  for (const issue of completionIssues) assert.ok(needsPaperwork.includes(issue));
+  assert.doesNotMatch(needsPaperwork,/POD correction|Cancelled/);
+  const correction = summary({route:[route[0],{...route[1],pods:[{id:'pod',rejected:true}]}]});
+  assert.match(correction,/POD correction/);
+  assert.match(correction,/Completed/);
+  assert.doesNotMatch(correction,/Cancelled/);
+  const cancelled = summary({load:{...load,load_type:'TONU'},completionIssues});
+  assert.match(cancelled,/Cancelled/);
+  assert.doesNotMatch(cancelled,/Completed|Pickup completion missing|POD missing/);
 });

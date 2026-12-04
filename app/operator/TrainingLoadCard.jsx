@@ -12,7 +12,7 @@ import css from './trainingLoadCard.module.css';
 export const trainingCardLoadId = 'f95459d3-3526-5585-966b-75ee8d82301d';
 
 function locality(address) {
-  return address?.match(/,\s*([^,]+),\s*([A-Z]{2})\s+\d{5}(?:-\d{4})?\s*$/)?.slice(1).join(', ');
+  return address?.trim().match(/(?:^|[,\n])\s*([^,\n]+?),\s*([A-Z]{2})(?:\s+\d{5}(?:-\d{4})?)?(?:,\s*(?:US|USA|United States))?$/)?.slice(1).join(', ');
 }
 
 function when(value, zone) {
@@ -114,7 +114,7 @@ function TrainingStop({label, kind, place, view, at, zone, schedule, note, guide
 }
 
 export default function LoadCard({load, route, routeError, stopControls, arrivalActive, status, podStatus,
-  controls, initialOpen, gross, completed=false, correction=false, brokerAction, children}) {
+  controls, initialOpen, gross, completed=false, correction=false, completionIssues=[], issueStopKeys, brokerAction, children}) {
   const [detentionSummary,setDetentionSummary] = useState(null);
   const {queue, entries} = useArrivalSnapshot();
   const card = useRef(null);
@@ -153,15 +153,18 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
       atStop = stop;
     }
   }
-  const needsCorrection = stop => stop.pods?.some(p => p.rejected) && !stop.pods?.some(p => !p.rejected);
+  const needsCorrection = stop => stop.pods?.length ? stop.pods.every(pod => pod.rejected)
+    : completed && correction && deliveries === 1 && stop.kind === 'delivery';
   const correctionStop = stops.find(needsCorrection);
   const missingPod = completed && load.billing_channel === 'FIRSTLINE_FACTORED' && !load.final_pod_id
     ? stops.find(stop => stop.kind === 'delivery' && !stop.pods?.length) : null;
-  const focus = atStop || expected || correctionStop || missingPod || (!active && !cancelled ? stops.at(-1) : null);
+  const hasIssue = stop => completed && issueStopKeys?.has(stop.key);
+  const issueStop = completed && issueStopKeys ? stops.find(hasIssue) : correctionStop || missingPod;
+  const focus = atStop || expected || issueStop || (!active && !cancelled ? stops.at(-1) : null);
   const first = active && focus ? focus : null;
   const displayed = first ? [first, ...stops.filter(stop => stop !== first)] : stops;
   const stopKey = stop => stop.key || stop.kind + '-' + stop.number;
-  const isFinished = stop => !needsCorrection(stop) && (completed || !stopStillOpen(stop,stops,load.status));
+  const isFinished = stop => !hasIssue(stop) && !needsCorrection(stop) && (completed || !stopStillOpen(stop,stops,load.status));
   const finishedStops = stops.filter(isFinished);
   const finishedCount = finishedStops.length;
   const lastFinished = finishedStops.at(-1);
@@ -196,27 +199,36 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
     (progressStrip.current || currentHeading.current).scrollIntoView({block:'start'});
   }, [finishedCount, currentKey, route?.length, accepted, status]);
   function endpoint(stop, fallback) {
-    return locality(stop?.address) || stop?.place || locality(fallback) || stop?.address || fallback;
+    return locality(stop?.address) || locality(fallback) || stop?.place || stop?.address || fallback;
   }
   const routeTitle = [endpoint(stops[0], load.pickup_address), endpoint(stops.at(-1), load.delivery_address)].filter(Boolean).join(' → ');
+  const loadIdentity = [load.broker_name, load.load_number && '#' + load.load_number].filter(Boolean).join(' · ');
   const stage = focus ? (needsCorrection(focus) ? 'POD correction' : !active ? status :
     focus.doneAt || focus.pods?.some(p => !p.rejected) ? 'Stop complete' :
     reportedAt(focus) ? 'At ' + focus.kind : 'Next: ' + focus.kind) : (active ? 'Route pending' : status);
   const attention = correction || Boolean(correctionStop);
-  return <details ref={card} className={css.card} open={cardOpen} data-compact={isCompact || undefined}
+  const showCheck = completed && !cancelled;
+  const issues = attention && !completionIssues.some(issue => /\bPOD\b.*\bcorrection\b/i.test(issue))
+    ? [...completionIssues, 'POD correction'] : completionIssues;
+  return <details ref={card} className={css.card} open={cardOpen} data-compact={isCompact || undefined} data-complete={showCheck || undefined}
     onToggle={event => {
-      if (event.currentTarget.open && !cardOpen) setCardDisclosure({category,open:true});
+      if (event.target === event.currentTarget && event.currentTarget.open && !cardOpen) setCardDisclosure({category,open:true});
     }}>
     <summary className={css.summary} onClick={event => {
       event.preventDefault();
       setCardDisclosure({category,open:!event.currentTarget.parentElement.open});
     }}>
       {isCompact ? <>
-        <strong className={css.historyName}>{[load.broker_name, load.load_number && '#' + load.load_number].filter(Boolean).join(' · ') || routeTitle}</strong>
-        <span className={css.historyState} data-attention={attention || cancelled || undefined}>
-          {!attention && !cancelled && <StopIcon kind="done"/>}
-          {cancelled ? 'Cancelled' : attention ? 'POD correction' : 'Completed'}
+        <strong className={css.historyName}>{(cancelled ? loadIdentity || routeTitle : routeTitle || loadIdentity) || 'Load'}</strong>
+        <span className={css.historyState} data-attention={cancelled || undefined}>
+          {cancelled ? 'Cancelled' : <><StopIcon kind="done"/><span className={css.visuallyHidden}>Completed</span></>}
         </span>
+        {showCheck && issues.length > 0 && <span className={css.completionIssues}>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+            <path d="m12 3 10 18H2zM12 9v5M12 17h.01"/>
+          </svg>
+          <span>{issues.join(' · ')}</span>
+        </span>}
       </> : <>
       <span className={css.loadLine}>
         <span className={css.id}>{load.broker_name} · {load.load_number}</span>
@@ -229,7 +241,7 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
       </>}
     </summary>
     <div className={css.inside}>
-      {isCompact && routeTitle && <strong className={css.historyRoute}>{routeTitle}</strong>}
+      {isCompact && routeTitle && loadIdentity && <strong className={css.historyDetail}>{cancelled ? routeTitle : loadIdentity}</strong>}
       {active && stops.length > 0 && <div ref={progressStrip} className={css.progress} aria-label="Route progress">
         {lastFinished && <button type="button" className={css.completedShortcut} onClick={reviewCompletedStop}
           aria-label={'Review completed ' + stopLabel(lastFinished).toLowerCase()}>
@@ -250,7 +262,7 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
           const finished = isFinished(stop);
           const view = stopPresentation(load,stop,stops);
           const phoneTools = brokerAction?.(stop,view.facilityCalls);
-          const progress = needsCorrection(stop) ? 'POD correction' : finished ? 'Completed' :
+          const progress = needsCorrection(stop) ? 'POD correction' : hasIssue(stop) ? (isPickup ? 'Completion missing' : 'POD missing') : finished ? 'Completed' :
             stop.arrivalNeedsReview ? 'Review arrival' : reportedAt(stop) ? 'Arrived' : stop === expected ? 'Next stop' : 'Upcoming';
           return <TrainingStop key={stopKey(stop)} {...details} label={label} current={stop === first}
             position={stops.indexOf(stop) + 1} total={stops.length} expanded={expandedKey === stopKey(stop)}
