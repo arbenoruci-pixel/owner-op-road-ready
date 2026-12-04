@@ -1,5 +1,8 @@
 import {detectDocumentBoundary, FULL_FRAME, validBoundary} from './documentBoundaryV110329.js';
 
+import {detectOuterSheet} from './outerSheet.js';
+import {closeBoundaryPlane, isPaperQuad} from './paperQualityV110345.js';
+
 // Preserve already framed paperwork before considering strong printed rules.
 // Bounded pixel sampling only; never reads text or changes the source pixels.
 const clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,v));
@@ -79,7 +82,8 @@ export function detectSafeDocumentBoundary(image,options={}) {
   if(!evidence)return full('invalid-image-v110428');
   if(evidence.alreadyFramed)return full('already-framed-paper-v110428',{perimeter:evidence});
   const detection=detectDocumentBoundary(image,{...options,debug:true});
-  if(!detection.found)return detection;
+  const outerSheet = () => detectOuterSheet(image, {isPaperQuad, closePlane: closeBoundaryPlane});
+  if(!detection.found)return outerSheet() || detection;
   const candidates=[detection,...(detection.candidates||[])];
   for(const candidate of candidates){
     if(candidate.confidence<.80)continue;
@@ -93,7 +97,7 @@ export function detectSafeDocumentBoundary(image,options={}) {
     const corners=selected.corners.map(p=>({x:clamp(p.x+(p.x-cx)*.008),y:clamp(p.y+(p.y-cy)*.008)}));
     return {...selected,rawCorners:selected.rawCorners || selected.corners,corners,found:true,method:detection.method,metrics:{...detection.metrics,...selected.metrics,continuation,completePageGuard:true},...(options.debug?{candidates:debugCandidates||detection.candidates}:{})};
   }
-  return full('internal-rule-rejected-v110428',{
+  return outerSheet() || full('internal-rule-rejected-v110428',{
     continuation:paperContinuation(image,detection.corners,{shadows:true}),
     // Keep the rejected geometry only as evidence for the portal's bounded
     // outer-edge search. It must never be used as an automatic crop itself.

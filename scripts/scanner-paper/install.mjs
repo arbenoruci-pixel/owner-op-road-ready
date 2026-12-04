@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 const root='source/src/modules/scan/',v3=root+'v3/',read=p=>fs.readFileSync(p,'utf8');
 function patch(path,before,after){const source=read(path);if(source.includes(after))return;assert.equal(source.split(before).length,2,'Scanner capture anchor: '+path+' '+before.slice(0,50));fs.writeFileSync(path,source.replace(before,after));}
 const files={
+  'outerSheet.js':'outerSheet.js',
   'paperQuality.js':'paperQualityV110345.js','safeDocumentBoundary.js':'safeDocumentBoundaryV110428.js','CameraAdapter.jsx':'CameraAdapterV3.jsx',
   'captureGeometry.js':'captureGeometryV1104110.js','podFramePolicy.js':'podFramePolicy.js','cameraAnalysis.js':'cameraAnalysisV1104110.js','cameraAnalysisClient.js':'cameraAnalysisClientV1104110.js','cameraAnalysisWorker.js':'cameraAnalysisWorkerV1104110.js',
   'cameraRuntime.js':'cameraRuntimeV1104117.js',

@@ -1,11 +1,47 @@
 import {isPaperQuad, padPaperQuad} from '../../scripts/scanner-paper/paperQuality.js';
 
+// A nearly framed form can have a printed rule within a few pixels of the
+// photo edge. Only inspect the strips the final, padded crop would discard.
+function protectPrintedMargins(image, geometry) {
+  const {width, height, data} = image, {corners} = geometry;
+  const frame = [{x:0,y:0}, {x:1,y:0}, {x:1,y:1}, {x:0,y:1}];
+  if (!data || !corners.every((p, i) => Math.abs(p.x-frame[i].x) < .12 && Math.abs(p.y-frame[i].y) < .12)) return geometry;
+  for (let side = 0; side < 4; side++) {
+    const a = corners[side], b = corners[(side+1)%4];
+    let probes = 0, paper = 0, marked = 0;
+    for (let i = 1; i <= 32; i++) {
+      const t = i/33, x = a.x + (b.x-a.x)*t, y = a.y + (b.y-a.y)*t;
+      const dx = side === 1 ? 1-x : side === 3 ? -x : 0;
+      const dy = side === 2 ? 1-y : side === 0 ? -y : 0;
+      if (Math.hypot(dx*(width-1), dy*(height-1)) < Math.max(3,.008*Math.min(width,height))) continue;
+      probes++;
+      let light = 0, dark = 0;
+      for (let j = 1; j <= 7; j++) {
+        const col = Math.round((x + dx*j/8)*(width-1)), row = Math.round((y + dy*j/8)*(height-1));
+        const offset = 4*(row*width+col), r = data[offset], g = data[offset+1], blue = data[offset+2];
+        const luma = .2126*r + .7152*g + .0722*blue, chroma = Math.max(r,g,blue)-Math.min(r,g,blue);
+        if (luma >= 165 && chroma <= Math.max(22,luma*.1)) light++;
+        if (luma <= 140 && chroma <= 36) dark++;
+      }
+      if (light >= 3) {
+        paper++;
+        if (dark) marked++;
+      }
+    }
+    if (probes >= 8 && paper >= probes/2 && marked >= 4) {
+      return {corners:frame, reason:'pod-printed-margin', review:true};
+    }
+  }
+  return geometry;
+}
+
 // A printed form line can be stronger than a pale sheet edge. If the ordinary
 // detector verified three sides, follow the two neighboring sides beyond that
 // line. Only accept a fourth edge where both side boundaries actually end.
 export function recoverPageBoundary(image, detection, geometry, capture) {
   const evidence = detection?.metrics;
-  if (!geometry.review || detection?.method !== 'internal-rule-rejected-v110428' ||
+  if (!geometry.review) return protectPrintedMargins(image, geometry);
+  if (detection?.method !== 'internal-rule-rejected-v110428' ||
       !evidence?.rejectedCorners || evidence.rejectedConfidence < .84 ||
       (capture && (capture.detection?.found || geometry.reason !== 'capture-edges-uncertain'))) return geometry;
   const weak = evidence.continuation.findIndex(value => value >= .75);
@@ -79,7 +115,7 @@ export function recoverPageBoundary(image, detection, geometry, capture) {
     points[(weak+1)%4] = best.v;
     const corners = points.map(p => ({x:p.x/(width-1), y:p.y/(height-1)}));
     if (!isPaperQuad(corners, width, height)) return geometry;
-    return {corners:padPaperQuad(corners),reason:'pod-outer-edge-extension',review:false};
+    return protectPrintedMargins(image, {corners:padPaperQuad(corners),reason:'pod-outer-edge-extension',review:false});
   }
   return geometry;
 }

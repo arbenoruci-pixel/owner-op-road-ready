@@ -15,15 +15,18 @@ function extrema(input,w,h,radius,maximum,horizontal){
   return output;
 }
 
+// Two 5×5 dilations followed by two erosions give a radius of four.
+export function closeBoundaryPlane(values, w, h) {
+  values = extrema(values, w, h, 4, true, true);
+  values = extrema(values, w, h, 4, true, false);
+  values = extrema(values, w, h, 4, false, true);
+  return extrema(values, w, h, 4, false, false);
+}
+
 export function closeBoundaryChannels(frame) {
-  const {w, h} = frame;
-  // Two 5×5 dilations followed by two erosions give a radius of four.
   // Keep gray and RGB untouched for stroke scoring and paper verification.
   for (const channel of ['blur', 'neutral', 'paperColor']) {
-    let values = extrema(frame[channel], w, h, 4, true, true);
-    values = extrema(values, w, h, 4, true, false);
-    values = extrema(values, w, h, 4, false, true);
-    frame[channel] = extrema(values, w, h, 4, false, false);
+    frame[channel] = closeBoundaryPlane(frame[channel], frame.w, frame.h);
   }
   return frame;
 }

@@ -5,6 +5,14 @@ import path from 'node:path';
 import {chromium,webkit} from 'playwright';
 import {baseState,seed,setupRoutes} from './v110328/browserFixture.mjs';
 import {angledPageFixture} from './v110339/angledPageFixture.mjs';
+import {detectDocumentEdgesV3} from '../source/src/modules/scan/v3/EdgeDetectorV3.js';
+import {FULL_FRAME} from '../source/src/modules/scan/v3/documentBoundaryV110329.js';
+
+// At this distance the angled sheet fills only 18.4% of the camera frame.
+const distant = angledPageFixture({angle:55,width:800,height:1400});
+const detection = detectDocumentEdgesV3(distant,{maxSide:640});
+assert.equal(detection.found,false,'distant sheet requires a full-frame fallback');
+assert.deepEqual(detection.corners,FULL_FRAME);
 const output='browser-test-results/scanner-capture-v110329';fs.mkdirSync(output,{recursive:true});
 for(const [name,type] of [['chromium',chromium],['webkit',webkit]].filter(([name])=>!process.env.TEST_BROWSER||process.env.TEST_BROWSER===name)){
   const profile=fs.mkdtempSync(path.join(os.tmpdir(),'scanner-capture-'));
@@ -128,7 +136,7 @@ for(const [name,type] of [['chromium',chromium],['webkit',webkit]].filter(([name
     assert.equal(await page.locator('.scan-page-list-v328 li').count(),5,'Done finishes the in-flight page exactly once');
     assert.equal(await page.evaluate(()=>window.__scannerStream.getTracks().every(t=>t.readyState==='ended')),true,'Done stops the camera after the pending page is saved');
     // The live outline and saved crop share four real corners at steep angles.
-    const tilted=angledPageFixture({angle:55,width:800,height:1400});
+    const tilted=angledPageFixture({angle:55,width:900,height:1300,scale:1.25});
     const tiltedPhoto=await page.evaluate(async({width,height,encoded})=>{
       clearInterval(window.__cameraTimer);window.ImageCapture=undefined;
       window.Worker=class extends window.__NativePhotoWorker{constructor(...args){super(...args);this.addEventListener('message',event=>{if(event.data?.value?.result)window.__angledCapture=event.data.value;});}};
@@ -141,7 +149,7 @@ for(const [name,type] of [['chromium',chromium],['webkit',webkit]].filter(([name
     await page.getByRole('button',{name:'Camera',exact:true}).click();
     if(videoReady){
       await camera.locator('polygon').waitFor();
-      // This deliberately distant sheet uses the shutter, as in the phone report.
+      // The closer sheet clears the minimum area and keeps all four corners in view.
       await capture.click();
       await page.getByRole('button',{name:'Review (6)',exact:true}).waitFor();
     }else{
