@@ -101,6 +101,10 @@
 .recipientChoice button[aria-pressed='true'] { border-color: var(--accent); }
 .recipientAddress { overflow-wrap: anywhere; }
 .mailDialog input { width: 100%; font-size: 1rem; }
+.podAttachments { display: grid; gap: 2px; margin: 0; min-width: 0; border: 1px solid var(--line); border-radius: 10px; padding: 4px 12px; }
+.podAttachments legend { font-weight: 700; padding: 0 4px; }
+.podAttachments label { display: flex; align-items: center; gap: 10px; min-height: 44px; overflow-wrap: anywhere; }
+.mailDialog .podAttachments input { width: 20px; height: 20px; flex: none; margin: 0; }
 .draftPreview { background: var(--surface-inset, var(--bg)); border: 1px solid var(--line); padding: 12px; border-radius: 10px; overflow-wrap: anywhere; }
 .draftPreview p { white-space: pre-line; line-height: 1.4; }
 .mailHint { text-align: center; }

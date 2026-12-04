@@ -5,6 +5,8 @@ import {openDriverMail} from './driverMail.js';
 import {arrivalEmail, brokerEmail, facilityEmail, guideStorageKey, requestsBrokerBol, stepPhones, stopArrivalTime, stopGuideItems} from './stopGuide.js';
 import {usePendingStop} from './PendingStopArrivals.jsx';
 import DetentionReminder from './DetentionReminder.jsx';
+import ArrivalPodEmail from './ArrivalPodEmail.jsx';
+import {arrivalPods} from './arrivalPods.js';
 import css from './stopArrivalGuide.module.css';
 
 function readPosition(key, count) {
@@ -125,7 +127,7 @@ function ActionIcon({mail = false}) {
   </svg>;
 }
 
-function ArrivalEmailSheet({load, stop, label, at, open, close, status}) {
+function ArrivalEmailSheet({client, load, route, stop, label, at, synced, open, close, status}) {
   const dialog = useRef(null);
   const facility = stop.kind === 'pickup' ? 'Shipper' : 'Receiver';
   const assigned = brokerEmail(load);
@@ -135,6 +137,11 @@ function ArrivalEmailSheet({load, stop, label, at, open, close, status}) {
   const facilityAddress = enteredAddress ?? listedFacility;
   const isBroker = recipientRole === 'broker';
   const draft = arrivalEmail(load, stop, label, at, isBroker ? assigned : facilityAddress);
+  const pods = arrivalPods(route || [stop], stop, recipientRole);
+  // Office mail uses the verified route stop. The navigation address shown
+  // elsewhere on the card may include a display-only correction.
+  const attachmentDraft = isBroker && pods.length
+    ? arrivalEmail(load, route?.find(item => item.key === stop.key) || stop, label, at, assigned) : draft;
 
   useEffect(() => {
     if (!open) return;
@@ -167,18 +174,25 @@ function ArrivalEmailSheet({load, stop, label, at, open, close, status}) {
           {facilityAddress.trim() && !draft && <small>Enter one complete email address.</small>}
         </label>}
       {!assigned && (isBroker || !draft) && <small>Ask dispatch to confirm the broker email for this load.</small>}
-      {draft && <div className={css.draftPreview}>
+      {!pods.length && draft && <div className={css.draftPreview}>
         <strong>{draft.subject}</strong>
         <p>{draft.body}</p>
       </div>}
-      {draft ? <a className={css.mailAction} href={draft.href}><ActionIcon mail/> Open in Mail</a>
-        : <button className={css.mailAction} disabled type="button"><ActionIcon mail/> Open in Mail</button>}
-      <small className={css.mailHint}>Review and send in your email app.</small>
+      {pods.length ? <ArrivalPodEmail
+        key={JSON.stringify([load.id, stop.key, recipientRole, at, pods.map(pod => [pod.id,pod.stopKey])])}
+        client={client} loadId={load.id} stopKey={stop.key} at={at} synced={synced}
+        open={open} draft={draft} attachmentDraft={attachmentDraft} isBroker={isBroker} pods={pods}/>
+        : <>
+          {stop.kind === 'delivery' && <small>No saved POD for {isBroker ? 'this arrival' : label.toLowerCase()}.</small>}
+          {draft ? <a className={css.mailAction} href={draft.href}><ActionIcon mail/> Open in Mail</a>
+            : <button className={css.mailAction} disabled type="button"><ActionIcon mail/> Open in Mail</button>}
+          <small className={css.mailHint}>Review and send in your email app.</small>
+        </>}
     </div>
   </dialog>;
 }
 
-export default function StopArrivalGuide({load, stop, label, canArrive, isExpected, beforeArrival, recordArrival, onRecorded, completionAction, quickTools, readOnly=false}) {
+export default function StopArrivalGuide({client, load, route, stop, label, canArrive, isExpected, beforeArrival, recordArrival, onRecorded, completionAction, quickTools, readOnly=false}) {
   const items = stopGuideItems(load, stop);
   const timed = items.find(item => /\b(?:ahead|in advance|before arriv\w*|prior to arriv\w*|before check[ -]?in|en route|before pickup|before delivery|minutes? (?:out|away|prior)|hours? (?:out|away|prior))\b/i.test(item.body));
   const localRule = items.find(item => /^(At this stop|Pickup instruction|Delivery instruction|Reefer instructions)$/i.test(item.label) || /\b(check[ -]?in|dock|gate|appointment|pickup|delivery|temperature|seal|lumpers?)\b/i.test(item.label));
@@ -226,7 +240,7 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
       setOpen(items.length > 0);
       const assigned = brokerEmail(load);
       const email = assigned && mailTime && arrivalEmail(load,stop,label,mailTime,assigned);
-      if (email) openDriverMail(email.href);
+      if (email && !arrivalPods(route || [stop], stop, 'broker').length) openDriverMail(email.href);
     } catch (failure) {
       setError(/route changed|arrival.*review|stop.*changed/i.test(failure?.message || '') ?
         'This stop changed. Refresh the route before recording arrival.' :
@@ -272,7 +286,8 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
       <button type="button" className={css.emailAction} ref={mailLauncher} disabled={readOnly} aria-haspopup="dialog" onClick={() => setMailOpen(true)}>
         <ActionIcon mail/> Email arrival update
       </button>
-      {!readOnly && <ArrivalEmailSheet load={load} stop={stop} label={label} at={reportedAt} open={mailOpen} close={closeEmail} status={officeStatus}/>}
+      {!readOnly && <ArrivalEmailSheet client={client} load={load} route={route} stop={stop} label={label}
+        at={reportedAt} synced={Boolean(arrivedAt)} open={mailOpen} close={closeEmail} status={officeStatus}/>}
     </>}
     {quickTools}
     {reportedAt && finish}
