@@ -1,4 +1,5 @@
 import {recoverPageBoundary} from './podPageBoundary.js';
+import {cleanPodExterior} from './podExterior.js';
 import {scannerEngineV3} from '../../source/src/modules/scan/v3/ScannerEngineV3.js';
 import {podCaptureGeometry} from '../../source/src/modules/scan/v3/captureGeometryV1104110.js';
 import {assessDocumentQuality, normalizePaperLighting} from '../../source/src/modules/scan/v3/DocumentQualityV11036.js';
@@ -54,7 +55,9 @@ export async function processPhoto(file, source, capture) {
   const [first, next] = corners;
   const degrees = Math.abs(Math.atan2((next.y - first.y) * image.height, (next.x - first.x) * image.width) * 180 / Math.PI);
   const tilt = Math.min(degrees % 90, 90 - degrees % 90);
-  const result = await renderPage(image, corners, tilt >= 12, geometry.review);
+  const pageSource = geometry.reason === 'pod-confirmed-paper' && !geometry.review
+    ? cleanPodExterior(image, session.detection.outerSheet) : image;
+  const result = await renderPage(pageSource, corners, tilt >= 12, geometry.review);
   const manifest = result.metadata.captureManifest;
   const rotation = manifest.autoRotation;
   manifest.boundary = {needsReview: geometry.review, captureGeometry: geometry.reason};

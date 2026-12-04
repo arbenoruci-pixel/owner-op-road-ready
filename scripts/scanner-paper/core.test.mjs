@@ -1,15 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import './outerSheet.test.mjs';
+import './podExterior.test.mjs';
 import {cleanupDocumentPaper} from './paperQuality.js';
 import {canUseSinglePodFrame,needsSmallPrintReview} from './podFramePolicy.js';
 
 // Load the exact proposed modules without depending on generated app files.
 const url=source=>'data:text/javascript;base64,'+Buffer.from(source).toString('base64');
 const coreUrl=url(fs.readFileSync('scripts/v110334/documentBoundary.js','utf8'));
-const safeUrl=url(fs.readFileSync('scripts/scanner-paper/safeDocumentBoundary.js','utf8').replaceAll("'./documentBoundaryV110329.js'",JSON.stringify(coreUrl)));
-const load=path=>import(url(fs.readFileSync(path,'utf8')
-  .replaceAll("'./paperQualityV110345.js'",JSON.stringify(new URL('./paperQuality.js',import.meta.url).href)).replaceAll("'./documentBoundaryV110329.js'",JSON.stringify(coreUrl)).replaceAll("'./safeDocumentBoundaryV110428.js'",JSON.stringify(safeUrl))));
+const sourceUrl = name => JSON.stringify(new URL(name, import.meta.url).href);
+const scannerSource = path => fs.readFileSync(path, 'utf8')
+  .replaceAll("'./documentBoundaryV110329.js'", JSON.stringify(coreUrl))
+  .replaceAll("'./outerSheet.js'", sourceUrl('./outerSheet.js'))
+  .replaceAll("'./paperQualityV110345.js'", sourceUrl('./paperQuality.js'));
+const safeUrl = url(scannerSource('scripts/scanner-paper/safeDocumentBoundary.js'));
+const load = path => import(url(scannerSource(path).replaceAll("'./safeDocumentBoundaryV110428.js'", JSON.stringify(safeUrl))));
 const {captureGeometry,bindCapture,podCaptureGeometry}=await load('scripts/scanner-paper/captureGeometry.js');
 const {detectSafeDocumentBoundary,paperContinuation}=await load('scripts/scanner-paper/safeDocumentBoundary.js');
 const {FULL_FRAME}=await import(coreUrl);
@@ -61,7 +67,6 @@ test('a printed border across a blue shadow cannot crop off the header',()=>{
   }
 });
 test('existing paper scenes still distinguish forms from upholstery and desks',async()=>{
-  const safeUrl=url(fs.readFileSync('scripts/scanner-paper/safeDocumentBoundary.js','utf8').replaceAll("'./documentBoundaryV110329.js'",JSON.stringify(coreUrl)));
   for(const [file,anchor] of [['scripts/test-scanner-surface-v110334.mjs',"import {detectDocumentBoundary,FULL_FRAME} from './v110334/documentBoundary.js';"],['scripts/test-scanner-video-v110330.mjs',"import {detectDocumentBoundary} from './v110330/documentBoundary.js';"]]){
     const source=fs.readFileSync(file,'utf8');assert.ok(source.includes(anchor));
     await import(url(source.replace(anchor,`import {detectSafeDocumentBoundary as detectDocumentBoundary} from '${safeUrl}';import {FULL_FRAME} from '${coreUrl}';`)));
@@ -183,4 +188,43 @@ test('portal extends a printed rule only to a verified end of both paper sides',
   // A weak edge or similarly colored table on both sides must also stay whole.
   data.fill(178);
   assert.equal(recoverPageBoundary(image,detection,full,null),full);
+});
+
+test('near-frame automatic crops preserve printed margins but still trim a clean desk', async () => {
+  const {recoverPageBoundary} = await import('../../app/operator/podPageBoundary.js');
+  const width=360, height=480, data=new Uint8ClampedArray(width*height*4);
+  const crop={review:false, reason:'selected-capture', corners:[{x:.07,y:0},{x:1,y:0},{x:1,y:1},{x:.01,y:1}]};
+  for (const printed of [false, true]) {
+    for (let y=0; y<height; y++) for (let x=0; x<width; x++) {
+      const ink=printed && x>=4 && x<=18 && y%21<8;
+      const tone=ink ? 55 : x<25-.045*y ? 223 : 246;
+      data.set([tone,tone,tone,255],4*(y*width+x));
+    }
+    const result = recoverPageBoundary({width,height,data}, null, crop, null);
+    if (printed) {
+      assert.equal(result.review,true);
+      assert.deepEqual(result.corners,FULL_FRAME);
+    } else {
+      assert.equal(result,crop);
+    }
+  }
+});
+
+test('selected photo can recover a missed preview outline without accepting a mismatched or conflicting capture', () => {
+  const width=321, height=415;
+  const image={width,height};
+  const file={name:'sheet.jpg',type:'image/jpeg',size:181234,lastModified:17};
+  const corners=[{x:.12,y:.12},{x:.86,y:.13},{x:.88,y:.90},{x:.10,y:.88}];
+  const final={corners,rawCorners:corners,confidence:.92,found:true,method:'outer-paper-color',
+    outerSheet:{sourceWidth:width,sourceHeight:height}};
+  const missing=bindCapture(file,{width,height,detection:{found:false,confidence:0}});
+  const expected=podCaptureGeometry(file,image,null,final);
+  assert.equal(expected.reason,'pod-confirmed-paper');
+  assert.deepEqual(podCaptureGeometry(file,image,missing,final),expected);
+  assert.equal(podCaptureGeometry({...file,lastModified:19},image,missing,final).review,true);
+  assert.equal(podCaptureGeometry(file,{width:height,height:width},missing,final).review,true);
+  const shifted=corners.map(p=>({...p,x:p.x+.08}));
+  const conflict=bindCapture(file,{width,height,detection:{found:true,confidence:.94,corners:shifted}});
+  assert.equal(podCaptureGeometry(file,image,conflict,final).review,true);
+  assert.equal(podCaptureGeometry(file,image,missing,{...final,outerSheet:{sourceWidth:200,sourceHeight:250}}).review,true);
 });

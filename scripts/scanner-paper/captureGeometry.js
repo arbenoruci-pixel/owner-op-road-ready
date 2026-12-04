@@ -70,10 +70,17 @@ export function podCaptureGeometry(file, image, capture, detection) {
     paperContinuation(image, corners, {shadows:true, dimPaperOnly:true}).some(support => support >= .65);
   const keepWhole = () => ({corners:FULL_FRAME.map(p => ({...p})), reason:'pod-paper-beyond-edge', review:true});
   if ([detection, capture?.detection].some(d => d?.found && !isPaperQuad(d.rawCorners || d.corners, image.width, image.height))) return keepWhole();
-  if (!result.review && (capture || usable(detection))) {
-    const rawCorners = (capture?.detection || detection).rawCorners || result.corners;
-    if (crossesDimPaper(result.corners)) return keepWhole();
-    return {...result, corners:padPaperQuad(rawCorners)};
+  const sheet = detection?.outerSheet;
+  const verifiedSheet = detection?.method === 'outer-paper-color' &&
+    sheet?.sourceWidth === image.width && sheet?.sourceHeight === image.height;
+  // Geometry is measured on the selected full-resolution photo. A missing
+  // preview outline is recoverable only with four verified exterior edges.
+  const confirmedStill = result.reason === 'capture-edges-uncertain' && verifiedSheet;
+  if ((!result.review || confirmedStill) && usable(detection)) {
+    const rawCorners = detection.rawCorners || detection.corners;
+    if (crossesDimPaper(rawCorners)) return keepWhole();
+    return {corners:padPaperQuad(rawCorners), review:false,
+      reason:verifiedSheet ? 'pod-confirmed-paper' : result.reason};
   }
   if (!capture) return usable(detection) ? result : {...result, review:true};
   if (!result.review || result.reason === 'capture-file-mismatch' ||
