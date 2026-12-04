@@ -34,7 +34,7 @@
 .completedShortcut .icon {width:16px;height:16px;}
 .stopSummary, .progress {scroll-margin-block-start:70px;}
 .timeline {display:grid;list-style:none;margin:0;padding:0;}
-.stop {position:relative;min-width:0;}
+.stop {position:relative;min-width:0;container-type:inline-size;}
 .stop:not(:last-child)::before {content:'';position:absolute;inset:21px auto -21px 8px;width:1px;background:var(--line);pointer-events:none;}
 .stopSummary {position:relative;display:grid;grid-template-columns:17px minmax(0,1fr) 10px;align-items:start;gap:9px;min-height:44px;padding:9px 2px 7px 0;}
 .stopSummary .chevron {margin-top:7px;width:6px;height:6px;}
@@ -44,7 +44,7 @@
 .stop[data-current] .stopIcon::before {content:'';width:6px;height:6px;border-radius:50%;background:var(--signal);}
 .stop[data-finished] .stopIcon {border-color:var(--valid);}
 .stop[data-finished] .stopIcon .icon {display:block;width:11px;height:11px;}
-.stopHeading {display:grid;min-width:0;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:3px 8px;}
+.stopHeading {display:grid;min-width:0;grid-template-columns:max-content minmax(0,1fr);align-items:baseline;gap:3px 8px;}
 .stopLabel {grid-column:1;grid-row:1;color:var(--muted);font-size:.8125rem;font-weight:750;letter-spacing:.055em;text-transform:uppercase;}
 .stop[data-current] .stopLabel,.stop[data-current] time {color:var(--signal);}
 .stop[data-finished] .stopLabel {color:var(--valid);}
@@ -104,11 +104,13 @@
 .contactRow > details[open] {flex-basis:100%;}
 .contactRow > a,.contactRow > details > summary {width:100%;box-sizing:border-box;justify-content:center;}
 .stop[data-progress='POD correction'] .stopLabel, .stop[data-progress='Completion missing'] .stopLabel, .stop[data-progress='POD missing'] .stopLabel {color:var(--warn);}
+@container (max-width:32rem) {
+ .stopHeading {grid-template-columns:minmax(0,1fr);}
+ .stopHeading time {grid-column:1;grid-row:3;text-align:start;}
+}
 @media(max-width:360px) {
  .stopBody {margin-inline-start:21px;}
  .stopSummary {grid-template-columns:15px minmax(0,1fr) 7px;gap:5px;}
- .stopHeading {column-gap:5px;}
- .stopHeading time {max-width:10rem;}
 }
 .card .stop .stopBody button[data-primary-stop-action] {
   background:var(--action);
