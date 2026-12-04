@@ -201,6 +201,7 @@ export default function StopArrivalGuide({client, load, route, stop, label, canA
   const [saved, setSaved] = useState(null);
   const [open, setOpen] = useState(false);
   const [mailOpen, setMailOpen] = useState(false);
+  const [brokerSheetVersion, setBrokerSheetVersion] = useState(0);
   const mailLauncher = useRef(null);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -266,8 +267,17 @@ export default function StopArrivalGuide({client, load, route, stop, label, canA
     setOpen(false);
     requestAnimationFrame(() => launcher.current?.focus({preventScroll:true}));
   }
+  // Both broker entry points must use the same stop-specific email after a
+  // recorded arrival. Before arrival the general contact draft stays neutral.
+  function openBrokerArrivalEmail() {
+    setBrokerSheetVersion(version => version + 1); // reset recipient to assigned broker
+    setMailOpen(true);
+  }
+  const tools = typeof quickTools === 'function'
+    ? quickTools(showEmail && !readOnly && brokerEmail(load) ? openBrokerArrivalEmail : undefined)
+    : quickTools;
   const finish = completionAction?.(Boolean(!arrivedAt && ['local','checking'].includes(pending?.state)));
-  if (!reportedAt && !available && !items.length && !stop.arrivalNeedsReview) return <>{quickTools}{finish}</>;
+  if (!reportedAt && !available && !items.length && !stop.arrivalNeedsReview) return <>{tools}{finish}</>;
   return <div className={css.arrival} data-operator-update-pending={busy || open || mailOpen || confirm ? 'true' : undefined}>
     {stop.arrivalNeedsReview && !arrivedAt && <small role="status">Route changed. Dispatch needs to confirm the earlier arrival.</small>}
     {!reportedAt && available && (confirm ? <section className={css.confirm}>
@@ -286,10 +296,10 @@ export default function StopArrivalGuide({client, load, route, stop, label, canA
       <button type="button" className={css.emailAction} ref={mailLauncher} disabled={readOnly} aria-haspopup="dialog" onClick={() => setMailOpen(true)}>
         <ActionIcon mail/> Email arrival update
       </button>
-      {!readOnly && <ArrivalEmailSheet client={client} load={load} route={route} stop={stop} label={label}
+      {!readOnly && <ArrivalEmailSheet key={brokerSheetVersion} client={client} load={load} route={route} stop={stop} label={label}
         at={reportedAt} synced={Boolean(arrivedAt)} open={mailOpen} close={closeEmail} status={officeStatus}/>}
     </>}
-    {quickTools}
+    {tools}
     {reportedAt && finish}
     {reportedAt && <div className={css.recorded} role="status">
       <strong>{arrivedAt ? 'Arrived' : 'Arrival reported'} · {stopArrivalTime(reportedAt, stop.zone)}</strong>
