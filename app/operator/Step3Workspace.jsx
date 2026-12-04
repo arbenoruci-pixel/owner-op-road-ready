@@ -355,7 +355,7 @@ function LoadDetails({load:sourceLoad,pods,driverView,driverPreview=false,person
    </div>;
    const canComplete = personalLayout && activeFreight && stopStillOpen(stop,route.value,load.status) &&
      (!completed || (pickup && progress.issueStopKeys.has(stop.key)));
-   const completion = (waiting=false) => canComplete && <Action className={css.stopDone} disabled={driverPreview || waiting} run={async () => {
+   const completion = (waiting=false) => canComplete && <Action className={css.stopDone} disabled={waiting} run={async () => {
        const saved = await rpc(c,'rr_lease_driver_stop_done',{p_load_id:load.id,p_stop_key:stop.key});
        if (saved !== true) throw Error('Completion could not be confirmed. Refresh this load and try again.');
      }} done={() => setRouteVersion(v => v+1)}>{waiting ? 'Waiting for arrival to sync…' : 'Complete ' + label.toLowerCase()}</Action>;
