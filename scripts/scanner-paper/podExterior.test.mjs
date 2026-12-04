@@ -44,3 +44,58 @@ test('ambiguous backdrop and missing or wrong-capture outline keep original pixe
   assert.equal(cleanPodExterior(image,null),image);
   assert.equal(cleanPodExterior(image,{...outline,sourceWidth:size+1}),image);
 });
+
+test('follow a bowed paper edge while protecting a matching stamp on the rim',()=>{
+  const {image,outline}=setup();
+  const {leftByRow,rightByRow,topByColumn}=outline;
+  const pixel=(x,y)=>4*(y*size+x);
+  const top=x=>20+Math.round(16*Math.sin(Math.PI*(x-20)/79));
+  // Two raised corners give the empty space between them a misleading row span.
+  for(let y=20;y<38;y++) {
+    leftByRow[y]=n;
+    rightByRow[y]=-1;
+  }
+  for(let x=20;x<100;x++) {
+    const edge=top(x);
+    topByColumn[x]=edge;
+    for(let y=20;y<edge;y++) for(let dy=0;dy<2;dy++) for(let dx=0;dx<2;dx++) {
+      image.data.set([...background,255],pixel(2*x+dx,2*y+dy));
+    }
+    for(let y=edge;y<38;y++) {
+      leftByRow[y]=Math.min(leftByRow[y],x);
+      rightByRow[y]=Math.max(rightByRow[y],x);
+    }
+  }
+  // Touching the true rim makes hue or connectivity alone unsafe for this mark.
+  for(let x=50;x<65;x++) for(let y=top(x)*2;y<top(x)*2+8;y++) {
+    image.data.set([...background,255],pixel(2*x,y));
+  }
+  const result=cleanPodExterior(image,outline);
+  const rgb=(x,y)=>[...result.data.slice(pixel(x,y),pixel(x,y)+3)];
+  assert.deepEqual(rgb(110,48),[255,255,255]);
+  for(let x=50;x<65;x++) assert.deepEqual(rgb(2*x,top(x)*2),background);
+});
+
+test('different fabric tones form one white surface while attached dark and blue tabs keep their ink', () => {
+  const {image, outline} = setup();
+  const offset = (x, y) => 4 * (y * size + x);
+  function fill(x0, y0, x1, y1, rgb) {
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) image.data.set([...rgb, 255], offset(x, y));
+  }
+  fill(45, 5, 185, 13, [28, 19, 26]);
+  fill(90, 13, 106, 24, [135, 114, 127]);
+  fill(75, 25, 87, 42, [17, 43, 140]);
+  fill(118, 27, 132, 42, [24, 24, 24]);
+  const {data} = cleanPodExterior(image, outline);
+  for (const [x0, y0, x1, y1] of [[45,5,185,13], [94,13,106,24]]) {
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      assert.deepEqual([...data.slice(offset(x, y), offset(x, y) + 3)], [255, 255, 255]);
+    }
+  }
+  for (const [x0, y0, x1] of [[75, 25, 87], [118, 27, 132]]) {
+    for (let y = y0; y < 42; y++) for (let x = x0; x < x1; x++) {
+      const i = offset(x, y);
+      assert.deepEqual(data.slice(i, i + 3), image.data.slice(i, i + 3));
+    }
+  }
+});
