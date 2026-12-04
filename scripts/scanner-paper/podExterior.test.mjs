@@ -86,7 +86,11 @@ test('different fabric tones form one white surface while attached dark and blue
   fill(90, 13, 106, 24, [135, 114, 127]);
   fill(75, 25, 87, 42, [17, 43, 140]);
   fill(118, 27, 132, 42, [24, 24, 24]);
-  const {data} = cleanPodExterior(image, outline);
+  // ImageData exposes width and height via prototype getters in the browser.
+  const nativeShape = Object.assign(Object.create({get width() { return size; }, get height() { return size; }}), {data: image.data});
+  const {data, width, height} = cleanPodExterior(nativeShape, outline);
+  assert.equal(width, size);
+  assert.equal(height, size);
   for (const [x0, y0, x1, y1] of [[45,5,185,13], [94,13,106,24]]) {
     for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
       assert.deepEqual([...data.slice(offset(x, y), offset(x, y) + 3)], [255, 255, 255]);
