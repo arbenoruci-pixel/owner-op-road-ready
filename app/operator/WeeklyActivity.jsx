@@ -5,6 +5,9 @@ import {allRows} from './portalData.js';
 import {moveDay} from './financials.js';
 import {databaseCents} from '../../lib/rr-lease/intake-contract.js';
 import {fuelSummary} from './weeklyFuel.js';
+import {payWeek} from './payPresentation.js';
+import WeekSummaryPdf from './WeekSummaryPdf.jsx';
+import detail from './relayWeekDetail.module.css';
 import {money, ReadState, rpc, useRead} from './Step3Workspace.jsx';
 import {WalletProof} from './OperatorWallet.jsx';
 import css from './payWallet.module.css';
@@ -33,7 +36,7 @@ async function readPurchases(client, operator, week, end, settlementId) {
   return [...purchases, ...entries.filter(row => row.kind === 'credit' || !row.rr_lease_wallet_documents?.issued_on)];
 }
 
-export default function WeeklyActivity({operator, week, settlementId, refresh}) {
+export default function WeeklyActivity({operator, week, settlementId, refresh, activityPdf = false}) {
   const client = usePortalClient();
   const state = useRead(async () => {
     const end = moveDay(week, 7);
@@ -58,28 +61,40 @@ export default function WeeklyActivity({operator, week, settlementId, refresh}) 
     ? rpc(client, 'rr_lease_driver_weekly_cost_rates', {p_operator_id:operator.id, p_week:week})
     : Promise.resolve([]), [client, operator.id, operator.workspace_kind, week, refresh]);
   return <section><h3>Work &amp; fuel</h3><ReadState state={state}>{summary =>
-    <WeeklyWorkSummary summary={summary} rates={rates} operatorId={operator.id}/>}</ReadState></section>;
+    <WeeklyWorkSummary summary={summary} rates={rates} operatorId={operator.id}
+      report={activityPdf ? {name:[operator.driver_name,operator.company_name].filter(Boolean).join(' / '),week} : null}/>}</ReadState></section>;
 }
 
-export function WeeklyWorkSummary({summary, rates, operatorId}) {
+export function WeeklyWorkSummary({summary, rates, operatorId, report}) {
   const {loads,docs,fuel,ownerCosts} = summary;
   const pending = fuel.unmatched + fuel.missingAmounts;
+  const fuelRows = [
+    [fuel.refunds ? 'Fuel & DEF after refunds' : 'Fuel & DEF purchases',
+      fuel.priced ? money(String(fuel.purchaseCents)) + (pending ? ' verified' : '') : pending ? 'Pending review' : 'None recorded'],
+  ];
+  if (fuel.fuel !== 0 || fuel.incompleteVolumes > 0) {
+    fuelRows.push(['Documented fuel volume',fuel.fuel !== 0 ? gallons(fuel.fuel) : 'Quantity pending']);
+  }
+  if (fuel.def !== 0) fuelRows.push(['Documented DEF',gallons(fuel.def)]);
+  for (const [kind,cents] of Object.entries(ownerCosts)) {
+    fuelRows.push([kind === 'eld' ? 'ELD expense' : 'Insurance expense',money(String(cents))]);
+  }
   return <>
     <dl className={css.card}>
       <div className={css.amountRow}><dt>Deliveries recorded in RoadReady</dt><dd>{loads}</dd></div>
-      <div className={css.amountRow}><dt>{fuel.refunds ? 'Fuel & DEF after refunds' : 'Fuel & DEF purchases'}</dt>
-        <dd>{fuel.priced ? money(String(fuel.purchaseCents)) + (pending ? ' verified' : '') : pending ? 'Pending review' : 'None recorded'}</dd></div>
-      {(fuel.fuel !== 0 || fuel.incompleteVolumes > 0) && <div className={css.amountRow}>
-        <dt>Documented fuel volume</dt><dd>{fuel.fuel !== 0 ? gallons(fuel.fuel) : 'Quantity pending'}</dd></div>}
-      {fuel.def !== 0 && <div className={css.amountRow}><dt>Documented DEF</dt><dd>{gallons(fuel.def)}</dd></div>}
-      {Object.entries(ownerCosts).map(([kind,cents]) => <div key={kind} className={css.amountRow}>
-        <dt>{kind === 'eld' ? 'ELD expense' : 'Insurance expense'}</dt><dd>{money(String(cents))}</dd></div>)}
+      {fuelRows.map(([label,value]) => <div key={label} className={css.amountRow}><dt>{label}</dt><dd>{value}</dd></div>)}
       {rates.value?.map(rate => <div key={rate.kind} className={css.amountRow}>
         <dt>Scheduled {rate.kind === 'eld' ? 'ELD' : 'insurance'} rate</dt><dd>{money(rate.weekly_cents)} / week{rate.paid_by === 'operator' && ' · driver-paid'}</dd></div>)}
     </dl>
     {rates.error && <small role="status">Scheduled rates unavailable.</small>}
     {pending > 0 && <p>{pending} fuel {pending === 1 ? 'record awaits' : 'records await'} amount verification.</p>}
     {fuel.incompleteVolumes > 0 && <small>Gallons are incomplete on {fuel.incompleteVolumes} {fuel.incompleteVolumes === 1 ? 'purchase' : 'purchases'}.</small>}
+    {report && <div className={detail.detail}><WeekSummaryPdf title="Weekly activity" heading="Weekly activity PDF"
+      label="View activity PDF" operatorName={report.name} week={payWeek(report.week)} amountLabel="Deliveries recorded in RoadReady"
+      amount={String(loads)} rows={[...fuelRows,['Fuel receipts',String(docs.length)],
+        ...(pending ? [['Fuel records awaiting amount verification',String(pending)]] : []),
+        ...(fuel.incompleteVolumes ? [['Purchases with incomplete gallons',String(fuel.incompleteVolumes)]] : []),
+      ]} className={detail.primary}/></div>}
     {docs.length > 0 && <details className={css.disclosure}><summary>Fuel receipts ({docs.length})</summary>
       {docs.map(doc => <article key={doc.id} className={css.trip}><strong>{doc.title}</strong><WalletProof documentId={doc.id} operatorId={operatorId}/></article>)}
     </details>}

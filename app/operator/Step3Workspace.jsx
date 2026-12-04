@@ -575,7 +575,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  <nav className={css.tabs} aria-label="Operator tabs" data-operator-navigation>{[['load','LOAD'],['pay','PAY'],['docs','DOCS'],['truck','TRUCK']].map(([key,label])=><button key={key} aria-pressed={tab===key} type="button" onClick={()=>{clearPodLoad();setTab(key)}}>{label}</button>)}</nav>
  {company&&<button className={css.companySwitch} type="button" aria-pressed={tab==='company'} onClick={()=>{clearPodLoad();setTab('company')}}>Company control</button>}
  </>}
- {ownerInbox && <DriverNotices key={operator.id} operatorId={operator.id} publish
+ {ownerInbox && <DriverNotices key={operator.id} operatorId={operator.id} publish hideWhenEmpty={tab==='pay'}
    openNotice={workspaceFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>}
  {noticeWorkspace && !workspaceFeedTarget && !carrierFeedTarget && <aside className={css.targetedNotice} aria-label={'Notice for '+noticeWorkspace.company_name}>
    <div><strong>{noticeWorkspace.company_name}</strong><button type="button" onClick={onDismissNotice}>Close notice</button></div>
@@ -588,7 +588,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    <button type="button" aria-label="Dismiss upload receipt" onClick={() => setReceipt(null)}>Close</button>
  </aside>}
  {tab==='load'&&<Loads transportFile={transportFile} onFilePicked={()=>setTransportFile(null)} operator={operator} driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={received=>{setReceipt(received);reload()}}/>}
- {tab==='pay'&&(own?<OwnPay operator={operator} refresh={refresh}/>:<DriverPay key={session.user.id+':'+operator.id} viewerId={session.user.id} operator={operator} refresh={refresh} driverPreview={driverPreview}/>)}
+ {tab==='pay'&&(own?<OwnPay key={session.user.id+':'+operator.id} viewerId={session.user.id} operator={operator} refresh={refresh}/>:<DriverPay key={session.user.id+':'+operator.id} viewerId={session.user.id} operator={operator} refresh={refresh} driverPreview={driverPreview}/>)}
  {tab==='docs' && (driverView || driverPreview ? <>
    <OperatorWallet operatorId={operator.id} refresh={refresh} portal/>
    {driverPreview ? <section className={css.panel}><div className={css.detail}><h2>DOT inspection</h2><p>The offline inspection pack is on the driver’s device.</p></div></section>

@@ -16,7 +16,7 @@ export async function loadPayPdf(client, operatorId, documentId) {
   return new File([blob], data.file_name || 'Settlement.pdf', {type:blob.type});
 }
 
-function SavePdf({file, heading}) {
+export function SavePdf({file, heading}) {
   const [url, setUrl] = useState('');
   useEffect(() => {
     const next = URL.createObjectURL(file);

@@ -9,6 +9,9 @@ const origin = new URL(process.env.TEST_OPERATOR_ORIGIN || 'http://127.0.0.1:300
 assert.ok(['127.0.0.1','localhost'].includes(new URL(origin).hostname));
 const identifier = n => '00000000-0000-4000-8000-' + String(n).padStart(12,'0');
 const operator = {id:identifier(2),driver_user_id:identifier(1),workspace_kind:'leased',company_name:'Fixture company',driver_name:'Fixture driver',fee_bps:800,share_bps:9200};
+const owner = {id:identifier(5),carrier_user_id:operator.driver_user_id,workspace_kind:'carrier',company_name:'Fixture carrier',driver_name:'Fixture owner'};
+const leasePreview = {...operator,carrier_user_id:owner.carrier_user_id,driver_user_id:identifier(6)};
+const earnings = {week_start:'2026-11-23',gross_cents:320000,expense_cents:15000,margin_cents:305000,has_recorded_amounts:true};
 const pdf = await PDFDocument.create();
 const first = pdf.addPage([400,550]);
 const lines = ['Amazon Relay settlement','Net payable to Fixture driver','$4,112.15','Gross invoice','$4,795.81',
@@ -37,11 +40,12 @@ const browser = await chromium.launch({executablePath:process.env.TEST_CHROMIUM_
 try {
   const context = await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   const user = {id:operator.driver_user_id,email:'driver@example.test',role:'authenticated',aud:'authenticated',user_metadata:{},app_metadata:{}};
+  let ownerPortal = false;
   await context.addInitScript(user => {
     if (!location.protocol.startsWith('http')) return;
     Object.defineProperty(navigator,'standalone',{configurable:true,value:true});
     const exp = Math.floor(Date.now()/1000)+3600, encode = obj => btoa(JSON.stringify(obj)).replaceAll('=','').replaceAll('+','-').replaceAll('/','_');
-    localStorage.setItem('road-ready-leased-operator-v1',JSON.stringify({access_token:encode({alg:'HS256',typ:'JWT'})+'.'+encode({sub:user.id,exp,role:'authenticated'})+'.c3ludGhldGlj',
+    for (const key of ['road-ready-leased-operator-v1','owner-op-prototype-auth-v1']) localStorage.setItem(key,JSON.stringify({access_token:encode({alg:'HS256',typ:'JWT'})+'.'+encode({sub:user.id,exp,role:'authenticated'})+'.c3ludGhldGlj',
       expires_at:exp,expires_in:3600,refresh_token:'fixture',token_type:'bearer',user}));
   },user);
   const page = await context.newPage(), downloaded = [], denied = [], errors = [];
@@ -55,10 +59,19 @@ try {
     if (req.method()==='OPTIONS') return route.fulfill({status:204});
     let data;
     switch(name) {
-      case 'rr_lease_open_driver_workspace': data=[operator];break;
+      case 'rr_lease_open_driver_workspace': data=ownerPortal ? [owner,leasePreview] : [operator];break;
+      case 'rr_lease_operators':
+        assert.equal(url.searchParams.get('carrier_user_id'),'eq.'+owner.carrier_user_id);
+        data=[owner,leasePreview];break;
+      case 'rr_driver_tools_enabled':data=false;break;
+      case 'rr_lease_owner_expenses':data=[];break;
+      case 'rr_lease_own_pay_weeks':
+        assert.equal(req.postDataJSON().p_operator_id,owner.id);
+        data=[earnings];break;
       case 'rr_driver_notices': data={items:[],total:0};break;
       case 'rr_lease_settlement_totals': data=[native];break;
       case 'rr_lease_wallet_documents': {
+        if (url.searchParams.get('operator_id')==='eq.'+owner.id) {data=[];break;}
         assert.equal(url.searchParams.get('operator_id'),'eq.'+operator.id);
         const id=url.searchParams.get('id')?.replace(/^eq\./,'');
         data=id ? docs.find(doc=>doc.id===id) : url.searchParams.get('category')==='eq.other' ? docs : [];
@@ -117,8 +130,33 @@ try {
     await page.getByText('Weekly breakdown',{exact:true}).waitFor();
     await back();
     assert.equal(await row(9).getAttribute('data-unread'),'false');
+    ownerPortal=true;
+    for (const path of ['/operator','/operator/carrier']) {
+      await page.goto(origin+path,{waitUntil:'domcontentloaded'});
+      await page.getByRole('button',{name:/^Pay$/i}).tap();
+      await page.getByRole('heading',{name:'Settlements',exact:true}).waitFor();
+      const ownRow = page.locator('button[data-unread]').filter({hasText:'Own truck'});
+      assert.match(await ownRow.innerText(),/\$3,050.00/);
+      await ownRow.tap();
+      await page.getByText('Recorded margin',{exact:true}).waitFor();
+      await page.getByRole('button',{name:'View earnings PDF'}).tap();
+      const ownPdf=page.getByRole('dialog',{name:'Weekly earnings PDF'});
+      await ownPdf.getByRole('img',{name:/Page 1 of/}).waitFor();
+      await ownPdf.getByRole('button',{name:'Close',exact:true}).tap();
+      await back();
+      assert.equal(await ownRow.getAttribute('data-unread'),'false');
+    }
+    await page.getByText('Income & expense records',{exact:true}).tap();
+    await page.getByRole('heading',{name:'Income & expenses',exact:true}).waitFor();
+    await page.getByRole('combobox',{name:/Workspace/}).selectOption(leasePreview.id);
+    await page.getByRole('button',{name:'Pay',exact:true}).tap();
+    await row(22).tap();
+    await page.getByRole('button',{name:'View settlement PDF'}).waitFor();
+    await back();
+    await page.getByText('Statement records',{exact:true}).tap();
+    await page.getByText('Your weekly statements will appear here.').waitFor();
     assert.deepEqual(errors,[]);assert.deepEqual(denied,[]);
-    console.log('390px standalone mobile: inbox, persistent unread, Relay PDF return, older weeks and native ledger passed.');
+    console.log('390px mobile: driver, owner and dispatch Pay inboxes, PDF return, unread state, leased previews and secondary records passed.');
   } catch(e) {
     console.error(await page.locator('body').innerText(), {denied,errors,downloaded}); throw e;
   }

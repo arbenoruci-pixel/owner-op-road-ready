@@ -26,3 +26,14 @@ test('undated original stays available without an invented date or payout', () =
   assert.equal(rows[1].amount,null);
   assert.equal(rows[1].status,'');
 });
+
+test('work and fuel appear before a settlement, without creating a payable or duplicating its week', () => {
+  const activity = [{id:'fuel',date:'2026-12-03'},{id:'load',date:'2026-12-01'},{id:'prior',date:'2026-11-27'}];
+  const [work, settled] = settlementInbox([period],[],activity);
+  assert.equal(work.key,'2026-11-30');
+  assert.equal(work.status,'Awaiting settlement');
+  assert.equal(work.amount,undefined);
+  assert.deepEqual(work.activity,['fuel','load']);
+  assert.equal(settled.amount,12000);
+  assert.equal(settled.version,settlementInbox([period],[])[0].version);
+});

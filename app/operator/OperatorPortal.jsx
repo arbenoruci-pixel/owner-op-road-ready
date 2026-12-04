@@ -7,6 +7,8 @@ import { PortalSession, usePortalClient } from './PortalSession.jsx';
 import DriverLoadAlerts from './DriverLoadAlerts.jsx';
 import DriverNotices from './DriverNotices.jsx';
 import Step3Workspace from './Step3Workspace.jsx';
+import DriverPay, { OwnPay } from './DriverPay.jsx';
+import workspaceStyles from './step3.module.css';
 import { rememberPodInvoice, takePodInvoice } from './podLoginIntent.js';
 import {noticeDestination,noticeFromUrl,rememberNoticeForEmail,takeNoticeForEmail} from './noticeLaunch.js';
 import { detentionFromUrl, forgetDriverPhoneAlerts, rememberDetentionForEmail, restoreDetentionForEmail } from './loadAlerts.js';
@@ -543,6 +545,7 @@ function Workspace({ operator, userId }) {
   const client = usePortalClient();
   const owner = operator.workspace_kind === 'carrier';
   const [selectedTab, setTab] = useState('loads');
+  const [recordsOpen, setRecordsOpen] = useState(false);
   const choseTab = useRef(false);
   const [access, setAccess] = useState(null);
   const [accessCheck, setAccessCheck] = useState(0);
@@ -576,7 +579,7 @@ function Workspace({ operator, userId }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(false);
   const pageSize = 12;
-  const listTab = tab === 'loads' || tab === 'history' || (tab === 'pay' && !owner);
+  const listTab = tab === 'loads' || tab === 'history' || (tab === 'pay' && recordsOpen && !owner);
   const headings = { loads: 'Active loads', history: 'Load history', pay: owner ? 'Income & expenses' : 'Weekly settlements', wallet: pilot ? 'Road document checklist' : 'Digital wallet', tools: 'Quarterly records' };
   useEffect(() => {
     function check() {
@@ -642,6 +645,7 @@ function Workspace({ operator, userId }) {
       window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
     setPage(0);
     setToolsQuarter(null);
+    setRecordsOpen(false);
     setTab(nextTab);
   }
   function refreshWorkspace() {
@@ -652,6 +656,56 @@ function Workspace({ operator, userId }) {
     switchTo('tools');
     setToolsQuarter(quarter);
   }
+  const records = <>
+    <div className={styles.sectionHeading}>
+      <h2>
+        {headings[tab]}
+        {displayed && ' (' + displayed.count + ')'}
+      </h2>
+      <button type="button" className={styles.link} onClick={refreshWorkspace}>
+        Refresh
+      </button>
+    </div>
+    {tab === 'pay' && owner && <OwnerEarnings operatorId={operator.id} refresh={refresh} onReviewQuarter={pilot ? reviewQuarter : undefined} />}
+    {listTab && error ? (
+      <p role="alert">Could not refresh your records. Tap Refresh to try again.</p>
+    ) : listTab && !displayed ? (
+      <p role="status">Loading…</p>
+    ) : null}
+    <div className={styles.list}>
+      {displayed?.records.map((record) =>
+        tab !== 'pay' ? (
+          <LoadCard key={record.id} load={record} owner={owner} refresh={refresh} />
+        ) : (
+          <Week key={record.id} statement={record} operator={operator} refresh={refresh} />
+        )
+      )}
+    </div>
+    {displayed?.count === 0 && (
+      <p className={styles.empty}>
+        {tab === 'loads'
+          ? 'Your assigned loads will appear here.'
+          : tab === 'history' ? 'Completed and cancelled loads will appear here.' : 'Your weekly statements will appear here.'}
+      </p>
+    )}
+    {displayed && displayed.count > pageSize && (
+      <div className={styles.pager}>
+        <button type="button" disabled={!page} onClick={() => setPage(page - 1)}>
+          Previous
+        </button>
+        <span>
+          Page {page + 1} of {Math.ceil(displayed.count / pageSize)}
+        </span>
+        <button
+          type="button"
+          disabled={(page + 1) * pageSize >= displayed.count}
+          onClick={() => setPage(page + 1)}
+        >
+          Next
+        </button>
+      </div>
+    )}
+  </>;
   return (
     <section>
       <div className={styles.hero}>
@@ -663,61 +717,24 @@ function Workspace({ operator, userId }) {
       </div>
       <div className={styles.wrap}>
         <nav className={pilot ? styles.tabs + ' ' + styles.pilotTabs : styles.tabs} aria-label="Operator workspace">
-          {Object.entries({ loads: 'Loads', history: 'History', pay: owner ? 'Income' : 'Pay', ...(pilot ? { wallet: 'Road docs', tools: 'Tools' } : { wallet: 'Wallet' }) }).map(([key, name]) => (
+          {Object.entries({ loads: 'Loads', history: 'History', pay: 'Pay', ...(pilot ? { wallet: 'Road docs', tools: 'Tools' } : { wallet: 'Wallet' }) }).map(([key, name]) => (
             <button key={key} type="button" aria-pressed={tab === key} onClick={() => switchTo(key)}>{name}</button>
           ))}
         </nav>
-        {ownWorkspace && <DriverNotices key={operator.id} operatorId={operator.id} publish/>}
-        <div className={styles.sectionHeading}>
-          <h2>
-            {headings[tab]}
-            {displayed && ' (' + displayed.count + ')'}
-          </h2>
-          <button type="button" className={styles.link} onClick={refreshWorkspace}>
-            Refresh
-          </button>
-        </div>
+        {ownWorkspace && <DriverNotices key={operator.id} operatorId={operator.id} publish hideWhenEmpty={tab==='pay'}/>}
+        {tab === 'pay' ? <>
+          <div className={workspaceStyles.shell + ' ' + styles.carrierPay} data-theme="light">
+            {ownWorkspace ? <OwnPay key={operator.id} operator={operator} viewerId={userId} refresh={refresh}/> :
+              <DriverPay key={operator.id} operator={operator} viewerId={userId} refresh={refresh}
+                driverPreview={operator.driver_user_id !== userId}/>}
+          </div>
+          <details className={styles.card} open={recordsOpen} onToggle={e => setRecordsOpen(e.currentTarget.open)}>
+            <summary>{owner ? 'Income & expense records' : 'Statement records'}</summary>
+            {recordsOpen && records}
+          </details>
+        </> : records}
         {tab === 'wallet' && <OperatorWallet operatorId={operator.id} refresh={refresh} pilot={pilot} />}
         {pilot && tab === 'tools' && <DriverTools key={operator.id} operatorId={operator.id} owner={owner} refresh={refresh} initialQuarter={toolsQuarter} />}
-        {tab === 'pay' && owner && <OwnerEarnings operatorId={operator.id} refresh={refresh} onReviewQuarter={pilot ? reviewQuarter : undefined} />}
-        {listTab && error ? (
-          <p role="alert">Could not refresh your records. Tap Refresh to try again.</p>
-        ) : listTab && !displayed ? (
-          <p role="status">Loading…</p>
-        ) : null}
-        <div className={styles.list}>
-          {displayed?.records.map((record) =>
-            tab !== 'pay' ? (
-              <LoadCard key={record.id} load={record} owner={owner} refresh={refresh} />
-            ) : (
-              <Week key={record.id} statement={record} operator={operator} refresh={refresh} />
-            )
-          )}
-        </div>
-        {displayed?.count === 0 && (
-          <p className={styles.empty}>
-            {tab === 'loads'
-              ? 'Your assigned loads will appear here.'
-              : tab === 'history' ? 'Completed and cancelled loads will appear here.' : 'Your weekly statements will appear here.'}
-          </p>
-        )}
-        {displayed && displayed.count > pageSize && (
-          <div className={styles.pager}>
-            <button type="button" disabled={!page} onClick={() => setPage(page - 1)}>
-              Previous
-            </button>
-            <span>
-              Page {page + 1} of {Math.ceil(displayed.count / pageSize)}
-            </span>
-            <button
-              type="button"
-              disabled={(page + 1) * pageSize >= displayed.count}
-              onClick={() => setPage(page + 1)}
-            >
-              Next
-            </button>
-          </div>
-        )}
         {owner && tab === 'history' && <LegacyHistory operatorId={operator.id} refresh={refresh} />}
       </div>
     </section>
