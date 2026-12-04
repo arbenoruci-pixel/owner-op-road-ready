@@ -343,8 +343,10 @@ function LoadDetails({load:sourceLoad,pods,driverView,driverPreview=false,person
    const hasDocumentTool = personalLayout && (pickup ? staged || activeFreight : deliveryPaperwork);
    const panelId = (pickup ? 'rr-pickup-bol-' : 'rr-delivery-pod-') + load.id + '-' + stop.key;
    const pickupDocs=pickup && hasDocumentTool && deliveryPaperwork && deliveries.length>0;
-   const quickTools = personalLayout && <div className={css.stopTools} data-pickup-docs={pickupDocs || undefined} role="group" aria-label={label + ' tools'}>
-     <BrokerEmail load={load} stop={stop} label={label}/>
+   const quickTools = (openArrivalEmail) => personalLayout && <div className={css.stopTools} data-pickup-docs={pickupDocs || undefined} role="group" aria-label={label + ' tools'}>
+     {openArrivalEmail ? <button type="button" className={css.callBroker} aria-haspopup="dialog" onClick={openArrivalEmail}>
+       <svg width="17" height="17" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m4 7 8 6 8-6"/></svg> Email broker
+     </button> : <BrokerEmail load={load} stop={stop} label={label}/>}
      {hasDocumentTool && <button type="button" disabled={driverPreview} aria-controls={staged || driverPreview ? undefined : panelId} onClick={()=>showPaperwork(stop)}>
        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M14 3H5v18h14V8zM14 3v6h5M8 14h7m-3.5-3.5v7"/></svg>
        {pickup ? 'Add BOL' : 'Add POD'}
@@ -367,7 +369,7 @@ function LoadDetails({load:sourceLoad,pods,driverView,driverPreview=false,person
        onRecorded={() => setRouteVersion(version => version + 1)}/>}
      {personalLayout && !driverPreview && activeFreight && stop.kind === 'pickup' && <PickupBol key={'bol-'+load.id+'-'+stop.key}
        requestApi={api} load={load} stop={stop} label={label} transportFile={transportFile} onFilePicked={onFilePicked}/>}
-     {!guide && <>{quickTools}{completion()}</>}
+     {!guide && <>{quickTools()}{completion()}</>}
      {!personalLayout && stop.doneAt && <strong className={css.green}>{label} done ✓</strong>}
      {stop.pods.map(p=><div key={p.id}>
        {p.original ? <OriginalLink id={p.id} driverPreview={driverPreview} label={(p.rejected ? 'Rejected POD · ' : 'View POD · ') + p.name}/> : <small>{p.name} · Received for review</small>}
