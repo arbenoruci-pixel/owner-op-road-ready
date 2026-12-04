@@ -1,9 +1,10 @@
 import {validBoundary,FULL_FRAME} from './documentBoundaryV110329.js';
+import {isPaperQuad, padPaperQuad} from './paperQualityV110345.js';
 import {paperContinuation} from './safeDocumentBoundaryV110428.js';
 
 export function bindCapture(file,reading,details={}){
   return {version:1,file:{name:file.name,size:file.size,type:file.type,lastModified:file.lastModified},width:reading.width,height:reading.height,
-    detection:{found:reading.detection.found,confidence:reading.detection.confidence,corners:reading.detection.corners?.map(p=>({...p}))},...details};
+    detection:{found:reading.detection.found,confidence:reading.detection.confidence,rawCorners:reading.detection.rawCorners?.map(p=>({...p})),corners:reading.detection.corners?.map(p=>({...p}))},...details};
 }
 
 // Geometry belongs to the exact selected still/frame. Never reuse live-video
@@ -68,7 +69,12 @@ export function podCaptureGeometry(file, image, capture, detection) {
   const crossesDimPaper = corners => image.data?.length === image.width * image.height * 4 &&
     paperContinuation(image, corners, {shadows:true, dimPaperOnly:true}).some(support => support >= .65);
   const keepWhole = () => ({corners:FULL_FRAME.map(p => ({...p})), reason:'pod-paper-beyond-edge', review:true});
-  if (!result.review && (capture || usable(detection)) && crossesDimPaper(result.corners)) return keepWhole();
+  if ([detection, capture?.detection].some(d => d?.found && !isPaperQuad(d.rawCorners || d.corners, image.width, image.height))) return keepWhole();
+  if (!result.review && (capture || usable(detection))) {
+    const rawCorners = (capture?.detection || detection).rawCorners || result.corners;
+    if (crossesDimPaper(result.corners)) return keepWhole();
+    return {...result, corners:padPaperQuad(rawCorners)};
+  }
   if (!capture) return usable(detection) ? result : {...result, review:true};
   if (!result.review || result.reason === 'capture-file-mismatch' ||
       result.reason === 'capture-orientation-mismatch') return result;
@@ -83,11 +89,7 @@ export function podCaptureGeometry(file, image, capture, detection) {
       (result.reason === 'final-edges-uncertain' || result.reason === 'capture-edges-uncertain') &&
       !/internal-rule|already-framed/.test(detection?.method || '') &&
       proposed.confidence >= .86 && hasDarkSurroundOnFourEdges(image, suggestedCorners)) {
-    // Retain a little exterior paper margin around fine print and signatures.
-    const cx = suggestedCorners.reduce((sum, p) => sum + p.x / 4, 0);
-    const cy = suggestedCorners.reduce((sum, p) => sum + p.y / 4, 0);
-    const pad = (p, c) => Math.min(1, Math.max(0, p + (p - c) * .015));
-    return {corners:suggestedCorners.map(p => ({x:pad(p.x,cx),y:pad(p.y,cy)})), reason:'pod-verified-outer-edges', review:false};
+    return {corners:padPaperQuad(proposed.rawCorners || suggestedCorners), reason:'pod-verified-outer-edges', review:false};
   }
   return {...result, suggestedCorners};
 }

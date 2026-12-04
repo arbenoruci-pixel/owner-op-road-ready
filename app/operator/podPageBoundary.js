@@ -1,3 +1,5 @@
+import {isPaperQuad, padPaperQuad} from '../../scripts/scanner-paper/paperQuality.js';
+
 // A printed form line can be stronger than a pale sheet edge. If the ordinary
 // detector verified three sides, follow the two neighboring sides beyond that
 // line. Only accept a fourth edge where both side boundaries actually end.
@@ -75,14 +77,9 @@ export function recoverPageBoundary(image, detection, geometry, capture) {
     if (!best) return geometry;
     points[weak] = best.u;
     points[(weak+1)%4] = best.v;
-    // Extrapolated sides on a wrinkled sheet can drift a few pixels. Use a
-    // generous safety margin for fine print, bottom signatures and folds.
-    const center = points.reduce((s,p) => ({x:s.x+p.x/4,y:s.y+p.y/4}), {x:0,y:0});
-    const corners = points.map(p => ({
-      x:Math.max(0,Math.min(1,(p.x+(p.x-center.x)*.035)/(width-1))),
-      y:Math.max(0,Math.min(1,(p.y+(p.y-center.y)*.035)/(height-1))),
-    }));
-    return {corners,reason:'pod-outer-edge-extension',review:false};
+    const corners = points.map(p => ({x:p.x/(width-1), y:p.y/(height-1)}));
+    if (!isPaperQuad(corners, width, height)) return geometry;
+    return {corners:padPaperQuad(corners),reason:'pod-outer-edge-extension',review:false};
   }
   return geometry;
 }

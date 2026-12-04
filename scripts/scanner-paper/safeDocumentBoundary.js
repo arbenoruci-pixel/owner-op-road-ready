@@ -91,7 +91,7 @@ export function detectSafeDocumentBoundary(image,options={}) {
     // Keep a small source-pixel margin, including fine print on the edge.
     const cx=selected.corners.reduce((s,p)=>s+p.x,0)/4,cy=selected.corners.reduce((s,p)=>s+p.y,0)/4;
     const corners=selected.corners.map(p=>({x:clamp(p.x+(p.x-cx)*.008),y:clamp(p.y+(p.y-cy)*.008)}));
-    return {...selected,corners,found:true,method:detection.method,metrics:{...detection.metrics,...selected.metrics,continuation,completePageGuard:true},...(options.debug?{candidates:debugCandidates||detection.candidates}:{})};
+    return {...selected,rawCorners:selected.rawCorners || selected.corners,corners,found:true,method:detection.method,metrics:{...detection.metrics,...selected.metrics,continuation,completePageGuard:true},...(options.debug?{candidates:debugCandidates||detection.candidates}:{})};
   }
   return full('internal-rule-rejected-v110428',{
     continuation:paperContinuation(image,detection.corners,{shadows:true}),
