@@ -50,6 +50,17 @@ async function visit(browser, viewport, options = {}) {
     localStorage.setItem('road-ready-leased-operator-v1',JSON.stringify({access_token:token,refresh_token:'fixture',token_type:'bearer',expires_in:3600,expires_at,user:sessionUser}));
   }, {sessionUser});
   const stops = [{...pickup}, {...delivery}];
+  const deliveredAt = new Date().toISOString();
+  const historyStops = [
+    {...pickup, place:'Completed shipper', address:'101 Main St, Dallas, TX 75201'},
+    {...delivery, place:'Completed receiver', address:'202 Main St, Austin, TX 78701', doneAt:deliveredAt},
+  ];
+  if (options.carrierStops) {
+    stops[0].doneAt = deliveredAt;
+    const drop = historyStops[1];
+    historyStops.push({...drop, key:'delivery-2', number:2}, {...drop, key:'delivery-3', number:3});
+    for (const stop of historyStops.slice(1)) stop.pods = [{id:'pod-'+stop.key,name:'signed.pdf',attachedAt:deliveredAt}];
+  }
   if (options.pickupTools) {
     stops[0].address = pickup.place + ', ' + pickup.address;
     stops[0].note = 'PO # 000781. Call shipper at 312-555-0136 before arrival. Call broker at 312-555-0101 for a delay.';
@@ -118,9 +129,7 @@ async function visit(browser, viewport, options = {}) {
         ...(options.phone ? {brokerPhone:options.phone} : {}),
       }}]; break;
       case 'rr_lease_driver_route':
-        data = req.postDataJSON().p_load_id === deliveredLoadId
-          ? [{...pickup,place:'Completed shipper',address:'101 Main St, Dallas, TX 75201'}, {...delivery,place:'Completed receiver',address:'202 Main St, Austin, TX 78701',doneAt:new Date().toISOString()}]
-          : stops;
+        data = req.postDataJSON().p_load_id === deliveredLoadId ? historyStops : stops;
         break;
       case 'rr_driver_notices': data = {items:[],total:0}; break;
       case 'rr_lease_documents':
@@ -176,9 +185,14 @@ async function visit(browser, viewport, options = {}) {
       case 'rr_lease_pod_invoice_drafts': data = []; break;
       case 'rr_lease_driver_stop_done': {
         const body = req.postDataJSON();
-        assert.equal(body.p_load_id,loadId);
-        const stop = stops.find(stop => stop.key === body.p_stop_key);
+        assert.ok(body.p_load_id === loadId || (office && body.p_load_id === deliveredLoadId));
+        const routeStops = body.p_load_id === deliveredLoadId ? historyStops : stops;
+        const stop = routeStops.find(stop => stop.key === body.p_stop_key);
         assert.ok(stop);
+        if (office) {
+          const token = req.headers().authorization.split(' ')[1];
+          assert.equal(JSON.parse(Buffer.from(token.split('.')[1],'base64url')).sub, carrierUserId);
+        }
         if (failCompletion) {
           failCompletion = false;
           return route.fulfill({status:409,json:{code:'40001',message:'Fixture stop was not saved. Retry.'}});
@@ -269,6 +283,51 @@ async function driverProfilePreview(browser) {
   } finally {
     await Promise.all([driver.context.close(),office.context.close()]);
   }
+}
+
+async function carrierConfirmsStops(browser) {
+  const {page,context,completions,arrivals,check} = await visit(browser,{width:375,height:667},{
+    profile:'carrier', carrierStops:true, failCompletion:true,
+  });
+  try {
+    const profile = page.locator('summary').filter({hasText:/^Profile$/});
+    await profile.click();
+    await page.getByLabel('Workspace').selectOption(operatorId);
+    const compactRow = route => page.locator('details[data-compact] > summary').filter({hasText:route});
+    const history = compactRow('Dallas, TX → Austin, TX');
+    const missing = history.getByText('Pickup completion missing');
+    await missing.waitFor();
+    await history.tap();
+    const pickupRow = history.locator('..').getByRole('listitem').filter({hasText:'Completed shipper'});
+    const complete = pickupRow.getByRole('button',{name:'Complete pickup',exact:true});
+    assert.equal(await complete.isEnabled(),true);
+    assert.equal(await pickupRow.getByRole('button',{name:'Add BOL',exact:true}).isDisabled(),true);
+    await complete.tap();
+    await pickupRow.getByRole('alert').waitFor();
+    assert.equal(await missing.isVisible(),true,'A failed completion must leave the warning actionable.');
+    assert.deepEqual(completions,[]);
+    await complete.tap();
+    await missing.waitFor({state:'detached'});
+    assert.deepEqual(completions,[pickup.key]);
+    assert.equal(await complete.count(),0);
+
+    const receiver = page.getByRole('listitem').filter({hasText:delivery.place});
+    const finishDelivery = receiver.getByRole('button',{name:'Complete delivery',exact:true});
+    assert.equal(await finishDelivery.isEnabled(),true);
+    assert.equal(await receiver.getByRole('button',{name:'Arrive at receiver',exact:true}).isDisabled(),true);
+    await finishDelivery.tap();
+    const newlyDelivered = compactRow('Chicago, IL → Madison, WI');
+    await newlyDelivered.getByText('POD missing').waitFor();
+    assert.deepEqual(completions,[pickup.key,delivery.key]);
+    await profile.click();
+    await page.getByRole('button',{name:'Refresh',exact:true}).click();
+    await history.waitFor();
+    assert.doesNotMatch(await history.innerText(),/missing/i);
+    assert.equal(await newlyDelivered.getByText('POD missing').isVisible(),true);
+    assert.equal(arrivals(),0);
+    assert.deepEqual(completions,[pickup.key,delivery.key]);
+    check();
+  } finally { await context.close(); }
 }
 
 async function historyWeekForPods(browser) {
@@ -587,6 +646,7 @@ try {
   }
   await pickupBolHandoff(browser);
   await driverProfilePreview(browser);
+  await carrierConfirmsStops(browser);
   await guidedStops(browser,false);
   await guidedStops(browser,true);
   await acceptTrainingLoad(browser);
