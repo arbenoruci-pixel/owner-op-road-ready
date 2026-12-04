@@ -119,3 +119,22 @@ test('a warm side margin and red form caption survive an inward gap in both trac
     assert.deepEqual(data.subarray(from,to), image.data.subarray(from,to));
   }
 });
+
+test('keep footer fine print where the traced sheet edge cuts inward near its bottom', () => {
+  const {image, outline} = setup();
+  // A warm shadow across the lower-left footer breaks both contour projections.
+  for (let y = 82; y < 100; y++) outline.leftByRow[y] = 68;
+  for (let x = 20; x < 68; x++) outline.bottomByColumn[x] = 81;
+  for (let y = 164; y < 200; y++) for (let x = 40; x < 136; x++) {
+    const i = 4 * (y * size + x);
+    image.data.set([151, 121, 111, 255], i);
+    if (y >= 188 && y < 197 && x >= 64 && x < 124 && (y % 5 === 0 || x % 6 === 0)) {
+      image.data.set([39, 30, 29, 255], i); // Fine horizontal and vertical printed strokes.
+    }
+  }
+  const {data} = cleanPodExterior(image, outline);
+  for (let y = 188; y < 197; y++) {
+    const start = 4 * (y * size + 64), end = 4 * (y * size + 124);
+    assert.deepEqual(data.subarray(start, end), image.data.subarray(start, end));
+  }
+});

@@ -43,9 +43,11 @@ export function cleanPodExterior(image, outline) {
   // Warm shadows and marginal printing can interrupt the detected left/right
   // edge for many rows. Bridge inward gaps using the wider verified paper
   // positions above and below. Only the top and bottom retain the curved trace.
-  let firstRow = rows, lastRow = -1;
+  let firstRow = rows, lastRow = -1, leftEdge = cols, rightEdge = -1;
   for (let y = 0; y < rows; y++) {
     if (rightByRow[y] <= leftByRow[y]) continue;
+    leftEdge = Math.min(leftEdge, leftByRow[y]);
+    rightEdge = Math.max(rightEdge, rightByRow[y]);
     firstRow = Math.min(firstRow, y);
     lastRow = Math.max(lastRow, y);
   }
@@ -54,6 +56,17 @@ export function cleanPodExterior(image, outline) {
   const bodyStart = firstRow + Math.floor(.12 * sheetHeight);
   const bodyEnd = lastRow - Math.floor(.12 * sheetHeight);
   const rowRadius = Math.ceil(.10 * sheetHeight);
+  const sheetWidth = rightEdge - leftEdge;
+  const sideWidth = Math.ceil(.13 * sheetWidth);
+  const edgePadding = Math.ceil(.015 * sheetWidth);
+  const topLimit = Math.max(0, firstRow - Math.ceil(.02 * sheetHeight));
+  const bottomLimit = Math.min(rows - 1, lastRow + Math.ceil(.02 * sheetHeight));
+  // Protect both complete lateral ribbons, including the footer and top corners.
+  // Otherwise a side shadow can appear as a bite below the last confident row.
+  for (let y = firstRow; y <= lastRow; y++) {
+    protectedSheet.fill(1, y*cols + Math.max(0, leftEdge-edgePadding), y*cols + leftEdge+sideWidth);
+    protectedSheet.fill(1, y*cols + rightEdge-sideWidth, y*cols + Math.min(cols, rightEdge+edgePadding+1));
+  }
   for (let y = bodyStart; y <= bodyEnd; y++) {
     let left = cols, right = -1;
     for (let near = Math.max(firstRow, y-rowRadius); near <= Math.min(lastRow, y+rowRadius); near++) {
@@ -62,6 +75,39 @@ export function cleanPodExterior(image, outline) {
       right = Math.max(right, rightByRow[near]);
     }
     if (left <= right) protectedSheet.fill(1, y*cols+left, y*cols+right+1);
+  }
+
+  function clothAt(offset) {
+    const red = data[offset], green = data[offset+1], blue = data[offset+2], sum = red+green+blue;
+    if (sum < 38 || Math.max(red,green,blue)-Math.min(red,green,blue) < 18) return false;
+    const r = red / sum - paperR, g = green / sum - paperG, b = -r-g;
+    const dist = Math.hypot(r,g,b);
+    return dist > Math.max(.10, threshold * 2.5) && r*rimR+g*rimG+b*rimB >= .84*norm*dist;
+  }
+  // A source pixel agreeing with the cloth can only be removed where the
+  // surrounding native samples corroborate it. A different-color pixel
+  // requires cloth around all four quadrants, keeping clipped edge text intact.
+  const support = new Uint8Array(size);
+  const stride = cols+1;
+  const integral = new Uint32Array(stride*(rows+1));
+  for (let y=0; y<rows; y++) {
+    let n=0;
+    for (let x=0; x<cols; x++) {
+      n += clothAt(samples[y*cols+x]);
+      integral[(y+1)*stride+x+1] = n + integral[y*stride+x+1];
+    }
+  }
+  function density(x0,y0,x1,y1) {
+    x0=Math.max(0,x0); y0=Math.max(0,y0); x1=Math.min(cols,x1); y1=Math.min(rows,y1);
+    if (x1<=x0 || y1<=y0) return 1;
+    return (integral[y1*stride+x1]-integral[y0*stride+x1]-integral[y1*stride+x0]+integral[y0*stride+x0])/((x1-x0)*(y1-y0));
+  }
+  for (let y=0;y<rows;y++) for(let x=0;x<cols;x++) {
+    const weak=density(x-2,y-2,x+3,y+3) >= .38;
+    if (!weak) continue;
+    const enclosed = density(x-4,y-4,x,y) >= .8 && density(x+1,y-4,x+5,y) >= .8 &&
+      density(x-4,y+1,x,y+5) >= .8 && density(x+1,y+1,x+5,y+5) >= .8;
+    support[y*cols+x] = enclosed ? 2 : 1;
   }
 
   // Recover pale corners and other sheets on the desk. Also protect connected
@@ -160,7 +206,8 @@ export function cleanPodExterior(image, outline) {
       const blend = Math.max(0, Math.min(1, (above*(1-fy) + below*fy - .45) * 3.3));
       if (!blend) continue;
       const offset = 4 * (y * width + x);
-      if (lateralMargin) {
+      if (lateralMargin || (sy >= topLimit && sy <= bottomLimit &&
+          (sx <= leftEdge + sideWidth || sx >= rightEdge - sideWidth))) {
         // Outside the conservative side outline, independent evidence from
         // this original pixel must still confirm the learned backdrop. Faint
         // paper, printed tabs and red form labels retain their native pixels.
@@ -169,6 +216,10 @@ export function cleanPodExterior(image, outline) {
         const r = data[offset]/sum-paperR, g = data[offset+1]/sum-paperG;
         const distance = Math.sqrt(r*r + g*g + (r+g)*(r+g));
         if (distance < Math.max(.14, 3*threshold) || r*rimR + g*rimG - (r+g)*rimB < .94*norm*distance) continue;
+      }
+      if (sy >= topLimit && sy <= bottomLimit) {
+        const local = support[Math.round(sy)*cols+Math.round(sx)];
+        if (!local || (local !== 2 && !clothAt(offset))) continue;
       }
       for (let channel = offset; channel < offset + 3; channel++) out[channel] += blend * (255 - data[channel]);
     }
