@@ -127,9 +127,11 @@ do $$ begin
   assert public.rr_office_notice_claim()->>'notice_kind'='arrival';
 end $$;
 reset role;
-select set_config('qa.before_reassignment',clock_timestamp()::text,true);
 update public.rr_lease_operators set driver_user_id=null where id='b0020000-0000-4000-a000-000000000001';
 update public.rr_lease_operators set driver_user_id='b0010000-0000-4000-a000-000000000002' where id='b0020000-0000-4000-a000-000000000001';
+-- Closely spaced writes can share the same clock tick in the disposable database.
+select set_config('qa.before_reassignment',(arrival_driver_changed_at-interval '1 microsecond')::text,true)
+  from public.rr_lease_operators where id='b0020000-0000-4000-a000-000000000001';
 set local role authenticated;
 select set_config('request.jwt.claims','{"sub":"b0010000-0000-4000-a000-000000000002"}',true);
 do $$
