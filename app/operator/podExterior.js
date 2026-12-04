@@ -40,6 +40,30 @@ export function cleanPodExterior(image, outline) {
   const votes = rim.filter(([r, g]) => r*rimR + g*rimG - (r+g)*rimB >= .9 * norm).length;
   if (votes < .55 * exposed) return image;
 
+  // Warm shadows and marginal printing can interrupt the detected left/right
+  // edge for many rows. Bridge inward gaps using the wider verified paper
+  // positions above and below. Only the top and bottom retain the curved trace.
+  let firstRow = rows, lastRow = -1;
+  for (let y = 0; y < rows; y++) {
+    if (rightByRow[y] <= leftByRow[y]) continue;
+    firstRow = Math.min(firstRow, y);
+    lastRow = Math.max(lastRow, y);
+  }
+  if (lastRow <= firstRow) return image;
+  const sheetHeight = lastRow - firstRow;
+  const bodyStart = firstRow + Math.floor(.12 * sheetHeight);
+  const bodyEnd = lastRow - Math.floor(.12 * sheetHeight);
+  const rowRadius = Math.ceil(.10 * sheetHeight);
+  for (let y = bodyStart; y <= bodyEnd; y++) {
+    let left = cols, right = -1;
+    for (let near = Math.max(firstRow, y-rowRadius); near <= Math.min(lastRow, y+rowRadius); near++) {
+      if (leftByRow[near] > rightByRow[near]) continue;
+      left = Math.min(left, leftByRow[near]);
+      right = Math.max(right, rightByRow[near]);
+    }
+    if (left <= right) protectedSheet.fill(1, y*cols+left, y*cols+right+1);
+  }
+
   // Recover pale corners and other sheets on the desk. Also protect connected
   // off-outline marks whose color differs from the learned backdrop, including
   // neutral dark tabs attached to the page. A shaded patch of the same cloth
@@ -127,6 +151,7 @@ export function cleanPodExterior(image, outline) {
   for (let y = 0; y < height; y++) {
     const sy = Math.max(0, Math.min(rows - 1, (y + .5) / scaleY - .5));
     const y0 = Math.floor(sy), y1 = Math.min(rows - 1, y0 + 1), fy = sy - y0;
+    const lateralMargin = sy >= bodyStart && sy <= bodyEnd;
     for (let x = 0; x < width; x++) {
       const sx = Math.max(0, Math.min(cols - 1, (x + .5) / scaleX - .5));
       const x0 = Math.floor(sx), x1 = Math.min(cols - 1, x0 + 1), fx = sx - x0;
@@ -135,6 +160,16 @@ export function cleanPodExterior(image, outline) {
       const blend = Math.max(0, Math.min(1, (above*(1-fy) + below*fy - .45) * 3.3));
       if (!blend) continue;
       const offset = 4 * (y * width + x);
+      if (lateralMargin) {
+        // Outside the conservative side outline, independent evidence from
+        // this original pixel must still confirm the learned backdrop. Faint
+        // paper, printed tabs and red form labels retain their native pixels.
+        const sum = data[offset] + data[offset+1] + data[offset+2];
+        if (sum < 48) continue;
+        const r = data[offset]/sum-paperR, g = data[offset+1]/sum-paperG;
+        const distance = Math.sqrt(r*r + g*g + (r+g)*(r+g));
+        if (distance < Math.max(.14, 3*threshold) || r*rimR + g*rimG - (r+g)*rimB < .94*norm*distance) continue;
+      }
       for (let channel = offset; channel < offset + 3; channel++) out[channel] += blend * (255 - data[channel]);
     }
   }

@@ -103,3 +103,19 @@ test('different fabric tones form one white surface while attached dark and blue
     }
   }
 });
+
+test('a warm side margin and red form caption survive an inward gap in both traced axes', () => {
+  const {image, outline} = setup();
+  for (let y = 64; y < 86; y++) outline.leftByRow[y] = 37;
+  // The detector missed this entire warm, shadowed paper strip in both axes.
+  for (let x = 20; x < 37; x++) outline.bottomByColumn[x] = 63;
+  for (let y = 128; y < 172; y++) for (let x = 40; x < 74; x++) {
+    const redCaption = y % 8 < 3 && x % 6 < 3;
+    image.data.set(redCaption ? [140,45,53,255] : [166,146,99,255], 4*(y*size+x));
+  }
+  const {data} = cleanPodExterior(image, outline);
+  for (let y = 128; y < 172; y++) {
+    const from = 4*(y*size+40), to = 4*(y*size+74);
+    assert.deepEqual(data.subarray(from,to), image.data.subarray(from,to));
+  }
+});
