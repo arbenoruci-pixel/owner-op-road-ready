@@ -15,7 +15,8 @@ export function driverLoadProgress(load, stops, {received = false, rejected = fa
   // a single-drop load, even if the receipt timestamp exists on a multi-drop.
   const singlePod = deliveries.length === 1 && Boolean(load.pod_received_at || load.final_pod_id || received);
   const trailingStops = stops.slice(stops.lastIndexOf(deliveries.at(-1)) + 1);
-  result.finished = deliveries.every(stop => stop.doneAt || stop.pods?.length || singlePod)
+  result.finished = deliveries.every(stop => stop.doneAt || (!stop.terminalWorkflow && (stop.pods?.length || singlePod)))
+    && stops.every(stop => !stop.terminalWorkflow || stop.doneAt)
     && trailingStops.every(stop => !stopStillOpen(stop, stops, load.status));
 
   function issue(stop, message) {
@@ -30,8 +31,8 @@ export function driverLoadProgress(load, stops, {received = false, rejected = fa
   }
   const finishedTimes = [];
   for (const stop of [...deliveries, ...trailingStops]) {
-    const times = [stop.doneAt, ...(stop.pods || []).map(pod => pod.attachedAt)];
-    if (singlePod && stop.kind === 'delivery') times.push(load.pod_received_at);
+    const times = stop.terminalWorkflow ? [stop.doneAt] : [stop.doneAt, ...(stop.pods || []).map(pod => pod.attachedAt)];
+    if (!stop.terminalWorkflow && singlePod && stop.kind === 'delivery') times.push(load.pod_received_at);
     const knownTimes = times.map(Date.parse).filter(Number.isFinite);
     // Later corrections and backfilled pickup checkmarks do not move the load
     // into a different delivery week.

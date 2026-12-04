@@ -1,7 +1,7 @@
 'use client';
 
 import React, {useEffect, useRef, useState} from 'react';
-import {openDriverMail} from './driverMail.js';
+import StopTerminalProgress from './StopTerminalProgress.jsx';
 import {arrivalEmail, brokerEmail, facilityEmail, guideStorageKey, requestsBrokerBol, stepPhones, stopArrivalTime, stopGuideItems} from './stopGuide.js';
 import {usePendingStop} from './PendingStopArrivals.jsx';
 import DetentionReminder from './DetentionReminder.jsx';
@@ -127,17 +127,17 @@ function ActionIcon({mail = false}) {
   </svg>;
 }
 
-function ArrivalEmailSheet({client, load, route, stop, label, at, synced, open, close, status}) {
+function ArrivalEmailSheet({client, load, route, stop, label, at, synced, open, close, status, automaticBrokerNotice}) {
   const dialog = useRef(null);
   const facility = stop.kind === 'pickup' ? 'Shipper' : 'Receiver';
   const assigned = brokerEmail(load);
   const listedFacility = facilityEmail(stop);
-  const [recipientRole, setRecipientRole] = useState('broker');
+  const [recipientRole, setRecipientRole] = useState(automaticBrokerNotice ? 'facility' : 'broker');
   const [enteredAddress, setEnteredAddress] = useState(null);
   const facilityAddress = enteredAddress ?? listedFacility;
-  const isBroker = recipientRole === 'broker';
+  const isBroker = !automaticBrokerNotice && recipientRole === 'broker';
   const draft = arrivalEmail(load, stop, label, at, isBroker ? assigned : facilityAddress);
-  const pods = arrivalPods(route || [stop], stop, recipientRole);
+  const pods = arrivalPods(route || [stop], stop, isBroker ? 'broker' : 'facility');
   // Office mail uses the verified route stop. The navigation address shown
   // elsewhere on the card may include a display-only correction.
   const attachmentDraft = isBroker && pods.length
@@ -163,7 +163,7 @@ function ArrivalEmailSheet({client, load, route, stop, label, at, synced, open, 
         {status && <small role="status">{status}</small>}
       </div>
       <div role="group" aria-label="Email recipient" className={css.recipientChoice}>
-        <button type="button" aria-pressed={isBroker} onClick={() => setRecipientRole('broker')}>Assigned broker</button>
+        {!automaticBrokerNotice && <button type="button" aria-pressed={isBroker} onClick={() => setRecipientRole('broker')}>Assigned broker</button>}
         <button type="button" aria-pressed={!isBroker} onClick={() => setRecipientRole('facility')}>{facility}</button>
       </div>
       {isBroker ? assigned && <p className={css.recipientAddress}>To: {assigned}</p>
@@ -192,13 +192,14 @@ function ArrivalEmailSheet({client, load, route, stop, label, at, synced, open, 
   </dialog>;
 }
 
-export default function StopArrivalGuide({client, load, route, stop, label, canArrive, isExpected, beforeArrival, recordArrival, onRecorded, completionAction, quickTools, readOnly=false}) {
+export default function StopArrivalGuide({client, load, route, stop, label, canArrive, isExpected, beforeArrival, recordArrival, onRecorded, completionAction, quickTools, openPaperwork, canFile, readOnly=false}) {
   const items = stopGuideItems(load, stop);
   const timed = items.find(item => /\b(?:ahead|in advance|before arriv\w*|prior to arriv\w*|before check[ -]?in|en route|before pickup|before delivery|minutes? (?:out|away|prior)|hours? (?:out|away|prior))\b/i.test(item.body));
   const localRule = items.find(item => /^(At this stop|Pickup instruction|Delivery instruction|Reefer instructions)$/i.test(item.label) || /\b(check[ -]?in|dock|gate|appointment|pickup|delivery|temperature|seal|lumpers?)\b/i.test(item.label));
   const priority = timed || localRule || items[0];
   const {queue, pending} = usePendingStop(load.id, stop.key);
   const [saved, setSaved] = useState(null);
+  const [detentionCheckIn,setDetentionCheckIn]=useState(null);
   const [open, setOpen] = useState(false);
   const [mailOpen, setMailOpen] = useState(false);
   const mailLauncher = useRef(null);
@@ -224,23 +225,15 @@ export default function StopArrivalGuide({client, load, route, stop, label, canA
     setError('');
     try {
       if (beforeArrival && !await beforeArrival()) return;
-      let mailTime = null;
       if (queue && stop.arrivalTimeEnabled) {
-        const receipt = queue.capture(load.id, stop.key);
-        if (receipt?.state !== 'review' && receipt?.durable !== false) mailTime = receipt?.arrivedAt || receipt?.reportedAt;
+        queue.capture(load.id, stop.key, stop.autoBrokerArrivalEnabled === true);
       } else {
         const result = await recordArrival();
         if (!result?.arrivedAt) throw Error('Arrival could not be confirmed.');
         setSaved(result);
         onRecorded();
-        if (navigator.userActivation?.isActive) mailTime = result.arrivedAt;
       }
       setConfirm(false);
-      setMailOpen(true);
-      setOpen(items.length > 0);
-      const assigned = brokerEmail(load);
-      const email = assigned && mailTime && arrivalEmail(load,stop,label,mailTime,assigned);
-      if (email && !arrivalPods(route || [stop], stop, 'broker').length) openDriverMail(email.href);
     } catch (failure) {
       setError(/route changed|arrival.*review|stop.*changed/i.test(failure?.message || '') ?
         'This stop changed. Refresh the route before recording arrival.' :
@@ -267,6 +260,10 @@ export default function StopArrivalGuide({client, load, route, stop, label, canA
     requestAnimationFrame(() => launcher.current?.focus({preventScroll:true}));
   }
   const finish = completionAction?.(Boolean(!arrivedAt && ['local','checking'].includes(pending?.state)));
+  const useTerminal = Boolean(Object.hasOwn(stop,'terminalRules') && !stop.arrivalNeedsReview && (reportedAt || available));
+  const brokerNotice = stop.brokerArrivalNotice || saved?.brokerArrivalNotice || pending?.brokerArrivalNotice;
+  const brokerStatus = ({queued:'Broker arrival email queued.',submitted:'Broker arrival email submitted.',review:'Broker arrival email needs office review.',missing:'Broker email missing · ask dispatch.'})[brokerNotice];
+  const automaticBrokerNotice = Boolean(brokerNotice || pending?.autoBrokerArrival);
   if (!reportedAt && !available && !items.length && !stop.arrivalNeedsReview) return <>{quickTools}{finish}</>;
   return <div className={css.arrival} data-operator-update-pending={busy || open || mailOpen || confirm ? 'true' : undefined}>
     {stop.arrivalNeedsReview && !arrivedAt && <small role="status">Route changed. Dispatch needs to confirm the earlier arrival.</small>}
@@ -277,23 +274,26 @@ export default function StopArrivalGuide({client, load, route, stop, label, canA
         <button type="button" disabled={busy} onClick={() => setConfirm(false)}>Back</button>
         <button type="button" className={css.primary} disabled={busy} onClick={arrive}>{busy ? 'Saving arrival…' : 'Confirm arrival'}</button>
       </div>
-    </section> : <button type="button" className={css.arriveAction} data-expected={isExpected || undefined} disabled={busy || readOnly}
+    </section> : <button type="button" className={css.arriveAction} data-primary-stop-action="" data-expected={isExpected || undefined} disabled={busy || readOnly}
         onClick={() => isExpected ? arrive() : setConfirm(true)}>
         <ActionIcon/>{busy ? 'Saving arrival…' : 'Arrive at ' + facility}
       </button>)}
     {error && <p role="alert">{error}</p>}
+    {useTerminal && reportedAt && <StopTerminalProgress client={client} load={load} route={route} stop={stop} label={label}
+      synced={Boolean(arrivedAt)} readOnly={readOnly} onChanged={onRecorded} openPaperwork={openPaperwork} canFile={canFile} detentionCheckIn={detentionCheckIn}/>}
     {showEmail && <>
       <button type="button" className={css.emailAction} ref={mailLauncher} disabled={readOnly} aria-haspopup="dialog" onClick={() => setMailOpen(true)}>
-        <ActionIcon mail/> Email arrival update
+        <ActionIcon mail/> {automaticBrokerNotice ? 'Email '+facility : 'Email arrival update'}
       </button>
       {!readOnly && <ArrivalEmailSheet client={client} load={load} route={route} stop={stop} label={label}
-        at={reportedAt} synced={Boolean(arrivedAt)} open={mailOpen} close={closeEmail} status={officeStatus}/>}
+        at={reportedAt} synced={Boolean(arrivedAt)} open={mailOpen} close={closeEmail} status={officeStatus} automaticBrokerNotice={automaticBrokerNotice}/>}
     </>}
     {quickTools}
-    {reportedAt && finish}
+    {reportedAt && !useTerminal && finish}
     {reportedAt && <div className={css.recorded} role="status">
       <strong>{arrivedAt ? 'Arrived' : 'Arrival reported'} · {stopArrivalTime(reportedAt, stop.zone)}</strong>
       {officeStatus && <small>{officeStatus}</small>}
+      {brokerStatus && <small>{brokerStatus}</small>}
     </div>}
     {!reportedAt && !open && priority && <section className={css.guide} aria-label={label + ' special instructions'} data-priority="true">
       <h4>{timed ? 'Before arrival' : label + ' instructions'}</h4>
@@ -306,9 +306,9 @@ export default function StopArrivalGuide({client, load, route, stop, label, canA
       </button>}
       {open && items.length > 0 && <Instructions key={(reportedAt ? 'arrived' : 'preview') + guideStorageKey(load.id, stop.key, items)}
         items={items} load={load} stop={stop} label={label} arrived={Boolean(reportedAt) && !readOnly} readOnly={readOnly} close={closeGuide}/>}
-      {showEmail && !readOnly && canArrive && !stop.doneAt && !stop.pods?.length && <DetentionReminder
-        load={load} stop={stop} label={label} recordedAt={reportedAt} synced={Boolean(arrivedAt)}/>}
+      {showEmail && !readOnly && canArrive && !stop.doneAt && !stop.terminalProgress?.handledAt && !stop.pods?.length && <DetentionReminder
+        load={load} stop={stop} label={label} recordedAt={stop.terminalProgress?.checkedInAt || reportedAt} synced={Boolean(arrivedAt)} onCheckInTime={setDetentionCheckIn}/>}
     </div>
-    {!reportedAt && finish}
+    {!reportedAt && !useTerminal && finish}
   </div>;
 }

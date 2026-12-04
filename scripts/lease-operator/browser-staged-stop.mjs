@@ -16,7 +16,7 @@ const fixturePod = Buffer.from('%PDF-1.4\nSynthetic signed POD for delivery 2.\n
 const pickupNote = 'Call shipper at 201-555-0140 at least 30 minutes before arrival for load readiness, the exact pickup address and dock door. No onsite waiting. Possible site: Example Metal, 230 Example Crescent, Cedar Grove, NJ 07009. Booking confirms Cedar Grove only. Pickup is nine pallets, 15,000 lb total, in a 53-foot van. Pickup reference pending.';
 const deliveryNote = 'Call receiver at 507-555-0132 before delivery. Use the receiving entrance and bring the signed bill of lading. If the gate is closed, wait in the marked area and check the posted instructions. Deliver nine pallets and confirm the receiver signature before leaving.';
 
-async function visit(browser, status, height=812) {
+async function visit(browser, status, height=812, withQueue=false) {
   const context = await browser.newContext({viewport:{width:375,height},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   const page = await context.newPage();
   page.setDefaultTimeout(7500);
@@ -35,6 +35,16 @@ async function visit(browser, status, height=812) {
     key:createHash('md5').update(s.kind+':'+s.address.toLowerCase()).digest('hex')+'-1',
     arrivedAt:null,arrivalEnabled:true,arrivalTimeEnabled:true,doneAt:null,pods:[]}));
 
+  const future={...load,id:'00000000-0000-4000-8000-000000000211',load_number:'NEXT-1',status:'assigned',
+    pickup_address:'50 Sample St, Chicago, IL 60601',delivery_address:'100 Sample St, Detroit, MI 48226',pickup_at:'2099-01-02T16:00:00Z',steps:[]};
+  const futureRoute=[{key:'future-pickup',kind:'pickup',number:1,address:future.pickup_address,at:future.pickup_at},
+    {key:'future-delivery',kind:'delivery',number:1,address:future.delivery_address}].map(stop=>({...stop,arrivedAt:null,arrivalEnabled:true,doneAt:null,pods:[]}));
+  const history={...future,id:'00000000-0000-4000-8000-000000000212',load_number:'HISTORY-1',status:'delivered',actual_delivery_date:new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago'}).format(new Date())};
+  const historyRoute=futureRoute.map(stop=>({...stop,doneAt:new Date().toISOString()}));
+  const guided=withQueue==='open-terminal';
+  const openDelivery={...history,id:'00000000-0000-4000-8000-000000000213',load_number:'FINAL-STEP',actual_delivery_date:'2026-08-02'};
+  const openRoute=[{...futureRoute[0],doneAt:'2026-08-02T10:00:00Z'},
+    {...futureRoute[1],arrivedAt:'2026-08-02T15:00:00Z',terminalWorkflow:true,pods:[{id:documentId,name:'signed.pdf',attachedAt:'2026-08-02T15:30:00Z'}]}];
   const requests = [];
   const errors = [];
   const unexpected = [];
@@ -80,10 +90,15 @@ async function visit(browser, status, height=812) {
     let data;
     switch(name){
       case 'rr_lease_open_driver_workspace': data=[operator]; break;
-      case 'rr_lease_loads': data=[load]; break;
-      case 'rr_lease_driver_route': data=stops; break;
+      case 'rr_lease_loads': data=guided ? [future,history,openDelivery] : withQueue ? [future,history,load] : [load]; break;
+      case 'rr_lease_driver_route': {
+        const id=req.postDataJSON().p_load_id;
+        data=id===future.id ? futureRoute : id===history.id ? historyRoute : id===openDelivery.id ? openRoute : stops;
+        break;
+      }
       case 'rr_driver_notices': data={items:[],total:0}; break;
       case 'rr_lease_documents': data=url.searchParams.has('kind')?null:[];break;
+      case 'rr_driver_open_terminal_loads': data=guided ? [openDelivery.id] : [];break;
       case 'rr_lease_step3_pod_status': case 'rr_driver_detention_stops': case 'rr_lease_pod_correction_loads':case 'rr_pickup_bol_list': data=[];break;
       case 'rr_start_my_staged_freight': {
         assert.equal(owner,true);
@@ -108,7 +123,7 @@ async function visit(browser, status, height=812) {
     return route.fulfill({json:data});
   });
   await page.goto(origin+'/operator',{waitUntil:'domcontentloaded',timeout:35000});
-  await page.getByText('0 of 6 stops complete',{exact:true}).waitFor({timeout:20000}).catch(async e=>{console.error(await page.locator('body').innerText(),unexpected,errors);throw e});
+  await page.getByText(guided ? '1 of 2 stops complete' : '0 of 6 stops complete',{exact:true}).waitFor({timeout:20000}).catch(async e=>{console.error(await page.locator('body').innerText(),unexpected,errors);throw e});
   return {page,requests,context,stops,check(){assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);}};
 }
 
@@ -165,6 +180,9 @@ async function stagedAction(page,control,confirm=false) {
 
 async function assertArrivalDraft(page,isPickup) {
   const dialog=page.getByRole('dialog',{name:'Arrival email'});
+  if (!await dialog.isVisible()) {
+    await page.getByRole('button',{name:'Email arrival update',exact:true}).filter({visible:true}).first().press('Enter');
+  }
   await dialog.waitFor();
   const url=new URL(await dialog.getByRole('link',{name:'Open in Mail'}).getAttribute('href'));
   assert.equal(decodeURIComponent(url.pathname),brokerEmail);
@@ -182,6 +200,8 @@ async function activeRoute(browser,status,height) {
     assert.match(await shipper.getAttribute('href'),/2015550140/);
     const tools=['Arrive at shipper','Email broker','Add BOL','Add POD','Call broker','Call shipper'];
     const geometry=await compactActions(page,pickup,tools);
+    assert.equal(await button(pickup,'Arrive at shipper').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(255, 179, 43)');
+    assert.equal(await shipper.evaluate(el=>getComputedStyle(el).borderTopStyle),'solid');
     await screen(page,'compact-'+status+'-pickup-'+height);
     await neutralEmail(page,pickup,requests);
     if(status==='staging') {
@@ -284,8 +304,47 @@ async function stagedDelivery(browser) {
   } finally {await context.close();}
 }
 
+async function driverQueue(browser) {
+  const {page,context,check}=await visit(browser,'assigned',844,true);
+  try {
+    const current=page.locator('summary').filter({hasText:'Load #SCREEN-6'}).first().locator('..');
+    const next=page.locator('details[data-queue="upcoming"]');
+    const history=page.locator('details[data-compact]');
+    for (const reopen of [false,true]) {
+      if (reopen) await page.reload();
+      await page.getByRole('heading',{name:'Up next',exact:true}).waitFor();
+      await page.getByRole('heading',{name:/Completed loads/}).waitFor();
+      await page.getByText('0 of 6 stops complete',{exact:true}).waitFor();
+      assert.equal(await current.evaluate(el=>el.open),true);
+      assert.equal(await next.evaluate(el=>el.open),false);
+      assert.equal(await history.evaluate(el=>el.open),false);
+      await history.locator(':scope > summary').getByText('POD missing').waitFor();
+      assert.match(await next.locator(':scope > summary').innerText(),/Chicago, IL → Detroit, MI/);
+    }
+    check();
+    console.log('PASS active, upcoming and completed route with missing POD before and after reload.');
+  } finally {await context.close();}
+}
+async function unfinishedDelivery(browser) {
+  const {page,context,check}=await visit(browser,'assigned',844,'open-terminal');
+  try {
+    for (const reload of [false,true]) {
+      if(reload) await page.reload();
+      const openCard=page.locator('summary').filter({hasText:'Load #FINAL-STEP'}).first().locator('..');
+      await openCard.getByText('1 of 2 stops complete',{exact:true}).waitFor();
+      assert.equal(await openCard.evaluate(el=>el.open),true);
+      assert.equal(await openCard.locator('li[data-current]').getAttribute('value'),'2');
+      await page.locator('details[data-queue]').getByText(/Chicago, IL → Detroit, MI/).first().waitFor();
+    }
+    check();
+    console.log('PASS unfinished guided delivery remains the active route after billing delivery and a new week.');
+  } finally { await context.close(); }
+}
+
 const browser=await chromium.launch({executablePath:process.env.TEST_CHROMIUM_PATH||undefined,headless:true});
 try {
+  await driverQueue(browser);
+  await unfinishedDelivery(browser);
   await activeRoute(browser,'staging',812);
   await activeRoute(browser,'assigned',667);
   await stagedDocument(browser,'bol');

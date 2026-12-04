@@ -5,6 +5,8 @@ import {appointment} from './portalData.js';
 import {stopStillOpen} from './stopGuide.js';
 import {stopPresentation} from './stopPresentation.js';
 import {useArrivalSnapshot} from './PendingStopArrivals.jsx';
+import CompletedLoadDetail from './CompletedLoadDetail.jsx';
+import {detentionFromUrl} from './loadAlerts.js';
 import {DetentionSummaryTarget} from './DetentionReminder.jsx';
 import css from './trainingLoadCard.module.css';
 
@@ -85,9 +87,10 @@ function TrainingStop({label, kind, place, view, at, zone, schedule, note, guide
       }}>
         <span className={css.stopIcon}><StopIcon kind={finished ? 'done' : kind}/></span>
         <span className={css.stopHeading}>
-          <span className={css.stopLabel}>{label}<span className={css.phase}>Stop {position} of {total} · {progress}</span></span>
+          <span className={css.stopLabel}>{current && progress==='Arrived' ? 'At ' : ''}{label}<span className={css.phase}>Stop {position} of {total} · {progress}</span></span>
           <strong className={css.stopLocation}>{place || city || address || 'Address pending'}</strong>
           <time dateTime={at || undefined}>{schedule || when(at, zone)}</time>
+          {!expanded && city && place && <span className={css.locality}>{city}</span>}
         </span>
         <span className={css.chevron} aria-hidden="true"/>
       </summary>
@@ -95,8 +98,8 @@ function TrainingStop({label, kind, place, view, at, zone, schedule, note, guide
         <div className={css.placeRow}>
           {mapsHref ? <a className={css.maps} aria-label={'Open ' + label.toLowerCase() + ' in Google Maps: ' + address}
             href={mapsHref} target="_blank" rel="noreferrer">
-            <span className={css.mapLabel}><StopIcon kind="maps"/>Maps</span>
             <span className={css.address}>{address}</span>
+            <span className={css.mapLabel}><StopIcon kind="maps"/><span className={css.visuallyHidden}>Maps</span></span>
           </a> : <span className={css.address}>
             {rawAddress && rawAddress !== place && <span>{rawAddress}<br/></span>}
             Confirm the street address with dispatch.
@@ -114,7 +117,8 @@ function TrainingStop({label, kind, place, view, at, zone, schedule, note, guide
 }
 
 export default function LoadCard({load, route, routeError, stopControls, arrivalActive, status, podStatus,
-  controls, initialOpen, gross, completed=false, correction=false, completionIssues=[], issueStopKeys, brokerAction, children}) {
+  controls, initialOpen, gross, completed=false, correction=false, completionIssues=[], issueStopKeys, brokerAction, children,
+  displayMode, documents, pods, finishedAt, driverPreview=false}) {
   const [detentionSummary,setDetentionSummary] = useState(null);
   const {queue, entries} = useArrivalSnapshot();
   const card = useRef(null);
@@ -132,9 +136,10 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
   const pickups = stops.filter(s => s.kind === 'pickup').length;
   const deliveries = stops.length - pickups;
   const cancelled = load.load_type === 'TONU' || load.status === 'cancelled';
-  const active = !completed && !cancelled && ['assigned','picked_up','staging'].includes(load.status);
+  const active = !completed && !cancelled && (['assigned','picked_up','staging'].includes(load.status) || (load.status==='delivered' && (displayMode==='current' || stops.some(stop=>stop.terminalWorkflow && !stop.doneAt))));
   const isCompact = completed || cancelled;
-  const category = isCompact ? 'history' : 'active';
+  const queued = ['featured-next','upcoming','planned'].includes(displayMode);
+  const category = isCompact ? 'history' : queued ? 'queued' : 'active';
   const cardOpen = cardDisclosure?.category === category ? cardDisclosure.open : !isCompact && initialOpen;
   function reportedAt(stop) {
     if (stop.arrivedAt || !stop.key || !queue) return stop.arrivedAt;
@@ -175,7 +180,7 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
   }
   const currentKey = focus ? stopKey(focus) : null;
   const accepted = status === 'Accepted';
-  const stageKey = JSON.stringify([category, currentKey, finishedCount, accepted]);
+  const stageKey = JSON.stringify([isCompact, currentKey, finishedCount, accepted]);
   const expandedKey = chosenStop?.stage === stageKey ? chosenStop.key : currentKey;
   function selectStop(key) { chooseStop({stage:stageKey, key}); }
   function reviewCompletedStop() {
@@ -198,19 +203,37 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
     currentHeading.current.focus({preventScroll:true});
     (progressStrip.current || currentHeading.current).scrollIntoView({block:'start'});
   }, [finishedCount, currentKey, route?.length, accepted, status]);
+  useEffect(() => {
+    if (!completed || !route?.length) return;
+    const url=new URL(window.location.href);
+    const target=detentionFromUrl(url);
+    if (target?.loadId!==load.id || target.operatorId!==load.operator_id || !route.some(s=>s.key===target.stopKey)) return;
+    if (!cardOpen) {setCardDisclosure({category,open:true});return;}
+    const control=document.getElementById('rr-detention-'+load.id+'-'+target.stopKey);
+    if (!control) return;
+    for (let parent=control.closest('details');parent;parent=parent.parentElement?.closest('details')) parent.open=true;
+    control.scrollIntoView({block:'center'});
+    for (const name of ['detentionLoad','detentionStop','detentionOperator']) url.searchParams.delete(name);
+    window.history.replaceState(window.history.state,'',url);
+  }, [completed,route,load.id,load.operator_id,cardOpen,category]);
   function endpoint(stop, fallback) {
     return locality(stop?.address) || locality(fallback) || stop?.place || stop?.address || fallback;
   }
   const routeTitle = [endpoint(stops[0], load.pickup_address), endpoint(stops.at(-1), load.delivery_address)].filter(Boolean).join(' → ');
   const loadIdentity = [load.broker_name, load.load_number && '#' + load.load_number].filter(Boolean).join(' · ');
   const stage = focus ? (needsCorrection(focus) ? 'POD correction' : !active ? status :
-    focus.doneAt || focus.pods?.some(p => !p.rejected) ? 'Stop complete' :
+    focus.doneAt || (!focus.terminalWorkflow && focus.pods?.some(p => !p.rejected)) ? 'Stop complete' :
     reportedAt(focus) ? 'At ' + focus.kind : 'Next: ' + focus.kind) : (active ? 'Route pending' : status);
   const attention = correction || Boolean(correctionStop);
   const showCheck = completed && !cancelled;
   const issues = attention && !completionIssues.some(issue => /\bPOD\b.*\bcorrection\b/i.test(issue))
     ? [...completionIssues, 'POD correction'] : completionIssues;
-  return <details ref={card} className={css.card} open={cardOpen} data-compact={isCompact || undefined} data-complete={showCheck || undefined}
+  const deliveryStop = stops.filter(stop=>stop.kind==='delivery').at(-1);
+  const completedDate = finishedAt!=null ? when(new Date(finishedAt).toISOString(),deliveryStop?.zone || load.delivery_timezone) :
+    load.actual_delivery_date ? new Date(load.actual_delivery_date+'T12:00:00Z').toLocaleDateString('en-US',{month:'short',day:'numeric',timeZone:'UTC'}) : '';
+  const showHistoryDetail=completed && !cancelled && route?.length>0;
+  const historyTools=stop=>stopControls?.(stop,stopLabel(stop),brokerAction?.(stop,stopPresentation(load,stop,stops).facilityCalls));
+  return <details ref={card} className={css.card} open={cardOpen} data-queue={queued ? displayMode : undefined} data-compact={isCompact || undefined} data-complete={showCheck || undefined}
     onToggle={event => {
       if (event.target === event.currentTarget && event.currentTarget.open && !cardOpen) setCardDisclosure({category,open:true});
     }}>
@@ -223,6 +246,7 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
         <span className={css.historyState} data-attention={cancelled || undefined}>
           {cancelled ? 'Cancelled' : <><StopIcon kind="done"/><span className={css.visuallyHidden}>Completed</span></>}
         </span>
+        {!cancelled && (completedDate || load.load_number) && <span className={css.historyMeta}>{[completedDate,load.load_number && '#'+load.load_number].filter(Boolean).join(' · ')}</span>}
         {showCheck && issues.length > 0 && <span className={css.completionIssues}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
             <path d="m12 3 10 18H2zM12 9v5M12 17h.01"/>
@@ -231,13 +255,14 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
         </span>}
       </> : <>
       <span className={css.loadLine}>
-        <span className={css.id}>{load.broker_name} · {load.load_number}</span>
+        <span className={css.id}>{load.load_number ? 'Load #'+load.load_number : load.broker_name}</span>
         <span className={css.status} data-accepted={status === 'Accepted'}>{status}</span>
       </span>
       <strong className={css.route}>{routeTitle || load.load_number}</strong>
       <span className={css.detentionSummary} ref={setDetentionSummary}/>
       {podStatus && <strong>{podStatus}</strong>}
       <span className={css.next}>{focus ? stage : 'Pickup'} <b>{focus ? focus.schedule || when(focus.at, focus.zone) : when(load.pickup_at, load.pickup_timezone)}</b></span>
+      {displayMode==='featured-next' && !cardOpen && <span className={css.previewAction}>View pickup</span>}
       </>}
     </summary>
     <div className={css.inside}>
@@ -253,7 +278,10 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
         <small>{finishedCount} of {stops.length} stops complete</small>
       </div>}
       {!stops.length && <p role="status">Loading route…</p>}
-      <DetentionSummaryTarget.Provider value={detentionSummary}><ol className={css.timeline} role="list" aria-label="Route stops">
+      {showHistoryDetail ? cardOpen && <CompletedLoadDetail load={load} routeTitle={routeTitle} stops={stops} documents={documents} pods={pods || []}
+        finishedAt={finishedAt} driverPreview={driverPreview} initialStopKey={issueStop?.key}
+        renderIssue={stop=>hasIssue(stop) || needsCorrection(stop) || stop===missingPod ? historyTools(stop) : null}
+        renderTools={historyTools}/> : <DetentionSummaryTarget.Provider value={detentionSummary}><ol className={css.timeline} role="list" aria-label="Route stops">
         {displayed.map(stop => {
           const isPickup = stop.kind === 'pickup';
           const label = stopLabel(stop);
@@ -268,14 +296,16 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
             position={stops.indexOf(stop) + 1} total={stops.length} expanded={expandedKey === stopKey(stop)}
             onExpand={() => selectStop(stopKey(stop))} onCollapse={() => selectStop(stopKey(stop) === currentKey ? null : currentKey)}
             summaryRef={stop === first ? currentHeading : stop === lastFinished ? completedHeading : undefined} finished={finished} progress={progress} view={view} guided={Boolean(stop.key && (arrivalActive || stop.arrivedAt))} place={view.place || (rehearsal ? trainingPlace : null)}>
-            {stop.key && stopControls ? stopControls(stop,label,phoneTools) : phoneTools}
+            {phoneTools && <div className={css.contactRow} role="group" aria-label={label+' phone numbers'}>{phoneTools}</div>}
+            {stop.key && stopControls ? stopControls(stop,label,null) : null}
             {rehearsal && !isPickup && <p className={css.note}>Check in at <b>Lot 2</b>. Wait for release before going to the plant.</p>}
           </TrainingStop>;
         })}
-      </ol></DetentionSummaryTarget.Provider>
+      </ol></DetentionSummaryTarget.Provider>}
       {routeError && <p role="alert">Could not load the full route. Refresh to try again.</p>}
       <div className={css.controls}>{controls}</div>
       <details className={css.more}><summary>Load Details</summary><div className={css.detailContent}>
+      {load.broker_name && <p>Broker · {load.broker_name}</p>}
       <div className={css.gross}><span>Load gross</span><b>{gross}</b></div>
       {children}</div></details>
     </div>

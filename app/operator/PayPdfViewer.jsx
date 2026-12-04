@@ -4,6 +4,7 @@ import React, {useEffect, useRef, useState} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
 import {PdfDialog} from './PilotRateconReview.jsx';
 import {loadOriginal} from './portalData.js';
+import css from './payWallet.module.css';
 
 export async function loadPayPdf(client, operatorId, documentId) {
   const fields = 'id,file_name,mime_type,byte_size,sha256,chunk_count,is_ready';
@@ -25,6 +26,43 @@ export function SavePdf({file, heading}) {
   }, [file]);
   return url ? <a href={url} download={file.name || heading + '.pdf'} aria-label="Save PDF"
     style={{display:'inline-flex', alignItems:'center', minHeight:44, paddingInline:6, color:'var(--accent)'}}>Save</a> : null;
+}
+
+export function PayStatementDialog({file, reader, onDetails}) {
+  const [shareFailed,setShareFailed] = useState(false);
+  const canShare = !shareFailed && typeof navigator.share === 'function' && navigator.canShare?.({files:[file]});
+  async function share() {
+    try { await navigator.share({files:[file],title:'Settlement · ' + reader.week}); }
+    catch (error) { if (error.name !== 'AbortError') setShareFailed(true); }
+  }
+  return <PdfDialog cachedBlob={file} heading={reader.week} onClose={reader.back}
+    renderToolbar={({title,enlarged,toggleZoom}) => <div className={css.readerToolbar}>
+      <div><button type="button" autoFocus aria-label="Back to Pay" onClick={reader.back}>‹ Pay</button>
+        <h3 id={title}>{reader.week}</h3>
+        {canShare ? <button type="button" aria-label="Share PDF" onClick={share}>Share</button> : <SavePdf file={file} heading={reader.week}/>}
+      </div>
+      <div><button type="button" onClick={onDetails || reader.showDetails}>Week details</button>
+        <button type="button" onClick={toggleZoom}>{enlarged ? 'Fit width' : 'Zoom 2×'}</button></div>
+      {shareFailed && <small role="status">Sharing is unavailable. Use Save to download the PDF.</small>}
+    </div>}/>;
+}
+
+export function DirectPayPdf({documentId, operatorId, reader}) {
+  const client = usePortalClient();
+  const [file,setFile] = useState(null);
+  const [error,setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    loadPayPdf(client,operatorId,documentId).then(blob => { if (active) setFile(blob); })
+      .catch(failure => { if (active) setError(failure.message || 'Could not open this statement.'); });
+    return () => { active = false; };
+  }, [client,operatorId,documentId]);
+  if (file) return <PayStatementDialog file={file} reader={reader}/>;
+  return <div className={css.screen}>
+    <button type="button" className={css.payBack} aria-label="Back to Pay" onClick={reader.back}>‹ Pay</button>
+    {error ? <p role="alert">{error}</p> : <p role="status">Opening statement…</p>}
+    <button type="button" onClick={reader.showDetails}>Week details</button>
+  </div>;
 }
 
 function DocumentButton({operatorId, documentId, label, heading, className, cachedBlob}) {
@@ -69,4 +107,11 @@ export default function PayPdfViewer({operatorId, documentId, cachedBlob, classN
   if (!operatorId || !documentId) return null;
   return <DocumentButton key={operatorId + '/' + documentId} operatorId={operatorId} documentId={documentId}
     cachedBlob={cachedBlob} label={label} heading={heading} className={className}/>;
+}
+
+export function WalletWeekFiles({rows,operatorId}) {
+  return rows?.map(({doc}) => <section key={doc.id} aria-label="Saved settlement">
+    <h3>{doc.title}</h3>
+    <PayPdfViewer operatorId={operatorId} documentId={doc.id}/>
+  </section>);
 }

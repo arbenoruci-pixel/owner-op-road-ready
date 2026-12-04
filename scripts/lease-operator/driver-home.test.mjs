@@ -23,7 +23,7 @@ function workspace(user, selected = operator, workspacePicker, operators = [sele
 
 test('driver settings share one profile', () => {
   const driver = workspace('driver');
-  const profile = driver.match(/<details[^>]*><summary>Profile<\/summary>(.*?)<\/details>/s)?.[1];
+  const profile = driver.match(/<details[^>]*><summary[^>]*>Profile<\/summary>(.*?)<\/details>/s)?.[1];
   assert.ok(profile);
   for (const action of ['Refresh', 'Enable load alerts', 'Light mode', 'Sign out']) assert.ok(profile.includes(action));
   assert.equal((driver.match(/<svg[^>]*aria-hidden="true"/g)||[]).length, 4);
@@ -33,7 +33,7 @@ test('owner opens their own loads in the driver layout with dispatch in Profile'
   const own = {...operator, workspace_kind:'carrier', driver_user_id:null};
   const picker = React.createElement('select', {'aria-label':'Workspace'});
   const html = workspace('office', own, picker);
-  const profile = html.match(/<summary>Profile<\/summary>(.*?)<\/details>/s)?.[1];
+  const profile = html.match(/<summary[^>]*>Profile<\/summary>(.*?)<\/details>/s)?.[1];
   assert.ok(profile);
   assert.match(profile, /aria-label="Workspace"/);
   assert.match(profile, />Company control</);
@@ -49,7 +49,7 @@ test('selecting a leased driver keeps their mobile layout and the owner account 
   const picker = React.createElement('select', {'aria-label':'Workspace'});
   const preview = workspace('office', operator, picker, [own,operator]);
   assert.match(preview, /data-driver-portal="true"/);
-  const profile = preview.match(/<summary>Profile<\/summary>(.*?)<\/details>/s)?.[1];
+  const profile = preview.match(/<summary[^>]*>Profile<\/summary>(.*?)<\/details>/s)?.[1];
   assert.ok(profile);
   assert.match(profile, /Test driver/);
   assert.match(profile, /aria-label="Workspace"/);
@@ -131,7 +131,8 @@ test('completed freight folds to the route and completion mark, with document ex
   assert.match(done,/Mexico, MO → Farmingdale, NY/);
   assert.match(done,/<svg\b/);
   assert.match(done,/Completed/);
-  assert.doesNotMatch(done,/Sample broker|RC-168|Next:|Arrived|Complete pickup/);
+  assert.match(done,/#RC-168/);
+  assert.doesNotMatch(done,/Sample broker|Next:|Arrived|Complete pickup/);
   const completionIssues = ['Pickup completion missing','POD missing'];
   const needsPaperwork = summary({completionIssues});
   assert.match(needsPaperwork,/Mexico, MO → Farmingdale, NY/);
@@ -145,4 +146,23 @@ test('completed freight folds to the route and completion mark, with document ex
   const cancelled = summary({load:{...load,load_type:'TONU'},completionIssues});
   assert.match(cancelled,/Cancelled/);
   assert.doesNotMatch(cancelled,/Completed|Pickup completion missing|POD missing/);
+});
+
+test('the itinerary gives active work priority and keeps only actual assignments under Up next', async () => {
+  const {driverItinerary,stopActivity} = await import('../../app/operator/driverItinerary.js');
+  const now=Date.parse('2026-12-04T23:30:00Z');
+  const load=(id,date,status='assigned')=>({id,status,pickup_at:date,pickup_timezone:'America/Chicago',updated_at:'r1'});
+  const current=load('on-site','2026-12-04T18:00:00Z');
+  const earlier=load('early','2026-12-04T13:00:00Z');
+  const next=load('next','2026-12-05T15:00:00Z');
+  const planned=load('planned','2026-12-03T14:00:00Z','staging');
+  const activity=stopActivity([{arrivedAt:'2026-12-04T17:55:00Z'},{arrivedAt:null}]);
+  const reports={[current.id]:{revision:'r1',finished:false,activity}};
+  const all=[planned,next,earlier,current];
+  assert.deepEqual(driverItinerary(all,reports,{now}),{current,upcoming:[earlier,next],planned:[planned]});
+  reports[current.id].finished=true;
+  assert.deepEqual(driverItinerary(all,reports,{now,showNext:true}),{current:null,upcoming:[earlier,next],planned:[planned]});
+  assert.equal(driverItinerary([next],{},{now}).current,null,'Future pickup waits in Up next in the local appointment zone.');
+  assert.equal(driverItinerary([current],{[current.id]:{revision:'old',finished:true}},{now}).current,current,'Updated assignments ignore stale route summaries.');
+  assert.deepEqual(driverItinerary([planned,load('closed',null,'delivered')],{},{now}),{current:null,upcoming:[],planned:[planned]});
 });

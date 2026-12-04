@@ -7,6 +7,7 @@ import {weekStart} from './financials.js';
 import {payWeek} from './payPresentation.js';
 import {money, useRead} from './Step3Workspace.jsx';
 import {PayInboxRows, usePayInboxNavigation, useRelayPayPeriods} from './PayInboxNavigation.jsx';
+import {DirectPayPdf, WalletWeekFiles} from './PayPdfViewer.jsx';
 import RelayWeekDetail from './RelayWeekDetail.jsx';
 import WeeklyActivity from './WeeklyActivity.jsx';
 import WeekSummaryPdf from './WeekSummaryPdf.jsx';
@@ -34,26 +35,30 @@ function OwnTruckMargin({operator, activity}) {
 
 export default function OwnPay({operator, refresh, viewerId}) {
   const client = usePortalClient();
-  const {selectedWeek,setWeek,seen,openWeek} = usePayInboxNavigation(viewerId,operator.id);
+  const {selectedWeek,seen,openWeek,document,back,showDetails} = usePayInboxNavigation(viewerId,operator.id);
   const weeks = useRead(() => allRows(() => client.rpc('rr_lease_own_pay_weeks', {p_operator_id:operator.id})
     .order('week_start', {ascending:false})), [client, operator.id, refresh]);
   const reports = useRelayPayPeriods(client,operator.id,refresh);
-  const rows = ownPayWeeks(weeks.value || [],reports.value || []);
+  const rows = ownPayWeeks(weeks.value || [],reports.value?.periods || [],reports.value?.originals || []);
   const active = rows.find(row => row.key === selectedWeek);
   const loading = (!weeks.value && !weeks.error) || (!reports.value && !reports.error);
   const alerts = <>{weeks.error && <p role="alert">Could not load truck earnings. Tap Refresh to try again.</p>}
     {reports.error && <p role="alert">Could not load Amazon settlements. Tap Refresh to try again.</p>}</>;
+  if (document?.walletId && active?.openDocument?.walletId === document.walletId) return <DirectPayPdf
+    key={operator.id + '/' + document.walletId} operatorId={operator.id} documentId={document.walletId}
+    reader={{back,showDetails,week:active.date}}/>;
   if (selectedWeek) {
     const dated = !selectedWeek.startsWith('report-');
     const workOnly = active?.activity && !active.activity.has_recorded_amounts && !active.periods.length;
     return <div className={css.screen}>
-      <button type="button" className={css.payBack} aria-label="Back to Pay" onClick={() => setWeek(null)}>‹ Pay</button>
+      <button type="button" className={css.payBack} aria-label="Back to Pay" onClick={back}>‹ Pay</button>
       <h2 className={css.weekTitle}>{active?.date || (dated ? payWeek(selectedWeek) : 'Settlement')}</h2>
       {alerts}
       {loading && <p role="status">Loading pay…</p>}
       {active?.activity?.has_recorded_amounts && <OwnTruckMargin operator={operator} activity={active.activity}/>}
-      {active?.periods.map(period => <RelayWeekDetail key={period.report.id} operatorId={operator.id} period={period}/>)}
-      {dated && !loading && !weeks.error && !active?.activity?.has_recorded_amounts && !active?.periods.length &&
+      <WalletWeekFiles rows={active?.walletStatements} operatorId={operator.id}/>
+    {active?.periods.map(period => <RelayWeekDetail key={period.report.id} operatorId={operator.id} period={period}/>)}
+      {dated && !loading && !weeks.error && !active?.activity?.has_recorded_amounts && !active?.periods.length && !active?.walletStatements?.length &&
         <p>No verified truck revenue or recorded expenses for this week.</p>}
       {workOnly && <WeeklyActivity key={selectedWeek} operator={operator} week={selectedWeek} refresh={refresh} activityPdf/>}
       {dated && !workOnly && <details className={css.disclosure}><summary>Work &amp; fuel</summary>
@@ -62,11 +67,11 @@ export default function OwnPay({operator, refresh, viewerId}) {
     </div>;
   }
   return <div className={css.screen}>
-    <h2 className={css.inboxTitle}>Pay</h2>
-    <section><h3>Settlements</h3>{alerts}
+    <h2 className={css.inboxTitle}>Weekly pay</h2>
+    <section><PayInboxRows rows={loading ? [] : rows} seen={seen} openWeek={openWeek}>{alerts}
       {loading && <p role="status">Loading pay…</p>}
       {!loading && !rows.length && !weeks.error && !reports.error && <p>No weekly earnings recorded yet.</p>}
-      <PayInboxRows rows={rows} seen={seen} openWeek={openWeek}/>
+      </PayInboxRows>
     </section>
     <details className={css.disclosure}><summary>More pay options</summary>
       <label>Work &amp; fuel by week<input type="date" aria-label="Week starting" onChange={event => {

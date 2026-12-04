@@ -15,6 +15,7 @@ import {DeliveryPicker,StartLoadDialog,openStopPaperwork} from './StopToolDialog
 import PickupBol from './PickupBol.jsx';
 import {stopStillOpen} from './stopGuide.js';
 import {driverLoadProgress} from './driverLoadProgress.js';
+import {driverItinerary,stopActivity} from './driverItinerary.js';
 import {stopPresentation} from './stopPresentation.js';
 import {PendingArrivalProvider, PendingArrivalStatus} from './PendingStopArrivals.jsx';
 import OperatorWallet from './OperatorWallet.jsx';
@@ -263,7 +264,7 @@ function PodUpload({loadId, loadNumber, brokerName, stop, stopLabel, done, adden
 function Stop({label,address,at,zone,schedule,reference}){
  return <section className={css.stop}><small>{label}</small><strong>{address||'Address pending'}</strong><p>{schedule||appointment(at,zone)||'Appointment pending'}</p>{reference&&<p>Reference: {reference}</p>}{address&&<a target="_blank" rel="noreferrer" href={'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(address)}>Open in Google Maps</a>}</section>;
 }
-function LoadDetails({load:sourceLoad,pods,driverView,driverPreview=false,personalLayout,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked,completed:inHistory=false,onProgress}){
+function LoadDetails({load:sourceLoad,pods,driverView,driverPreview=false,personalLayout,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked,completed:inHistory=false,onProgress,displayMode}){
  const [started,setStarted]=useState(false);
  const [startAction,setStartAction]=useState('');
  const [chooseDelivery,setChooseDelivery]=useState(false);
@@ -334,8 +335,13 @@ function LoadDetails({load:sourceLoad,pods,driverView,driverPreview=false,person
  useEffect(() => {
    if (!onProgress || !stops?.length || load.load_type !== 'FREIGHT') return;
    const finishDay = progress.finishedAt === null ? null : chicagoDay(new Date(progress.finishedAt));
-   onProgress(load, progress.finished, finishDay);
- }, [onProgress, stops, load, progress]);
+   onProgress(load,{
+     revision:load.updated_at || load, finished:progress.finished, finishedAt:progress.finishedAt, day:finishDay,
+     activity:stopActivity(stops), issues:progress.issues.join(' · '),
+     openTerminal:stops.some(stop=>stop.terminalWorkflow && !stop.doneAt),
+     savedPod:deliveries.length>0 && (documented===deliveries.length || (deliveries.length===1 && podStatus==='POD received')),
+   });
+ }, [onProgress, stops, load, progress, deliveries.length, documented, podStatus]);
  const routePodStatus = deliveries.length > 1 ? (documented ? 'PODs received · ' + documented + '/' + deliveries.length : '') : podStatus;
  function stopControls(stop,label,phoneTools) {
    const guide = personalLayout && (staged || arrivalActive || stop.arrivedAt);
@@ -361,12 +367,12 @@ function LoadDetails({load:sourceLoad,pods,driverView,driverPreview=false,person
      }} done={() => setRouteVersion(v => v+1)}>{waiting ? 'Waiting for arrival to sync…' : 'Complete ' + label.toLowerCase()}</Action>;
    return <div className={css.stack} id={'rr-detention-'+load.id+'-'+stop.key}>
      {guide && <StopArrivalGuide key={load.id + ':' + stop.key} readOnly={driverPreview} client={c} route={stops}
-       load={load} stop={{...stop,address:stopPresentation(load,stop,stops).address}} label={label} quickTools={quickTools} completionAction={completion} canArrive={!completed && (arrivalActive || staged) && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
+       load={load} stop={{...stop,address:stopPresentation(load,stop,stops).address}} label={label} quickTools={quickTools} completionAction={completion} canFile={hasDocumentTool} openPaperwork={()=>showPaperwork(stop)} canArrive={!completed && (arrivalActive || staged) && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
        beforeArrival={staged ? ()=>confirmStart('record your arrival at '+label.toLowerCase()+' · '+(stop.place || stop.address || 'this stop')) : undefined}
-       recordArrival={() => rpc(c, 'rr_lease_driver_stop_arrive', {p_load_id:load.id, p_stop_key:stop.key})}
+       recordArrival={() => rpc(c, stop.autoBrokerArrivalEnabled ? 'rr_driver_stop_arrive_notify' : 'rr_lease_driver_stop_arrive', {p_load_id:load.id, p_stop_key:stop.key})}
        onRecorded={() => setRouteVersion(version => version + 1)}/>}
      {personalLayout && !driverPreview && activeFreight && stop.kind === 'pickup' && <PickupBol key={'bol-'+load.id+'-'+stop.key}
-       requestApi={api} load={load} stop={stop} label={label} transportFile={transportFile} onFilePicked={onFilePicked}/>}
+       requestApi={api} load={load} stop={stop} label={label} onSaved={()=>setRouteVersion(v=>v+1)} transportFile={transportFile} onFilePicked={onFilePicked}/>}
      {!guide && <>{quickTools}{completion()}</>}
      {!personalLayout && stop.doneAt && <strong className={css.green}>{label} done ✓</strong>}
      {stop.pods.map(p=><div key={p.id}>
@@ -390,7 +396,7 @@ function LoadDetails({load:sourceLoad,pods,driverView,driverPreview=false,person
      {acceptance?.issue}
      {!driverView && !deliveries.length && pod}
    </>;
-   return <><LoadCard load={load} completed={completed} correction={rejected} completionIssues={progress.issues} issueStopKeys={progress.issueStopKeys}
+   return <><LoadCard load={load} displayMode={displayMode} documents={docs.value} pods={pods} finishedAt={progress.finishedAt} driverPreview={driverPreview} completed={completed} correction={rejected} completionIssues={progress.issues} issueStopKeys={progress.issueStopKeys}
      brokerAction={(stop,facilityCalls) => <BrokerCall load={load} stop={stop} facilityCalls={facilityCalls}/>} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive || staged} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen && Boolean(stops || route.error)} gross={money(load.gross_cents)}>
      {acceptance?.broker}{more}
    </LoadCard>
@@ -418,8 +424,14 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
      if (driverPreview) query=query.neq('status','staging');
      return query.order('updated_at',{ascending:false}).order('id');
    }),rpc(c,'rr_lease_step3_pod_status',{p_operator_id:operator.id})]);
-   return {loads,pods};
- },[c,operator.id,refresh,driverPreview],{keepWhileRefreshing:true});
+   let openTerminalIds=[],terminalError='';
+   if (personalLayout && loads.some(load=>load.status==='delivered')) {
+     const result=await c.rpc('rr_driver_open_terminal_loads',{p_operator_id:operator.id});
+     if (!result.error) openTerminalIds=result.data || [];
+     else if (!['PGRST202','42883'].includes(result.error.code)) terminalError='Could not check for unfinished terminal stops. Refresh to retry.';
+   }
+   return {loads,pods,openTerminalIds,terminalError};
+ },[c,operator.id,refresh,driverPreview,personalLayout],{keepWhileRefreshing:true});
  const corrections = useRead(async () => {
    const {data, error} = await c.rpc('rr_lease_pod_correction_loads', {p_operator_id:operator.id});
    if (error?.code === 'PGRST202' || error?.code === '42883') return [];
@@ -428,13 +440,14 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
  }, [c,operator.id,refresh], {keepWhileRefreshing:true});
  const [week,setWeek]=useState(()=>currentWeek());
  const [routeProgress,setRouteProgress]=useState({});
- const reportProgress = React.useCallback((load,finished,day) => {
-   setRouteProgress(previous => {
-     const known = previous[load.id];
-     const revision = load.updated_at || load;
-     if (known?.revision === revision && known.finished === finished && known.day === day) return previous;
-     return {...previous,[load.id]:{revision,finished,day}};
-   });
+ const [recentCompletion,setRecentCompletion]=useState(null);
+ const observations=useRef({});
+ const reportProgress=React.useCallback((load,report) => {
+   const known=observations.current[load.id];
+   if (known && Object.keys(report).every(key=>known[key]===report[key])) return;
+   observations.current[load.id]=report;
+   setRouteProgress(previous=>({...previous,[load.id]:report}));
+   if (known && !known.finished && report.finished) setRecentCompletion({id:load.id,operatorId:load.operator_id});
  },[]);
  const unassignedUpload = !driverPreview && <details className={css.panel}><summary>Add POD without a load</summary><div className={css.detail}><PodUpload done={done}/></div></details>;
  return <div className={css.stack}>
@@ -443,12 +456,17 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
    <button type="button" onClick={onFilePicked}>Dismiss scan</button>
  </aside>}
  {!personalLayout && unassignedUpload}
- <ReadState state={state}>{({loads,pods})=>{
+ <ReadState state={state}>{({loads,pods,openTerminalIds,terminalError})=>{
  const isOperationallyFinished = load => {
    const progress = routeProgress[load.id];
    return personalLayout && progress?.revision === (load.updated_at || load) && progress.finished;
  };
- const active = loads.filter(load => ['staging','assigned','picked_up'].includes(load.status) && !isOperationallyFinished(load));
+ const openTerminals=new Set(openTerminalIds);
+ const active = loads.filter(load => {
+   const report=routeProgress[load.id];
+   const open=report?.revision===(load.updated_at || load) ? report.openTerminal : openTerminals.has(load.id);
+   return (['staging','assigned','picked_up'].includes(load.status) || (load.status==='delivered' && personalLayout && open)) && !isOperationallyFinished(load);
+ });
  const history = loads.filter(load => {
    if (active.includes(load)) return false;
    const rejected = pods.some(p => p.load_id === load.id && p.review_status === 'REJECTED');
@@ -459,8 +477,8 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
    if (!load.actual_delivery_date && rejected && !isOperationallyFinished(load)) return true;
    return date ? date >= week && date < moveDay(week,7) : personalLayout;
  });
- const card=(load,completed=false)=><LoadDetails initialOpen={!completed && load.id===active[0]?.id}
-   completed={completed} onProgress={personalLayout ? reportProgress : undefined}
+ const card=(load,completed=false,displayMode)=> <LoadDetails initialOpen={!completed && (displayMode==='current' || displayMode==='only-planned' || (!personalLayout && load.id===active[0]?.id))}
+   completed={completed} displayMode={displayMode} onProgress={personalLayout ? reportProgress : undefined}
    acceptsAddendum={corrections.value?.includes(load.id) || false} key={load.id} load={load}
    transportFile={transportFile} onFilePicked={onFilePicked} pods={pods.filter(p=>p.load_id===load.id)}
    driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={done}/>;
@@ -469,25 +487,42 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
  if (!personalLayout) return <><h2>Active loads</h2>{active.length ? active.map(load => card(load)) : <p>No assigned loads.</p>}
    {historyWeek}<h2>Delivery history</h2>{corrections.error && <p role="alert">{corrections.error}</p>}
    {previous.length ? previous : <p>No completed loads in this week.</p>}</>;
+ const receipt=recentCompletion?.operatorId===operator.id ? routeProgress[recentCompletion.id] : null;
+ const {current,upcoming,planned}=driverItinerary(active,routeProgress,{showNext:receipt?.finished,openTerminals});
+ const sortedHistory=[...history].sort((a,b)=>{
+   const date = l => routeProgress[l.id]?.finishedAt ?? (Date.parse(l.actual_delivery_date || l.cancelled_at || l.pod_received_at || l.updated_at) || 0);
+   return date(b)-date(a);
+ });
  return <>{[
-   <h2 key="active-title">Active loads</h2>,
-   ...(active.length ? active.map(load => card(load)) : [<p key="no-active">No assigned loads.</p>]),
-   <h2 key="history-title">Completed loads</h2>,
-   <details key="week" className={css.weekFilter}><summary>Week of {formatDay(week)}</summary>{historyWeek}</details>,
+   terminalError && <p key="terminal-error" role="alert">{terminalError}</p>,
+   receipt?.finished && <aside key="receipt" className={css.tripReceipt} role="status">
+     <span aria-hidden="true">✓</span><strong>Delivery complete</strong>
+     {receipt.savedPod && <span className={css.receiptDocument}>POD saved</span>}
+     {receipt.issues && <small>{receipt.issues}</small>}
+   </aside>,
+   current && <h2 key="active-title" className={css.screenReaderOnly}>Active loads</h2>,
+   current && card(current,false,'current'),
+   upcoming.length>0 && <h2 key="next-title" className={css.queueHeading}>Up next</h2>,
+   ...upcoming.map((load,index)=>card(load,false,!current && index===0 ? 'featured-next' : 'upcoming')),
+   planned.length>0 && <h2 key="planned-title" className={css.queueHeading}>{!current && !upcoming.length ? 'Active loads' : 'Planned loads'}</h2>,
+   ...planned.map((load,index)=>card(load,false,!current && !upcoming.length && index===0 ? 'only-planned' : 'planned')),
+   !current && !upcoming.length && !planned.length && <p key="no-active">No assigned loads.</p>,
+   <div key="history-title" className={css.tripHistoryHeading}><h2>Completed loads<span aria-label={history.length+' loads'}>{history.length}</span></h2>
+     <details className={css.weekFilter}><summary>Week of {formatDay(week)}</summary>{historyWeek}</details>
+   </div>,
    corrections.error && <p key="corrections-error" role="alert">{corrections.error}</p>,
-   ...(previous.length ? previous : [<p key="no-history">No completed loads in this week.</p>]),
- ]}
- </>}}</ReadState>{personalLayout && unassignedUpload}</div>;
+   ...(sortedHistory.length ? sortedHistory.map(load=>card(load,true,'history')) : [<p key="no-history">No completed loads in this week.</p>])
+ ]}</>}}</ReadState>{personalLayout && unassignedUpload}</div>;
 }
 export function CompanyNumbers({week,refresh,ownOnly=false}){
  const c=usePortalClient(),state=useRead(()=>rpc(c,'rr_lease_step3_company_summary',{p_week:week}),[c,week,refresh]);
  return <ReadState state={state}>{s=><div className={css.stack}><dl className={css.pairs}>{[['Own truck verified revenue',s.ownGrossCents],['Own recorded expenses',s.recordedOwnExpensesCents],['Own recorded margin',s.ownRecordedMarginCents],...(!ownOnly?[['Leased operator commissions',s.commissionCents],['Verified FirstLine fees',s.verifiedFirstLineFeesCents],['Recorded company margin',s.recordedMarginCents]]:[])].map(([label,val])=><div key={label}><dt>{label}</dt><dd>{money(val)}</dd></div>)}</dl>{!ownOnly&&<p className={css.yellow}>{s.pendingFirstLineEvents} factor events pending review. Recorded margin excludes unrecorded costs and unverified events; full net profit is not yet confirmed.</p>}</div>}</ReadState>;
 }
 const driverTabs = [
-  {key:'load', label:'LOAD', icon:<><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M9 6h6.5a3.5 3.5 0 0 1 0 7h-7a2.5 2.5 0 0 0 0 5h6.5"/></>},
+  {key:'load', label:'LOAD', icon:<><path d="M2 6h12v10H8m-4 0H2V6m12 3h4l4 5v3h-2m-4 0h-2"/><circle cx="6" cy="17" r="2"/><circle cx="18" cy="17" r="2"/></>},
   {key:'pay', label:'PAY', icon:<><path d="M4 7.5V6a2 2 0 0 1 2-2h11v3M4 8h15a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H6a2 2 0 0 1-2-2Z"/><path d="M20 12h-4a2 2 0 0 0 0 4h4"/></>},
   {key:'docs', label:'DOCS', icon:<><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v5h4M9 12h6M9 16h6"/></>},
-  {key:'truck', label:'TRUCK', icon:<><path d="M2 6h12v10H8m-4 0H2V6m12 3h4l4 5v3h-2m-4 0h-2"/><circle cx="6" cy="17" r="2"/><circle cx="18" cy="17" r="2"/></>},
+  {key:'truck', label:'TRUCK', icon:<path d="M14.5 6.6a5.2 5.2 0 0 0-6.4 6.5l-4.9 4.8a2.1 2.1 0 1 0 3 3l4.8-4.9A5.2 5.2 0 0 0 17.5 9l-3.1 3.1-2.6-2.6 3.1-3.1z"/>},
 ];
 
 export default function Step3Workspace({operator,session,operators,workspacePicker,onSignOut,openNotice,onNoticeOpened,onDismissNotice}){
@@ -539,12 +574,13 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  const ownerInbox = own && tab!=='company';
  const workspaceFeedTarget = (driverView || (driverPreview && tab!=='company') || ownerInbox) && noticeWorkspace?.id===operator.id;
  const carrierFeedTarget = !workspaceFeedTarget && tab==='company' && company && noticeWorkspace?.workspace_kind==='carrier' && noticeWorkspace.carrier_user_id===session.user.id;
+ const initials=(operator.driver_name || operator.company_name || 'Profile').trim().split(/\s+/).slice(0,2).map(word=>Array.from(word)[0]).join('').toUpperCase();
  const driverNavigation = <>
  <header className={css.topRow}>
-   <div><h1 className={css.wordmark}>RoadReady</h1>
+   <div><h1 className={css.wordmark}>MyLoad</h1>
      {driverPreview && tab!=='company' && <small>Viewing {operator.driver_name || operator.company_name}</small>}
    </div>
-   <details className={css.profile} ref={profile}><summary>Profile</summary>
+   <details className={css.profile} ref={profile} style={{'--driver-initials':JSON.stringify(initials)}}><summary aria-label="Profile">Profile</summary>
      <div className={css.profileMenu}><strong>{operator.driver_name}</strong><small>{operator.company_name}</small>
        {workspacePicker}
        {own && <DriverPhoneAlertSettings operatorId={operator.id} detentionOnly/>}

@@ -11,7 +11,7 @@ function dayKey(year, month, day) {
   return date.getUTCFullYear() === Number(year) && date.getUTCDate() === Number(day) ? date.toISOString().slice(0,10) : null;
 }
 
-function details(title) {
+export function settlementFileDetails(title) {
   const periods = new Set(), gross = new Set(), net = new Set();
   for (const section of String(title || '').split(/[|·]/).map(part => part.trim())) {
     const range = dateRange.exec(section);
@@ -35,7 +35,13 @@ function details(title) {
   };
 }
 
+export function isSettlementDraft(doc) {
+  const description = [doc?.title,doc?.file_name].filter(Boolean).join(' ');
+  return !description || /(?:^|[^a-z])draft(?:[^a-z]|$)/i.test(description);
+}
+
 function draftPriority(doc) {
+  if (!isSettlementDraft(doc)) return 2;
   return /^corrected draft\b/i.test(doc.title) ? 1 : 0;
 }
 
@@ -54,8 +60,8 @@ export function relayPayPeriods(documents) {
     }
   }
   return reports.map(({report,invoiceId}) => {
-    const original = details(report.title);
-    const candidates = (drafts.get(invoiceId) || []).map(doc => ({doc,info:details(doc.title)}))
+    const original = settlementFileDetails(report.title);
+    const candidates = (drafts.get(invoiceId) || []).map(doc => ({doc,info:settlementFileDetails(doc.title)}))
       .filter(({info}) => !original.period || !info.period || info.period === original.period)
       .sort((a,b) => draftPriority(b.doc) - draftPriority(a.doc) || (b.doc.revision || 0) - (a.doc.revision || 0));
     // A tied set of current drafts cannot be ordered by their publication date.

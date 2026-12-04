@@ -4,7 +4,7 @@ import {useEffect, useId, useRef, useState} from 'react';
 import {driverSharedDocuments,loadOriginal} from './portalData.js';
 import styles from './operator.module.css';
 
-export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading = "Rate confirmation", driverPreview=false, toolbarAction}) {
+export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading = "Rate confirmation", driverPreview=false, toolbarAction, renderToolbar}) {
   const dialog = useRef(null);
   const pages = useRef(null);
   const title = useId();
@@ -78,12 +78,13 @@ export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading
   return <dialog ref={dialog} className={styles.pdfDialog} aria-labelledby={title}
     onCancel={event => { event.preventDefault(); onClose(); }}>
     <header className={styles.pdfToolbar}>
+      {renderToolbar ? renderToolbar({title, enlarged, toggleZoom:() => setEnlarged(value => !value)}) : <>
       <h3 id={title}>{heading}</h3>
       <div className={styles.pdfActions}>
         {toolbarAction}
         <button type="button" onClick={() => setEnlarged(value => !value)}>{enlarged ? 'Fit width' : 'Zoom 2×'}</button>
         <button type="button" autoFocus onClick={onClose}>Close</button>
-      </div>
+      </div></>}
     </header>
     <div className={styles.pdfScroll}>
       {message && <p role="status">{message}</p>}

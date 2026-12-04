@@ -4,6 +4,7 @@ import React, {useEffect, useState} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
 import {money} from './Step3Workspace.jsx';
 import PayPdfViewer, {loadPayPdf} from './PayPdfViewer.jsx';
+import {isSettlementDraft} from './relayPayPeriod.js';
 import {readRelayDraft} from './relayDraftBreakdown.js';
 import css from './relayWeekDetail.module.css';
 
@@ -36,9 +37,9 @@ function RelayDetail({period, operatorId}) {
   return <section className={css.detail} aria-label="Amazon Relay settlement">
     <p className={css.source}>Amazon Relay</p>
     {net != null && <div className={css.hero}>
-      <span>{draft ? 'Estimated driver pay' : 'Reported net'}</span>
+      <span>{draft ? isSettlementDraft(draft) ? 'Estimated driver pay' : 'Statement amount' : 'Reported net'}</span>
       <strong>{money(net)}</strong>
-      {draft && <small>Draft</small>}
+      {draft && <small>{isSettlementDraft(draft) ? 'Draft' : 'Statement ready'}</small>}
     </div>}
     {rows.length > 0 && <dl className={css.breakdown}>{rows.map(([label, amount]) =>
       <div key={label}><dt>{label}</dt><dd>{money(amount).replace(/^-/, '−')}</dd></div>

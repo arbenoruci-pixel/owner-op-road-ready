@@ -16,7 +16,7 @@ function DownloadFile({file}) {
 
 // The parent keys this form by draft and selection. Keep those originals ready
 // before the tap, since fetching them during a tap can lose iOS user activation.
-export default function ArrivalPodShare({client, loadId, selected, draft}) {
+export default function ArrivalPodShare({client, loadId, selected, draft, loadFiles=loadArrivalPodFiles, fileKind='POD'}) {
   const [selection] = useState(selected);
   const [attempt, setAttempt] = useState(0);
   const [prepared, setPrepared] = useState(null);
@@ -25,13 +25,13 @@ export default function ArrivalPodShare({client, loadId, selected, draft}) {
   const [manual, setManual] = useState(false);
   const [copied, setCopied] = useState('');
   const inShare = useRef(false);
-  const fileLabel = selection.length === 1 ? 'POD' : 'PODs';
+  const fileLabel = selection.length === 1 ? fileKind : fileKind+'s';
 
   useEffect(() => {
     let active = true;
     setPrepared(null);
     setError('');
-    loadArrivalPodFiles(client, loadId, selection).then(files => {
+    loadFiles(client, loadId, selection).then(files => {
       if (!active) return;
       const payload = {files, title:draft.subject, text:draft.body};
       let canShare = false;
@@ -40,10 +40,10 @@ export default function ArrivalPodShare({client, loadId, selected, draft}) {
       } catch { /* Downloads are also available when a browser rejects this file type. */ }
       setPrepared({payload, canShare});
     }).catch(() => {
-      if (active) setError('Could not load and verify every selected POD. Check your connection and retry.');
+      if (active) setError('Could not load and verify the selected '+fileLabel+'. Check your connection and retry.');
     });
     return () => { active = false; };
-  }, [client, loadId, selection, attempt, draft.subject, draft.body]);
+  }, [client, loadId, selection, attempt, draft.subject, draft.body,loadFiles,fileLabel]);
 
   async function share() {
     if (!prepared || inShare.current) return;

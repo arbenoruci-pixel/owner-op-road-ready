@@ -1,5 +1,6 @@
 import {officeAccessToken, portal, project, rpc} from '../_shared/operator-outlook.js';
 import {boundedBytes, originalMailAttachment} from '../_shared/original-mail-attachment.js';
+import {documentReviewMessage} from '../_shared/document-review-message.js';
 import {arrivalBodyWithPods, arrivalMessage} from '../_shared/arrival-message.js';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -19,7 +20,9 @@ function validInput(input) {
   return input && uuid.test(input.loadId) && stopKey.test(input.stopKey) &&
     (input.statusOnly === undefined || typeof input.statusOnly === 'boolean') &&
     typeof input.recipient === 'string' && input.recipient.length <= 254 && email.test(input.recipient) &&
-    typeof input.arrivedAt === 'string' && input.arrivedAt.length <= 48 && Number.isFinite(Date.parse(input.arrivedAt)) &&
+    (input.purpose === undefined || input.purpose === 'arrival' || input.purpose === 'delivery_review') &&
+    (input.purpose === 'delivery_review' ? typeof input.statusOnly === 'boolean' :
+      typeof input.arrivedAt === 'string' && input.arrivedAt.length <= 48 && Number.isFinite(Date.parse(input.arrivedAt))) &&
     Array.isArray(input.documentIds) && input.documentIds.length > 0 &&
     input.documentIds.every(id => typeof id === 'string' && uuid.test(id)) &&
     new Set(input.documentIds).size === input.documentIds.length;
@@ -31,18 +34,23 @@ async function mailBody(job, input, deps) {
   if (!Array.isArray(docs) || docs.length !== ids.size || !docs.every(doc => doc && ids.delete(doc.id)) ||
       docs.some(doc => !Number.isSafeInteger(doc.size) || doc.size < 1 || !/^Delivery [1-9][0-9]*$/.test(doc.stopLabel))) throw Error('Original set changed');
   if (docs.reduce((sum,doc) => sum + doc.size,0) > maxRaw) return null;
+  const review = input.purpose === 'delivery_review';
+  if (review && (job.purpose !== 'delivery_review' || job.stop?.kind !== 'delivery' ||
+      docs.some(doc => doc.stopKey !== input.stopKey))) throw Error('Delivery originals changed');
   if (typeof job.loadNumber !== 'string' || !job.stop || !['delivery','pickup'].includes(job.stop.kind) ||
-      typeof job.label !== 'string' || !job.label || Date.parse(job.arrivedAt) !== Date.parse(input.arrivedAt)) {
+      typeof job.label !== 'string' || !job.label || (!review && Date.parse(job.arrivedAt) !== Date.parse(input.arrivedAt))) {
     throw Error('Arrival changed');
   }
   const attachments = [];
   for (const doc of docs) {
     attachments.push(await originalMailAttachment(doc,input.loadId,doc.id,maxRaw,'POD',deps));
   }
-  const {subject,body} = arrivalMessage(job.loadNumber,job.stop,job.label,job.arrivedAt);
-  const json = JSON.stringify({message:{subject,body:{contentType:'Text',content:arrivalBodyWithPods(body,docs)},
+  const {subject,body} = review
+    ? documentReviewMessage('pod',job.loadNumber,job.label)
+    : arrivalMessage(job.loadNumber,job.stop,job.label,job.arrivedAt);
+  const json = JSON.stringify({message:{subject,body:{contentType:'Text',content:review ? body : arrivalBodyWithPods(body,docs)},
     toRecipients:[{emailAddress:{address:job.recipient}}],attachments,
-    internetMessageHeaders:[{name:'X-RoadReady-Arrival-Reference',value:job.jobId}],
+    internetMessageHeaders:[{name:review ? 'X-RoadReady-Delivery-Review-Reference' : 'X-RoadReady-Arrival-Reference',value:job.jobId}],
   },saveToSentItems:true});
   return new TextEncoder().encode(json).length <= graphLimit ? json : null;
 }
@@ -76,7 +84,8 @@ export async function handleArrivalPodMail(req, deps) {
   let job;
   try {
     job = await call('rr_claim_arrival_pod_mail',{p_actor:actor,p_load_id:input.loadId,p_stop_key:input.stopKey,
-      p_recipient:input.recipient,p_document_ids:input.documentIds,p_arrived_at:input.arrivedAt,p_status_only:input.statusOnly === true});
+      p_recipient:input.recipient,p_document_ids:input.documentIds,p_arrived_at:input.purpose === 'delivery_review' ? null : input.arrivedAt,
+      p_status_only:input.statusOnly === true,...(input.purpose === 'delivery_review' ? {p_purpose:'delivery_review'} : {})});
   } catch {
     return reply({error:'Refresh and verify this arrival, the assigned broker and the selected PODs.'},409);
   }

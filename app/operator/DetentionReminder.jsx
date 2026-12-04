@@ -25,7 +25,7 @@ function CheckInEditor({state, recordedAt, zone, busy, onSave, onCancel}) {
     }
     if (Date.parse(instant) === Math.floor(Date.parse(recordedAt) / 60000) * 60000) instant = recordedAt;
     if (Date.parse(instant) > Date.parse(recordedAt) || Date.parse(instant) > Date.now()) {
-      setError('Enter the time you checked in, at or before the recorded arrival.');
+      setError('Enter the time you checked in, at or before the recorded check-in.');
       return;
     }
     void onSave(instant);
@@ -75,7 +75,7 @@ export function DetentionCard({state,load,stop,label,now,edit,beginEdit,cancelEd
   </section>;
 }
 
-export default function DetentionReminder({load,stop,label,recordedAt,synced}) {
+export default function DetentionReminder({load,stop,label,recordedAt,synced,onCheckInTime}) {
   const client = usePortalClient();
   const [state,setState] = useState(null);
   const [error,setError] = useState('');
@@ -92,12 +92,14 @@ export default function DetentionReminder({load,stop,label,recordedAt,synced}) {
       const result = await client.rpc('rr_driver_detention_stops',{p_load_id:load.id});
       if (result.error || !Array.isArray(result.data)) throw Error();
       if (id !== request.current || !mounted.current) return;
-      setState(result.data.find(item => item.stopKey === stop.key) || null);
+      const current=result.data.find(item => item.stopKey === stop.key) || null;
+      setState(current);
+      if (current?.checkInAt) onCheckInTime?.(current.checkInAt);
       setError('');
     } catch {
       if (id === request.current && mounted.current) setError('Could not refresh the detention reminder. Check your connection and the broker’s instructions.');
     }
-  }, [client,load.id,stop.key,synced]);
+  }, [client,load.id,stop.key,synced,recordedAt,onCheckInTime]);
 
   useEffect(() => {
     mounted.current = true;
@@ -130,7 +132,7 @@ export default function DetentionReminder({load,stop,label,recordedAt,synced}) {
     try {
       const {data,error:failure} = await client.rpc('rr_update_driver_detention',{p_load_id:load.id,p_stop_key:stop.key,...fields});
       if (failure || data?.stopKey !== stop.key) throw Error();
-      if (mounted.current) { setState(data);setEdit(false);setNow(Date.now()); }
+      if (mounted.current) { setState(data);onCheckInTime?.(data.checkInAt);setEdit(false);setNow(Date.now()); }
     } catch {
       if (mounted.current) setError('Could not confirm this change. Refresh to check its status before trying again.');
     } finally {

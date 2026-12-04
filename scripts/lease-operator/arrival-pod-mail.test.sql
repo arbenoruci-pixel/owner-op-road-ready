@@ -36,6 +36,7 @@ declare
   leased uuid; personal uuid; foreign_op uuid; l public.rr_lease_loads; owned public.rr_lease_loads; foreign_load public.rr_lease_loads;
   k text; key2 text; prior_id uuid; current_id uuid; rejected uuid; denied uuid; doc_ids uuid[]; other_doc uuid;
   at_time timestamptz:=clock_timestamp()-interval '2 minutes'; broker text:='assigned@example.invalid';
+  receipts jsonb; review_job uuid; review_claim uuid; future_id uuid; bol_id uuid; pickup_key text;
   r jsonb; job uuid; claim uuid; new_claim uuid; event uuid;
 begin
   assert not has_function_privilege('authenticated','public.rr_claim_arrival_pod_mail(uuid,uuid,text,uuid[],text,timestamptz,boolean)','EXECUTE');
@@ -114,12 +115,75 @@ begin
   assert public.rr_advance_arrival_pod_mail(job,new_claim,'accepted');
   assert public.rr_claim_arrival_pod_mail(driver,l.id,k,doc_ids,broker,at_time)->>'status'='accepted';
 
+  -- Requests for paperwork clearance have their own idempotence and only use
+  -- signed originals filed at the delivery under review.
+  assert not has_function_privilege('authenticated','public.rr_claim_arrival_pod_mail(uuid,uuid,text,uuid[],text,timestamptz,boolean,text)','EXECUTE');
+  assert has_function_privilege('authenticated','public.rr_driver_stop_mail_receipts(uuid)','EXECUTE');
+  assert not has_function_privilege('anon','public.rr_driver_stop_mail_receipts(uuid)','EXECUTE');
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',driver)::text,true);
+  receipts:=public.rr_driver_stop_mail_receipts(l.id);
+  assert jsonb_array_length(receipts)=2;
+  assert exists(select from jsonb_array_elements(receipts) rec where rec->>'documentId'=prior_id::text
+    and rec->>'stopKey'=(select stop->>'key' from rr_lease_private.route_stops(l) stop where stop->>'place'='A')
+    and rec->>'kind'='pod' and rec->>'status'='accepted' and (rec->>'at')::timestamptz is not null);
+  assert public.rr_driver_stop_mail_receipts(foreign_load.id)='[]';
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',stranger)::text,true);
+  assert public.rr_driver_stop_mail_receipts(l.id)='[]';
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',owner_id)::text,true);
+  assert public.rr_driver_stop_mail_receipts(l.id)=receipts,'Scoped fleet owner can read accepted receipts';
+  perform set_config('request.jwt.claims',jsonb_build_object('sub',driver)::text,true);
+
+  foreach denied in array array[prior_id,other_doc,rejected] loop
+    begin perform public.rr_claim_arrival_pod_mail(driver,l.id,k,array[current_id,denied],broker,null,false,'delivery_review');
+      assert false,'Wrong delivery or rejected document in packet';
+      exception when insufficient_privilege then null; end;
+  end loop;
+  begin perform public.rr_claim_arrival_pod_mail(stranger,l.id,k,array[current_id],broker,null,false,'delivery_review');
+    assert false,'Cross-tenant confirmation';
+    exception when insufficient_privilege then null; end;
+  begin perform public.rr_claim_arrival_pod_mail(driver,l.id,k,array[current_id],'wrong@example.invalid',null,false,'delivery_review');
+    assert false,'Unassigned broker';
+    exception when invalid_parameter_value then null; end;
+  assert public.rr_claim_arrival_pod_mail(driver,l.id,k,array[current_id],broker,null,true,'delivery_review')->>'status'='ready';
+  assert not exists(select from rr_lease_private.arrival_pod_mail where purpose='delivery_review');
+  r:=public.rr_claim_arrival_pod_mail(driver,l.id,k,array[current_id],broker,null,false,'delivery_review');
+  review_job:=(r->>'jobId')::uuid; review_claim:=(r->>'claim')::uuid;
+  assert r->>'purpose'='delivery_review' and r#>>'{documents,0,stopKey}'=k;
+  assert review_job<>job and public.rr_driver_stop_mail_receipts(l.id)=receipts;
+  assert public.rr_advance_arrival_pod_mail(review_job,review_claim,'sending');
+  assert public.rr_driver_stop_mail_receipts(l.id)=receipts,'Microsoft has not accepted the review';
+  assert public.rr_advance_arrival_pod_mail(review_job,review_claim,'accepted');
+  assert public.rr_claim_arrival_pod_mail(driver,l.id,k,array[current_id],broker,at_time+interval '2 minutes',false,'delivery_review')->>'status'='accepted';
+  assert jsonb_array_length(public.rr_driver_stop_mail_receipts(l.id))=2,'Two accepted messages for one original yield one receipt';
+
+  future_id:=pg_temp.mail_fixture_pod(l,'C');
+  r:=public.rr_claim_arrival_pod_mail(driver,l.id,key2,array[future_id],broker,null,false,'delivery_review');
+  assert r->>'status'='preparing','Reviewing a filed POD does not require a fabricated arrival';
+  update public.rr_lease_loads set broker_rules='{"brokerEmail":"new@example.invalid"}' where id=l.id;
+  assert not public.rr_advance_arrival_pod_mail((r->>'jobId')::uuid,(r->>'claim')::uuid,'sending');
+  update public.rr_lease_loads set broker_rules=jsonb_build_object('brokerEmail',broker) where id=l.id;
+
+  select stop->>'key' into strict pickup_key from rr_lease_private.route_stops(l) stop where stop->>'kind'='pickup';
+  bol_id:=pg_temp.mail_fixture_pod(l,null,'bol');
+  r:=public.rr_claim_broker_bol_mail(driver,l.id,pickup_key,bol_id,broker);
+  assert r->>'status'='preparing';
+  assert public.rr_advance_broker_bol_mail((r->>'jobId')::uuid,(r->>'claim')::uuid,'sending');
+  assert jsonb_array_length(public.rr_driver_stop_mail_receipts(l.id))=2;
+  assert public.rr_advance_broker_bol_mail((r->>'jobId')::uuid,(r->>'claim')::uuid,'accepted');
+  assert exists(select from jsonb_array_elements(public.rr_driver_stop_mail_receipts(l.id)) rec
+    where rec->>'documentId'=bol_id::text and rec->>'stopKey'=pickup_key and rec->>'kind'='bol');
+
   r:=public.rr_claim_arrival_pod_mail(driver,l.id,k,array[current_id],broker,at_time);
   update rr_lease_private.operator_mail_sender set grant_id=null where singleton;
   assert not public.rr_advance_arrival_pod_mail((r->>'jobId')::uuid,(r->>'claim')::uuid,'sending');
   assert public.rr_claim_arrival_pod_mail(driver,l.id,k,doc_ids,broker,at_time,true)->>'status'='accepted';
   assert public.rr_claim_arrival_pod_mail(driver,l.id,k,array[prior_id],broker,at_time,true)->>'status'='unavailable';
   assert public.rr_claim_arrival_pod_mail(driver,l.id,k,array[prior_id],broker,at_time)->>'status'='unavailable';
+  update public.rr_lease_loads set status='closed' where id=l.id;
+  assert jsonb_array_length(public.rr_driver_stop_mail_receipts(l.id))=3,'Closed load retains accepted receipt history';
+  begin perform public.rr_claim_arrival_pod_mail(driver,l.id,k,array[current_id],broker,null,false,'delivery_review');
+    assert false,'Closed loads cannot start a new email';
+    exception when insufficient_privilege then null; end;
   begin perform public.rr_claim_arrival_pod_mail(stranger,foreign_load.id,k,array[prior_id],broker,at_time);
     assert false,'Disconnect must not grant another carrier access'; exception when insufficient_privilege then null; end;
 end $$;

@@ -1,5 +1,6 @@
 import {officeAccessToken, portal, project, rpc} from '../_shared/operator-outlook.js';
 
+import {documentReviewMessage} from '../_shared/document-review-message.js';
 import {boundedBytes, originalMailAttachment} from '../_shared/original-mail-attachment.js';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -46,9 +47,9 @@ export async function handleBrokerBol(req,deps) {
     const load = String(job.loadNumber || '').replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,' ').trim().slice(0,120) || input.loadId;
     if (!uuid.test(job.jobId) || !uuid.test(job.claim)) throw Error('Invalid original');
     const file = await originalMailAttachment(job,input.loadId,input.documentId,cap,'BOL',deps);
+    const {subject,body} = documentReviewMessage('bol',load);
     mail = JSON.stringify({message:{
-      subject:'Bill of lading – load '+load,
-      body:{contentType:'Text',content:'Hello,\n\nAttached is the pickup bill of lading for load '+load+'.\n\nThank you,\nNarta Express LLC'},
+      subject,body:{contentType:'Text',content:body},
       toRecipients:[{emailAddress:{address:job.recipient}}], attachments:[file],
       internetMessageHeaders:[{name:'X-RoadReady-BOL-Reference',value:job.jobId}],
     },saveToSentItems:true});

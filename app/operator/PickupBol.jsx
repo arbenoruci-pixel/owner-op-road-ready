@@ -7,11 +7,11 @@ import {usePortalClient} from './PortalSession.jsx';
 import {loadOriginal} from './portalData.js';
 import {bolFileTypes, bolMime, filePickupBol, MAX_BOL_BYTES} from './pickupBol.js';
 import BolReviewEmail from './BolReviewEmail.jsx';
-import {bolReviewDraft, captureBolMailGesture, prepareBolReview} from './bolReviewEmail.js';
-import {openDriverMail} from './driverMail.js';
+import {prepareBolReview} from './bolReviewEmail.js';
+import {StopDocumentComposer} from './StopBrokerUpdate.jsx';
 import css from './step3.module.css';
 
-function BolPreview({blob, name, close}) {
+export function FiledOriginalPreview({blob, name, close}) {
   const dialog = useRef(null);
   const [imageUrl, setImageUrl] = useState('');
   useEffect(() => {
@@ -29,7 +29,7 @@ function BolPreview({blob, name, close}) {
   </dialog>;
 }
 
-export default function PickupBol({load, stop, label, transportFile, onFilePicked, requestApi}) {
+export default function PickupBol({load, stop, label, transportFile, onFilePicked, requestApi, onSaved}) {
   const client = usePortalClient();
   const [open,setOpen] = useState(false);
   const [openedOnce,setOpenedOnce] = useState(false);
@@ -41,7 +41,7 @@ export default function PickupBol({load, stop, label, transportFile, onFilePicke
   const [busy,setBusy] = useState('');
   const [review,setReview] = useState(null);
   const reviewButton = useRef(null);
-  const mailGesture = useRef(null);
+  const [attachment,setAttachment] = useState(null);
   const [error,setError] = useState('');
   const [listError,setListError] = useState(false);
   const [saved,setSaved] = useState(false);
@@ -53,7 +53,7 @@ export default function PickupBol({load, stop, label, transportFile, onFilePicke
   const doc = docs?.find(d => d.id === selected);
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; ++listRequest.current; mailGesture.current?.cancel(); };
+    return () => { mounted.current = false; ++listRequest.current; };
   }, []);
   const reload = useCallback(async () => {
     const version = ++listRequest.current;
@@ -77,25 +77,16 @@ export default function PickupBol({load, stop, label, transportFile, onFilePicke
       setFile(next); setSaved(false); setError(''); return true;
     } catch (e) { setError(e.message); return false; }
   }
-  function openReview(document, original=null, gesture=null) {
+  function openReview(document, original=null) {
     const promise = prepareBolReview({client,requestApi,loadId:load.id,stopKey:stop.key,documentId:document.id,origin:window.location.origin});
     setReview({doc:document,original,promise});
-    if (gesture) void promise.then(result => {
-      if (!gesture.take() || !mounted.current || !result.url) return;
-      const draft = bolReviewDraft({...result,loadNumber:load.load_number,stopLabel:label,place:stop.place});
-      if (draft) openDriverMail(draft.href);
-    });
   }
   function closeReview() {
-    mailGesture.current?.cancel();
     setReview(null);
     requestAnimationFrame(() => reviewButton.current?.focus({preventScroll:true}));
   }
   async function save(original) {
     if (lock.current) return;
-    mailGesture.current?.cancel();
-    const gesture = captureBolMailGesture();
-    mailGesture.current = gesture;
     lock.current = true; setBusy('saving'); setError('');
     if (intent.current?.file !== original) intent.current = {file:original,id:crypto.randomUUID()};
     try {
@@ -104,9 +95,8 @@ export default function PickupBol({load, stop, label, transportFile, onFilePicke
       ++listRequest.current;
       setDocs(previous => [result,...(previous || []).filter(item => item.id !== result.id)]);
       setSelected(result.id); setFile(null); setScanner(null); setSaved(true); setListError(false); intent.current = null;
-      openReview(result,original,gesture);
+      setAttachment(result);
     } catch (cause) {
-      gesture?.cancel();
       if (mounted.current) setError(cause.message);
       throw cause;
     } finally {
@@ -133,7 +123,7 @@ export default function PickupBol({load, stop, label, transportFile, onFilePicke
     } catch { if (mounted.current) setError('Scanner unavailable. Choose a PDF or photo.'); }
     finally { lock.current = false; if (mounted.current) setBusy(''); }
   }
-  const disabled = Boolean(busy || review);
+  const disabled = Boolean(busy || review || attachment);
   return <details id={'rr-pickup-bol-'+load.id+'-'+stop.key} className={css.uploadControl} onToggle={e => {setOpen(e.currentTarget.open); if (e.currentTarget.open) setOpenedOnce(true);}}>
     <summary>Pickup BOL</summary>
     {openedOnce && <div className={css.form} data-operator-update-pending={Boolean(file || Scanner || preview || disabled)}>
@@ -150,7 +140,8 @@ export default function PickupBol({load, stop, label, transportFile, onFilePicke
       {file ? <div className={css.podSources}>
         <button className={css.primary} type="button" disabled={disabled} onClick={() => {void save(file).catch(() => {});}}>{busy === 'saving' ? 'Saving…' : 'Save BOL'}</button>
         <button type="button" disabled={disabled} onClick={() => {setFile(null); setError('');}}>Cancel</button>
-      </div> : doc && <button ref={reviewButton} type="button" className={css.primary} disabled={disabled} onClick={() => openReview(doc)}>Email BOL to broker</button>}
+      </div> : doc && <button ref={reviewButton} type="button" className={css.primary} disabled={disabled} onClick={() => setAttachment(doc)}>Email BOL to broker</button>}
+      {doc && !file && <button type="button" disabled={disabled} onClick={() => openReview(doc)}>Share BOL by secure link</button>}
       {saved && <small role="status">BOL saved to this pickup.</small>}
       <input ref={input} type="file" hidden accept={bolFileTypes.join(',')} aria-label="Choose pickup BOL file" onChange={e => {
         const next = e.target.files?.[0]; e.target.value = ''; choose(next);
@@ -165,9 +156,13 @@ export default function PickupBol({load, stop, label, transportFile, onFilePicke
       {!doc && !file && <small>PDF, JPEG, PNG, or WebP · Up to 2.9 MB</small>}
       {error && <small role="alert">{error}</small>}
     </div>}
+    {attachment && <StopDocumentComposer client={client} load={load} stop={stop} label={label}
+      files={[{id:attachment.id,name:attachment.file_name,stopKey:stop.key}]} onClose={()=>{
+        setAttachment(null);onSaved?.();requestAnimationFrame(()=>reviewButton.current?.focus({preventScroll:true}));
+      }}/>}
     {review && <BolReviewEmail client={client} load={load} stop={stop} label={label} review={review} close={closeReview}
       retry={() => openReview(review.doc,review.original)}/>}
-    {preview && <BolPreview {...preview} close={() => setPreview(null)}/>}
+    {preview && <FiledOriginalPreview {...preview} close={() => setPreview(null)}/>}
     {Scanner && <Scanner purpose="bol" loadLabel={load.load_number+' · '+label} onCancel={() => setScanner(null)}
       onChooseFile={() => {flushSync(() => setScanner(null)); input.current?.click();}} onUpload={save}/>}
   </details>;

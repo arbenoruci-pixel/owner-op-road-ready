@@ -31,11 +31,14 @@ function weeklyDocuments(number, date, period, gross, net) {
 }
 const newest = weeklyDocuments(21,'2026-11-28','Nov 22–Nov 28, 2026','$4,795.81','$4,112.15');
 const older = weeklyDocuments(11,'2026-11-21','Nov 15–Nov 21, 2026','$1,000.00','$920.00');
-const docs = [...older,...newest]; // The backend does not guarantee coverage-date order.
+const archived = {...newest[1],id:identifier(51),slot_key:'settlement.2026-10-31.final-51',
+  file_name:'published-statement.pdf',title:'Driver settlement | Oct 25–31, 2026 · $920.00 net'};
+const docs = [...older,...newest,archived]; // The backend does not guarantee coverage-date order.
 const native = {operator_id:operator.id,settlement_id:identifier(45),week_start:'2026-11-09',status:'draft',load_count:1,
   gross_cents:10000,invoice_gross_cents:10000,fee_eligible_gross_cents:10000,operator_share_cents:9200,carrier_share_cents:800,
   lumper_reimbursement_cents:0,carrier_deduction_cents:0,credit_cents:0,net_cents:null,estimated_net_cents:9200,
   verified_net_cents:0,negative_balance_cents:0};
+const issued = {...native,settlement_id:identifier(46),week_start:'2026-11-02',status:'issued',verified_net_cents:9200,net_cents:9200};
 const browser = await chromium.launch({executablePath:process.env.TEST_CHROMIUM_PATH || undefined,headless:true});
 try {
   const context = await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
@@ -49,6 +52,8 @@ try {
       expires_at:exp,expires_in:3600,refresh_token:'fixture',token_type:'bearer',user}));
   },user);
   const page = await context.newPage(), downloaded = [], denied = [], errors = [];
+  // Keep the newest draft in its covered week while testing the home card.
+  await page.clock.setFixedTime(new Date('2026-11-26T16:00:00Z'));
   page.setDefaultTimeout(10000);
   page.on('pageerror',error => errors.push(error.message));
   await context.routeWebSocket('**/*', ws => new URL(ws.url()).host===new URL(origin).host ? ws.connectToServer() : ws.close());
@@ -69,7 +74,7 @@ try {
         assert.equal(req.postDataJSON().p_operator_id,owner.id);
         data=[earnings];break;
       case 'rr_driver_notices': data={items:[],total:0};break;
-      case 'rr_lease_settlement_totals': data=[native];break;
+      case 'rr_lease_settlement_totals': data=[native,issued];break;
       case 'rr_lease_wallet_documents': {
         if (url.searchParams.get('operator_id')==='eq.'+owner.id) {data=[];break;}
         assert.equal(url.searchParams.get('operator_id'),'eq.'+operator.id);
@@ -98,10 +103,11 @@ try {
   const back = () => page.getByRole('button',{name:'Back to Pay',exact:true}).tap();
   try {
     await enterPay();
-    assert.equal(await page.locator('button[data-unread]').count(),3);
+    assert.equal(await page.locator('button[data-unread]').count(),5);
     assert.match(await page.locator('button[data-unread]').first().innerText(),/Nov 22/);
     assert.match(await row(22).innerText(),/\$4,112\.15/);
     assert.equal(await row(22).getAttribute('data-unread'),'true');
+    assert.match(await row(22).innerText(),/View breakdown/);
     assert.equal(downloaded.length,0);
     if (process.env.TEST_SCREENSHOT_DIR) await page.screenshot({path:process.env.TEST_SCREENSHOT_DIR+'/pay-inbox.png'});
     await row(22).tap();
@@ -123,6 +129,19 @@ try {
     assert.equal(await row(15).getAttribute('data-unread'),'true');
     await enterPay();
     assert.equal(await row(22).getAttribute('data-unread'),'false');
+    const originalRow=page.locator('button[data-unread]').filter({hasText:'Oct 25'});
+    await originalRow.getByText('$920.00',{exact:true}).tap();
+    const originalDialog=page.getByRole('dialog',{name:/Oct 25/});
+    await originalDialog.getByRole('img',{name:'Page 2 of 2'}).waitFor();
+    assert.equal(downloaded.at(-1),archived.id);
+    await originalDialog.getByRole('button',{name:'Back to Pay'}).tap();
+    assert.equal(await originalRow.getAttribute('data-unread'),'false');
+    await row(2).tap();
+    const generated=page.getByRole('dialog',{name:/Nov 2/});
+    await generated.getByRole('img',{name:'Page 1 of 1'}).waitFor();
+    await generated.getByRole('button',{name:'Week details'}).tap();
+    await page.getByText('Weekly breakdown',{exact:true}).waitFor();
+    await back();
     await row(15).tap();
     await page.getByText('$920.00',{exact:true}).first().waitFor();
     await back();

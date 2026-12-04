@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {createHash} from 'node:crypto';
 import {handleOfficeNotice} from '../../supabase/functions/rr-pod-notice-office/worker.js';
 import {portal, project} from '../../supabase/functions/_shared/operator-outlook.js';
 
@@ -30,11 +31,21 @@ function setup(options = {}) {
             valid = false;
             return Response.json(accepted);
           }
-          case 'rr_office_notice_claim': return Response.json(queue.shift() || null);
+          case 'rr_stop_notice_claim': return Response.json(queue.shift() || null);
+          case 'rr_office_pod_attachment':
+            assert.equal(body.p_document,job.document_id);
+            assert.equal(body.p_claim,job.claim_id);
+            return Response.json(options.original || {status:'unavailable'});
           case 'rr_office_pod_sender_grant': return Response.json(reads++ ? options.current || null : grant);
           case 'rr_operator_mail_save':
             writes.push(body);
             return Response.json(options.saved !== false);
+          case 'rr_broker_arrival_mail_advance':
+            assert.equal(options.job.notice_kind, 'broker_arrival');
+            assert.equal(body.p_claim, job.claim_id);
+            assert.equal(body.p_arrival, options.job.arrival_id);
+            statuses.push(body.p_status);
+            return Response.json(options.lease !== false);
           case 'rr_office_arrival_mail_advance':
             assert.equal(body.p_claim, job.claim_id);
             assert.equal(body.p_arrival, options.job.arrival_id);
@@ -152,4 +163,55 @@ test('reconnected arrival shows the driver tap and later server receipt in Chica
   assert.match(message.body.content,/Arrived: Nov 25, 2026, 9:30 AM \(Chicago time\)/);
   assert.match(message.body.content,/RoadReady received the driver's report: Nov 26, 2026, 7:10 PM \(Chicago time\)/);
   assert.deepEqual(message.toRecipients,[{emailAddress:{address:office}}]);
+});
+
+for (const kind of ['pickup', 'delivery']) {
+  test('broker receives a short ' + kind + ' message with stop-local time and no private workspace link', async () => {
+    const recipient = 'fixture-broker@example.invalid';
+    const state = setup({job:{notice_kind:'broker_arrival',arrival_id:job.document_id,
+      stop_kind:kind,stop:{number:2,place:'Fixture Warehouse',zone:'America/New_York'},
+      recipient,reported_at:'2026-11-26T21:15:00Z'}});
+    assert.equal((await handleOfficeNotice(req(),state.deps)).status,204);
+    assert.deepEqual(state.statuses,['sending','accepted']);
+    const [{message}]=state.messages;
+    assert.deepEqual(message.toRecipients,[{emailAddress:{address:recipient}}]);
+    assert.ok(message.subject.includes(kind + ' 2'));
+    assert.ok(message.body.content.includes('4:15 PM EST'));
+    assert.ok(message.body.content.includes('RR-BROKER-ARRIVAL-' + job.document_id));
+    assert.ok(!message.body.content.includes(portal));
+  });
+}
+
+test('broker notice rejects missing, ambiguous and office-only addresses', async () => {
+  for (const recipient of [undefined,office,'test@example.invalid,other@example.invalid','test@example.invalid\n']) {
+    const state=setup({job:{notice_kind:'broker_arrival',arrival_id:job.document_id,
+      stop_kind:'pickup',stop:{number:1},recipient}});
+    await handleOfficeNotice(req(),state.deps);
+    assert.deepEqual(state.statuses,['review']);
+    assert.equal(state.messages.length,0);
+  }
+});
+
+
+test('office POD preserves deployed attachment, private-link fallback, and explicit-copy behavior',async()=>{
+  const bytes=Buffer.from('%PDF-1.4\nDisposable fixture\n%%EOF');
+  const original={status:'ready',backend:'database',name:'fixture.pdf',mime:'application/pdf',
+    size:bytes.length,bytes:bytes.toString('base64'),sha256:createHash('sha256').update(bytes).digest('hex')};
+  for (const copy of [false,true]) {
+    const state=setup({original:{...original,copy}});
+    await handleOfficeNotice(req(),state.deps);
+    assert.deepEqual(state.statuses,['sending','accepted']);
+    const {message}=state.messages[0];
+    assert.deepEqual(message.toRecipients,[{emailAddress:{address:office}}]);
+    assert.deepEqual(message.attachments,[{'@odata.type':'#microsoft.graph.fileAttachment',name:'fixture.pdf',
+      contentType:'application/pdf',contentBytes:original.bytes}]);
+    assert.equal(message.subject.includes('original copy'),copy);
+  }
+  const oversized=setup({original:{status:'too_large'}});
+  await handleOfficeNotice(req(),oversized.deps);
+  assert.match(oversized.messages[0].message.body.content,/exceeds the direct Hotmail attachment limit/);
+  const badCopy=setup({original:{...original,copy:true,sha256:'a'.repeat(64)}});
+  await handleOfficeNotice(req(),badCopy.deps);
+  assert.deepEqual(badCopy.statuses,['review']);
+  assert.equal(badCopy.messages.length,0);
 });

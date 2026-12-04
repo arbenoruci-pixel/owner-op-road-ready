@@ -6,6 +6,7 @@ import {chicagoDay, formatDay, weekStart} from './financials.js';
 import {settlementDisplay} from '../../lib/rr-lease/intake-contract.js';
 import {payWeek, payoutLabel, loadPayLines, deductionLabel} from './payPresentation.js';
 import {money, OriginalLink, ReadState, useRead} from './Step3Workspace.jsx';
+import {DirectPayPdf, WalletWeekFiles} from './PayPdfViewer.jsx';
 import WeeklyActivity from './WeeklyActivity.jsx';
 import WeekSummaryPdf from './WeekSummaryPdf.jsx';
 import detailCss from './relayWeekDetail.module.css';
@@ -19,7 +20,7 @@ function AmountRow({label, value}) {
   return <div className={css.amountRow}><dt>{label}</dt><dd>{value}</dd></div>;
 }
 
-function Settlement({operator, statement, refresh, driverPreview}) {
+function Settlement({operator, statement, refresh, driverPreview, reader}) {
   const operatorId = operator.id;
   const client = usePortalClient();
   const id = statement.settlement_id;
@@ -70,7 +71,13 @@ function Settlement({operator, statement, refresh, driverPreview}) {
   if (totals.lumperCents) rows.push(['Lumper reimbursement · 0% fee',money(totals.lumperCents)]);
   if (totals.otherCreditsCents) rows.push(['Other credits',money(totals.otherCreditsCents)]);
   if (totals.negativeBalanceCents) rows.push(['Negative balance',money(totals.negativeBalanceCents)]);
-  const pdfRows = [...rows,totalDeductions];
+  const pdfLoads = loads.map(line => {
+    const load = routes.value?.find(row => row.id === line.id);
+    return [load?.load_number ? 'Load #' + load.load_number : line.description || 'Load revenue', money(String(line.gross))];
+  });
+  const pdfRows = [...pdfLoads, ...rows,totalDeductions];
+  const pdfReady = Boolean(ledger.value && costReviews.value && payment.value && routes.value && breakdown);
+  const pdfError = ledger.error || costReviews.error || payment.error || routes.error || (ledger.value && !breakdown);
   if (paidDate) pdfRows.push(['Paid on',paidDate]);
   if (expectedDate) pdfRows.push(['Expected payment',expectedDate]);
   return <>
@@ -83,8 +90,12 @@ function Settlement({operator, statement, refresh, driverPreview}) {
       {expectedDate && <p>Expected payment {expectedDate}</p>}
       <h3>Weekly breakdown</h3>
       <dl className={detailCss.breakdown}>{rows.map(([label,value]) => <AmountRow key={label} label={label} value={value}/>)}</dl>
-      <WeekSummaryPdf title="Driver settlement" operatorName={[operator.driver_name,operator.company_name].filter(Boolean).join(' / ')}
-        week={payWeek(statement.week_start)} status={status} amountLabel={label} amount={amount} rows={pdfRows} className={detailCss.primary}/>
+      {reader && !pdfReady && <p role={pdfError ? 'alert' : 'status'}>{pdfError
+        ? 'The complete statement could not be loaded. Refresh Pay to try again.'
+        : 'Preparing the statement from saved RoadReady records…'}</p>}
+      <WeekSummaryPdf reader={reader} ready={pdfReady}
+        title="Driver settlement" operatorName={[operator.driver_name,operator.company_name].filter(Boolean).join(' / ')}
+        week={payWeek(statement.week_start)} status={status + ' · Generated from RoadReady records'} amountLabel={label} amount={amount} rows={pdfRows} className={detailCss.primary}/>
     </section>
     <details className={css.disclosure}><summary>Work &amp; fuel</summary>
       <WeeklyActivity operator={operator} week={statement.week_start} settlementId={id} refresh={refresh}/>
@@ -125,9 +136,12 @@ export {default as RelaySettlement} from './RelayWeekDetail.jsx';
 
 export default function DriverPay({operator, refresh, driverPreview=false, viewerId}) {
   const client = usePortalClient();
-  const {selectedWeek,setWeek,seen,openWeek} = usePayInboxNavigation(viewerId,operator.id);
+  const {selectedWeek,seen,openWeek,document,back,showDetails} = usePayInboxNavigation(viewerId,operator.id);
   const weeks = useRead(() => allRows(() => client.from('rr_lease_settlement_totals').select('*')
     .eq('operator_id', operator.id).order('week_start', {ascending:false}).order('settlement_id')), [client, operator.id, refresh]);
+  const payments = useRead(() => allRows(() => client.from('rr_lease_settlements')
+    .select('id,status,paid_at,payment_reference,payment_amount_cents').eq('operator_id', operator.id)
+    .eq('status','paid').order('id')), [client, operator.id, refresh]);
   const relayReports = useRelayPayPeriods(client,operator.id,refresh);
   const transfers = useRead(() => allRows(() => client.from('rr_lease_wallet_documents')
     .select('id,title,issued_on').eq('operator_id', operator.id).eq('category', 'expense_receipt')
@@ -146,31 +160,35 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
     return [...loads.map(row => ({id:row.id,date:row.actual_delivery_date})),
       ...receipts.map(row => ({id:row.id,date:row.issued_on}))];
   }, [client, operator.id, refresh]);
-  const rows = settlementInbox(relayReports.value || [],weeks.value || [],work.value || []);
+  const rows = settlementInbox(relayReports.value?.periods || [],weeks.value || [],work.value || [],payments.value || [],relayReports.value?.originals || []);
   const active = rows.find(row => row.key === selectedWeek);
   const loading = (!work.value && !work.error) || (!weeks.value && !weeks.error) || (!relayReports.value && !relayReports.error);
   const errors = <>{work.error && <p role="alert">Could not load all activity weeks. Tap Refresh to try again.</p>}
     {weeks.error && <p role="alert">Could not load RoadReady settlements. Tap Refresh to try again.</p>}
     {relayReports.error && <p role="alert">Could not load Amazon settlements. Tap Refresh to try again.</p>}</>;
+  const reader = document && {back,showDetails,week:active?.date || selectedWeek};
+  if (document?.walletId && active?.openDocument?.walletId === document.walletId) return <DirectPayPdf
+    key={operator.id + '/' + document.walletId} operatorId={operator.id} documentId={document.walletId} reader={reader}/>;
   if (selectedWeek) return <div className={css.screen}>
-    <button type="button" className={css.payBack} aria-label="Back to Pay" onClick={() => setWeek(null)}>‹ Pay</button>
+    <button type="button" className={css.payBack} aria-label="Back to Pay" onClick={back}>‹ Pay</button>
     {errors}
     <h2 className={css.weekTitle}>{active?.date || (selectedWeek.startsWith('report-') ? 'Settlement' : payWeek(selectedWeek))}</h2>
     {loading && <p role="status">Loading pay…</p>}
+    <WalletWeekFiles rows={active?.walletStatements} operatorId={operator.id}/>
     {active?.periods.map(period => <RelayWeekDetail key={period.report.id} period={period} operatorId={operator.id}/>)}
     {active?.statements.map(statement => <Settlement key={statement.settlement_id} operator={operator} statement={statement}
-      refresh={refresh} driverPreview={driverPreview}/>)}
-    {!loading && active?.activity && !active.periods.length && !active.statements.length &&
+      refresh={refresh} driverPreview={driverPreview} reader={document?.statementId === statement.settlement_id ? reader : null}/>)}
+    {!loading && active?.activity && !active.periods.length && !active.statements.length && !active.walletStatements?.length &&
       <><p>Awaiting settlement</p><WeeklyActivity operator={operator} week={selectedWeek} refresh={refresh} activityPdf/></>}
     {!loading && (!active?.activity || active?.periods.length > 0) && !active?.statements.length && !selectedWeek.startsWith('report-') && <details className={css.disclosure}>
       <summary>Work &amp; fuel</summary><WeeklyActivity operator={operator} week={selectedWeek} refresh={refresh}/>
     </details>}
   </div>;
-  return <div className={css.screen}><h2 className={css.inboxTitle}>Pay</h2>
-    <section><h3>Settlements</h3>{errors}
+  return <div className={css.screen}><h2 className={css.inboxTitle}>Weekly pay</h2>
+    <section><PayInboxRows rows={loading ? [] : rows} seen={seen} openWeek={openWeek}>{errors}
       {loading && <p role="status">Loading pay…</p>}
       {!loading && !rows.length && !work.error && !weeks.error && !relayReports.error && <p>No settlements yet.</p>}
-      <PayInboxRows rows={rows} seen={seen} openWeek={openWeek}/>
+      </PayInboxRows>
     </section>
     <details className={css.disclosure}><summary>More pay options</summary>
       <label>Work &amp; fuel by week<input type="date" aria-label="Week starting" onChange={event => {

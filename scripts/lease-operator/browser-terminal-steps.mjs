@@ -1,0 +1,103 @@
+// Local synthetic iPhone-width journey; browser API, uploads, and mail delivery are intercepted.
+import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
+import {visit} from './browser-arrival-email.mjs';
+
+const {chromium}=await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright');
+const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
+const loadId='00000000-0000-4000-8000-000000000003';
+const bolId='00000000-0000-4000-8000-000000000005';
+const podIds=['00000000-0000-4000-8000-000000000101','00000000-0000-4000-8000-000000000102'];
+const recipient='assigned@example.test';
+const receipts=[], arr=[], confirmations=[];
+let savedBol=null, uploadName='';
+const now=()=>new Date().toISOString();
+let currentPage;
+try {
+  const fixture=await visit(browser,{width:390,height:844},{
+    multiStop:true, autoBroker:true,
+    configureStops(stops) {
+      for (const [index,stop] of stops.entries()) {
+        Object.assign(stop,{key:String(index+1).repeat(32)+'-1',autoBrokerArrivalEnabled:true,
+          terminalRules:{sendDocument:index<2,awaitBrokerOk:index===0},terminalProgress:null,bolFiles:[],pods:[]});
+      }
+    },
+    async intercept({req,url,route,stops}) {
+      const name=url.pathname.split('/').pop();
+      const body=req.method()==='POST' && req.headers()['content-type']?.includes('application/json') ? req.postDataJSON() : {};
+      const stop=stops.find(s=>s.key===(body.p_stop_key || body.stopKey || req.headers()['x-stop-key']));
+      let data;
+      switch(name) {
+        case 'rr_driver_stop_arrive_notify':
+          assert.ok(stop);arr.push(stop.key);Object.assign(stop,{terminalWorkflow:true,terminalProgress:{},arrivedAt:body.p_reported_at||now(),officeNotice:'queued',brokerArrivalNotice:'queued'});
+          data=stop;break;
+        case 'rr_driver_terminal_step': {
+          assert.ok(stop);const action=body.p_action;confirmations.push([stop.key,action]);const g=stop.terminalProgress;
+          if (action==='check_in') g.checkedInAt ||= now();
+          else if (action==='handled') {assert.ok(g.checkedInAt);g.handledAt ||= now();}
+          else if (action==='broker_ok') {assert.ok(receipts.some(r=>r.stopKey===stop.key));g.brokerOkAt ||= now();}
+          else if (action==='complete') {
+            assert.ok(g.handledAt);if (stop.terminalRules.awaitBrokerOk) assert.ok(g.brokerOkAt);
+            if (stop.kind==='delivery') assert.equal(stop.pods.length,1);
+            stop.doneAt ||= now();
+          } else throw Error('Unexpected terminal action '+action);
+          data=stop;break;
+        }
+        case 'rr_pickup_bol_file':
+          assert.equal(stop.kind,'pickup');savedBol={id:bolId,load_id:loadId,kind:'bol',file_name:body.p_file_name,is_ready:true,sha256:body.p_sha256};
+          stop.bolFiles=[{id:bolId,name:savedBol.file_name,attachedAt:now(),original:true}];data=savedBol;break;
+        case 'rr_pickup_bol_list': data=savedBol?[savedBol]:[];break;
+        case 'rr_driver_stop_mail_receipts': data=receipts;break;
+        case 'rr_driver_bol_mail_status': data={status:receipts.some(r=>r.documentId===bolId)?'accepted':'ready',recipient};break;
+        case 'rr-broker-bol':
+        case 'rr-arrival-pod-mail': {
+          assert.ok(stop);const pickup=stop.kind==='pickup';
+          if(!pickup){assert.equal(body.purpose,'delivery_review');assert.deepEqual(body.documentIds,stop.pods.map(p=>p.id));}
+          else assert.equal(body.documentId,bolId);
+          const id=pickup?bolId:body.documentIds[0];
+          if (!body.statusOnly) receipts.push({stopKey:stop.key,documentId:id,status:'accepted',kind:pickup?'bol':'pod',at:now()});
+          data={status:receipts.some(r=>r.documentId===id)?'accepted':'ready',recipient};break;
+        }
+        case 'create-upload':
+          assert.equal(body.loadId,loadId);uploadName=body.fileName;data={uploadId:'mock-'+podIds.length};break;
+        case 'commit-upload': {
+          assert.equal(stop.kind,'delivery');assert.match(req.postDataBuffer().toString(),/Fixture signed/);
+          const id=podIds[stop.number-1];stop.pods=[{id,name:uploadName,original:true,rejected:false,attachedAt:now()}];
+          data={loadId,documentId:id,stopKey:stop.key,review_status:'PENDING'};break;
+        }
+        default: return false;
+      }
+      await route.fulfill({json:data});return true;
+    },
+  });
+  const {page,context,stops,check}=fixture;currentPage=page;
+  async function btn(name){const b=page.getByRole('button',{name,exact:true}).first();await b.click();}
+  await btn('Arrive at shipper');await btn('Confirm check-in');await btn('Confirm loaded');
+  await page.reload();await page.getByRole('heading',{name:'File BOL'}).waitFor();
+  await page.locator('[data-primary-stop-action]').filter({hasText:'Add BOL'}).click();
+  await page.getByLabel('Choose pickup BOL file').first().setInputFiles({name:'fixture-bol.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4 Fixture BOL')});
+  await btn('Save BOL');let dialog=page.getByRole('dialog',{name:'Email BOL to broker'});
+  await dialog.getByRole('button',{name:'Send with BOL'}).click();await dialog.getByText(/Submitted to the broker/).waitFor();
+  await dialog.getByRole('button',{name:'Close',exact:true}).click();
+  await page.reload();await btn('Broker gave OK');
+  assert.equal(stops[0].terminalProgress.brokerOkAt,undefined);await btn('Yes, broker approved');await btn('Complete pickup');
+  for (let i=1;i<3;i++) {
+    await btn('Arrive at receiver');await btn('Confirm check-in');await btn('Confirm unloaded');
+    await page.locator('[data-primary-stop-action]').filter({hasText:'Add signed POD'}).click();
+    const panel=page.locator('[id="rr-delivery-pod-'+loadId+'-'+stops[i].key+'"]');
+    await panel.getByLabel('Choose signed POD file').setInputFiles({name:'delivery-'+i+'.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4 Fixture signed '+i)});
+    await panel.getByRole('button',{name:'Upload POD'}).click();await page.getByText('signed POD filed',{exact:false}).first().waitFor();
+    assert.equal(stops[i].doneAt,null);
+    if (i===1) {
+      await page.locator('[data-primary-stop-action]').filter({hasText:'Email POD to broker'}).click();dialog=page.getByRole('dialog',{name:'Email POD to broker'});
+      await dialog.getByRole('button',{name:'Send with POD'}).click();await dialog.getByText(/Submitted to the broker/).waitFor();
+      await dialog.getByRole('button',{name:'Close',exact:true}).click();
+    }
+    await btn('Complete delivery '+i);
+  }
+  assert.equal(receipts.length,2);assert.deepEqual(arr,stops.map(s=>s.key));
+  assert.equal(confirmations.filter(([,a])=>a==='complete').length,3);
+  assert.deepEqual(await page.evaluate(()=>window.fixtureHandoffs || []),[]);
+  check();await context.close();console.log('Terminal journey: resumed after refresh, BOL and broker OK, two delivery PODs and completion passed.');
+} catch(e) {if(currentPage)console.error((await currentPage.locator('body').innerText()).slice(0,3800));throw e;}
+finally {await browser.close();}

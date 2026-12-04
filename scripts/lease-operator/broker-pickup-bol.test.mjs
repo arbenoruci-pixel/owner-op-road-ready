@@ -58,6 +58,7 @@ test('direct broker email contains the exact verified original, and Outlook acce
   assert.deepEqual(f.sent[0].message.toRecipients,[{emailAddress:{address:action.recipient}}]);
   assert.deepEqual(Buffer.from(f.sent[0].message.attachments[0].contentBytes,'base64'),f.bytes);
   assert.equal(f.sent[0].saveToSentItems,true);
+  assert.match(f.sent[0].message.body.content,/Please confirm the paperwork is OK and we are clear to leave\./);
 });
 test('storage-backed original supported; full-size attachment remains under Microsoft simple-send limit',async()=>{
   const f=fixture({original:Buffer.alloc(2900000,65),job:{backend:'storage',path:actor+'/'+action.loadId+'/'+action.documentId}});

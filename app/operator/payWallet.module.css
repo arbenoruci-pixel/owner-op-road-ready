@@ -61,3 +61,26 @@
 
 .screen h2.inboxTitle { font-size: clamp(2.2rem,9vw,3rem); }
 .screen h2.weekTitle { font-size: clamp(1.65rem,7vw,2.35rem); }
+
+.screen .currentDraft {
+  display: grid; width: 100%; margin-bottom: 1.3rem; padding: 1rem; gap: .4rem;
+  background: var(--surface); border: 1px solid var(--card-edge,var(--line)); border-radius: 15px;
+  text-align: left; color: var(--fg);
+}
+.draftHead,.draftFoot { display: flex; justify-content: space-between; align-items: center; gap: .6rem; }
+.draftHead > span { border-radius: 1rem; padding: .15rem .6rem; color: var(--warn); background: color-mix(in srgb,var(--warn) 12%,transparent); font-size: .85rem; }
+.estimateLabel { color: var(--muted); margin-top: .45rem; }
+.draftAmount { font-size: clamp(2rem,9vw,2.85rem); line-height: 1.1; letter-spacing: -.045em; font-variant-numeric: tabular-nums; }
+.draftFoot { border-top: 1px solid var(--line); margin-top: .65rem; padding-top: .8rem; font-size: .92rem; }
+.inboxRow b { grid-column: 3; }
+.inboxRow .chevron { grid-column: 4; }
+.rowText strong { display: flex; align-items: baseline; gap: .35rem; }
+.statementIcon { align-self: center; color: var(--warn); width: 1rem; height: 1.1rem; flex-shrink: 0; }
+.rowText small[data-paid="true"] { color: var(--valid,var(--accent)); }
+.dot { color: var(--warn); }
+.readerToolbar { width:100%; min-width:0; }
+.readerToolbar > div { display:flex; align-items:center; justify-content:space-between; gap:.45rem; }
+.readerToolbar h3 { margin:0; font-size:clamp(.95rem,4vw,1.2rem); overflow-wrap:anywhere; text-align:center; }
+.readerToolbar > div + div { border-top:1px solid var(--line); margin-top:.25rem; }
+.readerToolbar button { border:0; background:transparent; color:var(--fg); }
+.readerToolbar small { display:block; color:var(--muted); }

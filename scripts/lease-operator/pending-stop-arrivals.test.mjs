@@ -70,3 +70,22 @@ test('storage failures remain visibly in memory, and an invalid clock is sent fo
   assert.equal(q.snapshot()[q.lookup('L','p')].state,'review');assert.equal(f.calls.length,2);
   await q.retry();assert.equal(f.calls.length,2);
 });
+
+test('offline broker delivery follows the client that captured the first tap across updates',async()=>{
+  for (const autoBrokerArrival of [false,true]) {
+    const f=fixture(); const first=f.queue(); first.start();
+    first.capture('load','p',autoBrokerArrival);
+    first.capture('load','p',!autoBrokerArrival);
+    if (!autoBrokerArrival) {
+      const key=first.lookup('load','p'), old=JSON.parse(f.storage.getItem(key));
+      delete old.autoBrokerArrival;
+      f.storage.setItem(key,JSON.stringify(old));
+    }
+    first.stop();
+    f.online=true;
+    f.route=[{key:'p',arrivalTimeEnabled:true,autoBrokerArrivalEnabled:true}];
+    const refreshed=f.queue(); refreshed.start(); await refreshed.retry();
+    assert.equal(f.calls[1].name,autoBrokerArrival ? 'rr_driver_stop_arrive_notify' : 'rr_lease_driver_stop_arrive_at');
+    assert.equal(f.calls[1].args.p_reported_at,at);
+  }
+});

@@ -9,7 +9,9 @@ const stopTitle = /^(?:final\s+)?(?:pick[ -]?up|delivery|drop(?:[ -]?off)?)(?:\s
 const text = value => typeof value === 'string' ? value.trim() : '';
 
 export function stopStillOpen(stop, route, status) {
-  if (stop.doneAt || stop.pods?.length) return false;
+  if (stop.doneAt) return false;
+  if (stop.terminalWorkflow) return true;
+  if (stop.pods?.length) return false;
   if (status !== 'picked_up' || stop.kind !== 'pickup') return true;
   return route.filter(candidate => candidate.kind === 'pickup').length > 1;
 }

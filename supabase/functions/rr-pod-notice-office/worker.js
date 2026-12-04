@@ -1,3 +1,4 @@
+import {officePodAttachment} from './attachment.js';
 import {officeAccessToken, portal, project, rpc} from '../_shared/operator-outlook.js';
 
 const office = 'nartaexpress@hotmail.com';
@@ -10,7 +11,8 @@ function field(value) {
 }
 
 function notification(job) {
-  const arrival = job.notice_kind === 'arrival';
+  const brokerArrival = job.notice_kind === 'broker_arrival';
+  const arrival = job.notice_kind === 'arrival' || brokerArrival;
   if (job.carrier_user_id !== carrierId || !uuid.test(job.load_id) || !uuid.test(arrival ? job.arrival_id : job.document_id)) {
     throw Error('Invalid office notice claim');
   }
@@ -32,6 +34,32 @@ function notification(job) {
     }
     const reported = job.reported_at == null ? received : new Date(job.reported_at);
     if (!Number.isFinite(reported.valueOf()) || reported > received) throw Error('Invalid reported arrival time');
+    if (brokerArrival) {
+      const recipient = job.recipient;
+      if (typeof recipient !== 'string' || recipient !== recipient.trim() || recipient.length > 254 ||
+          !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(recipient) || recipient === office) {
+        throw Error('Invalid broker arrival recipient');
+      }
+      const label = kind + ' ' + number;
+      const location = [field(job.stop.place), field(job.stop.address)].filter(Boolean).join(', ');
+      const zone = field(job.stop.zone) || 'America/Chicago';
+      let time;
+      try {
+        time = new Intl.DateTimeFormat('en-US', {
+          month:'short', day:'numeric', hour:'numeric', minute:'2-digit', timeZone:zone, timeZoneName:'short',
+        }).format(reported);
+      } catch {
+        time = reported.toISOString();
+      }
+      return {
+        subject: `Narta Express | Arrived at ${label} | Load #${load}`,
+        toRecipients: [{emailAddress: {address:recipient}}],
+        body: {contentType:'Text', content:[
+          'Hello,', '', `Our driver arrived at ${label}${location ? ' at ' + location : ''} on ${time} for load #${load}.`,
+          '', 'Thank you,', 'Narta Express LLC', '', `Reference: RR-BROKER-ARRIVAL-${job.arrival_id}`,
+        ].join('\n')},
+      };
+    }
     const delayed = received - reported >= 60_000;
     const location = [field(job.stop.place),field(job.stop.address)].filter(Boolean).join(' · ');
     return {
@@ -59,13 +87,16 @@ function notification(job) {
   };
 }
 
-async function deliver(job, call, getToken, request) {
-  const arrival = job.notice_kind === 'arrival';
-  const mark = (status, reason = null) => call(arrival ? 'rr_office_arrival_mail_advance' : 'rr_office_pod_mail_advance', {
+async function deliver(job, call, getToken, deps) {
+  const {request} = deps;
+  const brokerArrival = job.notice_kind === 'broker_arrival';
+  const arrival = job.notice_kind === 'arrival' || brokerArrival;
+  const advance = brokerArrival ? 'rr_broker_arrival_mail_advance' : arrival ? 'rr_office_arrival_mail_advance' : 'rr_office_pod_mail_advance';
+  const mark = (status, reason = null) => call(advance, {
     ...(arrival ? {p_arrival:job.arrival_id} : {p_document:job.document_id}),
     p_claim:job.claim_id, p_status:status, p_reason:reason,
   });
-  let message, token;
+  let message, token, original;
   try {
     message = notification(job);
   } catch {
@@ -77,6 +108,21 @@ async function deliver(job, call, getToken, request) {
   } catch {
     await mark('retry', 'hotmail_connection');
     return;
+  }
+  if (!arrival) {
+    try {original=await officePodAttachment(job,call,deps);}
+    catch {await mark('retry','original_lookup_failed');return;}
+    if (original.copy && !original.file) {
+      await mark('review','Requested original copy unavailable; open RoadReady and review.');
+      return;
+    }
+    if (original.file) {
+      message.attachments=[original.file];
+      if (original.copy) message.subject=message.subject.replace('POD received','POD original copy').replace('POD correction received','POD correction original copy');
+      message.body.content+='\n\nOriginal POD attached for office review and forwarding. Check the signature and load before sending to the broker.';
+    } else {
+      message.body.content+=original.status==='too_large'?'\n\nOriginal exceeds the direct Hotmail attachment limit. Open the private RoadReady link to retrieve it.':'\n\nOriginal could not be attached. Open the private RoadReady link to retrieve it.';
+    }
   }
   // Any later ambiguity must be reconciled in Hotmail with the document reference.
   if (!await mark('sending')) return;
@@ -90,7 +136,7 @@ async function deliver(job, call, getToken, request) {
     await mark('review', 'uncertain_delivery_check_hotmail');
     return;
   }
-  if (sent.status === 202) await mark('accepted');
+  if (sent.status === 202) await mark('accepted',arrival?null:original?.file?'POD original attached':original?.status==='too_large'?'POD original too large; private link only':'POD original unavailable; private link only');
   else if ([401,403,429].includes(sent.status)) await mark('retry', 'graph_rejected_'+sent.status);
   else await mark('review', 'graph_'+sent.status+'_check_hotmail');
 }
@@ -133,9 +179,9 @@ export async function handleOfficeNotice(req, deps) {
     let session;
     const getToken = () => session ??= officeAccessToken(call, deps);
     for (let i = 0; i < 5; i++) {
-      const job = await call('rr_office_notice_claim', {});
+      const job = await call('rr_stop_notice_claim', {p_broker_first:i % 2 === 1});
       if (!job) break;
-      await deliver(job, call, getToken, deps.request);
+      await deliver(job, call, getToken, deps);
     }
     return new Response(null, {status:204});
   } catch {

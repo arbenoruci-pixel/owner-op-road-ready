@@ -112,3 +112,16 @@
   .mailDialog { inset: auto 0 0; margin: 0 auto; border-radius: 18px 18px 0 0; }
   .sheetBody { padding-bottom: max(18px, env(safe-area-inset-bottom)); }
 }
+
+.terminal{display:grid;gap:.55rem}
+.terminalAction{display:grid;gap:.6rem;padding:1rem;background:#19202a;border:1px solid #34404c;border-radius:.85rem}
+.terminalAction h4,.terminalAction p,.manualSent p{margin:0}
+.terminalAction h4{font-size:1.25rem;color:#fff;line-height:1.25}
+.terminalAction>small{font-size:.875rem;color:#d5deea}
+.terminalAction p{line-height:1.45;color:#e8edf3;overflow-wrap:anywhere}
+.arrival [data-primary-stop-action]{width:100%;min-height:48px;border:0;border-radius:10px;background:#ffb32b;color:#201300;font-size:1rem;font-weight:750;padding:.7rem 1rem}
+.arrival [data-primary-stop-action]:disabled{opacity:.58}
+.stepReceipt{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;color:#b5e4c9;font-size:.875rem}
+.stepReceipt>span{color:#60db9a;font-weight:750}
+.stepReceipt>time{color:#bcc6d2;margin-inline-start:auto}
+.manualSent{font-size:.875rem}.manualSent>summary{cursor:pointer}.manualSent p{padding:.6rem 0}

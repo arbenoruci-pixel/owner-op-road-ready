@@ -69,7 +69,7 @@ export function arrivalQueue({userId, operatorId, client, storage, online, now =
       const {data:route, error} = await client.rpc('rr_lease_driver_route', {p_load_id:entry.loadId});
       if (!active || error || !Array.isArray(route)) return;
       const stop = route.find(s => s.key === entry.stopKey);
-      if (stop?.arrivedAt) { confirmed(key, {arrivedAt:stop.arrivedAt, officeNotice:stop.officeNotice}); return; }
+      if (stop?.arrivedAt) { confirmed(key, {arrivedAt:stop.arrivedAt, officeNotice:stop.officeNotice, brokerArrivalNotice:stop.brokerArrivalNotice}); return; }
       if (!stop || stop.doneAt || stop.pods?.length || stop.arrivalEnabled === false || stop.arrivalNeedsReview) {
         save({...entry, state:'review', reason:'The stop changed or closed. Confirm your arrival with dispatch.'});
         return;
@@ -78,7 +78,8 @@ export function arrivalQueue({userId, operatorId, client, storage, online, now =
     }
     if (!active) return;
     const pending = save({...entry, state:'checking'});
-    const {data, error} = await client.rpc('rr_lease_driver_stop_arrive_at', {
+    const method = entry.autoBrokerArrival === true ? 'rr_driver_stop_arrive_notify' : 'rr_lease_driver_stop_arrive_at';
+    const {data, error} = await client.rpc(method, {
       p_load_id:entry.loadId, p_stop_key:entry.stopKey, p_reported_at:entry.reportedAt,
     });
     if (!active) return;
@@ -110,11 +111,11 @@ export function arrivalQueue({userId, operatorId, client, storage, online, now =
     start() { active = true; void retry(); },
     stop() { active = false; },
     retry,
-    capture(loadId, stopKey) {
+    capture(loadId, stopKey, autoBrokerArrival = false) {
       const key = lookup(loadId, stopKey);
       const previous = entries[key] || read(key);
       if (previous?.state === 'confirmed') return previous;
-      const entry = previous || save({userId, operatorId, loadId, stopKey, reportedAt:now().toISOString(), state:'local'});
+      const entry = previous || save({userId, operatorId, loadId, stopKey, autoBrokerArrival, reportedAt:now().toISOString(), state:'local'});
       if (previous && !entries[key]) update(key, previous);
       if (entry.state !== 'review') void synchronize(entry, !previous);
       return entry;

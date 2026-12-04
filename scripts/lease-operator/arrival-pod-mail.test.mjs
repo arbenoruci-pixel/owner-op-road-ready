@@ -132,3 +132,31 @@ test('a complete 17-page-size file fits; oversized aggregate never sends a parti
     assert.equal(big.messages.length,0);
   }
 });
+
+test('delivery review sends only current-stop originals with a clearance request, independent of arrival email',async () => {
+  const review = {purpose:'delivery_review',arrivedAt:null,statusOnly:false};
+  const options = {job:{purpose:'delivery_review',arrivedAt:null},alter:docs=>docs.forEach(doc=>{
+    doc.stopKey=action.stopKey;doc.stopLabel='Delivery 2';
+  })};
+  const f = fixture(options);
+  assert.equal((await f.run(review)).status,'accepted');
+  assert.equal(f.claims[0].p_purpose,'delivery_review');
+  assert.equal(f.claims[0].p_arrived_at,null);
+  const {message} = f.messages[0];
+  assert.match(message.subject,/Proof of delivery.*SYNTH-6/i);
+  assert.match(message.body.content,/Please confirm the paperwork is OK and we are clear to leave\./);
+  assert.doesNotMatch(message.body.content,/I have arrived/i);
+  assert.deepEqual(message.attachments.map(a=>Buffer.from(a.contentBytes,'base64')),f.contents);
+  assert.equal(message.internetMessageHeaders[0].name,'X-RoadReady-Delivery-Review-Reference');
+  for (const changes of [{alter:docs=>{docs[1].stopKey='different-stop';}},
+    {job:{purpose:'arrival'}},{job:{purpose:'delivery_review',stop:{...stop,kind:'pickup'}}}]) {
+    const blocked = fixture({...options,...changes});
+    await blocked.run(review);
+    assert.equal(blocked.messages.length,0);
+  }
+  const preview = fixture({...options,job:{status:'ready'}});
+  assert.equal((await preview.run({...review,statusOnly:true})).status,'ready');
+  assert.equal(preview.messages.length,0);
+  assert.equal((await preview.run({...review,statusOnly:undefined})).code,400);
+  assert.equal((await preview.run({...review,purpose:'something else'})).code,400);
+});

@@ -27,3 +27,11 @@ test('merges owner activity and Relay without double-counting and preserves olde
   assert.equal(old.key,'report-old');
   assert.equal(ownPayWeeks([],[relay])[0].amount,70000);
 });
+
+test('private owner statement opens directly alongside a separately recorded truck margin', () => {
+  const file = {id:'owner-original',title:'Owner statement | Nov 22–28, 2026 · $700.00 net', slot_key:'settlement.2026-11-28.owner'};
+  const [row] = ownPayWeeks([week],[],[file]);
+  assert.deepEqual(row.openDocument,{walletId:'owner-original'});
+  assert.equal(row.amount,70000);
+  assert.equal(row.activity.margin_cents, '80000');
+});

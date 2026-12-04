@@ -37,3 +37,40 @@ test('work and fuel appear before a settlement, without creating a payable or du
   assert.equal(settled.amount,12000);
   assert.equal(settled.version,settlementInbox([period],[])[0].version);
 });
+
+test('published driver statements open the exact PDF and drafts and source reports retain week details', () => {
+  const released = {...period,draft:{id:'driver-pdf',title:'Driver settlement',file_name:'issued.pdf'}};
+  const [ready] = settlementInbox([released],[]);
+  assert.deepEqual(ready.openDocument,{walletId:'driver-pdf'});
+  assert.equal(ready.status,'Statement ready');
+  assert.equal(settlementInbox([period],[])[0].openDocument,undefined);
+  assert.equal(settlementInbox([{...period,draft:null}],[])[0].openDocument,undefined);
+  assert.equal(settlementInbox([released,{...released,invoiceId:'second'}],[])[0].openDocument,undefined);
+});
+
+test('only a verified payment earns the paid date and matching statement originals take priority', () => {
+  const paid = {settlement_id:'driver-123',week_start:'2026-11-23',status:'paid',load_count:3,
+    invoice_gross_cents:10000,fee_eligible_gross_cents:10000,lumper_reimbursement_cents:0,credit_cents:0,
+    estimated_net_cents:9200,verified_net_cents:9200,net_cents:9200,negative_balance_cents:0};
+  const proof = {id:paid.settlement_id,status:'paid',paid_at:'2026-11-30T16:00:00Z',payment_reference:'posted',payment_amount_cents:9200};
+  const doc = {id:'original',slot_key:'settlement.2026-11-23.driver-123',title:'Issued settlement'};
+  const [row] = settlementInbox([], [paid], [], [proof], [doc]);
+  assert.equal(row.status,'Paid');
+  assert.equal(row.paidDate,'Nov 30, 2026');
+  assert.deepEqual(row.openDocument,{walletId:'original'});
+  const [pending] = settlementInbox([], [paid], [], [{...proof,payment_amount_cents:8000}]);
+  assert.equal(pending.status,'Payment details pending');
+  assert.equal(pending.paidDate,undefined);
+  assert.deepEqual(pending.openDocument,{statementId:'driver-123'});
+});
+
+test('saved standalone wallet statements keep their own coverage, and never guess the amount', () => {
+  const doc = {id:'attached',slot_key:'settlement.2026-12-02.case-1',title:'Driver settlement | Nov 22–28, 2026'};
+  const [row] = settlementInbox([],[],[],[],[doc]);
+  assert.equal(row.key,'2026-11-23');
+  assert.equal(row.amount,undefined);
+  assert.deepEqual(row.openDocument,{walletId:'attached'});
+  const [archive] = settlementInbox([],[],[],[],[{...doc,title:'Archived driver statement'}]);
+  assert.equal(archive.date,'Archived driver statement');
+  assert.deepEqual(archive.openDocument,{walletId:'attached'});
+});
