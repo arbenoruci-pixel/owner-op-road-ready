@@ -663,8 +663,13 @@ async function arrivalWithPreviousPod(browser, owner, result) {
     assert.equal(await sheet.getByRole('button',{name:'Send with POD'}).count(),0);
     const receiverDraft = sheet.getByRole('link',{name:'Open in Mail'});
     assert.equal(new URL(await receiverDraft.getAttribute('href')).pathname,'westside@example.test');
-    await sheet.getByRole('button',{name:'Assigned broker'}).tap();
-    assert.equal(await pod.isChecked(),true);
+    await sheet.getByRole('button',{name:'Close arrival email'}).tap();
+    await current.getByRole('button',{name:'Email broker',exact:true}).tap();
+    await sheet.waitFor();
+    assert.equal(await sheet.getByRole('button',{name:'Assigned broker'}).getAttribute('aria-pressed'),'true');
+    assert.equal(await pod.isChecked(),true,'Email broker must open the same attachment-aware draft after arrival.');
+    assert.equal(await sheet.getByRole('link',{name:'Open in Mail'}).count(),0);
+    assert.deepEqual(await page.evaluate(() => window.fixtureHandoffs || []),[]);
     assert.equal(podMailRequests.length,0);
 
     const send = sheet.getByRole('button',{name:'Send with POD',exact:true});
