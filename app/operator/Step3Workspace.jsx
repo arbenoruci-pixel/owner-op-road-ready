@@ -14,6 +14,7 @@ import BrokerEmail from './BrokerEmail.jsx';
 import {DeliveryPicker,StartLoadDialog,openStopPaperwork} from './StopToolDialogs.jsx';
 import PickupBol from './PickupBol.jsx';
 import {stopStillOpen} from './stopGuide.js';
+import {driverLoadProgress} from './driverLoadProgress.js';
 import {stopPresentation} from './stopPresentation.js';
 import {PendingArrivalProvider, PendingArrivalStatus} from './PendingStopArrivals.jsx';
 import OperatorWallet from './OperatorWallet.jsx';
@@ -259,7 +260,7 @@ function PodUpload({loadId, loadNumber, brokerName, stop, stopLabel, done, adden
 function Stop({label,address,at,zone,schedule,reference}){
  return <section className={css.stop}><small>{label}</small><strong>{address||'Address pending'}</strong><p>{schedule||appointment(at,zone)||'Appointment pending'}</p>{reference&&<p>Reference: {reference}</p>}{address&&<a target="_blank" rel="noreferrer" href={'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(address)}>Open in Google Maps</a>}</section>;
 }
-function LoadDetails({load:sourceLoad,pods,driverView,personalLayout,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked,completed=false,onProgress}){
+function LoadDetails({load:sourceLoad,pods,driverView,personalLayout,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked,completed:inHistory=false,onProgress}){
  const [started,setStarted]=useState(false);
  const [startAction,setStartAction]=useState('');
  const [chooseDelivery,setChooseDelivery]=useState(false);
@@ -267,7 +268,7 @@ function LoadDetails({load:sourceLoad,pods,driverView,personalLayout,refresh,don
  useEffect(()=>()=>{startReply.current?.(false);startReply.current=null;},[]);
  useEffect(()=>{if(sourceLoad.status!=='staging')setStarted(false);},[sourceLoad.status]);
  const load=React.useMemo(()=>started && sourceLoad.status==='staging' ? {...sourceLoad,status:'assigned'} : sourceLoad,[started,sourceLoad]);
- const staged=personalLayout && !driverView && !completed && load.load_type==='FREIGHT' && load.status==='staging';
+ const staged=personalLayout && !driverView && !inHistory && load.load_type==='FREIGHT' && load.status==='staging';
  function confirmStart(action) {
    if(!staged)return Promise.resolve(true);
    if(startReply.current)return Promise.resolve(false);
@@ -321,19 +322,14 @@ function LoadDetails({load:sourceLoad,pods,driverView,personalLayout,refresh,don
  const arrivalActive = personalLayout && load.load_type === 'FREIGHT' && ['assigned', 'picked_up'].includes(load.status);
  const expectedStop = route.value?.find(stop => stopStillOpen(stop,route.value,load.status));
  const stops = route.value;
+ const progress = React.useMemo(() => driverLoadProgress(load, stops, {received:pending || approved, rejected}),
+   [load, stops, pending, approved, rejected]);
+ const completed = inHistory || (personalLayout && progress.finished);
  useEffect(() => {
    if (!onProgress || !stops?.length || load.load_type !== 'FREIGHT') return;
-   const finished = stops.every(stop => !stopStillOpen(stop,stops,load.status));
-   // Each stop first closes on a completion or its first attached POD.
-   // A corrected POD can arrive later without changing the week of delivery.
-   const times = stops.map(stop => {
-     const receipts = [stop.doneAt,...(stop.pods || []).map(pod => pod.attachedAt)].map(Date.parse).filter(Number.isFinite);
-     return receipts.length ? Math.min(...receipts) : NaN;
-   }).filter(Number.isFinite);
-   const lastDone = times.length ? Math.max(...times) : Date.parse(load.pod_received_at);
-   const finishDay = finished && Number.isFinite(lastDone) ? chicagoDay(new Date(lastDone)) : null;
-   onProgress(load, finished, finishDay);
- }, [onProgress, stops, load]);
+   const finishDay = progress.finishedAt === null ? null : chicagoDay(new Date(progress.finishedAt));
+   onProgress(load, progress.finished, finishDay);
+ }, [onProgress, stops, load, progress]);
  const routePodStatus = deliveries.length > 1 ? (documented ? 'PODs received · ' + documented + '/' + deliveries.length : '') : podStatus;
  function stopControls(stop,label,phoneTools) {
    const guide = personalLayout && (staged || arrivalActive || stop.arrivedAt);
@@ -351,14 +347,15 @@ function LoadDetails({load:sourceLoad,pods,driverView,personalLayout,refresh,don
        onClick={()=>setChooseDelivery(true)}><span aria-hidden="true">＋</span> Add POD</button>}
      {phoneTools}
    </div>;
-   const canComplete = personalLayout && activeFreight && !completed && stopStillOpen(stop,route.value,load.status);
+   const canComplete = personalLayout && activeFreight && stopStillOpen(stop,route.value,load.status) &&
+     (!completed || (pickup && progress.issueStopKeys.has(stop.key)));
    const completion = (waiting=false) => canComplete && <Action className={css.stopDone} disabled={waiting} run={async () => {
        const saved = await rpc(c,'rr_lease_driver_stop_done',{p_load_id:load.id,p_stop_key:stop.key});
        if (saved !== true) throw Error('Completion could not be confirmed. Refresh this load and try again.');
      }} done={() => setRouteVersion(v => v+1)}>{waiting ? 'Waiting for arrival to sync…' : 'Complete ' + label.toLowerCase()}</Action>;
    return <div className={css.stack} id={'rr-detention-'+load.id+'-'+stop.key}>
      {guide && <StopArrivalGuide key={load.id + ':' + stop.key}
-       load={load} stop={{...stop,address:stopPresentation(load,stop,stops).address}} label={label} quickTools={quickTools} completionAction={completion} canArrive={(arrivalActive || staged) && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
+       load={load} stop={{...stop,address:stopPresentation(load,stop,stops).address}} label={label} quickTools={quickTools} completionAction={completion} canArrive={!completed && (arrivalActive || staged) && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
        beforeArrival={staged ? ()=>confirmStart('record your arrival at '+label.toLowerCase()+' · '+(stop.place || stop.address || 'this stop')) : undefined}
        recordArrival={() => rpc(c, 'rr_lease_driver_stop_arrive', {p_load_id:load.id, p_stop_key:stop.key})}
        onRecorded={() => setRouteVersion(version => version + 1)}/>}
@@ -387,8 +384,8 @@ function LoadDetails({load:sourceLoad,pods,driverView,personalLayout,refresh,don
      {acceptance?.issue}
      {!driverView && !deliveries.length && pod}
    </>;
-   return <><LoadCard load={load} completed={completed} correction={rejected}
-     brokerAction={(stop,facilityCalls) => <BrokerCall load={load} stop={stop} facilityCalls={facilityCalls}/>} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive || staged} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen} gross={money(load.gross_cents)}>
+   return <><LoadCard load={load} completed={completed} correction={rejected} completionIssues={progress.issues} issueStopKeys={progress.issueStopKeys}
+     brokerAction={(stop,facilityCalls) => <BrokerCall load={load} stop={stop} facilityCalls={facilityCalls}/>} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive || staged} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen && Boolean(stops || route.error)} gross={money(load.gross_cents)}>
      {acceptance?.broker}{more}
    </LoadCard>
    {startAction && <StartLoadDialog load={load} action={startAction} finish={finishStart} activate={async()=>{
