@@ -8,7 +8,8 @@ import {canUseSinglePodFrame,needsSmallPrintReview} from './podFramePolicy.js';
 const url=source=>'data:text/javascript;base64,'+Buffer.from(source).toString('base64');
 const coreUrl=url(fs.readFileSync('scripts/v110334/documentBoundary.js','utf8'));
 const safeUrl=url(fs.readFileSync('scripts/scanner-paper/safeDocumentBoundary.js','utf8').replaceAll("'./documentBoundaryV110329.js'",JSON.stringify(coreUrl)));
-const load=path=>import(url(fs.readFileSync(path,'utf8').replaceAll("'./documentBoundaryV110329.js'",JSON.stringify(coreUrl)).replaceAll("'./safeDocumentBoundaryV110428.js'",JSON.stringify(safeUrl))));
+const load=path=>import(url(fs.readFileSync(path,'utf8')
+  .replaceAll("'./paperQualityV110345.js'",JSON.stringify(new URL('./paperQuality.js',import.meta.url).href)).replaceAll("'./documentBoundaryV110329.js'",JSON.stringify(coreUrl)).replaceAll("'./safeDocumentBoundaryV110428.js'",JSON.stringify(safeUrl))));
 const {captureGeometry,bindCapture,podCaptureGeometry}=await load('scripts/scanner-paper/captureGeometry.js');
 const {detectSafeDocumentBoundary,paperContinuation}=await load('scripts/scanner-paper/safeDocumentBoundary.js');
 const {FULL_FRAME}=await import(coreUrl);

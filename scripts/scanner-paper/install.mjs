@@ -10,6 +10,12 @@ const files={
   'processDocument.js':'processDocumentV110330.js','processDocumentClient.js':'processDocumentClientV110330.js','documentProcessingWorker.js':'documentProcessingWorkerV110330.js',
 };
 for(const [from,to] of Object.entries(files))fs.copyFileSync('scripts/scanner-paper/'+from,v3+to);
+const boundary = v3+'documentBoundaryV110329.js';
+patch(boundary, 'export function detectDocumentBoundary(image,options={})',
+  "import {closeBoundaryChannels, isPaperQuad} from './paperQualityV110345.js';\nexport function detectDocumentBoundary(image,options={})");
+patch(boundary, 'const thresholds=[70,90', 'closeBoundaryChannels(frame);\n  const thresholds=[70,90');
+patch(boundary, 'if(!validBoundary(quad)||a<.08||a>.94)', 'if(!isPaperQuad(quad,w,h)||a>.94)');
+patch(boundary, 'return {...selected,corners,found:true', 'return {...selected,rawCorners:chosen,corners,found:true');
 patch(v3+'ScannerEngineV3.js','const detection = detectDocumentEdgesV3(workingImage);','const detection = detectDocumentEdgesV3(workingImage,{maxSide:640});');
 for(const file of ['ScanIntakeV110328.jsx','AttachmentIntakeV110427.jsx']){
   const path=root+file;

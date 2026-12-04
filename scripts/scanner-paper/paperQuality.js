@@ -14,6 +14,48 @@ function extrema(input,w,h,radius,maximum,horizontal){
   }
   return output;
 }
+
+export function closeBoundaryChannels(frame) {
+  const {w, h} = frame;
+  // Two 5×5 dilations followed by two erosions give a radius of four.
+  // Keep gray and RGB untouched for stroke scoring and paper verification.
+  for (const channel of ['blur', 'neutral', 'paperColor']) {
+    let values = extrema(frame[channel], w, h, 4, true, true);
+    values = extrema(values, w, h, 4, true, false);
+    values = extrema(values, w, h, 4, false, true);
+    frame[channel] = extrema(values, w, h, 4, false, false);
+  }
+  return frame;
+}
+
+// Normalized corners in perimeter order. Measure angles in source pixels.
+export function isPaperQuad(points, width, height) {
+  if (points?.length !== 4 || width <= 1 || height <= 1) return false;
+  const limit = Math.cos(65 * Math.PI / 180) + 1e-12;
+  let twiceArea = 0, winding = 0;
+  for (let i = 0; i < 4; i++) {
+    const p = points[i], q = points[(i + 1) % 4], r = points[(i + 3) % 4];
+    if (!p || !q || !r || !(p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1)) return false;
+    const ax = (q.x - p.x) * (width - 1), ay = (q.y - p.y) * (height - 1);
+    const bx = (r.x - p.x) * (width - 1), by = (r.y - p.y) * (height - 1);
+    const turn = Math.sign(ax * by - ay * bx);
+    if (!turn || (i && turn !== winding)) return false;
+    if (Math.abs(ax * bx + ay * by) > limit * Math.hypot(ax, ay) * Math.hypot(bx, by)) return false;
+    winding = turn;
+    twiceArea += p.x * q.y - q.x * p.y;
+  }
+  return Math.abs(twiceArea) > .5;
+}
+
+export function padPaperQuad(points) {
+  const cx = points.reduce((n, p) => n + p.x, 0) / 4;
+  const cy = points.reduce((n, p) => n + p.y, 0) / 4;
+  return points.map(p => ({
+    x: clamp(cx + 1.02 * (p.x - cx), 0, 1),
+    y: clamp(cy + 1.02 * (p.y - cy), 0, 1),
+  }));
+}
+
 function smooth(input,w,h){
   const temp=new Float32Array(input.length),out=new Float32Array(input.length);
   for(let y=0;y<h;y++)for(let x=0;x<w;x++)temp[y*w+x]=(input[y*w+Math.max(0,x-1)]+input[y*w+x]*2+input[y*w+Math.min(w-1,x+1)])/4;

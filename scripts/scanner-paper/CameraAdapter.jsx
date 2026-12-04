@@ -17,6 +17,20 @@ const POD_SAMPLE_INTERVAL_MS=240;
 function nextSampleDelay(elapsed,podMode){
   return podMode ? Math.max(180,POD_SAMPLE_INTERVAL_MS-elapsed) : Math.max(180,LIVE_ANALYSIS_INTERVAL_MS-elapsed);
 }
+function trackPreview(previous,detection,now,signature) {
+  const current=trackBoundary(previous,detection,now);
+  if (!detection.found || !current.corners) return current;
+  const samePage=!previous?.signature || !signature || sameCapturePage(previous.signature,signature);
+  const history=samePage && previous?.history && current.since===previous.since ? previous.history.slice(-4) : [];
+  history.push(detection.corners);
+  const average=detection.corners.map((_,i)=>{
+    let x=0,y=0;
+    for (const points of history) { x+=points[i].x; y+=points[i].y; }
+    return {x:x/history.length,y:y/history.length};
+  });
+  // Track motion against the last observation; average only the visible outline.
+  return {...current,corners:detection.corners,history,average,signature};
+}
 function frameCanvas(video,maxSide=4096){const s=Math.min(1,maxSide/Math.max(video.videoWidth,video.videoHeight)),c=document.createElement('canvas');c.width=Math.max(1,Math.round(video.videoWidth*s));c.height=Math.max(1,Math.round(video.videoHeight*s));c.getContext('2d',{alpha:false}).drawImage(video,0,0,c.width,c.height);return c;}
 function timeout(promise,ms){let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Camera took too long')),ms);})]).finally(()=>clearTimeout(timer));}
 async function nextFrame(video){await new Promise(resolve=>{let id;const finish=()=>{clearTimeout(timer);if(id!=null)video.cancelVideoFrameCallback?.(id);resolve();};const timer=setTimeout(finish,120);if(video.requestVideoFrameCallback)id=video.requestVideoFrameCallback(finish);});}
@@ -134,7 +148,7 @@ export default function CameraAdapterV3({onCapture,onCancel,pageCount=0,maxPages
         // Watch page transitions even while the captured photo is in the worker.
         // The driver often moves to the next sheet before that job completes.
         if(busy.current){timer=setTimeout(tick,nextSampleDelay(performance.now()-started,podMode));return;}
-        tracking.current=trackBoundary(tracking.current,detection,now);setCorners(detection.found?tracking.current.corners:null);
+        tracking.current=trackPreview(tracking.current,detection,now,signature);setCorners(tracking.current.average??null);
         const reviewSmallPrint=podMode&&needsSmallPrintReview({quality,detection});
         const windowQuality=reviewSmallPrint?{...quality,ready:true}:quality;
         captureWindow.current=updateCaptureWindow(captureWindow.current,detection,windowQuality,now);
