@@ -47,3 +47,17 @@
 .docDetail { padding: 0 12px 13px; display: grid; gap: 8px; }
 .screen .file :is(a, button) { color: var(--accent); }
 .docDetail section { margin-top: .5rem; }
+
+.inbox { border-block-start: 1px solid var(--line); }
+.inbox .inboxRow { display: grid; grid-template-columns: .55rem minmax(0,1fr) auto auto; align-items: center; width: 100%; gap: .55rem; text-align: start; padding: 1rem .2rem; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; color: var(--fg); }
+.rowText { display: grid; gap: .2rem; }
+.rowText strong { font-size: 1.1rem; line-height: 1.25; }
+.rowText small, .chevron { color: var(--muted); }
+.rowText small { font-weight: 500; }
+.inboxRow b { font-variant-numeric: tabular-nums; }
+.dot { color: var(--accent); font-size: .75rem; }
+.chevron { font-size: 1.3rem; }
+.screen .payBack { justify-self: start; padding: 0 .25rem; color: var(--accent); background: transparent; border: 0; }
+
+.screen h2.inboxTitle { font-size: clamp(2.2rem,9vw,3rem); }
+.screen h2.weekTitle { font-size: clamp(1.65rem,7vw,2.35rem); }

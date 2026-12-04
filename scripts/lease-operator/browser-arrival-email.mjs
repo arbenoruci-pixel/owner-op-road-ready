@@ -322,7 +322,7 @@ async function driverProfilePreview(browser) {
     assert.equal(await office.page.locator('button:enabled').filter({hasText:'Arrive at shipper'}).count(),0);
     const menu = office.page.getByRole('navigation',{name:'Operator tabs'});
     await menu.getByRole('button',{name:'PAY'}).click();
-    await office.page.getByRole('heading',{name:'Weekly pay',exact:true}).waitFor();
+    await office.page.getByRole('heading',{name:'Pay',exact:true}).waitFor();
     await menu.getByRole('button',{name:'DOCS'}).click();
     await office.page.getByRole('heading',{name:'Documents',exact:true}).waitFor();
     await menu.getByRole('button',{name:'TRUCK'}).click();

@@ -89,13 +89,13 @@ test('weekly work renders signed fuel net, pending receipts, actual loads and sc
   assert.doesNotMatch(rendered, /insurance deduction|0 gal/i);
 });
 
-test('a matched Relay original and corrected driver draft open with the exact period and named pay figures', () => {
+test('a matched Relay detail shows the known net and gross with private document actions', () => {
   const period = {report:{id:'original'},draft:{id:'corrected'},invoiceId:'invoice-1',
     periodStart:'2026-11-22',periodEnd:'2026-11-28',grossCents:120050,netCents:100010};
   const rendered = renderToStaticMarkup(React.createElement(PortalSession.Provider,{value:{}},
     React.createElement(RelaySettlement,{period,operatorId:'fixture'})));
-  for (const value of ['Nov 22, 2026 – Nov 28, 2026','$1,200.50','$1,000.10','Driver settlement net · draft','Open driver settlement','Open Amazon report']) {
+  for (const value of ['$1,200.50','$1,000.10','Estimated driver pay','Draft','View settlement PDF','Open Amazon report']) {
     assert.ok(rendered.includes(value),value);
   }
-  assert.doesNotMatch(rendered,/Paid amount/);
+  assert.doesNotMatch(rendered,/Paid amount|Narta fee|Insurance|ELD/);
 });

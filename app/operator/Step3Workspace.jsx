@@ -565,7 +565,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  </nav>
  {(driverView || (driverPreview && tab!=='company')) && <>
    <div ref={setNoticeTarget} />
-   <DriverNotices key={operator.id} operatorId={operator.id} driverPreview={driverPreview} openNotice={workspaceFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>
+   <DriverNotices key={operator.id} operatorId={operator.id} hideWhenEmpty={tab==='pay'} driverPreview={driverPreview} openNotice={workspaceFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>
  </>}
  </>;
 
@@ -588,7 +588,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    <button type="button" aria-label="Dismiss upload receipt" onClick={() => setReceipt(null)}>Close</button>
  </aside>}
  {tab==='load'&&<Loads transportFile={transportFile} onFilePicked={()=>setTransportFile(null)} operator={operator} driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={received=>{setReceipt(received);reload()}}/>}
- {tab==='pay'&&(own?<OwnPay operator={operator} refresh={refresh}/>:<DriverPay operator={operator} refresh={refresh} driverPreview={driverPreview}/>)}
+ {tab==='pay'&&(own?<OwnPay operator={operator} refresh={refresh}/>:<DriverPay key={session.user.id+':'+operator.id} viewerId={session.user.id} operator={operator} refresh={refresh} driverPreview={driverPreview}/>)}
  {tab==='docs' && (driverView || driverPreview ? <>
    <OperatorWallet operatorId={operator.id} refresh={refresh} portal/>
    {driverPreview ? <section className={css.panel}><div className={css.detail}><h2>DOT inspection</h2><p>The offline inspection pack is on the driver’s device.</p></div></section>
