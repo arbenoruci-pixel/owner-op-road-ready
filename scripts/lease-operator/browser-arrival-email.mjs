@@ -27,6 +27,9 @@ const pickup = {
   note:'Check in at gate 5. Bring the pickup number and trailer number to the guard. Ask for a seal. Use the north entrance.',
 };
 const delivery = {...pickup,key:'delivery-1',kind:'delivery',place:'Fixture Receiving',address:load.delivery_address,reference:'DEL-100',note:'Ask for receiving.'};
+const previousPodId = '00000000-0000-4000-8000-000000000021';
+const previousPodName = 'delivery-1-signed.pdf';
+const previousPodBytes = Buffer.from('%PDF-1.4\nSynthetic signed Delivery 1 POD\n%%EOF');
 
 async function visit(browser, viewport, options = {}) {
   const context = await browser.newContext({viewport, isMobile:true, hasTouch:true, serviceWorkers:'block'});
@@ -35,8 +38,17 @@ async function visit(browser, viewport, options = {}) {
   const office = options.profile === 'carrier';
   const sessionUser = {id:office ? carrierUserId : uid, email:office ? 'office@example.test' : 'driver@example.test',
     aud:'authenticated', role:'authenticated', app_metadata:{}, user_metadata:{}};
-  await context.addInitScript(({sessionUser}) => {
+  await context.addInitScript(({sessionUser, arrivalPod}) => {
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.fixtureClipboard=text;}}});
+    if (arrivalPod) {
+      Object.defineProperty(navigator,'canShare',{value:data=>Boolean(data.files?.length)});
+      Object.defineProperty(navigator,'share',{value:async ({files,title,text})=>{
+        window.fixtureSharedMessage = {title,text};
+        window.fixtureSharedFiles=await Promise.all(files.map(async file=>({
+          name:file.name, type:file.type, contents:await file.text(),
+        })));
+      }});
+    }
     document.addEventListener('click', event => {
       const anchor = event.target.closest?.('a[href^="mailto:"],a[href^="tel:"]');
       if (anchor) {
@@ -48,7 +60,7 @@ async function visit(browser, viewport, options = {}) {
     const segment = data => btoa(JSON.stringify(data)).replaceAll('=', '').replaceAll('+', '-').replaceAll('/', '_');
     const token = segment({alg:'HS256',typ:'JWT'}) + '.' + segment({sub:sessionUser.id,exp:expires_at,role:'authenticated'}) + '.c3ludGhldGlj';
     localStorage.setItem('road-ready-leased-operator-v1',JSON.stringify({access_token:token,refresh_token:'fixture',token_type:'bearer',expires_in:3600,expires_at,user:sessionUser}));
-  }, {sessionUser});
+  }, {sessionUser,arrivalPod:Boolean(options.arrivalPod)});
   const stops = [{...pickup}, {...delivery}];
   const deliveredAt = new Date().toISOString();
   const historyStops = [
@@ -67,6 +79,19 @@ async function visit(browser, viewport, options = {}) {
     stops[1].note = 'Receiving desk 608-555-0190. Ask for receiving.';
   }
   if (options.multiStop) stops.push({...delivery,key:'delivery-2',number:2,place:'Westside Distribution',address:'300 Fixture Lane, Madison, WI 53704',reference:'DEL-200'});
+  const podMailRequests = [];
+  const podStatusChecks = [];
+  if (options.arrivalPod) {
+    stops.forEach((stop, index) => { stop.key = String(index + 1).repeat(32) + '-1'; });
+    stops[0].doneAt = deliveredAt;
+    stops[1].doneAt = deliveredAt;
+    stops[1].pods = [
+      {id:previousPodId,name:previousPodName,attachedAt:deliveredAt,original:true,rejected:false},
+      {id:'00000000-0000-4000-8000-000000000022',name:'rejected.pdf',attachedAt:deliveredAt,original:true,rejected:true},
+    ];
+    stops[2].address += ' USA';
+    stops[2].note = 'Receiver email: westside@example.test';
+  }
   if (options.podDates) {
     const {prior,current,corrected} = options.podDates;
     // An older assignment can still show an arrived pickup after every delivery has its POD.
@@ -112,6 +137,23 @@ async function visit(browser, viewport, options = {}) {
     }
     if (req.method() === 'OPTIONS') return route.fulfill({status:204});
     switch (name) {
+      case 'rr-arrival-pod-mail': {
+        assert.ok(options.arrivalPod);
+        assert.equal(req.method(),'POST');
+        assert.equal(url.pathname,'/functions/v1/rr-arrival-pod-mail');
+        const token=req.headers().authorization?.split(' ')[1];
+        assert.equal(JSON.parse(Buffer.from(token.split('.')[1],'base64url')).sub,sessionUser.id);
+        const {statusOnly,...payload}=req.postDataJSON();
+        assert.deepEqual(payload,{loadId, stopKey:stops[2].key, documentIds:[previousPodId],
+          recipient:load.broker_rules.brokerEmail, arrivedAt:stops[2].arrivedAt});
+        if (statusOnly === undefined) podMailRequests.push(payload);
+        else {
+          assert.equal(statusOnly,true);
+          podStatusChecks.push(payload);
+        }
+        data={status:statusOnly ? 'accepted' : options.arrivalPod, recipient:payload.recipient};
+        break;
+      }
       case 'rr_lease_open_driver_workspace':
         data = office ? [carrierSpace,{...operator,carrier_user_id:carrierUserId}] : [options.owner ? {...operator,workspace_kind:'carrier',driver_user_id:null,carrier_user_id:uid} : operator];
         break;
@@ -133,6 +175,17 @@ async function visit(browser, viewport, options = {}) {
         break;
       case 'rr_driver_notices': data = {items:[],total:0}; break;
       case 'rr_lease_documents':
+        if (options.arrivalPod && url.searchParams.has('id')) {
+          assert.equal(url.searchParams.get('load_id'),'eq.'+loadId);
+          assert.equal(url.searchParams.get('kind'),'eq.pod');
+          assert.equal(url.searchParams.get('operator_visible'),'eq.true');
+          assert.ok(url.searchParams.get('id').includes(previousPodId));
+          const doc = {id:previousPodId,load_id:loadId,kind:'pod',file_name:previousPodName,
+            storage_backend:'database',is_ready:true,operator_visible:true,chunk_count:1,mime_type:'application/pdf',
+            byte_size:previousPodBytes.length,sha256:createHash('sha256').update(previousPodBytes).digest('hex')};
+          data = req.headers().accept?.includes('vnd.pgrst.object') ? doc : [doc];
+          break;
+        }
         if (options.profile && url.searchParams.get('load_id') === 'eq.'+loadId) {
           data = [{id:'public-pod',kind:'pod',file_name:'driver-visible.pdf',is_ready:true}];
           if (office && url.searchParams.get('operator_visible') !== 'eq.true') data.push({id:'internal',kind:'carrier',file_name:'office-only.pdf',is_ready:true});
@@ -141,6 +194,11 @@ async function visit(browser, viewport, options = {}) {
         data = url.searchParams.has('kind') ? (options.ratecon?.doc || null) : options.ratecon ? [options.ratecon.doc] : [];
         break;
       case 'rr_lease_download_chunk':
+        if (options.arrivalPod) {
+          assert.deepEqual(req.postDataJSON(),{p_document_id:previousPodId,p_index:0});
+          data=previousPodBytes.toString('base64');
+          break;
+        }
         assert.equal(req.postDataJSON().p_document_id,options.ratecon.doc.id);
         data = options.ratecon.encoded;
         break;
@@ -227,11 +285,11 @@ async function visit(browser, viewport, options = {}) {
     return route.fulfill({json:data});
   });
   await page.goto(origin + '/operator',{waitUntil:'domcontentloaded',timeout:30000});
-  const ready = options.podDates || office ? 'No assigned loads.' : pickup.place;
+  const ready = options.podDates || office ? 'No assigned loads.' : options.arrivalPod ? stops[2].place : pickup.place;
   await page.getByText(ready,{exact:true}).first().waitFor({timeout:15000}).catch(async error => {
     console.error(await page.locator('body').innerText(), unexpected, errors); throw error;
   });
-  return {page, context, completions, bolRequests, savedBols, reviewRequests, reviewUrl, arrivals:() => arrivals, check() {
+  return {page, context, completions, bolRequests, savedBols, reviewRequests, reviewUrl, podMailRequests, podStatusChecks, arrivals:() => arrivals, check() {
     assert.deepEqual(errors,[]);
     assert.deepEqual(unexpected,[]);
   }};
@@ -580,8 +638,70 @@ async function guidedStops(browser, owner) {
   }
 }
 
+async function arrivalWithPreviousPod(browser, owner, result) {
+  const {page,context,arrivals,podMailRequests,podStatusChecks,check} = await visit(browser,{width:390,height:844},{
+    owner, multiStop:true, arrivalPod:result,
+  });
+  try {
+    const current = page.getByRole('listitem').filter({hasText:'Westside Distribution'});
+    const maps = current.getByRole('link',{name:/in Google Maps/});
+    assert.equal(new URL(await maps.getAttribute('href')).searchParams.get('destination'),'300 Fixture Lane, Madison, WI 53704');
+    await current.getByRole('button',{name:'Arrive at receiver'}).tap();
+    const sheet = page.getByRole('dialog',{name:'Arrival email'});
+    await sheet.waitFor();
+    const pod = sheet.getByRole('checkbox',{name:new RegExp(previousPodName)});
+    assert.equal(await pod.isChecked(),true);
+    assert.match(await sheet.innerText(),/Delivery 1 · delivery-1-signed\.pdf/);
+    assert.match(await sheet.innerText(),/Westside Distribution, 300 Fixture Lane, Madison, WI 53704 USA on/);
+    assert.equal(await sheet.getByText(/rejected\.pdf/).count(),0);
+    assert.equal(await sheet.getByRole('link',{name:'Open in Mail'}).count(),0);
+    assert.deepEqual(await page.evaluate(() => window.fixtureHandoffs || []),[]);
+    assert.deepEqual(podMailRequests,[],'Opening the review must never send mail.');
+
+    await sheet.getByRole('button',{name:'Receiver',exact:true}).tap();
+    assert.equal(await pod.count(),0,'The second receiver cannot receive the first receiver’s POD.');
+    assert.equal(await sheet.getByRole('button',{name:'Send with POD'}).count(),0);
+    const receiverDraft = sheet.getByRole('link',{name:'Open in Mail'});
+    assert.equal(new URL(await receiverDraft.getAttribute('href')).pathname,'westside@example.test');
+    await sheet.getByRole('button',{name:'Assigned broker'}).tap();
+    assert.equal(await pod.isChecked(),true);
+    assert.equal(podMailRequests.length,0);
+
+    const send = sheet.getByRole('button',{name:'Send with POD',exact:true});
+    await send.tap();
+    if (result === 'review') {
+      await sheet.getByRole('button',{name:'Check send status'}).tap();
+    }
+    if (result !== 'attachment_limit') {
+      await sheet.getByText(/submitted to assigned@example\.test/i).waitFor();
+    } else {
+      const share = sheet.getByRole('button',{name:'Share POD in Mail',exact:true});
+      await share.waitFor();
+      await sheet.getByRole('button',{name:'Copy recipient',exact:true}).tap();
+      assert.equal(await page.evaluate(()=>window.fixtureClipboard),'assigned@example.test');
+      await share.tap();
+      await page.waitForFunction(()=>window.fixtureSharedFiles?.length === 1);
+      assert.deepEqual(await page.evaluate(()=>window.fixtureSharedFiles),[
+        {name:previousPodName,type:'application/pdf',contents:previousPodBytes.toString()},
+      ]);
+      const message = await page.evaluate(()=>window.fixtureSharedMessage);
+      assert.match(message.title,/delivery 2.*FIX-100/i);
+      assert.match(message.text,/Westside Distribution, 300 Fixture Lane, Madison, WI 53704 USA on/);
+    }
+    assert.equal(arrivals(),1);
+    assert.equal(podMailRequests.length,1);
+    assert.equal(podStatusChecks.length,result === 'review' ? 1 : 0);
+    assert.deepEqual(await page.evaluate(() => window.fixtureHandoffs || []),[]);
+    check();
+  } finally {await context.close();}
+}
+
 const browser = await chromium.launch({headless:true, executablePath:process.env.TEST_CHROMIUM_PATH || undefined});
 try {
+  await arrivalWithPreviousPod(browser,false,'accepted');
+  await arrivalWithPreviousPod(browser,true,'accepted');
+  await arrivalWithPreviousPod(browser,false,'attachment_limit');
+  await arrivalWithPreviousPod(browser,false,'review');
   for (const viewport of [{width:390,height:844},{width:375,height:667}]) {
     const {page,context,arrivals,check} = await visit(browser,viewport);
     const arrive = page.getByRole('button',{name:'Arrive at shipper',exact:true});

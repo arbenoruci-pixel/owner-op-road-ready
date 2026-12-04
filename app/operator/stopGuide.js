@@ -1,3 +1,6 @@
+import {arrivalBodyWithPods, arrivalMessage, stopArrivalTime} from '../../supabase/functions/_shared/arrival-message.js';
+export {stopArrivalTime};
+
 // Keep broker-provided wording, separating individual instructions only at clear boundaries.
 const emailAddress = /^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i;
 const emailInText = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
@@ -190,26 +193,21 @@ export function stepPhones(item, load, channel = 'call') {
   return phone ? asChannel([phone]) : [];
 }
 
-export function stopArrivalTime(value, zone) {
-  if (!value || !Number.isFinite(Date.parse(value))) return '';
-  try {
-    return new Intl.DateTimeFormat('en-US', {month:'short', day:'numeric', hour:'numeric', minute:'2-digit',
-      timeZone:zone || 'UTC', timeZoneName:'short'}).format(new Date(value));
-  } catch {
-    return new Date(value).toISOString().replace('T', ' ').replace(/:\d{2}\.\d{3}Z$/, ' UTC');
-  }
-}
-
 export function arrivalEmail(load, stop, label, arrivedAt, address = brokerEmail(load)) {
   const recipient = text(address);
   if (!arrivedAt || !emailAddress.test(recipient)) return null;
-  const where = [text(stop.place), text(stop.address)].filter(Boolean).join(', ');
-  const time = stopArrivalTime(arrivedAt, stop.zone);
-  const subject = ('Arrival at ' + label.toLowerCase() + ' – load ' + load.load_number).replace(/[\r\n]+/g, ' ');
-  const body = 'Hello,\n\nI have arrived for ' + label.toLowerCase() + (where ? ' at ' + where : '') +
-    (time ? ' on ' + time : '') + ' for load ' + load.load_number + '.\n\nThank you.';
+  const {subject, body} = arrivalMessage(load.load_number, stop, label, arrivedAt);
+  return addressedDraft(recipient,subject,body);
+}
+
+function addressedDraft(recipient, subject, body) {
   return {recipient, subject, body, href:'mailto:' + encodeURIComponent(recipient).replace('%40', '@') +
     '?subject=' + encodeURIComponent(subject) + '&body=' + encodeURIComponent(body)};
+}
+
+export function arrivalDraftWithPods(draft, pods) {
+  if (!draft || !pods.length) return draft;
+  return addressedDraft(draft.recipient,draft.subject,arrivalBodyWithPods(draft.body,pods));
 }
 
 // Store only a cursor and an instruction fingerprint on this device.
