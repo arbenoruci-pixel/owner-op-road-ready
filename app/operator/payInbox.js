@@ -1,7 +1,7 @@
 import {moveDay, weekStart} from './financials.js';
 import {settlementDisplay} from '../../lib/rr-lease/intake-contract.js';
 
-export function settlementInbox(periods, statements) {
+export function settlementInbox(periods, statements, activity = []) {
   const groups = new Map();
   function group(key) {
     if (!groups.has(key)) groups.set(key, {key, periods:[], statements:[]});
@@ -12,6 +12,12 @@ export function settlementInbox(periods, statements) {
     group(week || 'report-' + period.invoiceId).periods.push(period);
   }
   for (const statement of statements) group(statement.week_start).statements.push(statement);
+  for (const {date,id} of activity) {
+    if (!date) continue;
+    const row = group(weekStart(date));
+    if (!row.activity) row.activity = [];
+    row.activity.push(id);
+  }
   const rows = [...groups.values()];
   for (const row of rows) {
     const {periods, statements} = row;
@@ -33,7 +39,13 @@ export function settlementInbox(periods, statements) {
         row.amount = statement.status === 'draft' && !totals.isConfirmed ? totals.estimatedNetCents : totals.netCents;
       } catch { /* The original statement shows its reconciliation error. */ }
     }
+    const activityOnly = !relay && !statement;
+    if (activityOnly) {
+      row.source = 'Work & fuel';
+      row.status = 'Awaiting settlement';
+    }
     row.version = JSON.stringify([
+      ...(activityOnly ? row.activity.sort() : []),
       ...periods.map(p => [p.report.id,p.draft?.id]).sort(),
       ...statements.map(s => [s.settlement_id,s.status,s.estimated_net_cents,s.net_cents,s.verified_net_cents]).sort(),
     ]);

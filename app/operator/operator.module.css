@@ -473,3 +473,9 @@
   border-radius:50%; animation:workspaceOpening 1s linear infinite; }
 @keyframes workspaceOpening { to { transform:rotate(360deg); } }
 @media(prefers-reduced-motion:reduce) { .opening::before { animation:none; } }
+
+.page .carrierPay {
+  min-height: 0;
+  padding: 1rem 0;
+  background: transparent;
+}
