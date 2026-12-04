@@ -8,13 +8,7 @@ const EXPORT_SETTINGS = [
   { longEdge: 1550, quality: .76 },
 ];
 
-// Large multi-page PODs may need a second compression pass. Never omit pages.
-const LARGE_POD_EXPORT_SETTINGS = [...EXPORT_SETTINGS,
-  { longEdge: 1350, quality: .72 },
-  { longEdge: 1200, quality: .68 },
-];
-
-async function fitPage(page, budget, settings = EXPORT_SETTINGS) {
+async function fitPage(page, budget, adaptive) {
   if (page.file.size <= budget) return page;
 
   const url = URL.createObjectURL(page.file);
@@ -28,19 +22,50 @@ async function fitPage(page, budget, settings = EXPORT_SETTINGS) {
       image.src = url;
     });
     const longEdge = Math.max(image.naturalWidth, image.naturalHeight);
-    for (const setting of settings) {
-      const scale = Math.min(1, setting.longEdge / longEdge);
-      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-      const context = canvas.getContext('2d', { alpha: false });
-      if (!context) throw new Error('Could not prepare the PDF on this device. Choose an existing PDF instead.');
-      context.imageSmoothingQuality = 'high';
-      context.drawImage(image, 0, 0, canvas.width, canvas.height);
-      const file = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', setting.quality));
-      if (file?.type === 'image/jpeg' && file.size > 0 && file.size < best.file.size) {
+    let drawnEdge = 0;
+    async function encode(edge, quality) {
+      if (edge !== drawnEdge) {
+        const scale = Math.min(1, edge / longEdge);
+        canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        const context = canvas.getContext('2d', { alpha: false });
+        if (!context) throw new Error('Could not prepare the PDF on this device. Choose an existing PDF instead.');
+        context.imageSmoothingQuality = 'high';
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        drawnEdge = edge;
+      }
+      const file = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+      if (file?.type !== 'image/jpeg' || !file.size) {
+        if (!adaptive) return Infinity;
+        throw new Error('Could not encode this page. Your scan is still open. Try the upload again.');
+      }
+      if (file.size < best.file.size) {
         best = { file, width: canvas.width, height: canvas.height };
       }
-      if (best.file.size <= budget) break;
+      return file.size;
+    }
+    if (adaptive) {
+      // Test the actual JPEG encoder on this device. Preserve detail in print
+      // and signatures by lowering JPEG quality before reducing resolution.
+      let edge = Math.min(longEdge, 3000, Math.ceil(Math.sqrt(budget * 40)));
+      let bytes = await encode(edge, .87);
+      for (const [quality, detailEdge] of [[.66, 1900], [.46, 1600], [.34, 1550], [.20, 1450]]) {
+        if (bytes <= budget) break;
+        const estimatedEdge = Math.floor(edge * Math.sqrt(budget / bytes) * .98);
+        edge = Math.min(edge, Math.max(detailEdge, estimatedEdge));
+        bytes = await encode(edge, quality);
+      }
+      // Dense photos or an encoder with a higher quality floor can still run
+      // over budget. Reduce from the measured output, always using the original.
+      while (bytes > budget && edge > 1) {
+        edge = Math.max(1, Math.floor(edge * Math.min(.9, .95 * Math.sqrt(budget / bytes))));
+        bytes = await encode(edge, .20);
+      }
+    } else {
+      for (const setting of EXPORT_SETTINGS) {
+        await encode(setting.longEdge, setting.quality);
+        if (best.file.size <= budget) break;
+      }
     }
     return best;
   } finally {
@@ -54,7 +79,6 @@ export async function buildPodScanPdf(pages, loadLabel = '', purpose = 'pod') {
   const maxBytes = purpose === 'bol' ? MAX_BOL_BYTES : 3 * 1024 * 1024;
   const tooLarge = `The complete ${label} exceeds ${purpose === 'bol' ? '2.9 MB' : '3 MiB'}. Retake photos against a plain background in good light or choose a smaller PDF containing all pages.`;
   const pageLimit = purpose === 'pod' ? MAX_POD_PHOTO_PAGES : MAX_PHOTO_PAGES;
-  const exportSettings = purpose === 'pod' && pages.length > MAX_PHOTO_PAGES ? LARGE_POD_EXPORT_SETTINGS : EXPORT_SETTINGS;
   if (!pages.length || pages.length > pageLimit) {
     throw new Error(`Choose between 1 and ${pageLimit} pages for this ${label}.`);
   }
@@ -77,11 +101,12 @@ export async function buildPodScanPdf(pages, loadLabel = '', purpose = 'pod') {
 
   // Small originals keep their bytes. Their unused budget goes to denser pages.
   const order = images.map((_, i) => i).sort((a, b) => images[a].file.size - images[b].file.size);
-  const pdfOverhead = 16 * 1024; // Reserve room for PDF objects and the xref.
+  // Reserve room for the grown POD page tree, image descriptors and xref.
+  const pdfOverhead = purpose === 'pod' ? 1024 + 640 * images.length : 16 * 1024;
   let remaining = maxBytes - pdfOverhead;
   for (const [position, index] of order.entries()) {
     const budget = Math.floor(remaining / (order.length - position));
-    const page = await fitPage(images[index], budget, exportSettings);
+    const page = await fitPage(images[index], budget, purpose === 'pod');
     images[index] = page;
     remaining -= page.file.size;
     if (remaining < -pdfOverhead) throw new Error(tooLarge);

@@ -5,7 +5,7 @@ import {trackPodUpload} from './operatorUpdate.js';
 import {confirmedPodMessage, podUploadMessage, sendReservedPod} from './podUpload.js';
 import PilotRateconReview, {PdfDialog} from './PilotRateconReview.jsx';
 import {usePortalClient} from './PortalSession.jsx';
-import {allRows,rows,loadOriginal,appointment,loadFields} from './portalData.js';
+import {allRows,rows,loadOriginal,appointment,loadFields,driverSharedDocuments} from './portalData.js';
 import {currentWeek,moveDay,formatDay,weekStart,chicagoDay} from './financials.js';
 import DriverPay, {OwnPay} from './DriverPay.jsx';
 import StopArrivalGuide from './StopArrivalGuide.jsx';
@@ -53,12 +53,15 @@ export function Action({children,run,done,className,disabled=false}){
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');const lock=useRef(false);
  return <div className={css.action}><button className={className||css.primary} type="button" disabled={busy||disabled} onClick={async()=>{if(lock.current)return;lock.current=true;setBusy(true);setError('');setMessage('');try{await run();setMessage('Saved');done?.()}catch(e){setError(e.message||'Review required')}finally{lock.current=false;setBusy(false)}}}>{busy?'Working…':children}</button>{error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}</div>;
 }
-export function OriginalLink({id,operatorId,wallet=false,label='Open original'}){
+export function OriginalLink({id,operatorId,wallet=false,driverPreview=false,label='Open original'}){
  const c=usePortalClient(),[file,setFile]=useState(null),[err,setErr]=useState(''),[busy,setBusy]=useState(false);
  useEffect(()=>()=>{if(file)URL.revokeObjectURL(file.url)},[file]);
  if(!id)return <small>Carrier report or authorization · original not shared</small>;
  return <div className={css.original}>{file?<><a href={file.url} target="_blank" rel="noreferrer">View {file.type==='application/pdf'?'PDF':'original'}</a> <a href={file.url} download={file.name}>Save</a> <button type="button" onClick={()=>setFile(null)}>Close</button>{file.type.startsWith('image/')&&<img src={file.url} alt={file.name}/>}</>:<button type="button" disabled={busy} onClick={async()=>{setBusy(true);setErr('');try{
- const q=wallet?c.from('rr_lease_wallet_documents').select('id,operator_id,file_name,mime_type,byte_size,sha256,chunk_count,is_ready').eq('operator_id',operatorId):c.from('rr_lease_documents').select(docFields);
+ let q;
+ if(wallet) q=c.from('rr_lease_wallet_documents').select('id,operator_id,file_name,mime_type,byte_size,sha256,chunk_count,is_ready').eq('operator_id',operatorId);
+ else if(driverPreview) q=driverSharedDocuments(c,docFields);
+ else q=c.from('rr_lease_documents').select(docFields);
  const {data,error}=await q.eq('id',id).eq('is_ready',true).single();if(error||!data)throw Error('Original unavailable');
  const blob=await loadOriginal(c,wallet?{...data,storage_backend:'database'}:data,wallet?'rr_lease_wallet_download_chunk':undefined);
  setFile({url:URL.createObjectURL(blob),name:data.file_name,type:blob.type});
@@ -260,7 +263,7 @@ function PodUpload({loadId, loadNumber, brokerName, stop, stopLabel, done, adden
 function Stop({label,address,at,zone,schedule,reference}){
  return <section className={css.stop}><small>{label}</small><strong>{address||'Address pending'}</strong><p>{schedule||appointment(at,zone)||'Appointment pending'}</p>{reference&&<p>Reference: {reference}</p>}{address&&<a target="_blank" rel="noreferrer" href={'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(address)}>Open in Google Maps</a>}</section>;
 }
-function LoadDetails({load:sourceLoad,pods,driverView,personalLayout,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked,completed:inHistory=false,onProgress}){
+function LoadDetails({load:sourceLoad,pods,driverView,driverPreview=false,personalLayout,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked,completed:inHistory=false,onProgress}){
  const [started,setStarted]=useState(false);
  const [startAction,setStartAction]=useState('');
  const [chooseDelivery,setChooseDelivery]=useState(false);
@@ -268,7 +271,7 @@ function LoadDetails({load:sourceLoad,pods,driverView,personalLayout,refresh,don
  useEffect(()=>()=>{startReply.current?.(false);startReply.current=null;},[]);
  useEffect(()=>{if(sourceLoad.status!=='staging')setStarted(false);},[sourceLoad.status]);
  const load=React.useMemo(()=>started && sourceLoad.status==='staging' ? {...sourceLoad,status:'assigned'} : sourceLoad,[started,sourceLoad]);
- const staged=personalLayout && !driverView && !inHistory && load.load_type==='FREIGHT' && load.status==='staging';
+ const staged=personalLayout && !driverView && !driverPreview && !inHistory && load.load_type==='FREIGHT' && load.status==='staging';
  function confirmStart(action) {
    if(!staged)return Promise.resolve(true);
    if(startReply.current)return Promise.resolve(false);
@@ -282,7 +285,10 @@ function LoadDetails({load:sourceLoad,pods,driverView,personalLayout,refresh,don
    resolve?.(ok);
    if(ok)done();
  }
- const c=usePortalClient(),docs=useRead(()=>rows(c.from('rr_lease_documents').select(docFields).eq('load_id',load.id).eq('is_ready',true).order('is_current',{ascending:false}).order('id')),[c,load.id,refresh]);
+ const c=usePortalClient(),docs=useRead(()=>{
+   const query = driverPreview ? driverSharedDocuments(c,docFields) : c.from('rr_lease_documents').select(docFields).eq('is_ready',true);
+   return rows(query.eq('load_id',load.id).order('is_current',{ascending:false}).order('id'));
+ },[c,load.id,refresh,driverPreview]);
  const [routeVersion,setRouteVersion]=useState(0);
  const route=useRead(()=>rpc(c,'rr_lease_driver_route',{p_load_id:load.id}),[c,load.id,refresh,routeVersion],{keepWhileRefreshing:true});
  useEffect(()=>{
@@ -305,7 +311,7 @@ function LoadDetails({load:sourceLoad,pods,driverView,personalLayout,refresh,don
  const podStatus = pending || approved ? 'POD received' : rejected ? 'POD needs correction' : '';
  const status = load.load_type==='TONU'?'TONU · cancelled':load.status.replaceAll('_',' ');
  const canUpload = acceptsAddendum || (activeFreight && load.billing_channel==='FIRSTLINE_FACTORED');
- const pod = canUpload && <PodUpload loadId={load.id} loadNumber={load.load_number} brokerName={load.broker_name} needsCorrection={rejected} addendum={acceptsAddendum} done={done} transportFile={transportFile} onFilePicked={onFilePicked}/>;
+ const pod = canUpload && !driverPreview && <PodUpload loadId={load.id} loadNumber={load.load_number} brokerName={load.broker_name} needsCorrection={rejected} addendum={acceptsAddendum} done={done} transportFile={transportFile} onFilePicked={onFilePicked}/>;
  const deliveries = route.value?.filter(stop=>stop.kind==='delivery') || [];
  const deliveryPaperwork=canUpload || (staged && load.billing_channel==='FIRSTLINE_FACTORED');
  async function showPaperwork(stop) {
@@ -339,34 +345,34 @@ function LoadDetails({load:sourceLoad,pods,driverView,personalLayout,refresh,don
    const pickupDocs=pickup && hasDocumentTool && deliveryPaperwork && deliveries.length>0;
    const quickTools = personalLayout && <div className={css.stopTools} data-pickup-docs={pickupDocs || undefined} role="group" aria-label={label + ' tools'}>
      <BrokerEmail load={load} stop={stop} label={label}/>
-     {hasDocumentTool && <button type="button" aria-controls={staged ? undefined : panelId} onClick={()=>showPaperwork(stop)}>
+     {hasDocumentTool && <button type="button" disabled={driverPreview} aria-controls={staged || driverPreview ? undefined : panelId} onClick={()=>showPaperwork(stop)}>
        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M14 3H5v18h14V8zM14 3v6h5M8 14h7m-3.5-3.5v7"/></svg>
        {pickup ? 'Add BOL' : 'Add POD'}
      </button>}
-     {pickupDocs && <button type="button" aria-haspopup="dialog"
+     {pickupDocs && <button type="button" disabled={driverPreview} aria-haspopup="dialog"
        onClick={()=>setChooseDelivery(true)}><span aria-hidden="true">＋</span> Add POD</button>}
      {phoneTools}
    </div>;
    const canComplete = personalLayout && activeFreight && stopStillOpen(stop,route.value,load.status) &&
      (!completed || (pickup && progress.issueStopKeys.has(stop.key)));
-   const completion = (waiting=false) => canComplete && <Action className={css.stopDone} disabled={waiting} run={async () => {
+   const completion = (waiting=false) => canComplete && <Action className={css.stopDone} disabled={driverPreview || waiting} run={async () => {
        const saved = await rpc(c,'rr_lease_driver_stop_done',{p_load_id:load.id,p_stop_key:stop.key});
        if (saved !== true) throw Error('Completion could not be confirmed. Refresh this load and try again.');
      }} done={() => setRouteVersion(v => v+1)}>{waiting ? 'Waiting for arrival to sync…' : 'Complete ' + label.toLowerCase()}</Action>;
    return <div className={css.stack} id={'rr-detention-'+load.id+'-'+stop.key}>
-     {guide && <StopArrivalGuide key={load.id + ':' + stop.key}
+     {guide && <StopArrivalGuide key={load.id + ':' + stop.key} readOnly={driverPreview}
        load={load} stop={{...stop,address:stopPresentation(load,stop,stops).address}} label={label} quickTools={quickTools} completionAction={completion} canArrive={!completed && (arrivalActive || staged) && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
        beforeArrival={staged ? ()=>confirmStart('record your arrival at '+label.toLowerCase()+' · '+(stop.place || stop.address || 'this stop')) : undefined}
        recordArrival={() => rpc(c, 'rr_lease_driver_stop_arrive', {p_load_id:load.id, p_stop_key:stop.key})}
        onRecorded={() => setRouteVersion(version => version + 1)}/>}
-     {personalLayout && activeFreight && stop.kind === 'pickup' && <PickupBol key={'bol-'+load.id+'-'+stop.key}
+     {personalLayout && !driverPreview && activeFreight && stop.kind === 'pickup' && <PickupBol key={'bol-'+load.id+'-'+stop.key}
        requestApi={api} load={load} stop={stop} label={label} transportFile={transportFile} onFilePicked={onFilePicked}/>}
      {!guide && <>{quickTools}{completion()}</>}
      {!personalLayout && stop.doneAt && <strong className={css.green}>{label} done ✓</strong>}
      {stop.pods.map(p=><div key={p.id}>
-       {p.original ? <OriginalLink id={p.id} label={(p.rejected ? 'Rejected POD · ' : 'View POD · ') + p.name}/> : <small>{p.name} · Received for review</small>}
+       {p.original ? <OriginalLink id={p.id} driverPreview={driverPreview} label={(p.rejected ? 'Rejected POD · ' : 'View POD · ') + p.name}/> : <small>{p.name} · Received for review</small>}
      </div>)}
-     {personalLayout && canUpload && stop.kind==='delivery' && <PodUpload loadId={load.id} loadNumber={load.load_number} brokerName={load.broker_name}
+     {personalLayout && !driverPreview && canUpload && stop.kind==='delivery' && <PodUpload loadId={load.id} loadNumber={load.load_number} brokerName={load.broker_name}
        stop={stop} stopLabel={label} needsCorrection={stop.pods.some(p=>p.rejected) && !stop.pods.some(p=>!p.rejected)}
        addendum={acceptsAddendum} done={done} transportFile={transportFile} onFilePicked={onFilePicked}/>}
    </div>;
@@ -375,12 +381,12 @@ function LoadDetails({load:sourceLoad,pods,driverView,personalLayout,refresh,don
  <h3>Broker rules</h3><dl className={css.pairs}>{['tracking','detention','layover','lumper','podDeadline'].map(k=><div key={k}><dt>{k==='podDeadline'?'POD deadline':k}</dt><dd>{load.broker_rules?.[k]||'Not confirmed'}</dd></div>)}</dl>
  {load.reefer_instructions&&<p>{load.reefer_instructions}</p>}{load.steps?.map((s,i)=><p key={i}><strong>{s.title}</strong> · {s.detail}</p>)}
  <p>{!personalLayout && <>Recorded gross: {money(load.gross_cents)} · </>}{load.payment_deadline?'Payment deadline '+formatDay(load.payment_deadline):'Payment deadline pending'}</p>
- <ReadState state={docs}>{ds=><div className={css.stack}>{ds.map(d=><OriginalLink key={d.id} id={d.id} label={d.kind==='ratecon' && !personalLayout?'View Rate Con PDF':d.kind+' · '+d.file_name}/>)}</div>}</ReadState>
+ <ReadState state={docs}>{ds=><div className={css.stack}>{ds.map(d=><OriginalLink key={d.id} id={d.id} driverPreview={driverPreview} label={d.kind==='ratecon' && !personalLayout?'View Rate Con PDF':d.kind+' · '+d.file_name}/>)}</div>}</ReadState>
  {pods.filter(x=>x.review_status==='REJECTED').map(x=><p className={css.red} key={x.document_id}>Rejected: {x.rejection_reason}</p>)}
  </>;
  function personalCard(acceptance) {
    const controls = <>
-     {acceptance?.control || (ratecon && <PilotRateconReview key={ratecon.id} client={c} doc={ratecon} review={review?.id===ratecon.id?review:null} onReviewed={cacheReview} label="Rate Con PDF"/>)}
+     {acceptance?.control || (ratecon && <PilotRateconReview key={ratecon.id} client={c} doc={ratecon} driverPreview={driverPreview} review={review?.id===ratecon.id?review:null} onReviewed={cacheReview} label="Rate Con PDF"/>)}
      {acceptance?.issue}
      {!driverView && !deliveries.length && pod}
    </>;
@@ -405,8 +411,15 @@ function LoadDetails({load:sourceLoad,pods,driverView,personalLayout,refresh,don
  {more}{pod}
  </div></details>;
 }
-function Loads({operator,driverView,personalLayout,refresh,done,transportFile,onFilePicked}){
- const c=usePortalClient(),state=useRead(async()=>{const [loads,pods]=await Promise.all([allRows(()=>c.from('rr_lease_loads').select(loadFields+',billing_channel,broker_rules,final_pod_id,ledger_mode,cancelled_at,load_type,tonu_confirmation_id,pod_received_at,updated_at').eq('operator_id',operator.id).order('updated_at',{ascending:false}).order('id')),rpc(c,'rr_lease_step3_pod_status',{p_operator_id:operator.id})]);return {loads,pods}},[c,operator.id,refresh],{keepWhileRefreshing:true});
+function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,done,transportFile,onFilePicked}){
+ const c=usePortalClient(),state=useRead(async()=>{
+   const [loads,pods]=await Promise.all([allRows(()=>{
+     let query=c.from('rr_lease_loads').select(loadFields+',billing_channel,broker_rules,final_pod_id,ledger_mode,cancelled_at,load_type,tonu_confirmation_id,pod_received_at,updated_at').eq('operator_id',operator.id);
+     if (driverPreview) query=query.neq('status','staging');
+     return query.order('updated_at',{ascending:false}).order('id');
+   }),rpc(c,'rr_lease_step3_pod_status',{p_operator_id:operator.id})]);
+   return {loads,pods};
+ },[c,operator.id,refresh,driverPreview],{keepWhileRefreshing:true});
  const corrections = useRead(async () => {
    const {data, error} = await c.rpc('rr_lease_pod_correction_loads', {p_operator_id:operator.id});
    if (error?.code === 'PGRST202' || error?.code === '42883') return [];
@@ -423,7 +436,7 @@ function Loads({operator,driverView,personalLayout,refresh,done,transportFile,on
      return {...previous,[load.id]:{revision,finished,day}};
    });
  },[]);
- const unassignedUpload = <details className={css.panel}><summary>Add POD without a load</summary><div className={css.detail}><PodUpload done={done}/></div></details>;
+ const unassignedUpload = !driverPreview && <details className={css.panel}><summary>Add POD without a load</summary><div className={css.detail}><PodUpload done={done}/></div></details>;
  return <div className={css.stack}>
  {transportFile && <aside className={css.podReceipt} data-operator-update-pending="true">
    <div role="status"><strong>Choose the load for this BOL</strong><small>Open Pickup BOL at the matching pickup to use your scan.</small></div>
@@ -450,7 +463,7 @@ function Loads({operator,driverView,personalLayout,refresh,done,transportFile,on
    completed={completed} onProgress={personalLayout ? reportProgress : undefined}
    acceptsAddendum={corrections.value?.includes(load.id) || false} key={load.id} load={load}
    transportFile={transportFile} onFilePicked={onFilePicked} pods={pods.filter(p=>p.load_id===load.id)}
-   driverView={driverView} personalLayout={personalLayout} refresh={refresh} done={done}/>;
+   driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={done}/>;
  const historyWeek=<label>Week<input type="date" value={week} onChange={e=>{if(e.target.value)setWeek(weekStart(e.target.value))}}/></label>;
  const previous=history.map(load => card(load,personalLayout));
  if (!personalLayout) return <><h2>Active loads</h2>{active.length ? active.map(load => card(load)) : <p>No assigned loads.</p>}
@@ -483,7 +496,8 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  const own=operator.workspace_kind==='carrier'&&operator.carrier_user_id===session.user.id;
  const company=operators.some(o=>o.workspace_kind==='carrier'&&o.carrier_user_id===session.user.id);
  const driverView=operator.workspace_kind==='leased' && operator.driver_user_id===session.user.id;
- const personalLayout=own || driverView;
+ const driverPreview=operator.workspace_kind==='leased' && operator.carrier_user_id===session.user.id && !driverView;
+ const personalLayout=own || driverView || driverPreview;
  const [podLoadId,setPodLoadId]=useState(null);
  useEffect(()=>{
    if (!company) return;
@@ -523,11 +537,13 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  }
  const noticeWorkspace = openNotice && operators.find(o=>o.id===openNotice.operatorId);
  const ownerInbox = own && tab!=='company';
- const workspaceFeedTarget = (driverView || ownerInbox) && noticeWorkspace?.id===operator.id;
+ const workspaceFeedTarget = (driverView || (driverPreview && tab!=='company') || ownerInbox) && noticeWorkspace?.id===operator.id;
  const carrierFeedTarget = !workspaceFeedTarget && tab==='company' && company && noticeWorkspace?.workspace_kind==='carrier' && noticeWorkspace.carrier_user_id===session.user.id;
  const driverNavigation = <>
  <header className={css.topRow}>
-   <h1 className={css.wordmark}>RoadReady</h1>
+   <div><h1 className={css.wordmark}>RoadReady</h1>
+     {driverPreview && tab!=='company' && <small>Viewing {operator.driver_name || operator.company_name}</small>}
+   </div>
    <details className={css.profile} ref={profile}><summary>Profile</summary>
      <div className={css.profileMenu}><strong>{operator.driver_name}</strong><small>{operator.company_name}</small>
        {workspacePicker}
@@ -547,13 +563,13 @@ export default function Step3Workspace({operator,session,operators,workspacePick
      <span>{label}</span>
    </button>)}
  </nav>
- {driverView && <>
+ {(driverView || (driverPreview && tab!=='company')) && <>
    <div ref={setNoticeTarget} />
-   <DriverNotices key={operator.id} operatorId={operator.id} openNotice={workspaceFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>
+   <DriverNotices key={operator.id} operatorId={operator.id} driverPreview={driverPreview} openNotice={workspaceFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>
  </>}
  </>;
 
- return <PendingArrivalProvider enabled={personalLayout} client={arrivalClient} operatorId={operator.id} userId={session.user.id}>{!personalLayout && workspacePicker}<section className={personalLayout ? css.shell+' '+css.driverShell : css.shell} data-driver-portal={personalLayout || undefined} data-operator-update-pending={transportFile ? 'true' : undefined} data-operator-passive-view={Boolean(personalLayout && (tab === 'load' || tab === 'pay'))} data-theme={dark?'dark':'light'}>
+ return <PendingArrivalProvider enabled={own || driverView} client={arrivalClient} operatorId={operator.id} userId={session.user.id}>{!personalLayout && workspacePicker}<section className={personalLayout ? css.shell+' '+css.driverShell : css.shell} data-driver-portal={personalLayout || undefined} data-operator-update-pending={transportFile ? 'true' : undefined} data-operator-passive-view={Boolean(personalLayout && (tab === 'load' || tab === 'pay'))} data-theme={dark?'dark':'light'}>
  {personalLayout ? driverNavigation : <>
  <header className={css.hero}><div><small>{operator.driver_name}</small><h1>{operator.company_name}</h1></div><button type="button" aria-pressed={dark} onClick={()=>setDark(v=>!v)}>{dark?'Light mode':'Dark mode'}</button></header>
  <nav className={css.tabs} aria-label="Operator tabs" data-operator-navigation>{[['load','LOAD'],['pay','PAY'],['docs','DOCS'],['truck','TRUCK']].map(([key,label])=><button key={key} aria-pressed={tab===key} type="button" onClick={()=>{clearPodLoad();setTab(key)}}>{label}</button>)}</nav>
@@ -563,7 +579,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    openNotice={workspaceFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>}
  {noticeWorkspace && !workspaceFeedTarget && !carrierFeedTarget && <aside className={css.targetedNotice} aria-label={'Notice for '+noticeWorkspace.company_name}>
    <div><strong>{noticeWorkspace.company_name}</strong><button type="button" onClick={onDismissNotice}>Close notice</button></div>
-   <DriverNotices key={noticeWorkspace.id} operatorId={noticeWorkspace.id} openNotice={openNotice} onNoticeOpened={onNoticeOpened}/>
+   <DriverNotices key={noticeWorkspace.id} operatorId={noticeWorkspace.id} driverPreview={noticeWorkspace.workspace_kind==='leased' && noticeWorkspace.driver_user_id!==session.user.id} openNotice={openNotice} onNoticeOpened={onNoticeOpened}/>
  </aside>}
  <div className={css.content}>{!personalLayout&&<div className={css.bar}><small>{tab==='company'?'Private carrier controls':operator.company_name}</small><button type="button" onClick={reload}>Refresh</button></div>}
  <PendingArrivalStatus/>
@@ -571,11 +587,12 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    <div role="status"><strong>{receipt.message}</strong><small>Load #{receipt.loadNumber} · {receipt.fileName}</small></div>
    <button type="button" aria-label="Dismiss upload receipt" onClick={() => setReceipt(null)}>Close</button>
  </aside>}
- {tab==='load'&&<Loads transportFile={transportFile} onFilePicked={()=>setTransportFile(null)} operator={operator} driverView={driverView} personalLayout={personalLayout} refresh={refresh} done={received=>{setReceipt(received);reload()}}/>}
- {tab==='pay'&&(own?<OwnPay operator={operator} refresh={refresh}/>:<DriverPay operator={operator} refresh={refresh}/>)}
- {tab==='docs' && (driverView ? <>
+ {tab==='load'&&<Loads transportFile={transportFile} onFilePicked={()=>setTransportFile(null)} operator={operator} driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={received=>{setReceipt(received);reload()}}/>}
+ {tab==='pay'&&(own?<OwnPay operator={operator} refresh={refresh}/>:<DriverPay operator={operator} refresh={refresh} driverPreview={driverPreview}/>)}
+ {tab==='docs' && (driverView || driverPreview ? <>
    <OperatorWallet operatorId={operator.id} refresh={refresh} portal/>
-   <DotOffline operator={operator} userId={session.user.id} refresh={refresh} walletShown/>
+   {driverPreview ? <section className={css.panel}><div className={css.detail}><h2>DOT inspection</h2><p>The offline inspection pack is on the driver’s device.</p></div></section>
+     : <DotOffline operator={operator} userId={session.user.id} refresh={refresh} walletShown/>}
  </> : <><DotOffline operator={operator} userId={session.user.id} refresh={refresh}/><OperatorWallet operatorId={operator.id} refresh={refresh}/></>)}
  {tab!=='truck' && truckScan && <aside className={css.podReceipt} aria-label="Maintenance receipt">
    <div role="status">{truckScan.phase==='saved' ? truckScan.message : truckScan.phase==='reading' ? 'Reading receipt…' :
@@ -583,7 +600,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    <button type="button" onClick={()=>selectTab('truck')}>View receipt</button>
    {truckScan.phase==='saved'&&<button type="button" onClick={()=>setTruckScan(null)}>Dismiss</button>}
  </aside>}
- {(tab==='truck'||truckScan)&&<div hidden={tab!=='truck'}><TruckTools operator={operator} refresh={refresh} done={reload} onScanStatus={setTruckScan}
+ {(tab==='truck'||truckScan)&&<div hidden={tab!=='truck'}><TruckTools operator={operator} refresh={refresh} done={reload} driverPreview={driverPreview} onScanStatus={setTruckScan}
    onChooseLoad={file=>{setTransportFile(file);selectTab('load')}}/></div>}
  {tab==='company'&&company&&<CarrierControl operators={operators.filter(o=>o.carrier_user_id===session.user.id)} refresh={refresh} done={reload} podLoadId={podLoadId} onClearPodLoad={clearPodLoad}
    openNotice={carrierFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>}

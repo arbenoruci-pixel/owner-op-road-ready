@@ -9,6 +9,10 @@ assert.ok(['127.0.0.1','localhost'].includes(new URL(origin).hostname), 'Use a l
 const uid = '00000000-0000-4000-8000-000000000001';
 const operatorId = '00000000-0000-4000-8000-000000000002';
 const loadId = '00000000-0000-4000-8000-000000000003';
+const carrierUserId = '00000000-0000-4000-8000-000000000011';
+const carrierSpace = {id:'00000000-0000-4000-8000-000000000012',workspace_kind:'carrier',carrier_user_id:carrierUserId,
+  company_name:'Fixture office',driver_name:'Fixture owner'};
+const deliveredLoadId = '00000000-0000-4000-8000-000000000013';
 const operator = {id:operatorId, workspace_kind:'leased', driver_user_id:uid, company_name:'Fixture carrier', driver_name:'Fixture driver'};
 const load = {
   id:loadId, operator_id:operatorId, load_number:'FIX-100', broker_name:'Fixture brokerage',
@@ -28,7 +32,9 @@ async function visit(browser, viewport, options = {}) {
   const context = await browser.newContext({viewport, isMobile:true, hasTouch:true, serviceWorkers:'block'});
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
-  const sessionUser = {id:uid, email:'driver@example.test', aud:'authenticated', role:'authenticated', app_metadata:{}, user_metadata:{}};
+  const office = options.profile === 'carrier';
+  const sessionUser = {id:office ? carrierUserId : uid, email:office ? 'office@example.test' : 'driver@example.test',
+    aud:'authenticated', role:'authenticated', app_metadata:{}, user_metadata:{}};
   await context.addInitScript(({sessionUser}) => {
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.fixtureClipboard=text;}}});
     document.addEventListener('click', event => {
@@ -78,6 +84,7 @@ async function visit(browser, viewport, options = {}) {
   });
   await context.route('**/*', async route => {
     const req = route.request(), url = new URL(req.url());
+    if (office && url.origin === origin && ['/api/operator/intake/review','/api/operator/imports/review'].includes(url.pathname) && req.method() === 'GET') return route.fulfill({json:{}});
     if (url.origin === origin && (req.method() === 'GET' || url.pathname.startsWith('/__nextjs')) && !url.pathname.startsWith('/api/')) return route.continue();
     if (url.origin === origin && url.pathname === '/api/operator/bol/review-link' && req.method() === 'POST') {
       assert.deepEqual(req.postDataJSON(),{loadId,stopKey:pickup.key,documentId:bolId});
@@ -95,15 +102,33 @@ async function visit(browser, viewport, options = {}) {
     if (req.method() === 'OPTIONS') return route.fulfill({status:204});
     switch (name) {
       case 'rr_lease_open_driver_workspace':
-        data = [options.owner ? {...operator,workspace_kind:'carrier',driver_user_id:null,carrier_user_id:uid} : operator];
+        data = office ? [carrierSpace,{...operator,carrier_user_id:carrierUserId}] : [options.owner ? {...operator,workspace_kind:'carrier',driver_user_id:null,carrier_user_id:uid} : operator];
         break;
-      case 'rr_lease_loads': data = [{...load,load_number:options.ratecon ? 'TEST-FIX-100' : load.load_number,broker_rules:{
+      case 'rr_lease_loads':
+        if (options.profile) {
+          data = url.searchParams.get('operator_id') !== 'eq.'+operator.id ? [] : [load,
+            {...load, id:deliveredLoadId, load_number:'Delivered fixture', pickup_address:'101 Main St, Dallas, TX 75201', delivery_address:'202 Main St, Austin, TX 78701'}];
+          if (office && data.length && url.searchParams.get('status') !== 'neq.staging') {
+            data.push({...load,id:'00000000-0000-4000-8000-000000000014',status:'staging',load_number:'PRIVATE-OFFICE-DRAFT'});
+          }
+          break;
+        }
+        data = [{...load,load_number:options.ratecon ? 'TEST-FIX-100' : load.load_number,broker_rules:{
         ...(options.broker === false ? {} : load.broker_rules),
         ...(options.phone ? {brokerPhone:options.phone} : {}),
       }}]; break;
-      case 'rr_lease_driver_route': data = stops; break;
+      case 'rr_lease_driver_route':
+        data = req.postDataJSON().p_load_id === deliveredLoadId
+          ? [{...pickup,place:'Completed shipper',address:'101 Main St, Dallas, TX 75201'}, {...delivery,place:'Completed receiver',address:'202 Main St, Austin, TX 78701',doneAt:new Date().toISOString()}]
+          : stops;
+        break;
       case 'rr_driver_notices': data = {items:[],total:0}; break;
       case 'rr_lease_documents':
+        if (options.profile && url.searchParams.get('load_id') === 'eq.'+loadId) {
+          data = [{id:'public-pod',kind:'pod',file_name:'driver-visible.pdf',is_ready:true}];
+          if (office && url.searchParams.get('operator_visible') !== 'eq.true') data.push({id:'internal',kind:'carrier',file_name:'office-only.pdf',is_ready:true});
+          break;
+        }
         data = url.searchParams.has('kind') ? (options.ratecon?.doc || null) : options.ratecon ? [options.ratecon.doc] : [];
         break;
       case 'rr_lease_download_chunk':
@@ -145,6 +170,10 @@ async function visit(browser, viewport, options = {}) {
       }
       case 'rr_driver_detention_stops':
       case 'rr_lease_pod_correction_loads': data = []; break;
+      case 'rr_lease_step3_worklist':
+      case 'rr_lease_step3_company_summary': data = {}; break;
+      case 'rr_lease_step3_firstline_proofs':
+      case 'rr_lease_pod_invoice_drafts': data = []; break;
       case 'rr_lease_driver_stop_done': {
         const body = req.postDataJSON();
         assert.equal(body.p_load_id,loadId);
@@ -170,12 +199,21 @@ async function visit(browser, viewport, options = {}) {
         data = {arrivedAt:stop.arrivedAt,officeNotice:stop.officeNotice};
         break;
       }
+      case 'rr_lease_settlement_totals':
+      case 'rr_lease_wallet_documents':
+      case 'rr_lease_wallet_requirements':
+      case 'rr_lease_adjustments':
+      case 'rr_lease_driver_weekly_cost_rates':
+      case 'rr_lease_maintenance_receipt_history':
+        assert.ok(office);
+        data = [];
+        break;
       default: unexpected.push(req.method() + ' ' + url.pathname); return route.abort();
     }
     return route.fulfill({json:data});
   });
   await page.goto(origin + '/operator',{waitUntil:'domcontentloaded',timeout:30000});
-  const ready = options.podDates ? 'No assigned loads.' : pickup.place;
+  const ready = options.podDates || office ? 'No assigned loads.' : pickup.place;
   await page.getByText(ready,{exact:true}).first().waitFor({timeout:15000}).catch(async error => {
     console.error(await page.locator('body').innerText(), unexpected, errors); throw error;
   });
@@ -183,6 +221,54 @@ async function visit(browser, viewport, options = {}) {
     assert.deepEqual(errors,[]);
     assert.deepEqual(unexpected,[]);
   }};
+}
+
+async function driverProfilePreview(browser) {
+  const viewport = {width:375,height:667};
+  const driver = await visit(browser,viewport,{profile:'driver'});
+  const office = await visit(browser,viewport,{profile:'carrier'});
+  try {
+    const profile = office.page.locator('summary').filter({hasText:/^Profile$/});
+    await profile.click();
+    await office.page.getByLabel('Workspace').selectOption(operator.id);
+    for (const fixture of [driver,office]) {
+      const {page} = fixture;
+      const tabs = page.getByRole('navigation',{name:'Operator tabs'});
+      assert.deepEqual(await tabs.getByRole('button').allTextContents(), ['LOAD','PAY','DOCS','TRUCK']);
+      await page.locator('[data-driver-portal="true"]').waitFor();
+      await page.getByText(pickup.place,{exact:true}).waitFor();
+      const row = page.locator('details[data-compact] > summary').filter({hasText:'Dallas, TX → Austin, TX'});
+      await row.getByText(/POD missing/).waitFor();
+      assert.equal(await row.evaluate(el=>el.parentElement.open),false);
+      assert.equal(await page.getByText('PRIVATE-OFFICE-DRAFT',{exact:false}).count(),0);
+      assert.equal(await page.getByText('office-only.pdf',{exact:false}).count(),0);
+      assert.ok(await page.getByText('driver-visible.pdf',{exact:false}).count());
+    }
+    const currentStage = page => page.locator('li[data-current] > details > summary').first().innerText();
+    assert.equal(await currentStage(office.page), await currentStage(driver.page));
+    assert.equal(await driver.page.getByRole('button',{name:'Arrive at shipper'}).first().isEnabled(),true);
+    assert.equal(await office.page.locator('button:enabled').filter({hasText:'Arrive at shipper'}).count(),0);
+    const menu = office.page.getByRole('navigation',{name:'Operator tabs'});
+    await menu.getByRole('button',{name:'PAY'}).click();
+    await office.page.getByRole('heading',{name:'Weekly pay',exact:true}).waitFor();
+    await menu.getByRole('button',{name:'DOCS'}).click();
+    await office.page.getByRole('heading',{name:'Documents',exact:true}).waitFor();
+    await menu.getByRole('button',{name:'TRUCK'}).click();
+    await office.page.getByRole('heading',{name:'Truck maintenance',exact:true}).waitFor();
+    assert.equal(await office.page.getByRole('button',{name:'Manual entry'}).isDisabled(),true);
+    await profile.click();
+    assert.equal(await office.page.getByRole('button',{name:'Enable load alerts'}).count(),0);
+    await office.page.getByRole('button',{name:'Company control'}).click();
+    await office.page.getByRole('heading',{name:'Company control · private'}).waitFor();
+    await profile.click();
+    await office.page.getByLabel('Workspace').selectOption(carrierSpace.id);
+    await office.page.getByText('No assigned loads.',{exact:true}).waitFor();
+    assert.equal(office.arrivals(),0);
+    assert.deepEqual(office.completions,[]);
+    driver.check(); office.check();
+  } finally {
+    await Promise.all([driver.context.close(),office.context.close()]);
+  }
 }
 
 async function historyWeekForPods(browser) {
@@ -500,6 +586,7 @@ try {
     await context.close();
   }
   await pickupBolHandoff(browser);
+  await driverProfilePreview(browser);
   await guidedStops(browser,false);
   await guidedStops(browser,true);
   await acceptTrainingLoad(browser);

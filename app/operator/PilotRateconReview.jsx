@@ -1,10 +1,10 @@
 'use client';
 
 import {useEffect, useId, useRef, useState} from 'react';
-import {loadOriginal} from './portalData.js';
+import {driverSharedDocuments,loadOriginal} from './portalData.js';
 import styles from './operator.module.css';
 
-export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading = "Rate confirmation"}) {
+export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading = "Rate confirmation", driverPreview=false}) {
   const dialog = useRef(null);
   const pages = useRef(null);
   const title = useId();
@@ -28,6 +28,10 @@ export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading
     setMessage('Opening PDF…');
     setError('');
     async function render() {
+      if (driverPreview) {
+        const {data,error} = await driverSharedDocuments(client,'id').eq('id',doc.id).eq('is_current',true).maybeSingle();
+        if (error || !data) throw Error('Rate confirmation unavailable.');
+      }
       const [pdfjs, blob] = await Promise.all([
         import('pdfjs-dist/build/pdf.mjs'),
         original.current || loadOriginal(client, doc),
@@ -69,7 +73,7 @@ export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading
       active = false;
       if (task) void task.destroy().catch(() => {});
     };
-  }, [client, doc, attempt, onReviewed]);
+  }, [client, doc, attempt, onReviewed, driverPreview]);
 
   return <dialog ref={dialog} className={styles.pdfDialog} aria-labelledby={title}
     onCancel={event => { event.preventDefault(); onClose(); }}>
@@ -88,7 +92,7 @@ export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading
   </dialog>;
 }
 
-export default function PilotRateconReview({client, doc, review, onReviewed, accepted, label}) {
+export default function PilotRateconReview({client, doc, review, onReviewed, accepted, label, driverPreview=false}) {
   const [open, setOpen] = useState(false);
   const opener = useRef(null);
   function close() {
@@ -100,6 +104,6 @@ export default function PilotRateconReview({client, doc, review, onReviewed, acc
       aria-haspopup="dialog" onClick={() => setOpen(true)}>
       {label || (accepted || review ? 'View rate confirmation' : 'Review rate confirmation')}
     </button>
-    {open && <PdfDialog client={client} doc={doc} cachedBlob={review?.blob} onReviewed={onReviewed} onClose={close}/>}
+    {open && <PdfDialog client={client} doc={doc} cachedBlob={review?.blob} driverPreview={driverPreview} onReviewed={onReviewed} onClose={close}/>}
   </>;
 }

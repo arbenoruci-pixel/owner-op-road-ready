@@ -16,7 +16,7 @@ import css from './maintenance.module.css';
 const fileTypes=['application/pdf','image/jpeg','image/png'];
 const editableAmount=cents=>Number.isSafeInteger(cents) ? (cents/100).toFixed(2) : '';
 
-export default function TruckTools({operator,refresh,done,onChooseLoad,onScanStatus}) {
+export default function TruckTools({operator,refresh,done,onChooseLoad,onScanStatus,driverPreview=false}) {
   const client=usePortalClient();
   const state=useRead(()=>listMaintenanceReceipts(client,operator.id),[client,operator.id,refresh]);
   const [draft,setDraft]=useState(null),[scan,setScan]=useState(null),[url,setUrl]=useState(null);
@@ -122,7 +122,7 @@ export default function TruckTools({operator,refresh,done,onChooseLoad,onScanSta
   const matched=match&&<ServiceRecord record={match} client={client}/>;
   const selecting=scan && scan.phase!=='saved';
   return <div className={css.root} data-operator-update-pending={Boolean(draft||selecting||Scanner||opening||busy)}>
-    <input hidden ref={fileInput} type="file" accept={fileTypes.join(',')} aria-label="Choose service receipt" onChange={e=>{
+    <input hidden disabled={driverPreview} ref={fileInput} type="file" accept={fileTypes.join(',')} aria-label="Choose service receipt" onChange={e=>{
       const next=e.target.files?.[0];e.target.value='';void selectFile(next).catch(err=>setError(err.message));
     }}/>
     {selecting ? <ScanReceiptTotal key={scan.id} scan={{...scan,progress,error:error || scan.error}} originalUrl={url}
@@ -137,12 +137,12 @@ export default function TruckTools({operator,refresh,done,onChooseLoad,onScanSta
       : <div className={css.dashboard}><header><h2>Truck maintenance</h2></header>
         <MaintenanceOverview records={state.value} loadError={state.error} client={client}/>
         <div className={css.captureBar}>
-          {canScan && <button type="button" className={css.scanButton} disabled={opening} onClick={openScan}>
+          {canScan && <button type="button" className={css.scanButton} disabled={driverPreview || opening} onClick={openScan}>
             <MaintenanceIcon name="scan"/>{opening?'Opening camera…':'Scan receipt'}
           </button>}
           <div className={css.captureOptions}>
-            <button type="button" onClick={()=>fileInput.current?.click()}><MaintenanceIcon name="file"/>Choose file</button>
-            <button type="button" onClick={startManual}><MaintenanceIcon name="edit"/>Manual entry</button>
+            <button type="button" disabled={driverPreview} onClick={()=>fileInput.current?.click()}><MaintenanceIcon name="file"/>Choose file</button>
+            <button type="button" disabled={driverPreview} onClick={startManual}><MaintenanceIcon name="edit"/>Manual entry</button>
           </div>
         </div>
         {(scan?.phase==='saved' || message) && <div className={css.savedNote}>

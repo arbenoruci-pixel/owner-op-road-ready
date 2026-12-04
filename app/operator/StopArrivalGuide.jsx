@@ -59,7 +59,7 @@ function ReadAloud({text}) {
   </div>;
 }
 
-function InstructionActions({item, load, stop}) {
+function InstructionActions({item, load, stop, readOnly}) {
   function openBol() {
     const panel = document.getElementById('rr-pickup-bol-' + load.id + '-' + stop.key);
     if (!panel) return;
@@ -69,14 +69,14 @@ function InstructionActions({item, load, stop}) {
   }
   return <div className={css.actions}>
     <ReadAloud text={item.body}/>
-    {stop.kind === 'pickup' && load.load_type === 'FREIGHT' && ['assigned','picked_up','delivered'].includes(load.status) && requestsBrokerBol(item) &&
+    {!readOnly && stop.kind === 'pickup' && load.load_type === 'FREIGHT' && ['assigned','picked_up','delivered'].includes(load.status) && requestsBrokerBol(item) &&
       <button type="button" onClick={openBol}>Open pickup BOL</button>}
     {stepPhones(item, load).map((phone, i) => <a key={phone.href + i} href={phone.href}>Call {phone.label}</a>)}
     {stepPhones(item, load, 'sms').map((phone, i) => <a key={phone.href + i} href={phone.href}>Text {phone.label}</a>)}
   </div>;
 }
 
-function Instructions({items, load, stop, label, arrived, close}) {
+function Instructions({items, load, stop, label, arrived, readOnly, close}) {
   const storageKey = guideStorageKey(load.id, stop.key, items);
   // Viewing instructions before arrival never marks them reviewed.
   const [index, setIndex] = useState(() => arrived ? readPosition(storageKey, items.length) : 0);
@@ -97,7 +97,7 @@ function Instructions({items, load, stop, label, arrived, close}) {
     {item ? <>
       <small>Step {index + 1} of {items.length}{item.label !== item.body && ' · ' + item.label}</small>
       <p className={css.instruction} aria-live="polite">{item.body}</p>
-      <InstructionActions key={index} item={item} load={load} stop={stop}/>
+      <InstructionActions key={index} item={item} load={load} stop={stop} readOnly={readOnly}/>
       <div className={css.actions}>
         {index > 0 && <button type="button" onClick={() => go(index - 1)}>Back</button>}
         <button className={css.primary} type="button" onClick={() => go(index + 1)}>
@@ -178,7 +178,7 @@ function ArrivalEmailSheet({load, stop, label, at, open, close, status}) {
   </dialog>;
 }
 
-export default function StopArrivalGuide({load, stop, label, canArrive, isExpected, beforeArrival, recordArrival, onRecorded, completionAction, quickTools}) {
+export default function StopArrivalGuide({load, stop, label, canArrive, isExpected, beforeArrival, recordArrival, onRecorded, completionAction, quickTools, readOnly=false}) {
   const items = stopGuideItems(load, stop);
   const timed = items.find(item => /\b(?:ahead|in advance|before arriv\w*|prior to arriv\w*|before check[ -]?in|en route|before pickup|before delivery|minutes? (?:out|away|prior)|hours? (?:out|away|prior))\b/i.test(item.body));
   const localRule = items.find(item => /^(At this stop|Pickup instruction|Delivery instruction|Reefer instructions)$/i.test(item.label) || /\b(check[ -]?in|dock|gate|appointment|pickup|delivery|temperature|seal|lumpers?)\b/i.test(item.label));
@@ -204,7 +204,7 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
   const available = canArrive && !stop.doneAt && !stop.pods?.length && !stop.arrivalNeedsReview && stop.arrivalEnabled !== false &&
     Object.hasOwn(stop, 'arrivedAt');
   async function arrive() {
-    if (!available || reportedAt || lock.current) return;
+    if (readOnly || !available || reportedAt || lock.current) return;
     lock.current = true;
     setBusy(true);
     setError('');
@@ -263,16 +263,16 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
         <button type="button" disabled={busy} onClick={() => setConfirm(false)}>Back</button>
         <button type="button" className={css.primary} disabled={busy} onClick={arrive}>{busy ? 'Saving arrival…' : 'Confirm arrival'}</button>
       </div>
-    </section> : <button type="button" className={css.arriveAction} data-expected={isExpected || undefined} disabled={busy}
+    </section> : <button type="button" className={css.arriveAction} data-expected={isExpected || undefined} disabled={busy || readOnly}
         onClick={() => isExpected ? arrive() : setConfirm(true)}>
         <ActionIcon/>{busy ? 'Saving arrival…' : 'Arrive at ' + facility}
       </button>)}
     {error && <p role="alert">{error}</p>}
     {showEmail && <>
-      <button type="button" className={css.emailAction} ref={mailLauncher} aria-haspopup="dialog" onClick={() => setMailOpen(true)}>
+      <button type="button" className={css.emailAction} ref={mailLauncher} disabled={readOnly} aria-haspopup="dialog" onClick={() => setMailOpen(true)}>
         <ActionIcon mail/> Email arrival update
       </button>
-      <ArrivalEmailSheet load={load} stop={stop} label={label} at={reportedAt} open={mailOpen} close={closeEmail} status={officeStatus}/>
+      {!readOnly && <ArrivalEmailSheet load={load} stop={stop} label={label} at={reportedAt} open={mailOpen} close={closeEmail} status={officeStatus}/>}
     </>}
     {quickTools}
     {reportedAt && finish}
@@ -283,15 +283,15 @@ export default function StopArrivalGuide({load, stop, label, canArrive, isExpect
     {!reportedAt && !open && priority && <section className={css.guide} aria-label={label + ' special instructions'} data-priority="true">
       <h4>{timed ? 'Before arrival' : label + ' instructions'}</h4>
       <p className={css.instruction}>{priority.body}</p>
-      <InstructionActions item={priority} load={load} stop={stop}/>
+      <InstructionActions item={priority} load={load} stop={stop} readOnly={readOnly}/>
     </section>}
     <div className={css.stopFollowUp}>
       {items.length > 0 && !open && <button type="button" className={css.ruleLauncher} ref={launcher} onClick={() => setOpen(true)}>
         <span aria-hidden="true">≡</span> {reportedAt ? 'Review stop instructions' : 'Preview stop instructions'} <small>({items.length})</small>
       </button>}
       {open && items.length > 0 && <Instructions key={(reportedAt ? 'arrived' : 'preview') + guideStorageKey(load.id, stop.key, items)}
-        items={items} load={load} stop={stop} label={label} arrived={Boolean(reportedAt)} close={closeGuide}/>}
-      {showEmail && canArrive && !stop.doneAt && !stop.pods?.length && <DetentionReminder
+        items={items} load={load} stop={stop} label={label} arrived={Boolean(reportedAt) && !readOnly} readOnly={readOnly} close={closeGuide}/>}
+      {showEmail && !readOnly && canArrive && !stop.doneAt && !stop.pods?.length && <DetentionReminder
         load={load} stop={stop} label={label} recordedAt={reportedAt} synced={Boolean(arrivedAt)}/>}
     </div>
     {!reportedAt && finish}
