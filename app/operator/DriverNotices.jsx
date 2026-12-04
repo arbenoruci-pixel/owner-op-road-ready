@@ -64,7 +64,7 @@ const pageSize = 20;
 const noticeIdPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const noticeDate = new Intl.DateTimeFormat('en-US', {month:'short',day:'numeric',year:'numeric'});
 
-export default function DriverNotices({operatorId, publish = false, openNotice:requestedNotice, onNoticeOpened}) {
+export default function DriverNotices({operatorId, publish = false, driverPreview = false, openNotice:requestedNotice, onNoticeOpened}) {
   const client = usePortalClient();
   const inbox = useRef(null), previousTop = useRef(null), lastFocused = useRef(null), resolved = useRef(null);
   const [page, setPage] = useState(0);
@@ -120,7 +120,7 @@ export default function DriverNotices({operatorId, publish = false, openNotice:r
       const prior = previousTop.current;
       const latestUnread = first.items.find(item => !item.is_read && prior &&
         (!prior.id || item.published_at > prior.date || (item.published_at === prior.date && item.id > prior.id)));
-      if (latestUnread && !target && !inbox.current?.open) setAlert(latestUnread);
+      if (!driverPreview && latestUnread && !target && !inbox.current?.open) setAlert(latestUnread);
       else setAlert(current=>first.items.some(item=>item.id === current?.id && !item.is_read) ? current : null);
       previousTop.current = {id:top?.id, date:top?.published_at};
       let selected = Math.min(page, Math.max(0, Math.ceil(first.total / pageSize) - 1));
@@ -148,7 +148,7 @@ export default function DriverNotices({operatorId, publish = false, openNotice:r
     }
     void load().catch(()=>{if (!control.signal.aborted) setError('Could not refresh driver notices.');});
     return () => control.abort();
-  }, [client, operatorId, page, refresh, target]);
+  }, [client, operatorId, page, refresh, target, driverPreview]);
 
   const linked = target && feed?.target === target && feed.result.items.find(item => item.id === target.id);
   useEffect(() => {
@@ -190,7 +190,8 @@ export default function DriverNotices({operatorId, publish = false, openNotice:r
     reload();
   }
   const display = feed?.target === target && feed?.requestedPage === page ? feed : null;
-  const unread = feed?.first.unread || 0;
+  // Read receipts belong to the signed-in person, including on a carrier's phone.
+  const unread = driverPreview ? 0 : feed?.first.unread || 0;
   const preview = unread ? feed.first.items.find(item=>!item.is_read) : null;
   return <>
     <details className={css.inbox} ref={inbox} data-unread={unread > 0 || undefined}
@@ -204,7 +205,7 @@ export default function DriverNotices({operatorId, publish = false, openNotice:r
         {preview && <span className={css.preview}>{preview.title}</span>}
       </summary>
       <div className={css.body}>
-        {publish && <><DriverPhoneAlertSettings operatorId={operatorId} noticeOnly/>
+        {publish && !driverPreview && <><DriverPhoneAlertSettings operatorId={operatorId} noticeOnly/>
           <PublishNotice workspaceId={operatorId} onPublished={() => choosePage(0)}/></>}
         {error && <div role="alert">{error} <button type="button" onClick={reload}>Retry</button></div>}
         {readError && <p role="alert">{readError}</p>}
@@ -216,18 +217,18 @@ export default function DriverNotices({operatorId, publish = false, openNotice:r
           <header><h3>{item.title}</h3><small>{noticeDate.format(new Date(item.published_at))}</small></header>
           <p>{item.message}</p>
           {item.source_url && <a href={item.source_url} target="_blank" rel="noreferrer">View source</a>}
-          {item.is_read ? <small>Read</small> : <button type="button" onClick={() => markRead(item.id)} disabled={Boolean(reading)}>
+          {!driverPreview && (item.is_read ? <small>Read</small> : <button type="button" onClick={() => markRead(item.id)} disabled={Boolean(reading)}>
             {reading === item.id ? 'Saving…' : 'Mark as read'}
-          </button>}
+          </button>)}
         </article>)}
         {display && display.result.total > pageSize && <nav aria-label="Notice pages">
           <button type="button" disabled={display.selected === 0} onClick={() => choosePage(display.selected-1)}>Newer</button>
           <button type="button" disabled={(display.selected+1)*pageSize >= display.result.total} onClick={() => choosePage(display.selected+1)}>Older</button>
         </nav>}
-        {!publish && <small>Manage phone alerts in Profile.</small>}
+        {!publish && !driverPreview && <small>Manage phone alerts in Profile.</small>}
       </div>
     </details>
-    {alert && <aside className={css.alert} aria-label="New driver notice">
+    {!driverPreview && alert && <aside className={css.alert} aria-label="New driver notice">
       <div role="status"><small>New driver notice</small><strong>{alert.title}</strong></div>
       <button type="button" onClick={()=>openNotice(alert.id)}>Open</button>
       <button type="button" aria-label="Dismiss alert" onClick={()=>setAlert(null)}>×</button>

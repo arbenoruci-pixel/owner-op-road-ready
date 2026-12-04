@@ -10,7 +10,7 @@ globalThis.React=React;
 const {default:Workspace,money}=await import('../../app/operator/Step3Workspace.jsx');
 const {PortalSession}=await import('../../app/operator/PortalSession.jsx');
 const fake={from(){throw Error('No DB read/write allowed while rendering')},rpc(){throw Error('No RPC allowed while rendering')},auth:{getUser(){throw Error('No Auth call while rendering')}}};
-const op={id:'driver-workspace',driver_name:'Fixture driver',company_name:'Fixture company',workspace_kind:'leased',carrier_user_id:'owner'};
+const op={id:'driver-workspace',driver_name:'Fixture driver',company_name:'Fixture company',workspace_kind:'leased',carrier_user_id:'owner',driver_user_id:'driver'};
 const own={id:'owner-workspace',driver_name:'Fixture owner',company_name:'Fixture carrier',workspace_kind:'carrier',carrier_user_id:'owner'};
 function render(operator,userId,operators){return renderToStaticMarkup(React.createElement(PortalSession.Provider,{value:fake},React.createElement(Workspace,{operator,session:{user:{id:userId}},operators})))}
 test('driver has four tabs, no company controls, no DB calls in initial render',()=>{const html=render(op,'driver',[op]);for(const label of ['LOAD','PAY','DOCS','TRUCK'])assert.match(html,new RegExp('>'+label+'<'));assert.doesNotMatch(html,/Company control|Private carrier controls|FirstLine private events/);assert.match(html,/Add POD without a load/)});

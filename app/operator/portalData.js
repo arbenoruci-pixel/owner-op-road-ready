@@ -38,6 +38,14 @@ export async function rows(query) {
 export const loadFields =
   'id,operator_id,load_number,broker_name,status,pickup_at,delivery_at,pickup_timezone,delivery_timezone,pickup_address,delivery_address,pickup_number,delivery_number,reefer_instructions,steps,actual_delivery_date,payment_deadline,gross_cents,operator_share_cents,carrier_share_cents,settlement_id';
 
+// Carrier RLS includes private office files and staging loads. A driver preview
+// reads only released, shared documents, including when opening a listed file.
+export function driverSharedDocuments(client, fields) {
+  return client.from('rr_lease_documents')
+    .select(fields + ',rr_lease_loads!rr_lease_documents_load_id_fkey!inner(status)')
+    .eq('is_ready',true).eq('operator_visible',true).neq('rr_lease_loads.status','staging');
+}
+
 export async function allRows(makeQuery) {
   const result = [];
   const pageSize = 200;

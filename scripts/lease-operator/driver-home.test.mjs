@@ -16,18 +16,17 @@ const operator = {
   carrier_user_id:'office', driver_user_id:'driver',
 };
 
-function workspace(user, selected = operator, workspacePicker) {
+function workspace(user, selected = operator, workspacePicker, operators = [selected]) {
   return renderToStaticMarkup(React.createElement(PortalSession.Provider, {value:{}},
-    React.createElement(Workspace, {operator:selected, operators:[selected], workspacePicker, session:{user:{id:user}}})));
+    React.createElement(Workspace, {operator:selected, operators, workspacePicker, session:{user:{id:user, email:user+'@example.test'}}})));
 }
 
-test('driver settings share one profile while the office keeps its existing controls', () => {
+test('driver settings share one profile', () => {
   const driver = workspace('driver');
   const profile = driver.match(/<details[^>]*><summary>Profile<\/summary>(.*?)<\/details>/s)?.[1];
   assert.ok(profile);
   for (const action of ['Refresh', 'Enable load alerts', 'Light mode', 'Sign out']) assert.ok(profile.includes(action));
   assert.equal((driver.match(/<svg[^>]*aria-hidden="true"/g)||[]).length, 4);
-  assert.doesNotMatch(workspace('office'), /<summary>Profile<\/summary>|data-driver-portal/);
 });
 
 test('owner opens their own loads in the driver layout with dispatch in Profile', () => {
@@ -43,9 +42,20 @@ test('owner opens their own loads in the driver layout with dispatch in Profile'
   assert.equal((html.match(/<svg[^>]*aria-hidden="true"/g) || []).length, 4);
   assert.equal((html.match(/Write a driver notice/g) || []).length, 1);
   assert.doesNotMatch(html, /Enable load alerts/);
-  const office = workspace('office', operator, picker);
-  assert.match(office, /^<select aria-label="Workspace"/);
-  assert.doesNotMatch(office, /data-driver-portal/);
+});
+
+test('selecting a leased driver keeps their mobile layout and the owner account controls', () => {
+  const own = {...operator, id:'office-workspace', workspace_kind:'carrier', driver_user_id:null};
+  const picker = React.createElement('select', {'aria-label':'Workspace'});
+  const preview = workspace('office', operator, picker, [own,operator]);
+  assert.match(preview, /data-driver-portal="true"/);
+  const profile = preview.match(/<summary>Profile<\/summary>(.*?)<\/details>/s)?.[1];
+  assert.ok(profile);
+  assert.match(profile, /Test driver/);
+  assert.match(profile, /aria-label="Workspace"/);
+  assert.match(profile, />Company control</);
+  assert.doesNotMatch(preview, /Enable load alerts|Enable detention alerts|Write a driver notice|Set my password/);
+  for (const label of ['LOAD','PAY','DOCS','TRUCK']) assert.ok(preview.includes('>'+label+'<'));
 });
 
 test('signed-in drivers can open the inbox and only dispatch gets the publishing form', async () => {

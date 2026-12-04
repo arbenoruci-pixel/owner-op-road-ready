@@ -99,6 +99,44 @@ test('17 iPhone photos can be selected together and all 17 pages are exported', 
   assert.ok(pdf.size <= 3*1024*1024);
 });
 
+test('dense 17- and 30-page scans adapt to encoder output, keeping every reviewed page', async t => {
+  const width = 1800, height = 2400;
+  const originals = new Map();
+  t.mock.method(URL, 'createObjectURL', blob => String(originals.get(blob)));
+  t.mock.method(URL, 'revokeObjectURL', () => {});
+  globalThis.Image = class {
+    naturalWidth = width;
+    naturalHeight = height;
+    set src(value) { this.pageNumber = Number(value); queueMicrotask(() => this.onload()); }
+  };
+  // Model a dense scan on a device whose JPEG encoder has a quality floor.
+  // Even at the old 1200-pixel preset it emits 216,000 bytes per page.
+  globalThis.document = {createElement:() => ({
+    getContext() { return {drawImage:image => { this.pageNumber = image.pageNumber; }}; },
+    toBlob(done, type, quality) {
+      const size = Math.ceil(this.width * this.height * Math.max(.20, quality * .28));
+      done(new Blob([Uint8Array.of(this.pageNumber), new Uint8Array(size)], {type}));
+    },
+  })};
+  t.after(() => { delete globalThis.Image; delete globalThis.document; });
+
+  for (const count of [17, MAX_POD_PHOTO_PAGES]) {
+    const scans = Array.from({length:count}, (_, index) => {
+      const preview = new Blob([new Uint8Array(400000)], {type:'image/jpeg'});
+      originals.set(preview, count - index);
+      return {width, height, preview};
+    });
+    const pdf = await buildPodScanPdf(scans);
+    assert.ok(pdf.size <= 3 * 1024 * 1024);
+    const result = await PDFDocument.load(await pdf.arrayBuffer());
+    assert.equal(result.getPageCount(), count);
+    for (const [index, sheet] of result.getPages().entries()) {
+      const objects = sheet.node.Resources().lookup(PDFName.of('XObject'), PDFDict);
+      assert.equal(objects.lookup(PDFName.of('Im0'), PDFRawStream).getContents()[0], count - index);
+    }
+  }
+});
+
 test('BOL and maintenance retain their existing eight-page limit', async () => {
   const pages = Array.from({length:9}, (_,i) => page(i+1));
   await assert.rejects(buildPodScanPdf(pages,'TEST','bol'), /Choose between 1 and 8/);

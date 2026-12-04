@@ -24,16 +24,19 @@ function PayHero({label, amount, status, week, count}) {
   </div>;
 }
 
-function Settlement({operator, statement, refresh}) {
+function Settlement({operator, statement, refresh, driverPreview}) {
   const operatorId = operator.id;
   const client = usePortalClient();
   const id = statement.settlement_id;
   const deps = [client, operatorId, id, refresh];
   const ledger = useRead(() => allRows(() => client.from('v_driver_ledger_entries').select('*')
     .eq('operator_id', operatorId).eq('settlement_id', id).order('created_at').order('id')), deps);
-  const routes = useRead(() => allRows(() => client.from('rr_lease_loads')
-    .select('id,load_number,broker_name,pickup_address,delivery_address,actual_delivery_date')
-    .eq('operator_id', operatorId).eq('settlement_id', id).order('id')), deps);
+  const routes = useRead(() => allRows(() => {
+    const query = client.from('rr_lease_loads')
+      .select('id,load_number,broker_name,pickup_address,delivery_address,actual_delivery_date')
+      .eq('operator_id', operatorId).eq('settlement_id', id);
+    return (driverPreview ? query.neq('status','staging') : query).order('id');
+  }), [...deps, driverPreview]);
   const payment = useRead(() => allRows(() => client.from('rr_lease_settlements')
     .select('id,status,paid_at,payment_reference,payment_amount_cents,expected_pay_date')
     .eq('operator_id', operatorId).eq('id', id).order('id')), deps);
@@ -97,7 +100,7 @@ function Settlement({operator, statement, refresh}) {
       <ReadState state={ledger}>{entries => entries.length ? entries.map(row => <article className={css.trip} key={row.id}>
         <strong>{row.entry_type.replaceAll('_', ' ')} · {money(row.amount_cents)}</strong><p>{row.description}</p>
         <small>{row.status} · Driver effect {money(row.driver_effect_cents)}</small>
-        {row.source_document_id ? <OriginalLink id={row.source_document_id}/> : row.source_wallet_document_id
+        {row.source_document_id ? <OriginalLink id={row.source_document_id} driverPreview={driverPreview}/> : row.source_wallet_document_id
           ? <OriginalLink id={row.source_wallet_document_id} operatorId={operatorId} wallet/> : <small>Carrier report or schedule</small>}
       </article>) : <p>No ledger entries.</p>}</ReadState>
     </details>
@@ -118,7 +121,7 @@ export function RelaySettlement({period, operatorId}) {
   </article>;
 }
 
-export default function DriverPay({operator, refresh}) {
+export default function DriverPay({operator, refresh, driverPreview=false}) {
   const client = usePortalClient();
   const [week, setWeek] = useState(() => currentWeek());
   const weeks = useRead(() => allRows(() => client.from('rr_lease_settlement_totals').select('*')
@@ -153,7 +156,7 @@ export default function DriverPay({operator, refresh}) {
         <div className={css.cards}>{matching.map(period =>
           <RelaySettlement key={period.report.id} period={period} operatorId={operator.id}/>)}</div>
       </section>}
-      {current ? <Settlement key={current.settlement_id} operator={operator} statement={current} refresh={refresh}/> : <>
+      {current ? <Settlement key={current.settlement_id} operator={operator} statement={current} refresh={refresh} driverPreview={driverPreview}/> : <>
         <WeeklyActivity key={week} operator={operator} week={week} refresh={refresh}/>
         <p>No RoadReady ledger statement for {payWeek(week)}.</p>
       </>}

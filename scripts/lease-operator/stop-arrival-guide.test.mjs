@@ -168,3 +168,16 @@ test('confirmed arrivals on completed stops can reopen the email without another
   assert.match(html,/mailto:broker@example.test/);
   assert.doesNotMatch(html,/Arrive at shipper</);
 });
+
+test('a carrier can review the stop without recording arrival or preparing a driver arrival email', () => {
+  function preview(stop) {
+    return renderToStaticMarkup(React.createElement(StopArrivalGuide, {
+      load, stop, label:'Pickup', readOnly:true, canArrive:true, isExpected:true,
+    }));
+  }
+  assert.match(preview(pickup), /<button[^>]*disabled=""[^>]*>.*?Arrive at shipper</s);
+  const html = preview({...pickup, arrivedAt:'2026-12-02T17:45:00Z', officeNotice:'submitted'});
+  assert.match(html, /Dispatch email submitted/);
+  assert.match(html, /Review stop instructions/);
+  assert.doesNotMatch(html, /mailto:|aria-label="Arrival email"/);
+});
