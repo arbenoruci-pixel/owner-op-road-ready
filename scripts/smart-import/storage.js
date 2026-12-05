@@ -56,13 +56,17 @@ export async function prepareLogbookReview(file, input, context) {
 export async function stageStatementOriginal(review, db = getOwnerOpDb()) {
   if (!db) throw Error('Device storage is unavailable. Nothing was imported.');
   const {file, fileHash, plan, context} = review;
-  const scopeHash = await hashText(JSON.stringify([context.workspaceId, plan.kind, plan.provider, plan.providerAccount || plan.rows[0]?.providerAccount || '', plan.kind === 'logs' ? context.driverId : '']));
+  const scope = [context.workspaceId, plan.kind, plan.provider, plan.providerAccount || plan.rows[0]?.providerAccount || '', plan.kind === 'logs' ? context.driverId : ''];
+  // A source with dated vehicle segments can legitimately support multiple
+  // quarters and units. Give each selection metadata; retain one exact blob.
+  if (plan.gatewaySelection) scope.push('source-segments',plan.gatewaySelection.truck.toLowerCase(),plan.gatewaySelection.start,plan.gatewaySelection.end);
+  const scopeHash = await hashText(JSON.stringify(scope));
   const id = `statement-${scopeHash.slice(0, 32)}-${fileHash}`;
   const client = `statement-source-${context.workspaceId || 'local'}-${fileHash}`;
   const blobId = 'blob-' + client;
   const types = {fuel: 'fuel_receipt', mileage: 'mileage_statement', tolls: 'toll_statement', logs: 'logbook_archive'};
   const type = types[plan.kind], at = new Date().toISOString();
-  const fields = {type, date: plan.periodEnd, periodStart: plan.periodStart, periodEnd: plan.periodEnd, provider: plan.provider, timezone: plan.timezone || plan.rows[0]?.timezone || '', trucks: [...new Set(plan.rows.map(row => row.truck).filter(Boolean))], mileageBasis: plan.rows[0]?.mileageBasis || '', driverId: context.driverId, driverName: context.driverName, loadNo: '', documentScope: plan.kind === 'logs' ? 'logbook_archive' : 'statement', transactions: plan.rows, readOnlyLogbook: plan.kind === 'logs', rangeReviewedByDriver: plan.kind === 'logs'};
+  const fields = {type, ...(plan.gatewaySelection ? {gatewaySelection:plan.gatewaySelection} : {}), date: plan.periodEnd, periodStart: plan.periodStart, periodEnd: plan.periodEnd, provider: plan.provider, timezone: plan.timezone || plan.rows[0]?.timezone || '', trucks: [...new Set(plan.rows.map(row => row.truck).filter(Boolean))], mileageBasis: plan.rows[0]?.mileageBasis || '', driverId: context.driverId, driverName: context.driverName, loadNo: '', documentScope: plan.kind === 'logs' ? 'logbook_archive' : 'statement', transactions: plan.rows, readOnlyLogbook: plan.kind === 'logs', rangeReviewedByDriver: plan.kind === 'logs'};
   let document;
   await db.transaction('rw', db.documents_local, db.document_blobs, async () => {
     const existing = await db.documents_local.get(id);

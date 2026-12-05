@@ -16,7 +16,14 @@ export function jurisdiction(value) {
 }
 
 export function importDate(value) {
-  const raw = text(value);
+  let raw = text(value);
+  const namedDay = raw.match(/^([A-Za-z]{3,9}) (\d{1,2}), (\d{4})$/);
+  if (namedDay) {
+    const monthNames = 'January February March April May June July August September October November December'.split(' ');
+    const index = monthNames.findIndex(month => [month.toLowerCase(),month.slice(0,3).toLowerCase()].includes(namedDay[1].toLowerCase()));
+    if (index < 0) return '';
+    raw = namedDay[3]+'-'+String(index+1).padStart(2,'0')+'-'+namedDay[2].padStart(2,'0');
+  }
   let match = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:$|[ T](\d{1,2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(?:\s?(?:AM|PM)|Z|[+-]\d{2}:?\d{2})?$)/i);
   let year, month, day;
   if (match) {
@@ -129,7 +136,11 @@ export function statementKey(row, kind = 'fuel') {
 export function material(row, kind) {
   const shared = [importDate(row.date), jurisdiction(row.state || row.cityState), lower(row.truck || row.unitNumber), lower(row.loadNo)];
   if (kind === 'fuel') return [...shared, numeric(row.gallons), numeric(row.total), lower(row.merchant), text(row.transactionDate || row.transactionTime), lower(row.fuelType)];
-  if (kind === 'mileage') return [...shared, ...(mileagePeriod(row).aggregate ? [mileagePeriod(row).end] : []), numeric(row.miles), row.taxableMiles == null ? null : numeric(row.taxableMiles)];
+  if (kind === 'mileage') {
+    const values = [...shared, ...(mileagePeriod(row).aggregate ? [mileagePeriod(row).end] : []), numeric(row.miles), row.taxableMiles == null ? null : numeric(row.taxableMiles)];
+    if (row.segmentSource === 'motive_jurisdiction') values.push(...['latitude start','longitude start','latitude end','longitude end'].map(key=>numeric(row.raw?.[key])), lower(row.raw?.['manual odo edit']));
+    return values;
+  }
   return [...shared, numeric(row.amount ?? row.total), lower(row.plaza || row.merchant), lower(row.plate)];
 }
 const equivalent = (left, right, kind) => JSON.stringify(material(left, kind)) === JSON.stringify(material(right, kind));
@@ -185,11 +196,31 @@ function mileageConflicts(rows) {
   return conflicts;
 }
 
+function overlappingGatewaySegments(rows) {
+  const groups = new Map(), conflicts = [];
+  for (const row of rows) {
+    if (row.segmentSource !== 'motive_jurisdiction' || row.odoStart === row.odoEnd) continue;
+    // Odometer distance on the same vehicle cannot belong to two adjoining
+    // jurisdiction segments, even when a later export changed state or date.
+    const key = JSON.stringify([text(row.workspaceId || row.companyId), lower(row.truck), quarterOf(row.date)]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  for (const values of groups.values()) {
+    let previous = null;
+    for (const row of values.sort((a,b)=>a.odoStart-b.odoStart || b.odoEnd-a.odoEnd)) {
+      if (previous && row.odoStart < previous.odoEnd) conflicts.push({incoming:row,saved:[previous],reason:'Vehicle gateway odometer ranges overlap. Check the source reports for a duplicate, correction or odometer reset.'});
+      if (!previous || row.odoEnd >= previous.odoEnd) previous = row;
+    }
+  }
+  return conflicts;
+}
+
 export function canonicalMileage(owner = {}) {
   const result = canonicalStatementRows(owner.mileageImports, [], 'mileage');
   const invalidRows = result.rows.filter(row => { const period = mileagePeriod(row); return !period.start || !period.end || period.end < period.start || quarterOf(period.start) !== quarterOf(period.end) || !jurisdiction(row.state) || numeric(row.miles) === null || numeric(row.miles) < 0 || row.taxableMiles != null && (numeric(row.taxableMiles) === null || numeric(row.taxableMiles) < 0 || numeric(row.taxableMiles) > numeric(row.miles)); });
   const invalid = new Set(invalidRows), validRows = result.rows.filter(row => !invalid.has(row));
-  const overlaps = mileageConflicts(validRows), blocked = new Set(overlaps.flatMap(conflict => [conflict.incoming, ...conflict.saved]));
+  const overlaps = [...mileageConflicts(validRows), ...overlappingGatewaySegments(validRows)], blocked = new Set(overlaps.flatMap(conflict => [conflict.incoming, ...conflict.saved]));
   return {...result, invalidRows, rows: validRows.filter(row => !blocked.has(row)), conflicts: [...result.conflicts, ...overlaps]};
 }
 
@@ -203,10 +234,15 @@ export function parseStatementCsv(source, fileName = '', options = {}) {
   const kind = options.kind && options.kind !== 'auto' ? options.kind : detected;
   if (!['fuel', 'mileage', 'tolls'].includes(kind)) throw Error('Format not recognized. Choose fuel, state miles or tolls and check the column names. For duty logs, choose a read-only logbook report.');
   if (kind === 'mileage' && (options.periodStart || options.periodEnd) && (!importDate(options.periodStart) || !importDate(options.periodEnd) || options.periodStart > options.periodEnd)) throw Error('Choose a valid mileage report period.');
+  const gatewaySegments = kind === 'mileage' && ['date','vehicle','jurisdiction','distance mi','odometer start','odometer end'].every(key => headers.includes(key));
+  const gatewaySelection = gatewaySegments ? {truck:text(options.truck), start:options.periodStart, end:options.periodEnd, excludedTruck:0, excludedDates:0} : null;
+  if (gatewaySegments && !(gatewaySelection.truck && importDate(gatewaySelection.start) && importDate(gatewaySelection.end))) throw Error('For this Motive jurisdiction-segment file, choose Import Motive miles, then select one truck and quarter.');
+  if (kind === 'mileage' && !gatewaySegments && headers.some(key=>/^(start|end|origin|destination|pickup|dropoff) (address|state|location|jurisdiction)$/.test(key)) && !headers.some(key=>['jurisdiction miles','ifta distance miles','ifta distance mi','distance in jurisdiction'].includes(key))) throw Error('This trip report gives endpoint locations and whole-trip distances. Import a jurisdiction-distance report or attach the original as trip evidence.');
+  let completeSourceMiles = 0;
   const required = kind === 'fuel' ? ['date', 'gallons', 'total'] : kind === 'mileage' ? ['date', 'state', 'miles'] : ['date', 'total'];
   const missing = required.filter(key => !has(headers, key) && !(kind === 'mileage' && key === 'date' && importDate(options.periodStart) && importDate(options.periodEnd)));
   if (missing.length) throw Error('Missing columns: ' + missing.join(', ') + '.');
-  const provider = providerName(fileName, options, headers);
+  const provider = gatewaySegments ? 'Motive / KeepTruckin' : providerName(fileName, options, headers);
   const rows = [], issues = [], footer = {}, fingerprints = new Map();
   for (let index = 1; index < table.length; index += 1) {
     const values = table[index], row = Object.fromEntries(headers.map((key, offset) => [key, text(values[offset])]));
@@ -222,11 +258,26 @@ export function parseStatementCsv(source, fileName = '', options = {}) {
     const sourceDate = get(row, 'date');
     const date = importDate(sourceDate || (kind === 'mileage' && !has(headers, 'date') ? options.periodStart : ''));
     if (!date) { issue('Missing or invalid calendar date.'); continue; }
+    if (gatewaySelection) {
+      const vehicle = get(row,'truck'), sourceMiles = numeric(get(row,'miles'));
+      if (!vehicle || sourceMiles === null || sourceMiles < 0) { issue('The source segment needs a vehicle and valid distance.'); continue; }
+      completeSourceMiles += sourceMiles;
+      if (lower(vehicle) !== lower(gatewaySelection.truck)) { gatewaySelection.excludedTruck++; continue; }
+      if (date < gatewaySelection.start || date > gatewaySelection.end) { gatewaySelection.excludedDates++; continue; }
+    }
     const state = jurisdiction(get(row, 'state'));
     if ((kind === 'fuel' || kind === 'mileage') && !state) { issue('A recognized state or province is required.'); continue; }
-    const transactionId = get(row, 'transaction');
+    let transactionId = get(row, 'transaction'), segmentFields = {};
+    if (gatewaySelection) {
+      const odoStart = numeric(row['odometer start']), odoEnd = numeric(row['odometer end']);
+      if (odoStart === null || odoEnd === null || odoStart < 0 || odoEnd < odoStart) { issue('The jurisdiction segment has missing or reversed odometer readings. Check the original.'); continue; }
+      const endpoints = ['latitude start', 'longitude start', 'latitude end', 'longitude end'].map(key=>numeric(row[key]));
+      if (odoStart === odoEnd && endpoints.some(v=>v === null)) { issue('This zero-length odometer interval needs both endpoint coordinates for a stable segment identity.'); continue; }
+      transactionId = 'gateway-segment:'+JSON.stringify([odoStart,odoEnd,...(odoStart === odoEnd ? endpoints : [])]);
+      segmentFields = {segmentSource:'motive_jurisdiction',odoStart,odoEnd};
+    }
     const item = {
-      date, state, provider, providerAccount: text(options.providerAccount || get(row, 'account')),
+      ...segmentFields, date, state, provider, providerAccount: text(options.providerAccount || get(row, 'account')),
       workspaceId: text(options.workspaceId), truck: get(row, 'truck') || (kind === 'mileage' ? text(options.truck) : ''), transactionId, externalId: transactionId,
       // A source may explicitly identify a load. The active load is never a fallback.
       loadNo: get(row, 'load').toUpperCase(), source: 'statement_import_v1', parserVersion: PARSER_VERSION,
@@ -259,7 +310,7 @@ export function parseStatementCsv(source, fileName = '', options = {}) {
       if ((mileagePeriod(item).aggregate || options.requireTruck) && !item.truck) { issue('Choose the truck shown on this mileage report. Fleet totals without a truck need vehicle-specific detail.'); continue; }
       if (options.periodStart && (date < options.periodStart || (item.periodEnd || date) > options.periodEnd)) { issue('The source dates are outside the selected report period. Check the quarter.'); continue; }
       if (['km', 'kilometers', 'kilometres'].includes(unit)) { miles *= 0.621371192237334; if (taxableMiles !== null) taxableMiles *= 0.621371192237334; }
-      Object.assign(item, {miles, taxableMiles, originalMiles, originalTaxableMiles, originalUnit: unit, unit: 'mi', mileageBasis: options.mileageBasis || 'provider_report', granularity: mileagePeriod(item).aggregate ? 'period' : 'day'});
+      Object.assign(item, {miles, taxableMiles, originalMiles, originalTaxableMiles, originalUnit: unit, unit: 'mi', mileageBasis: gatewaySelection ? 'motive_gateway' : options.mileageBasis || 'provider_report', granularity: mileagePeriod(item).aggregate ? 'period' : 'day'});
     } else {
       const amount = numeric(get(row, 'total'));
       if (amount === null || amount < 0) { issue('A valid toll charge is required.'); continue; }
@@ -281,12 +332,12 @@ export function parseStatementCsv(source, fileName = '', options = {}) {
   }
   const totals = {total: sum(uniqueRows, kind === 'tolls' ? 'amount' : 'total', 2), gallons: sum(uniqueRows, 'gallons'), miles: sum(uniqueRows, 'miles'), taxableMiles: sum(uniqueRows, 'taxableMiles')};
   for (const [key, expected] of Object.entries(footer)) {
-    const sourceTotal = kind === 'mileage' && key === 'miles' ? sum(uniqueRows, 'originalMiles') : totals[key];
+    const sourceTotal = gatewaySelection && key === 'miles' ? completeSourceMiles : kind === 'mileage' && key === 'miles' ? sum(uniqueRows, 'originalMiles') : totals[key];
     if (expected === null || Math.abs(sourceTotal - expected) > (key === 'total' ? .011 : .012)) issues.push({row: 'total', message: `Statement ${key} does not match the transaction rows.`});
   }
   if (!rows.length) issues.push({row: 'file', message: 'No valid transaction rows were found.'});
   const dates = rows.flatMap(row => [row.periodStart || row.date, row.periodEnd || row.date]).sort();
-  return {kind, provider, parserVersion: PARSER_VERSION, rows: uniqueRows, sourceDuplicateRows, sourceRowCount: rows.length, issues, valid: issues.length === 0, totals, periodStart: dates[0] || '', periodEnd: dates.at(-1) || '', headers};
+  return {kind, provider, gatewaySelection, parserVersion: PARSER_VERSION, rows: uniqueRows, sourceDuplicateRows, sourceRowCount: rows.length, issues, valid: issues.length === 0, totals, periodStart: dates[0] || '', periodEnd: dates.at(-1) || '', headers};
 }
 
 // No overwrite: a changed transaction is a conflict even on an identical reimport.
@@ -305,7 +356,10 @@ export function previewStatement(parsed, existing = []) {
     else if (saved.every(value => equivalent(value, row, parsed.kind))) duplicates.push(row);
     else conflicts.push({incoming: row, saved});
   }
-  if (parsed.kind === 'mileage') conflicts.push(...mileageConflicts([...existing, ...added]));
+  if (parsed.kind === 'mileage') {
+    const all = [...existing, ...added];
+    conflicts.push(...mileageConflicts(all), ...overlappingGatewaySegments(all));
+  }
   return {...parsed, added, duplicates, conflicts, canSave: parsed.valid && conflicts.length === 0};
 }
 

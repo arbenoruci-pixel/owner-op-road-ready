@@ -20,7 +20,9 @@ export function installSmartImport(root = process.cwd()) {
   };
   const base = 'source/src/modules/smart-import/';
   fs.mkdirSync(path.join(root, base), {recursive: true});
-  for (const file of ['core.js', 'storage.js', 'month.js', 'SmartImportPanel.jsx', 'MonthlyRecords.jsx', 'QuarterlyMileage.jsx', 'smartImport.css']) fs.copyFileSync(path.join(root, 'scripts/smart-import', file), path.join(root, base, file));
+  for (const file of ['core.js', 'storage.js', 'month.js', 'SmartImportPanel.jsx', 'MonthlyRecords.jsx', 'QuarterlyMileage.jsx', 'smartImport.css',
+    'TruckAuditScreen.jsx', 'TruckAuditProfile.jsx', 'TruckAuditRule.jsx', 'TruckAuditLoads.jsx', 'truckAudit.css',
+    'truckAuditCandidates.js', 'truckAuditRules.js', 'truckAuditInventory.js', 'truckAuditData.js', 'myLoadAuditSource.js', 'gatewayArchive.js', 'quarterDistance.js', 'QuarterDistanceReview.jsx']) fs.copyFileSync(path.join(root, 'scripts/smart-import', file), path.join(root, base, file));
   fs.copyFileSync(path.join(root, 'scripts/smart-import/fuelStatement.js'), path.join(root, 'source/src/modules/document-readers/fuel-receipt/fuelStatementV1103.js'));
   fs.copyFileSync(path.join(root, 'scripts/smart-import/ImportDocumentsScreen.jsx'), path.join(root, 'source/src/modules/home/ImportDocumentsScreenV110435.jsx'));
 

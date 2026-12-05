@@ -84,3 +84,24 @@ test('20,000 identified daily jurisdiction rows retain their trips without quadr
   assert.equal(canonicalMileage({mileageImports:parsed.rows}).rows.length,20000);
   const overlap = previewStatement(summary(), parsed.rows); assert.equal(overlap.canSave,false); assert.equal(overlap.conflicts.length,1); assert.equal(overlap.conflicts[0].saved.length,20000);
 });
+
+const segmentHeader='Date,Vehicle,Jurisdiction,Distance (mi),Odometer Start,Odometer End,Manual Odo Edit,Latitude Start,Longitude Start,Latitude End,Longitude End';
+const segment=(date,vehicle,state,miles,start,end)=>[date,vehicle,state,miles,start,end,'No',41,-90,42,-89].join(',');
+const segmentCsv=rows=>[segmentHeader,...rows].join('\n');
+const tripOptions={...options,periodStart:'2026-07-01',periodEnd:'2026-09-30',truck:'228'};
+test('Motive jurisdiction segments support rolling dates, multiple trucks, and repeated states on the same day',()=>{
+  const a=segment('09/30/2026','228','Illinois',100,1000,1100),b=segment('"Sep 30, 2026"','228','Illinois',100,1110,1210);
+  const next=segment('10/1/2026','228','Ohio',22,1210,1232),other=segment('9/30/2026','230','Indiana',8,902,910);
+  const parsed=parseStatementCsv(segmentCsv([a,b,next,other,a]),'ifta_trip_reports.csv',tripOptions), preview=previewStatement(parsed);
+  assert.equal(preview.canSave,true);assert.equal(parsed.totals.miles,200);assert.equal(parsed.rows.length,2);assert.equal(preview.duplicates.length,1);
+  assert.equal(parsed.gatewaySelection.excludedDates,1);assert.equal(parsed.gatewaySelection.excludedTruck,1);
+  assert.equal(parsed.rows[0].raw['latitude start'],'41');assert.equal(parsed.rows[0].provider,'Motive / KeepTruckin');
+  const corrected=parseStatementCsv(segmentCsv([segment('09/30/2026','228','Illinois',101,1000,1100)]),'revised.csv',tripOptions);
+  assert.equal(previewStatement(corrected,parsed.rows).canSave,false);
+  assert.equal(previewStatement(parsed,[{...parsed.rows[0],transactionId:'else',externalId:'else',odoStart:990,odoEnd:1005}]).canSave,false);
+  const conflictingSummary=parseStatementCsv('Jurisdiction,Distance (mi)\nIL,200','summary.csv',tripOptions);
+  assert.equal(previewStatement(parsed,conflictingSummary.rows).canSave,false);
+  assert.equal(previewStatement(conflictingSummary,parsed.rows).canSave,false);
+  assert.throws(()=>parseStatementCsv(segmentCsv([a]),'ifta.csv',{}),/one truck and quarter/);
+  assert.throws(()=>parseStatementCsv('Date,State,Start Location,End Location,Total Distance (mi)\n9/30/2026,IL,Detroit,Chicago,288','trip.csv',tripOptions),/endpoint/);
+});
