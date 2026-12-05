@@ -60,8 +60,9 @@ test('denied or busy camera offers a comprehensible native fallback',()=>{
  assert.match(cameraMessage({name:'NotReadableError'}),/busy/i);
  assert.match(cameraMessage(new Error('Camera preview failed')),/preview failed/);
 });
-test('mounted PWA has a native first screen, retry, bounded sampling and track cleanup',()=>{
- assert.ok(camera.includes('useState(()=>!preferNativeCamera())'));
+test('BOL/POD open live while other PWA camera profiles retain native startup, retry and cleanup',()=>{
+ assert.ok(camera.includes("const guided=typeof findLivePageCorners==='function'"));
+ assert.ok(camera.includes('useState(()=>guided||!preferNativeCamera())'));
  assert.ok(camera.includes("setGuidance('For a reliable scan"));
  assert.ok(camera.includes('Take photo with phone camera'));
  assert.ok(camera.includes('Try live scanner'));
