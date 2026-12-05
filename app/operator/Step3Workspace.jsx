@@ -15,6 +15,7 @@ import {DeliveryPicker,StartLoadDialog,openStopPaperwork} from './StopToolDialog
 import PickupBol from './PickupBol.jsx';
 import {stopStillOpen} from './stopGuide.js';
 import {driverLoadProgress} from './driverLoadProgress.js';
+import {previousDeliveries} from './tripMileage.js';
 import {driverItinerary,stopActivity} from './driverItinerary.js';
 import {stopPresentation} from './stopPresentation.js';
 import {PendingArrivalProvider, PendingArrivalStatus} from './PendingStopArrivals.jsx';
@@ -264,7 +265,7 @@ function PodUpload({loadId, loadNumber, brokerName, stop, stopLabel, done, adden
 function Stop({label,address,at,zone,schedule,reference}){
  return <section className={css.stop}><small>{label}</small><strong>{address||'Address pending'}</strong><p>{schedule||appointment(at,zone)||'Appointment pending'}</p>{reference&&<p>Reference: {reference}</p>}{address&&<a target="_blank" rel="noreferrer" href={'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(address)}>Open in Google Maps</a>}</section>;
 }
-function LoadDetails({load:sourceLoad,pods,driverView,driverPreview=false,personalLayout,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked,completed:inHistory=false,onProgress,displayMode}){
+function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=false,personalLayout,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked,completed:inHistory=false,onProgress,displayMode}){
  const [started,setStarted]=useState(false);
  const [startAction,setStartAction]=useState('');
  const [chooseDelivery,setChooseDelivery]=useState(false);
@@ -396,7 +397,7 @@ function LoadDetails({load:sourceLoad,pods,driverView,driverPreview=false,person
      {acceptance?.issue}
      {!driverView && !deliveries.length && pod}
    </>;
-   return <><LoadCard load={load} displayMode={displayMode} documents={docs.value} pods={pods} finishedAt={progress.finishedAt} driverPreview={driverPreview} completed={completed} correction={rejected} completionIssues={progress.issues} issueStopKeys={progress.issueStopKeys}
+   return <><LoadCard load={load} previous={previous} displayMode={displayMode} documents={docs.value} pods={pods} finishedAt={progress.finishedAt} driverPreview={driverPreview} completed={completed} correction={rejected} completionIssues={progress.issues} issueStopKeys={progress.issueStopKeys}
      brokerAction={(stop,facilityCalls) => <BrokerCall load={load} stop={stop} facilityCalls={facilityCalls}/>} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive || staged} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen && Boolean(stops || route.error)} gross={money(load.gross_cents)}>
      {acceptance?.broker}{more}
    </LoadCard>
@@ -432,6 +433,7 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
    }
    return {loads,pods,openTerminalIds,terminalError};
  },[c,operator.id,refresh,driverPreview,personalLayout],{keepWhileRefreshing:true});
+ const emptyOrigins=React.useMemo(()=>previousDeliveries(state.value?.loads || []),[state.value]);
  const corrections = useRead(async () => {
    const {data, error} = await c.rpc('rr_lease_pod_correction_loads', {p_operator_id:operator.id});
    if (error?.code === 'PGRST202' || error?.code === '42883') return [];
@@ -479,7 +481,7 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
  });
  const card=(load,completed=false,displayMode)=> <LoadDetails initialOpen={!completed && (displayMode==='current' || displayMode==='only-planned' || (!personalLayout && load.id===active[0]?.id))}
    completed={completed} displayMode={displayMode} onProgress={personalLayout ? reportProgress : undefined}
-   acceptsAddendum={corrections.value?.includes(load.id) || false} key={load.id} load={load}
+   acceptsAddendum={corrections.value?.includes(load.id) || false} key={load.id} load={load} previous={emptyOrigins.get(load.id)}
    transportFile={transportFile} onFilePicked={onFilePicked} pods={pods.filter(p=>p.load_id===load.id)}
    driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={done}/>;
  const historyWeek=<label>Week<input type="date" value={week} onChange={e=>{if(e.target.value)setWeek(weekStart(e.target.value))}}/></label>;

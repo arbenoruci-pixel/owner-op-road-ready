@@ -5,6 +5,7 @@ import {appointment} from './portalData.js';
 import {stopStillOpen} from './stopGuide.js';
 import {stopPresentation} from './stopPresentation.js';
 import {useArrivalSnapshot} from './PendingStopArrivals.jsx';
+import LoadTripMetrics from './LoadTripMetrics.jsx';
 import CompletedLoadDetail from './CompletedLoadDetail.jsx';
 import {detentionFromUrl} from './loadAlerts.js';
 import {DetentionSummaryTarget} from './DetentionReminder.jsx';
@@ -116,7 +117,7 @@ function TrainingStop({label, kind, place, view, at, zone, schedule, note, guide
   </li>;
 }
 
-export default function LoadCard({load, route, routeError, stopControls, arrivalActive, status, podStatus,
+export default function LoadCard({load, previous, route, routeError, stopControls, arrivalActive, status, podStatus,
   controls, initialOpen, gross, completed=false, correction=false, completionIssues=[], issueStopKeys, brokerAction, children,
   displayMode, documents, pods, finishedAt, driverPreview=false}) {
   const [detentionSummary,setDetentionSummary] = useState(null);
@@ -267,6 +268,7 @@ export default function LoadCard({load, route, routeError, stopControls, arrival
     </summary>
     <div className={css.inside}>
       {isCompact && routeTitle && loadIdentity && <strong className={css.historyDetail}>{cancelled ? routeTitle : loadIdentity}</strong>}
+      {cardOpen && !cancelled && load.load_type==='FREIGHT' && <LoadTripMetrics load={load} stops={route} previous={previous}/>}
       {active && stops.length > 0 && <div ref={progressStrip} className={css.progress} aria-label="Route progress">
         {lastFinished && <button type="button" className={css.completedShortcut} onClick={reviewCompletedStop}
           aria-label={'Review completed ' + stopLabel(lastFinished).toLowerCase()}>

@@ -1,3 +1,4 @@
+import {dispatchMileage} from './tripMileage.js';
 import {sourceKind} from './stopPresentation.js';
 import {brokerEmail} from './stopGuide.js';
 
@@ -10,7 +11,9 @@ export function companyLoadDraft(load,route) {
   const rules={...load.broker_rules};
   rules.brokerEmail=brokerEmail(load);
   rules.brokerPhone=rules.brokerPhone ?? rules.broker_phone ?? rules.brokerContact?.phone ?? load.steps?.find(s=>s?.brokerPhone)?.brokerPhone;
+  const mileage=dispatchMileage(load,route);
   return {
+    mileage:{loaded:clean(mileage.loaded),empty:clean(mileage.empty)},
     ...Object.fromEntries(Object.keys(loadFieldsEdit).map(k=>[k,clean(load[k])])),
     rules:Object.fromEntries(Object.keys(ruleFields).map(k=>[k,clean(rules[k])])),
     stops:route.map(s=>Object.fromEntries(Object.keys(stopFields).map(k=>[k,clean(s[k])]))),
@@ -25,6 +28,17 @@ export function dispatchChanges(load,route,draft) {
   for(const key of Object.keys(loadFieldsEdit)) if(draft[key]!==original[key]) patch[key]=clean(draft[key])||null;
   const rules={};
   for(const key of Object.keys(ruleFields)) if(draft.rules[key]!==original.rules[key]) rules[key]=clean(draft.rules[key])||null;
+  if (draft.mileage.loaded!==original.mileage.loaded || draft.mileage.empty!==original.mileage.empty) {
+    const tripMileage={};
+    const routeChanged=draft.stops.some((stop,i)=>stop.address!==original.stops[i].address);
+    for (const key of ['loaded','empty']) {
+      const value=clean(draft.mileage[key]);
+      if (!value || (routeChanged && value===original.mileage[key])) continue;
+      if (!/^\d{1,5}$/.test(value) || (key==='loaded' && Number(value)===0)) throw Error('Enter whole miles. Loaded miles must be greater than zero.');
+      tripMileage[key]=Number(value);
+    }
+    rules.tripMileage=tripMileage;
+  }
   if(Object.keys(rules).length) patch.broker_rules=rules;
 
   const steps=(load.steps||[]).map((s,i)=>draft.notes[i]===original.notes[i]?s:{...s,detail:clean(draft.notes[i])});

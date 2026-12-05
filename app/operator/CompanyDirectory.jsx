@@ -34,6 +34,11 @@ function EditLoad({load,route,onSaved,onCancel}) {
   return <form className={css.editor} data-operator-update-pending="true" onSubmit={save}><h3>Edit load #{load.load_number}</h3>
     <fieldset disabled={busy}>
       {Object.entries(loadFieldsEdit).map(([k,label])=>field(label,draft[k],v=>change({...draft,[k]:v}),{required:k!=='reefer_instructions',long:k==='reefer_instructions'}))}
+      <details><summary>Trip mileage</summary>
+        {['loaded','empty'].map(k=><label key={k}>{k==='loaded'?'Loaded miles through all stops':'Empty miles to pickup'}
+          <input type="number" inputMode="numeric" min={k==='loaded'?1:0} max="99999" step="1"
+            value={draft.mileage[k]} placeholder="Auto estimate" onChange={e=>change({...draft,mileage:{...draft.mileage,[k]:e.target.value}})}/></label>)}
+      </details>
       <details><summary>Broker contact and requirements</summary>
         {Object.entries(ruleFields).map(([k,label])=>field(label,draft.rules[k],v=>change({...draft,rules:{...draft.rules,[k]:v}}),{type:k==='brokerEmail'?'email':'text',long:!k.startsWith('broker')}))}
       </details>
