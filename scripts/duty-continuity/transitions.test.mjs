@@ -98,9 +98,10 @@ test('handoff reviews different live session pointers together with a conflictin
 test('editing an open midnight continuation transfers status-only edits and retires explicitly ended sessions',()=>{
   const s=book([{...event,source:'live_duty_continuation'}]);
   assert.equal(projectLogbookEvents(s,day,at).at(-1).isLive,true);
-  const end=applyLogbookEditorEdit(s,{day,id:event.id,patch:{endMin:310}},at);
+  const currentMinute=660; // 11:00 AM at the home terminal.
+  const end=applyLogbookEditorEdit(s,{day,id:event.id,patch:{endMin:currentMinute}},at);
   assert.ok(end.ok,end.error);
-  assert.equal(end.events.at(-1).endMin,310);
+  assert.equal(end.events.at(-1).endMin,currentMinute);
   assert.equal(end.events.at(-1).paperLogEndV110315,true);
   assert.equal(end.state.liveNonDrivingDuty,null);
   assert.equal(openDutyEventId(end.state,day),null);

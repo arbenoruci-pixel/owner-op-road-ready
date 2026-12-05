@@ -86,7 +86,7 @@ test('the original driver resumes witnessed rest after switching and reopening; 
 test('an explicit end saved in the daily editor closes the real session and survives the next startup',()=>{
   const original=book([row('my-rest','SB',400,450)]);
   original.liveNonDrivingDuty={day:first,eventId:'my-rest',status:'SB',driverId};
-  const current=new Date(first+'T14:30:00Z');
+  const current=new Date(first+'T12:20:00Z'); // Explicit End at 8:20 AM at the home terminal.
   const result=applyLogbookEditorEdit(original,{day:first,id:'my-rest',patch:{endMin:500}},current);
   assert.equal(result.ok,true,result.error);
   assert.equal(result.changed,true);

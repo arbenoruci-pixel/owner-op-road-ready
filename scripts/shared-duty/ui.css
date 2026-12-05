@@ -1,0 +1,16 @@
+.rr-boundary-open{display:inline-flex;align-items:center;min-height:44px;margin:4px 12px 8px;padding:0 14px;border:1px solid #b6c5d7;border-radius:10px;background:#fff;color:#164e92;font:inherit;font-weight:650}
+.rr-boundary-target:focus-visible{stroke:#1b66cb;stroke-width:4}
+.rr-boundary-dialog{box-sizing:border-box;width:min(94vw,28rem);max-height:85dvh;max-height:min(85dvh,45rem);overflow:auto;border:1px solid #acb9c9;border-radius:16px;background:#fff;color:#172437;padding:18px;color-scheme:light}
+.rr-boundary-dialog::backdrop{background:rgba(19,30,49,.55)}
+.rr-boundary-dialog form{display:grid;gap:14px;margin:0}
+.rr-boundary-dialog h2,.rr-boundary-dialog p{margin:0}
+.rr-boundary-dialog label{display:grid;gap:5px;min-width:0;font-weight:650}
+.rr-boundary-dialog input,.rr-boundary-dialog select{box-sizing:border-box;min-width:0;max-width:100%;width:100%;min-height:46px;border:1px solid #a4b1c0;border-radius:8px;padding:5px 7px;background:#fff;color:#172437;font-size:16px}
+.rr-boundary-times{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.rr-boundary-preview{display:grid;gap:6px;background:#eff5fc;border-radius:8px;padding:11px}
+.rr-boundary-preview strong{font-variant-numeric:tabular-nums}
+.rr-boundary-dialog [role=alert]{color:#8c241a}
+.rr-boundary-actions{display:flex;gap:10px}
+.rr-boundary-actions button{min-height:46px;flex:1;padding:6px 10px;font:inherit;font-weight:700;background:white;color:#1f3652;border:1px solid #a4b1c0;border-radius:9px}
+.rr-boundary-actions button[type=submit]{background:#1759ac;border-color:#1759ac;color:#fff}
+.rr-boundary-actions button:disabled{opacity:.5}
