@@ -20,9 +20,7 @@ function ConfirmedCorrections() {
         style={{minHeight:44,padding:'12px 20px',background:'#235b9a',color:'#fff',border:0,borderRadius:12}}>
         Provo përsëri
       </button>}
-      <a href={status.review?'/#review-log-gaps':'/'} style={{color:'#8fcaff',display:'inline-flex',alignItems:'center',minHeight:44}}>
-        Hape logbook-un
-      </a>
+      <RecoveryReturnLink reason={status.reason}/>
     </div>}
   </main>;
 }

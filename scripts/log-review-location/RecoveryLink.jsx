@@ -1,7 +1,8 @@
 'use client';
 import React, {useRef, useState} from 'react';
 import Link from 'next/link.js';
-import {verifyRecoveryHandoff} from './recoveryHandoff.js';
+import {useRouter} from 'next/navigation.js';
+import {syncReturnIssue, verifyRecoveryHandoff} from './recoveryHandoff.js';
 
 const destination = '/logbook-recovery#confirmed-duty';
 
@@ -17,6 +18,34 @@ async function currentBookSaved() {
     readSaved: async () => (await getOwnerOpDb()?.app_snapshots.get(APP_STATE_KEY))?.state,
     equal: same,
   });
+}
+
+export function RecoverySyncReturn() {
+  const router=useRouter();
+  const control=useRef(null), checking=useRef(false);
+  const [message,setMessage]=useState('');
+  async function open() {
+    if(checking.current) return;
+    checking.current=true;
+    try {
+      const issue=syncReturnIssue(window.__rrAccountState?.());
+      if(issue) {setMessage(issue);return;}
+      setMessage('Po kontrollohet ruajtja në telefon…');
+      if(!await currentBookSaved()) throw Error('Unverified snapshot');
+      if(!control.current?.isConnected) return;
+      const latest=syncReturnIssue(window.__rrAccountState?.());
+      if(latest) {setMessage(latest);return;}
+      router.push(destination);
+    } catch {
+      if(control.current) setMessage('Ruajtja në telefon s’u konfirmua. Provo përsëri.');
+    } finally {
+      checking.current=false;
+    }
+  }
+  return <>
+    <button type="button" ref={control} onClick={open} lang="sq">Kthehu te korrigjimet e logbook-ut</button>
+    {message && <span role="status" lang="sq">{message}</span>}
+  </>;
 }
 
 export default function RecoveryLink() {

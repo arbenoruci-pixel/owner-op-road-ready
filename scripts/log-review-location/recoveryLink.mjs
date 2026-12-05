@@ -2,12 +2,16 @@ import assert from 'node:assert/strict';
 import {copyFileSync, readFileSync, writeFileSync} from 'node:fs';
 
 const panel = 'source/src/modules/logbook/LogCheckPanel.jsx';
+const sharedImport = "import RecoveryLink from '../cloud/RecoveryLink.jsx';";
+const previousImport = "import RecoveryLink from './RecoveryLink.jsx';";
 let source = readFileSync(panel, 'utf8');
 assert.ok(source.includes('import {locationWarnings}'), 'Install recorded location review first');
 for (const name of ['RecoveryLink.jsx', 'recoveryHandoff.js']) {
-  copyFileSync(new URL('./' + name, import.meta.url), 'source/src/modules/logbook/' + name);
+  copyFileSync(new URL('./' + name, import.meta.url), 'source/src/modules/cloud/' + name);
 }
-if (!source.includes("import RecoveryLink from './RecoveryLink.jsx'")) {
+if (source.includes(previousImport)) {
+  writeFileSync(panel, source.replace(previousImport, sharedImport));
+} else if (!source.includes(sharedImport)) {
   const oldLink = /<a href="\/logbook-recovery#confirmed-duty" lang="sq" style=\{\{display:'inline-flex',[\s\S]*?Rregullo ndërprerjet\s*<\/a>/g;
   if (source.includes('/logbook-recovery#confirmed-duty')) {
     assert.equal([...source.matchAll(oldLink)].length, 1, 'Expected the existing correction link');
@@ -23,5 +27,5 @@ if (!source.includes("import RecoveryLink from './RecoveryLink.jsx'")) {
 
 ${insertion}`);
   }
-  writeFileSync(panel, "import RecoveryLink from './RecoveryLink.jsx';\n" + source);
+  writeFileSync(panel, sharedImport + '\n' + source);
 }

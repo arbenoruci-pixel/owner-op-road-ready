@@ -65,10 +65,11 @@ test('actionable blockers, unknown replies and unavailable snapshots do not anno
   for(const [reason,phrase] of Object.entries({
     offline:'pa internet',hidden:'Kthehu te kjo faqe',wrong_device:'telefonin aktiv',
     owner:'llogarinë e pronarit',storage:'Kopja e logbook-ut',handoff:'Transferimi',driving:'vozitje aktive',
-    driver:'shoferin kryesor',editor:'editim',account_conflict:'njoftimin e llogarisë',web_locks:'Përditësoje',route:'Log Check',
+    records_pending:'të dhënat e logbook-ut',archive_pending:'Historiku i ruajtur',journal:'sesionin aktiv',driver:'shoferin kryesor',editor:'editim',account_conflict:'njoftimin e llogarisë',web_locks:'Përditësoje',route:'Log Check',
   })) {
     const w=fixture([{deferred:true,reason}]);await w.flow.retry();
     assert.ok(w.last().text.includes(phrase),reason);
+    assert.equal(w.last().reason,reason);
     assert.equal(w.timers.size,0);
     w.flow.stop();
   }

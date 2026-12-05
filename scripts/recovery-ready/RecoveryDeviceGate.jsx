@@ -7,9 +7,19 @@ const messages={
   hidden:'Kthehu te kjo faqe që të verifikohet telefoni.',
   waiting_device:'Po pritet verifikimi i sesionit të këtij telefoni.',
   wrong_device:'Ky sesion nuk e ka logbook-un aktiv. Hape linkun në telefonin dhe në aplikacionin ku e mban logbook-un.',
-  handoff:'Transferimi i logbook-ut është në proces. Përfundoje te aplikacioni dhe provo përsëri.',
+  handoff:'Ky telefon është duke pranuar logbook-un. Hape statusin e sinkronizimit për të parë ecurinë.',
   route:'Hape përsëri linkun e korrigjimeve.',
 };
+const syncReasons=new Set(['handoff','records_pending','archive_pending','account_conflict']);
+export function RecoveryReturnLink({reason}){
+  const sync=syncReasons.has(reason);
+  // Use the exact return URL even when the app router has cached an older
+  // home URL containing a different log-review fragment.
+  return <a href={sync?'/#saved-records':'/#review-log-gaps'}
+    style={{color:'inherit',textDecoration:'underline',display:'inline-flex',alignItems:'center',minHeight:44}}>
+    {sync?'Hape statusin e sinkronizimit':'Hape kontrollin e logbook-ut'}
+  </a>;
+}
 export default function RecoveryDeviceGate({children}){
   const [accepted,setAccepted]=useState(false),[reason,setReason]=useState(null),[attempt,setAttempt]=useState(0);
   const retries=useRef(0),epoch=useRef(0);
@@ -35,5 +45,5 @@ export default function RecoveryDeviceGate({children}){
   },[attempt]);
   if(accepted)return children;
   return <main style={{padding:24,fontFamily:'system-ui'}}><h1>Korrigjimet e logbook-ut</h1><p role="status">{reason?(messages[reason] || 'Verifikimi u ndërpre. Kontrollo internetin dhe provo përsëri.'):'Po verifikohet telefoni që e mban logbook-un…'}</p>
-    {reason && <p><button onClick={()=>{retries.current=0;setAttempt(n=>n+1);}}>Provo përsëri</button>{' · '}<a href="/">Hape logbook-un</a></p>}</main>;
+    {reason && <p><button onClick={()=>{retries.current=0;setAttempt(n=>n+1);}}>Provo përsëri</button>{' · '}<RecoveryReturnLink reason={reason}/></p>}</main>;
 }

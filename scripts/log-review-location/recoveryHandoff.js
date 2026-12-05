@@ -10,3 +10,14 @@ export async function verifyRecoveryHandoff({currentState, flush, readSaved, equ
   }
   return false;
 }
+
+export function syncReturnIssue(book) {
+  if (!book) return 'Logbook-u po hapet. Prit pak dhe provo përsëri.';
+  if ((book.activeDriverId || book.teamDrivers?.[0]?.id || 'driver_primary') !== 'driver_primary')
+    return 'Zgjidhe shoferin kryesor në logbook dhe provo përsëri.';
+  if (book.view==='driveMode' || book.currentStatus==='D' || book.manualDrivingSession?.active || book.gpsTrip?.status==='active')
+    return 'Ka vozitje aktive. Kthehu te korrigjimet pasi të parkosh dhe ta përfundosh vozitjen.';
+  if (book.view==='dot' || book.dotPreparationReturn || book.sheet || book.selectMode)
+    return 'Përfundo kontrollin ose editimin e hapur në logbook dhe provo përsëri.';
+  return '';
+}

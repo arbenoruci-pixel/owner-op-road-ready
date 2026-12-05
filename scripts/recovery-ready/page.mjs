@@ -8,7 +8,7 @@ const original=read('../logbook-restore/RecoveryPage.jsx');
 const legacyExport='export default function AuthorizedLogbookRecoveryPage(){return <AuthGate><Recovery/></AuthGate>;}';
 assert.equal(original.split(legacyExport).length,2,'Check original restore page before installing');
 const page=original.replace(legacyExport,'')
-  .replace("import AuthGate from", "import RecoveryDeviceGate from './RecoveryDeviceGate.jsx';\nimport {checkConfirmedDutyDelivery} from '../../../../lib/owner-op-cloud/confirmedDutyDelivery.js';\nimport AuthGate from")
+  .replace("import AuthGate from", "import RecoveryDeviceGate,{RecoveryReturnLink} from './RecoveryDeviceGate.jsx';\nimport {checkConfirmedDutyDelivery} from '../../../../lib/owner-op-cloud/confirmedDutyDelivery.js';\nimport AuthGate from")
   +read('confirmedPage.js').replace('export function confirmedRecoveryFlow','function confirmedRecoveryFlow')
   +'\n'+read('confirmedPage.jsx');
 const before=readFileSync(output,'utf8');

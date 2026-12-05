@@ -5,12 +5,15 @@ const recoveryWaits = {
   wrong_device: 'Këto korrigjime kërkojnë telefonin aktiv të logbook-ut. Hapi prej atij telefoni.',
   owner: 'Nuk u verifikua që kjo kopje e logbook-ut i përket llogarisë së hapur. Hape logbook-un me llogarinë e pronarit.',
   storage: 'Kopja e logbook-ut nuk u hap në këtë telefon. Hape RoadReady aty ku e mban logbook-un.',
-  handoff: 'Transferimi i logbook-ut duhet të përfundojë. Hape logbook-un dhe kontrollo transferimin.',
+  handoff: 'Transferimi i logbook-ut në këtë telefon është në proces. Hape statusin e sinkronizimit për të parë ecurinë.',
+  records_pending: 'Ky telefon ende po pret të dhënat e logbook-ut. Hape statusin e sinkronizimit. Kur të jenë gati, kthehu te korrigjimet.',
+  archive_pending: 'Historiku i ruajtur ende nuk u verifikua. Hape statusin e sinkronizimit dhe kthehu te korrigjimet kur të përfundojë sinkronizimi.',
+  journal: 'Të dhënat e ruajtura për transferimin e këtij telefoni nuk përputhen me sesionin aktiv. Hape RoadReady në pajisjen ku e mban logbook-un dhe kontrollo njoftimin e lidhjes.',
   driving: 'Ka vozitje aktive. Kthehu këtu pasi të parkosh dhe ta përfundosh vozitjen në logbook.',
   driver: 'Hape logbook-un, zgjidhe shoferin kryesor dhe hape përsëri këtë faqe.',
   editor: 'Një fushë ose dritare për editim është e hapur. Përfundo editimin dhe provo përsëri.',
   sync: 'Po sinkronizohen të dhënat. Mbaje faqen të hapur.',
-  account_conflict: 'Sinkronizimi i llogarisë kërkon kontroll. Hape logbook-un dhe kontrollo njoftimin e llogarisë.',
+  account_conflict: 'Hape statusin e sinkronizimit dhe kontrollo njoftimin e llogarisë përpara se të vazhdosh.',
   locked: 'Logbook-u është i zënë. Nëse e ke RoadReady të hapur në një dritare tjetër, mbylle atë dritare dhe provo përsëri këtu.',
   snapshot: 'Kopja e ruajtur e logbook-ut po ndryshon. Prit të përfundojë ruajtja dhe provo përsëri.',
   changed_request: 'Kërkesa ka ndryshuar. Po kontrollohen korrigjimet që janë ende në pritje.',
@@ -35,7 +38,7 @@ export function confirmedRecoveryFlow({host, page, readBook, check, show, naviga
       if(retries<retryDelays.length) timer=setTimeout(run,retryDelays[retries++]);
       else text+=' Kontrolli automatik u ndal. Preke “Provo përsëri” kur të jesh gati.';
     }
-    show({text,busy:false});
+    show({text,busy:false,reason});
   };
 
   async function run() {

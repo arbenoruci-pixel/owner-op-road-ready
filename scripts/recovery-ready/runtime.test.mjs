@@ -14,7 +14,8 @@ mkdirSync(join(directory,compiled),{recursive:true});
 mkdirSync(join(directory,'lib/local-db'),{recursive:true});
 writeFileSync(join(directory,'package.json'),'{"type":"module"}');
 for(const name of ['confirmedDutyDelivery.js','deviceSessionV110463.js','recoveryAccess.js'])copyFileSync(compiled+name,join(directory,compiled+name));
-for(const name of ['confirmedDutyDeliveryCore.js','exactManualDuty.js'])writeFileSync(join(directory,compiled+name),
+const archiveInstalled=raw(compiled+'confirmedDutyDelivery.js').includes("from './recoveryArchiveHistory.js'");
+for(const name of ['confirmedDutyDeliveryCore.js','exactManualDuty.js',...(archiveInstalled?['recoveryArchiveHistory.js']:[])])writeFileSync(join(directory,compiled+name),
  'export * from '+JSON.stringify(pathToFileURL(resolve(compiled+name)).href)+';');
 function adapter(file,source){writeFileSync(join(directory,file),'const io=globalThis.__recoveryTest;\n'+source);}
 adapter(compiled+'client.js','export const cloudClient=()=>io.client,cloudSession=async()=>io.session;');
@@ -88,6 +89,20 @@ try{
   const backup=[...snapshots.keys()].find(k=>k.endsWith(':before'));assert.deepEqual(snapshots.get(backup).state,before);
   assert.deepEqual(await run(),{status:'empty'});assert.equal(io.acks,1);assert.equal(io.dayWrites,1);
  });
+ if(archiveInstalled)await test('a confirmed exact edit crosses a verified records-complete checkpoint and keeps its archive audit receipt',async()=>{
+  reset();io.pending=true;const key=deviceSession.HANDOFF_KEY;
+  const journal={uid:owner,generation:gen-1,records:false,archive:true};
+  meta.set(key,{key,value:journal});
+  const base={uid:owner,revision:3,records:{a:1},remoteRecords:{day:{}}};
+  const baseline='account-sync-v110455:base';
+  assert.equal((await run()).reason,'archive_pending');assert.equal(io.acks,0);
+  meta.set(baseline,{key:baseline,value:base});
+  assert.equal((await run()).status,'applied');assert.equal(io.acks,1);
+  const transfer=meta.get(key).value;
+  assert.equal(transfer.archive,true);assert.equal(transfer.records,false);assert.equal(transfer.generation,journal.generation);
+  assert.deepEqual(transfer.confirmedAuditEntries,[{id,day}]);assert.deepEqual(new Set(transfer.confirmedHistoryDays),new Set([prev,day]));
+  assert.deepEqual(await run(),{status:'empty'});assert.equal(io.dayWrites,1);
+ });
  await test('normal cold gate hydrates the real device module and pagehide invalidates it; direct recovery still performs observation',async()=>{
   reset();assert.equal((await deviceSession.verifyDeviceSession()).active,true);assert.equal(deviceSession.deviceSessionStatus().sid,sid);
   assert.deepEqual(io.calls,['road_ready_active_device_v1']);win.dispatchEvent(new Event('pagehide'));assert.equal(deviceSession.deviceSessionStatus(),null);
@@ -98,7 +113,11 @@ try{
     ['wrong_device',()=>{io.active=false;}],['wrong_device',()=>bind.delete(keyDevice)],['owner',()=>bind.delete(ownerKey)],['owner',()=>bind.set(ownerKey,'other')],
     ['owner',()=>bind.set(ownerKey,JSON.stringify(owner))],['owner',()=>meta.set('account-sync-v110455:base',{value:{uid:'other'}})],
     ['owner',()=>meta.set('owner-op-record-sync-v1:aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa:stamp',{value:{}})],['driver',()=>{live.activeDriverId='team';}],['handoff',()=>{io.receive=true;}],
-    ['handoff',()=>meta.set(deviceSession.HANDOFF_KEY,{value:{uid:owner,generation:gen,archive:true}})],
+    ['journal',()=>meta.set(deviceSession.HANDOFF_KEY,{value:{uid:owner,generation:gen,archive:true}})],
+    ['journal',()=>meta.set(deviceSession.HANDOFF_KEY,{value:{uid:owner,generation:gen+1,records:false,archive:true}})],
+    ['journal',()=>meta.set(deviceSession.HANDOFF_KEY,{value:{uid:owner,generation:'8',records:false,archive:false}})],
+    ['records_pending',()=>meta.set(deviceSession.HANDOFF_KEY,{value:{uid:owner,generation:gen-1,records:true,archive:true}})],
+    ['owner',()=>meta.set(deviceSession.HANDOFF_KEY,{value:{uid:'other',generation:gen,records:false,archive:true}})],
     ['driving',()=>{live.currentStatus='D';}],['driving',()=>{live.manualDrivingSession={active:true};}],['driving',()=>{live.gpsTrip={status:'active'};}],
     ['editor',()=>{dom.activeElement={matches:()=>true};}],['editor',()=>{dom.querySelector=()=>({});}],['hidden',()=>{dom.visibilityState='hidden';}],
     ['offline',()=>{nav.onLine=false;}],['account_conflict',()=>{io.phase='conflict';}],['sync',()=>{io.phase='syncing';}],

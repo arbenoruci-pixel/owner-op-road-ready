@@ -76,7 +76,13 @@ export async function recoveryOwnerReason(db,lease){
   const ids=keys.map(k=>String(k).match(/^owner-op-record-sync-v1:([a-f0-9-]{36}):/i)?.[1]).filter(Boolean);
   if(ids.some(id=>id!==lease.uid))return 'owner';
   if(!bound && (recordOwner.uid!==lease.uid || !recordOwner.hasRecords || !ids.includes(lease.uid)))return 'owner';
-  const handoff=(await db.sync_meta.get(HANDOFF_KEY))?.value;
-  if(handoff && (handoff.uid!==lease.uid || Number(handoff.generation)>lease.generation || handoff.records===true || handoff.archive===true))return 'handoff';
+  const row=await db.sync_meta.get(HANDOFF_KEY);
+  if(!row)return null;
+  const handoff=row.value;
+  if(handoff?.uid && handoff.uid!==lease.uid)return 'owner';
+  if(!handoff || handoff.uid!==lease.uid || !Number.isSafeInteger(handoff.generation) ||
+      handoff.generation<1 || handoff.generation>lease.generation ||
+      typeof handoff.records!=='boolean' || typeof handoff.archive!=='boolean')return 'journal';
+  if(handoff.records)return 'records_pending';
   return null;
 }
