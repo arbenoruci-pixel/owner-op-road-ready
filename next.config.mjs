@@ -39,7 +39,10 @@ const nextConfig = {
     ignoreBuildErrors: true,
   },
   async headers() {
+    const immutable = [{key:'Cache-Control', value:'public, max-age=31536000, immutable'}];
     return [
+      {source:'/scanner-models/docaligner-lc100-f4117b78.onnx', headers:immutable},
+      {source:'/operator/doc-aligner/ort-1.21.0/:file*', headers:immutable},
       {
         source: '/',
         headers: [

@@ -4,7 +4,7 @@ import {useEffect, useRef, useState} from 'react';
 import CameraAdapterV3 from '../../source/src/modules/scan/v3/CameraAdapterV3.jsx';
 import ReviewScreenV3 from '../../source/src/modules/scan/v3/ReviewScreenV3.jsx';
 import {scannerEngineV3} from '../../source/src/modules/scan/v3/ScannerEngineV3.js';
-import {finalizePodCrop, preparePodCrop, processPodPage} from './podPageClient.js';
+import {finalizePodCrop, findPodEdges, preparePodCrop, processPodPage} from './podPageClient.js';
 import {MAX_PHOTO_PAGES, MAX_POD_PHOTO_PAGES, MAX_POD_SOURCE_BYTES, PHOTO_ACCEPT, normalizeScanFile, validateSelection} from '../../scripts/v110328/scanIntake.js';
 import {buildPodScanPdf} from './podScanPdf.js';
 import {rememberReceiptPhotos,rememberReceiptPhotoSource} from './maintenanceReceiptPhotos.js';
@@ -44,6 +44,7 @@ function scannedPage(original, result, corners, rotation, smallPrintReview) {
   return {
     original, preview: result.displayFile, width: manifest.perspective.width, height: manifest.perspective.height,
     corners, rotation, needsReview: Boolean(manifest.boundary.needsReview),
+    hasSuggestedCrop: manifest.boundary.captureGeometry === 'docaligner-review',
     suggestedCorners: manifest.boundary.suggestedCorners, smallPrintReview: Boolean(smallPrintReview),
     issue: result.metadata.documentQualityV11036?.issues?.[0] || '',
   };
@@ -135,7 +136,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
         if (!mounted.current) return;
         setBusy(incoming.length > 1 ? 'Preparing photo ' + (added.length + 1) + ' of ' + incoming.length + '…' : 'Preparing page…');
         let processed;
-        try { processed = await processPodPage(photo, source, capture); }
+        try { processed = await processPodPage(photo, source, capture, purpose); }
         catch { throw new Error('This photo could not be opened. Try a JPG or PNG, or take another photo.'); }
         added.push(scannedPage(photo, processed.result, processed.corners, processed.rotation, capture?.smallPrintReview));
       }
@@ -181,11 +182,11 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     });
   }
 
-  function applyCorners(corners) {
+  function applyCorners(corners, session = crop) {
     void run('Applying page edges…', async () => {
-      const result = await finalizePodCrop(crop, corners);
+      const result = await finalizePodCrop(session, corners);
       if (!mounted.current) return;
-      const corrected = scannedPage(current.original, result, corners, crop.rotation, current.smallPrintReview);
+      const corrected = scannedPage(current.original, result, corners, session.rotation, current.smallPrintReview);
       setPages(pages.map((page, i) => i === selected ? corrected : page));
       setCrop(null);
       setView('pages');
@@ -216,7 +217,8 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   const uploading = busy === submitStatus;
   const canAdd = pages.length < pageLimit;
   const reviewNote = [
-    current?.needsReview && (receipt ? 'Full photo kept. Check that every item and the total are visible.' : 'Full photo kept. Check the edges and signature.'),
+    current?.hasSuggestedCrop ? 'Check the outline and signature. The full photo is kept until you use these edges.' :
+      current?.needsReview && (receipt ? 'Full photo kept. Check that every item and the total are visible.' : 'Full photo kept. Check the edges and signature.'),
     current?.smallPrintReview ? 'Check small print before using this PDF.' : current?.issue,
   ].filter(Boolean).join(' ');
 
@@ -229,8 +231,13 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     </div>
     : view === 'crop' && crop ? <ReviewScreenV3 session={crop} processing={Boolean(busy)} status={busy} error={error}
       onRetake={leave} onDone={applyCorners}
-      onRotate={() => run('Rotating page…', async () => {
-        const rotated = await scannerEngineV3.rotate(crop);
+      onFindEdges={receipt ? undefined : () => run('Looking for page edges…', async () => {
+        const corners = await findPodEdges(crop);
+        if (!corners) throw new Error('Could not find four edges. Drag the handles around the paper.');
+        if (mounted.current) setCrop({...crop, corners});
+      })}
+      onRotate={editorCorners => run('Rotating page…', async () => {
+        const rotated = await scannerEngineV3.rotate(Array.isArray(editorCorners) ? {...crop, corners:editorCorners} : crop);
         if (mounted.current) setCrop(rotated);
       })}/>
     : <div className={css.sheet}>
@@ -267,7 +274,14 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
           {review ? <section className={css.review} aria-label="Page review">
             <button type="button" className={css.paper} disabled={Boolean(busy)} onClick={() => setView('zoom')} aria-label="Enlarge selected page">
               <PagePhoto file={current.preview} alt={'Scanned ' + (receipt ? 'receipt' : documentLabel) + ' page ' + (selected + 1)}/>
+              {current.hasSuggestedCrop && <svg className={css.suggestedOutline} aria-hidden="true" viewBox={'0 0 '+current.width+' '+current.height}>
+                <polygon points={current.suggestedCorners.map(p=>(p.x*current.width)+','+(p.y*current.height)).join(' ')} fill="none" stroke="currentColor" strokeWidth="3" vectorEffect="non-scaling-stroke"/>
+              </svg>}
             </button>
+            {current.hasSuggestedCrop && <button className={css.applySuggestion} type="button" disabled={Boolean(busy)}
+              onClick={() => applyCorners(current.suggestedCorners, {originalFile:current.original, rotation:current.rotation})}>
+              Use detected edges
+            </button>}
             {reviewNote && <p className={css.note}>{reviewNote}</p>}
             {pages.length > 1 && <div className={css.pages} aria-label="Scanned pages">
               {pages.map((page, i) => <button type="button" key={i} aria-label={'Select page ' + (i + 1)} aria-pressed={selected === i} disabled={Boolean(busy)} onClick={() => { setError(''); setSelected(i); }}>

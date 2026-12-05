@@ -1,3 +1,5 @@
+import {decodeImageFileV3} from '../../source/src/modules/scan/v3/imageUtilsV3.js';
+import {reviewedDocCorners, suggestPodCorners} from './podCornerSuggestion.js';
 import {processPhoto, renderCrop} from './podPageRenderer.js';
 
 export {preparePodCrop} from './podPageRenderer.js';
@@ -27,8 +29,21 @@ async function runJob(job, fallback) {
   return fallback();
 }
 
-export function processPodPage(file, source, capture = null) {
-  return runJob({operation: 'photo', file, source, capture}, () => processPhoto(file, source, capture));
+async function predictPageEdges(fullPhoto) {
+  const {predictDocCorners} = await import('./docAligner.js');
+  const input = await decodeImageFileV3(fullPhoto, {maxDimension:512});
+  return predictDocCorners(input);
+}
+
+export async function findPodEdges(session) {
+  // The manual editor's reviewFile is the intact exposure in its current rotation.
+  const candidate = await predictPageEdges(session.reviewFile);
+  return reviewedDocCorners(candidate, session.workingImage.width, session.workingImage.height);
+}
+
+export async function processPodPage(file, source, capture = null, purpose = null) {
+  const page = await runJob({operation:'photo', file, source, capture}, () => processPhoto(file, source, capture));
+  return suggestPodCorners(page, purpose, predictPageEdges);
 }
 
 export function finalizePodCrop(session, corners) {

@@ -8,3 +8,4 @@ __pycache__/
 *.pyc
 .venv-owned-ocr/
 experiments/owned-ocr/runs/
+/public/operator/doc-aligner/ort-1.21.0/

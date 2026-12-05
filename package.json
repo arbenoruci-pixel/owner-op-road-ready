@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "postinstall": "node scripts/install-doc-aligner-runtime.mjs",
     "predev": "node .release/materialize-v966.mjs && node scripts/materialize-v968.mjs && node scripts/materialize-v969-runner.mjs && node scripts/materialize-v970.mjs && node scripts/materialize-v972.mjs && node scripts/materialize-v973.mjs && node scripts/materialize-v982.mjs && node scripts/materialize-v983.mjs && node scripts/materialize-v9832.mjs && node scripts/materialize-v985.mjs && node scripts/prepare-v988.mjs && node scripts/materialize-v988.mjs && node scripts/materialize-v989.mjs && node scripts/verify-smart-scan-v989.mjs && node scripts/materialize-v990.mjs && node scripts/verify-smart-scan-v990.mjs && node scripts/materialize-v100.mjs && node scripts/verify-smart-document-v100.mjs && npm run sync:version",
     "dev": "next dev --hostname 0.0.0.0",
     "sync:version": "node scripts/sync-release-version.mjs",
@@ -101,6 +102,7 @@
     "@zxing/library": "0.23.0",
     "dexie": "^4.0.11",
     "next": "16.2.9",
+    "onnxruntime-web": "1.21.0",
     "pdf-lib": "1.17.1",
     "pdfjs-dist": "4.10.38",
     "react": "18.3.1",

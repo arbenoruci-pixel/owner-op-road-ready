@@ -1,0 +1,10 @@
+DocAligner Community
+Copyright DocsaidLab
+Licensed under the Apache License, Version 2.0 (DocAligner-LICENSE.txt).
+
+Unmodified ONNX weights, release docaligner-1.1.1-lcnet100-f4117b78.
+Upstream filename: lcnet100_h_e_bifpn_256_fp32.onnx
+SHA-256: f4117b786e3a18470f3865c93f3c2bd69d9b998edd60f385574a5c665e79594e
+Source: https://docsaid.org/downloads/docaligner/f4117b786e3a1847/lcnet100_h_e_bifpn_256_fp32.onnx
+Release manifest: https://docsaid.org/examples/model-manifest.json
+Project: https://github.com/DocsaidLab/DocAligner

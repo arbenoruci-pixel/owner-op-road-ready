@@ -76,6 +76,7 @@ function ToolButton({ label, primary = false, disabled = false, onClick }) {
 
 export default function ReviewScreenV3({
   session,
+  onFindEdges,
   onRotate,
   onRetake,
   onDone,
@@ -344,14 +345,14 @@ export default function ReviewScreenV3({
         }}
       >
         <ToolButton
-          label="Auto edges"
+          label={onFindEdges ? 'Find edges with AI' : 'Auto edges'}
           disabled={processing}
-          onClick={() => setCorners(sessionCorners({
+          onClick={onFindEdges || (() => setCorners(sessionCorners({
             ...session,
             corners:session.detection?.corners || session.corners,
-          }))}
+          })))}
         />
-        <ToolButton label="Rotate" disabled={processing} onClick={onRotate} />
+        <ToolButton label="Rotate" disabled={processing} onClick={onFindEdges ? () => onRotate(corners) : onRotate} />
         <ToolButton label="Full page" disabled={processing} onClick={()=>setCorners(FULL_PAGE.map(point=>({...point})))} />
         {error&&<p role="alert" style={{gridColumn:"1 / -1",color:"#a3311d",margin:0,fontSize:13}}>{error}</p>}
         {!validCorners(corners)&&<p role="alert" style={{gridColumn:"1 / -1",color:"#a3311d",margin:0,fontSize:13}}>Keep the four corners around the paper without crossing. Use Full page to reset.</p>}
