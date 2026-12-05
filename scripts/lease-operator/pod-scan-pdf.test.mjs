@@ -99,6 +99,34 @@ test('17 iPhone photos can be selected together and all 17 pages are exported', 
   assert.ok(pdf.size <= 3*1024*1024);
 });
 
+test('BOL and POD keep the native page dimensions when JPEG quality alone fits the PDF budget', async t => {
+  const width=3024, height=4032;
+  globalThis.Image=class {
+    naturalWidth=width;
+    naturalHeight=height;
+    set src(value) { queueMicrotask(()=>this.onload()); }
+  };
+  let encodedSize;
+  globalThis.document={createElement:()=>({
+    getContext:()=>({drawImage(){}}),
+    toBlob(done) {
+      encodedSize=[this.width,this.height];
+      done(new Blob([jpeg],{type:'image/jpeg'}));
+    },
+  })};
+  t.after(()=>{delete globalThis.Image;delete globalThis.document;});
+  const preview=new Blob([new Uint8Array(3_200_000)],{type:'image/jpeg'});
+  for (const purpose of ['bol','pod']) {
+    const pdf=await buildPodScanPdf([{width,height,preview}],'FINE-PRINT',purpose);
+    const doc=await PDFDocument.load(await pdf.arrayBuffer());
+    const objects=doc.getPage(0).node.Resources().lookup(PDFName.of('XObject'),PDFDict);
+    const image=objects.lookup(PDFName.of('Im0'),PDFRawStream);
+    assert.deepEqual(encodedSize,[width,height]);
+    assert.equal(image.dict.lookup(PDFName.of('Height')).asNumber(),height);
+    assert.equal(image.dict.lookup(PDFName.of('Width')).asNumber(),width);
+  }
+});
+
 test('dense 17- and 30-page scans adapt to encoder output, keeping every reviewed page', async t => {
   const width = 1800, height = 2400;
   const originals = new Map();

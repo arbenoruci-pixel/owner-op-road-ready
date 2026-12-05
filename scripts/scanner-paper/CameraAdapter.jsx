@@ -2,7 +2,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {trackBoundary} from './documentBoundaryV110329.js';
 import {canvasToFileV3} from './imageUtilsV3.js';
-import {takeDocumentStill} from './documentStill.js';
+import {prepareDocumentCamera,sharperVideoExposure,takeDocumentStill} from './documentStill.js';
 import {captureRank,sameCapturePage,canAutoDeliver} from './captureQualityV1104101.js';
 import {updateCaptureWindow,LIVE_ANALYSIS_INTERVAL_MS} from './captureWindowV110331.js';
 import {lockCapturedPage,observePageTransition} from './pageTransitionV110333.js';
@@ -90,7 +90,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
     if(!guided)analyzer.current=createCameraAnalyzer();
     setOpened(false);setGuidance('Opening live camera…');setError('');
     (async()=>{try{
-      const constraints=podMode ? {audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:guided?2560:1920},height:{ideal:guided?1920:1440},aspectRatio:{ideal:4/3},frameRate:{ideal:24,max:30},...(guided?{focusMode:{ideal:'continuous'}}:{})}} : undefined;
+      const constraints=podMode ? {audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:guided?4032:1920},height:{ideal:guided?3024:1440},aspectRatio:{ideal:4/3},frameRate:{ideal:24,max:30},...(guided?{focusMode:{ideal:'continuous'},resizeMode:{ideal:'none'}}:{})}} : undefined;
       const stream=await acquireCameraStream(navigator.mediaDevices,{isCancelled:()=>cancelled,constraints});
       if(cancelled)return;
       streamRef.current=stream;
@@ -99,6 +99,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
       await attachCameraPreview(video,stream,{isCancelled:()=>cancelled});
       if(cancelled)return;
       const track=stream.getVideoTracks()[0];let caps={};
+      if(guided)prepareDocumentCamera(track);
       try{caps=track?.getCapabilities?.()||{}}catch{}
       setHasTorch(caps.torch===true);
       setOpened(true);setGuidance(guided?'Fit the whole page in view':'Point the camera at your document');
@@ -247,12 +248,18 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
       if(guided){
         const epoch=cameraEpoch.current;
         const isCurrent=()=>alive.current && epoch===cameraEpoch.current && !finishRequested.current && !document.hidden;
+        const nextFrameDeadline=performance.now()+100;
         const still=await takeDocumentStill(streamRef.current?.getVideoTracks()[0],best,livePageCorners,isCurrent);
+        if(!isCurrent())return false;
+        if(!still && automatic){
+          const next=await sharperVideoExposure(video,best,livePageCorners,nextFrameDeadline,isCurrent);
+          if(next)livePageCorners=next;
+        }
         if(!isCurrent())return false;
         const file=still?.file || await canvasToFileV3(best,'road-ready-camera.jpg',.99);
         const reading={width:still?.width || best.width,height:still?.height || best.height,detection:{found:false,confidence:0}};
         if(!isCurrent())return false;
-        const accepted=await deliver(file,bindCapture(file,reading,{method:'live-page-frame',livePageCorners}),liveSceneSignature);
+        const accepted=await deliver(file,bindCapture(file,reading,{method:'live-page-frame',livePageCorners:still?.corners || livePageCorners}),liveSceneSignature);
         if(accepted&&alive.current)setLastAcceptedScene(liveSceneSignature);
         return accepted;
       }

@@ -4,6 +4,7 @@ import {findPaperContour, hasMultipleSheets} from './fastPaperCorners.js';
 import {cleanPodExterior} from './podExterior.js';
 import {scannerEngineV3} from '../../source/src/modules/scan/v3/ScannerEngineV3.js';
 import {podCaptureGeometry} from '../../source/src/modules/scan/v3/captureGeometryV1104110.js';
+import {cleanupDocumentPaper} from '../../scripts/scanner-paper/paperQuality.js';
 import {assessDocumentQuality, normalizePaperLighting} from '../../source/src/modules/scan/v3/DocumentQualityV11036.js';
 import {autoOrientDocumentV10943} from '../../source/src/modules/scan/v3/DocumentOrientationV10943.js';
 import {warpPerspectiveV10934} from '../../source/src/modules/scan/v3/PerspectiveEngineV10934.js';
@@ -25,7 +26,8 @@ function rotatePoints(points, degrees) {
 async function renderPage(source, corners, allowAutoRotation, preserveExposure = false, aspectFromEdges = false) {
   const quality = assessDocumentQuality(source, {corners});
   let page = preserveExposure ? source : warpPerspectiveV10934(source, corners, {
-    maxDimension: scannerEngineV3.maxOutputDimension, maxUpscale: 1,
+    maxDimension: aspectFromEdges ? scannerEngineV3.maxFinalInputDimension : scannerEngineV3.maxOutputDimension,
+    maxPixels: aspectFromEdges ? 12_000_000 : undefined, maxUpscale: 1,
     // A slightly curled page can make a one-pixel corner change switch from
     // Letter to Legal. Keep driver documents at the measured edge proportions.
     aspectFromEdges, snapToStandard: !aspectFromEdges, snapTolerance: .095, usLetterBias: true, trimRatio: 0,
@@ -40,7 +42,8 @@ async function renderPage(source, corners, allowAutoRotation, preserveExposure =
     page = oriented.image;
   }
 
-  const displayFile = await imageDataToFileV3(preserveExposure ? page : normalizePaperLighting(page), 'pod-page.jpg', .985);
+  const pixels = preserveExposure ? page : aspectFromEdges ? cleanupDocumentPaper(page,{interpolateGains:true}) : normalizePaperLighting(page);
+  const displayFile = await imageDataToFileV3(pixels, 'pod-page.jpg', .985);
   return {
     displayFile,
     metadata: {

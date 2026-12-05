@@ -29,13 +29,47 @@ function samplePlane(image, w, h) {
     }
   }
   const paper=percentile(inner,innerCount,.65), background=percentile(border,borderCount,.45);
-  if (paper<80 || paper-background<48) return null;
+  if (paper<80) return null;
+  if (paper-background<48) return paperColorPlane(image,w,h,light);
   return {light, background, paper};
+}
+
+// White paper can have the same luminance as a cream-colored tabletop.
+// Use the strongest measured color difference between the central paper and
+// the rim to locate edges. Confirm the print separately on real luminance.
+function paperColorPlane(image,w,h,ink) {
+  const count=w*h;
+  const redBlue=new Int16Array(count), greenCast=new Int16Array(count);
+  const histograms=()=>[new Uint32Array(511),new Uint32Array(1021)];
+  const center=histograms(),rim=histograms();
+  let centerCount=0,rimCount=0;
+  for (let y=0; y<h; y++) for (let x=0; x<w; x++) {
+    const pos=y*w+x;
+    const i=4*(Math.floor((y+.5)*image.height/h)*image.width+Math.floor((x+.5)*image.width/w));
+    const r=image.data[i],g=image.data[i+1],b=image.data[i+2];
+    redBlue[pos]=r-b; greenCast[pos]=2*g-r-b;
+    const target=x<2||x>=w-2||y<2||y>=h-2 ? rim :
+      (x>w*.25&&x<w*.75&&y>h*.25&&y<h*.75 ? center : null);
+    if (target) {
+      target[0][redBlue[pos]+255]++;
+      target[1][greenCast[pos]+510]++;
+      if (target===rim) rimCount++;
+      else centerCount++;
+    }
+  }
+  const paper=center.map(hist=>percentile(hist,centerCount,.5));
+  const outside=rim.map(hist=>percentile(hist,rimCount,.5));
+  const differences=[paper[0]-outside[0],paper[1]-outside[1]];
+  const channel=Math.abs(differences[1])>Math.abs(differences[0])?1:0;
+  if(Math.abs(differences[channel])<8) return null;
+  const values=channel===0?redBlue:greenCast;
+  const light=Uint8Array.from(values,v=>Math.max(0,Math.min(255,30+180*(v+(channel===0?255:510)-outside[channel])/differences[channel])));
+  return {light, ink, background:30, paper:210};
 }
 
 // All four sides must have a darker surface outside. Ignore printed boxes and
 // blank bright rectangles by also requiring short, distributed interior strokes.
-function formEvidence(corners,light,w,h,threshold) {
+function formEvidence(corners,light,w,h,threshold,ink=light) {
   const unit=Math.min(w,h);
   function read(x,y) {
     x=Math.round(x); y=Math.round(y);
@@ -72,8 +106,8 @@ function formEvidence(corners,light,w,h,threshold) {
     if(lines.some(s=>(x-s.x)*s.nx+(y-s.y)*s.ny<4)) continue;
     scanned++;
     const i=y*w+x;
-    if(light[i]+17<Math.min(light[i-3*w],light[i+3*w]) &&
-      light[i]+15<Math.max(light[i-2],light[i+2])) {
+    if(ink[i]+17<Math.min(ink[i-3*w],ink[i+3*w]) &&
+      ink[i]+15<Math.max(ink[i-2],ink[i+2])) {
       printed++;
       const cell=4*Math.floor(y*4/h)+Math.floor(x*4/w);
       if(!occupied[cell]){occupied[cell]=1;cells++;}
@@ -155,6 +189,9 @@ function findAtThreshold(sample,threshold,w,h,image) {
   // A bowed edge can intersect its neighbor beyond the visible tip. Where
   // both sides are in frame, prefer their actual exterior support locally.
   const tips=measured.map((p,i)=>{
+    // Color boundaries in a pale scene are noisier at the very tips. Trust
+    // the intersections of their supported sides instead of a stray hull pixel.
+    if(sample.ink) return p;
     if(p.x<1 || p.x>w-2 || p.y<1 || p.y>h-2) return p;
     const a=measured[(i+3)%4], b=measured[(i+1)%4];
     const la=Math.hypot(a.x-p.x,a.y-p.y),lb=Math.hypot(b.x-p.x,b.y-p.y);
@@ -174,11 +211,11 @@ function findAtThreshold(sample,threshold,w,h,image) {
   if(clippedTips.length>1 || measured.some(p=>!Number.isFinite(p.x)||!Number.isFinite(p.y)||
     p.x<-margin||p.y<-margin||p.x>w-1+margin||p.y>h-1+margin)) return null;
   const bounded=raw.map(p=>({x:Math.max(0,Math.min(1,p.x)), y:Math.max(0,Math.min(1,p.y))}));
-  if(!isPaperQuad(bounded,image.width,image.height) || !formEvidence(raw,sample.light,w,h,threshold)) return null;
+  if(!isPaperQuad(bounded,image.width,image.height) || !formEvidence(raw,sample.light,w,h,threshold,sample.ink)) return null;
   return {corners:orient(bounded,w,h),clipped:clippedTips.length>0};
 }
 
-export function findPaperContour(image) {
+export function findPaperContour(image, liveCorners) {
   if (!image?.data || image.width<60 || image.height<60 || image.data.length!==image.width*image.height*4) return null;
   const scale=Math.min(1,192/Math.max(image.width,image.height));
   const w=Math.round(image.width*scale),h=Math.round(image.height*scale);
@@ -191,6 +228,22 @@ export function findPaperContour(image) {
     const threshold=sample.background+fraction*(sample.paper-sample.background);
     const candidate=findAtThreshold(sample,threshold,w,h,image);
     if(candidate)return candidate;
+  }
+  // Chroma subsampling in a JPEG can connect pale paper and desk in the
+  // segmentation mask. Use the live outline as a search window and refit
+  // all four physical sides on the saved pixels. The caller also checks
+  // agreement with the live view before replacing any of the original.
+  if (sample.ink && isPaperQuad(liveCorners,image.width,image.height)) {
+    const hint=liveCorners.map(p=>({x:p.x*w-.5,y:p.y*h-.5}));
+    const sides=fitSides(hint,sample.light,w,h);
+    if (sides && sides.every((p,i)=>Math.hypot(p.x-hint[i].x,p.y-hint[i].y)<.035*Math.min(w,h) &&
+        p.x>=1 && p.x<w-2 && p.y>=1 && p.y<h-2)) {
+      const corners=sides.map(p=>({x:(p.x+.5)/w,y:(p.y+.5)/h}));
+      const threshold=sample.background+.42*(sample.paper-sample.background);
+      if (isPaperQuad(corners,image.width,image.height) && formEvidence(corners,sample.light,w,h,threshold,sample.ink)) {
+        return {corners,clipped:false};
+      }
+    }
   }
   return null;
 }

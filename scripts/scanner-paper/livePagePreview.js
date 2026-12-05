@@ -1,6 +1,9 @@
 // The video and shutter use the same unmirrored, upright pixels. Keep only one
 // inference in flight, and invalidate it as soon as the phone or page moves.
 const cadence = 130;
+const confirmationCadence = 65;
+const minimumSettleMs = 90;
+const repeatedFrameSettleMs = 225;
 const maxAge = 850;
 const briefMissMs = 400;
 const probeWidth = 24;
@@ -51,6 +54,27 @@ function samplePrint(image, corners) {
   return values;
 }
 
+// Hand movement can shift letters inside a tile while the broad pattern of
+// printed and blank areas remains the same. Use that pattern only when the
+// fine-print comparison has too little registration to identify local edits.
+function samePrintLayout(before,after) {
+  let count=0, sumA=0, sumB=0, squareA=0, squareB=0, cross=0;
+  for (let y=0; y<printHeight; y+=8) for (let x=0; x<printWidth; x+=8) {
+    let oldSum=0, newSum=0, oldSquares=0, newSquares=0;
+    for (let j=0; j<8; j++) for (let i=0; i<8; i++) {
+      const pos=(y+j)*printWidth+x+i, old=before[pos], current=after[pos];
+      oldSum+=old; newSum+=current;
+      oldSquares+=old*old; newSquares+=current*current;
+    }
+    const a=Math.sqrt(Math.max(0,oldSquares/64-(oldSum/64)**2));
+    const b=Math.sqrt(Math.max(0,newSquares/64-(newSum/64)**2));
+    count++; sumA+=a; sumB+=b; squareA+=a*a; squareB+=b*b; cross+=a*b;
+  }
+  const covariance=cross-sumA*sumB/count;
+  const norm=Math.sqrt(Math.max(0,squareA-sumA**2/count)*Math.max(0,squareB-sumB**2/count));
+  return norm>0 && covariance>=.74*norm;
+}
+
 const matchOffsets = [0, -1, 1, -2, 2];
 function printChanged(before, after) {
   // Permit small registration errors and exposure shifts in each print patch.
@@ -61,7 +85,7 @@ function printChanged(before, after) {
     for (let x = 3; x < printWidth - 9; x += 8) {
       let total = 0, squares = 0;
       for (let j = 0; j < 8; j += 2) for (let i = 0; i < 8; i += 2) {
-        const value = after[(y+j)*printWidth+x+i];
+        const value=after[(y+j)*printWidth+x+i];
         total += value;
         squares += value*value;
       }
@@ -87,7 +111,7 @@ function printChanged(before, after) {
         }
         if (best <= matchLimit) break;
       }
-      if (best > Math.max(225, .65**2*variance) && ++changed >= 5) return true;
+      if (best > Math.max(225, .65**2*variance)) changed++;
       if (best > Math.max(100, .45**2*variance)) edited++;
       if (variance >= 144) {
         textured++;
@@ -99,7 +123,9 @@ function printChanged(before, after) {
   // neighboring old bars. Trust the unshifted location when the print across
   // nearly the whole page agrees within two gray levels.
   if (registered >= 20 && registered >= textured*.88 && localEdits >= 4) return true;
-  return edited >= 4 && aligned >= 8 && aligned >= textured*.30;
+  if (edited >= 4 && aligned >= 8 && aligned >= textured*.30) return true;
+  if (changed<5) return false;
+  return aligned>=Math.max(8,textured*.22) || !samePrintLayout(before,after);
 }
 
 function smooth(current, previous) {
@@ -111,8 +137,8 @@ export function guidedPageIsSharp(assessDocumentQuality, image, corners) {
   const {metrics} = assessDocumentQuality(image, {corners});
   // Use the paper interior, especially text-bearing tiles. A crisp page edge
   // or the pattern on a seat can otherwise mask blurred print.
-  return metrics.mean >= 64 && metrics.sharpness >= 65 && metrics.textTileCount >= 3 &&
-    metrics.textSharpness >= 48 && metrics.edgeRatio >= .003;
+  return metrics.mean >= 64 && metrics.sharpness >= 115 && metrics.textTileCount >= 3 &&
+    metrics.textSharpness >= 95 && metrics.edgeRatio >= .003;
 }
 
 export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture, previousCameraScene} = {}) {
@@ -176,10 +202,18 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
       return false;
     }
     // When a camera freezes, timers may continue evaluating the same frame.
-    if (Number.isFinite(frame.time) && steady.time === frame.time && steady.serial===frame.serial) return false;
-    // Capture on the first corroborating fresh exposure; the green frame is
-    // shown by the shutter only once it has frozen the matching pixels.
-    return true;
+    if (Number.isFinite(frame.serial) ? frame.serial === steady.serial :
+        Number.isFinite(frame.time) && frame.time === steady.time) return false;
+    // A video source can present repeated copies of an exposure during a
+    // mode change. Span a short settle window as well as distinct frames so
+    // two copies of a smeared swing do not qualify as a steady document.
+    const elapsed=frame.at-steady.at;
+    if (elapsed<minimumSettleMs) return false;
+    let freshSamples=0;
+    for (let i=0; i<frame.signature.length; i++) {
+      if (Math.abs(frame.signature[i]-steady.signature[i])>=2 && ++freshSamples>=12) return true;
+    }
+    return elapsed>=repeatedFrameSettleMs;
   }
 
   async function detect(sample, frame) {
@@ -226,7 +260,17 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
       let sharp = false;
       try { sharp = isSharp?.(sample, corners); } catch { /* Keep the outline and manual shutter available. */ }
       onOutline(corners, sharp);
-      if (!triggered && onAutoCapture && readyForShutter(frame, result.corners, sharp)) {
+      // Confirm a sharp candidate on fresh exposures during the settle window.
+      // Resample sooner in this state; blank and unfocused scenes keep the
+      // lower polling rate so the phone does not burn CPU between pages.
+      if (!triggered && onAutoCapture && !readyForShutter(frame, result.corners, sharp)) {
+        if (sharp) {
+          clearTimeout(timer);
+          timer = setTimeout(tick, Math.max(0,frame.at + confirmationCadence - performance.now()));
+        }
+        return;
+      }
+      if (!triggered && onAutoCapture) {
         triggered = true;
         try {
           if (await onAutoCapture() === false) { triggered = false; steady = null; }
@@ -255,7 +299,7 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
       if (small.width !== w || small.height !== h) { small.width = w; small.height = h; }
       smallContext.drawImage(video, 0, 0, w, h);
       const sample = smallContext.getImageData(0, 0, w, h);
-      pending = {at, width, height, signature:sig, time:video.currentTime, serial:presented || video.webkitDecodedFrameCount};
+      pending = {at, width, height, signature:sig, time:video.currentTime, serial:frameCallback !== undefined ? presented : video.webkitDecodedFrameCount || undefined};
       void detect(sample, pending);
     } catch { invalidate(); }
     finally { if (!stopped) timer = setTimeout(tick, cadence); }

@@ -55,7 +55,7 @@ export async function readCapturedBoundary(file, capture, image, detectPaper, pr
   const {width, height} = image;
   const shown = capture.livePageCorners;
   const agrees = (left, right) => cornersAgree(left, right, width, height);
-  const reading = detectPaper(image);
+  const reading = detectPaper(image,shown);
   const contour = Array.isArray(reading) ? {corners:reading} : reading;
   const physical = reviewedDocCorners(contour, width, height);
   if (physical && partialPage(contour)) return {suggested:physical, clipped:true};

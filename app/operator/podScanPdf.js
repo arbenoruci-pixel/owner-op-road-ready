@@ -8,7 +8,8 @@ const EXPORT_SETTINGS = [
   { longEdge: 1550, quality: .76 },
 ];
 
-async function fitPage(page, budget, adaptive) {
+async function fitPage(page, budget, purpose) {
+  const adaptive = purpose === 'pod';
   if (page.file.size <= budget) return page;
 
   const url = URL.createObjectURL(page.file);
@@ -43,6 +44,12 @@ async function fitPage(page, budget, adaptive) {
         best = { file, width: canvas.width, height: canvas.height };
       }
       return file.size;
+    }
+    // Keep native barcode modules when a modest JPEG quality reduction alone
+    // fits the attachment. Dense multi-page packets still use measured resizing.
+    if (purpose !== 'maintenance' && longEdge > 3000 && page.file.size <= budget * 5) {
+      const nativeBytes = await encode(longEdge, .88);
+      if (nativeBytes <= budget || (nativeBytes <= budget * 1.6 && await encode(longEdge, .75) <= budget)) return best;
     }
     if (adaptive) {
       // Test the actual JPEG encoder on this device. Preserve detail in print
@@ -106,7 +113,7 @@ export async function buildPodScanPdf(pages, loadLabel = '', purpose = 'pod') {
   let remaining = maxBytes - pdfOverhead;
   for (const [position, index] of order.entries()) {
     const budget = Math.floor(remaining / (order.length - position));
-    const page = await fitPage(images[index], budget, purpose === 'pod');
+    const page = await fitPage(images[index], budget, purpose);
     images[index] = page;
     remaining -= page.file.size;
     if (remaining < -pdfOverhead) throw new Error(tooLarge);

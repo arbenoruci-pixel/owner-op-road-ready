@@ -100,7 +100,9 @@ test('live corners follow the current sheet, clear on motion and bind only to ma
       for (let i=0;i<8;i++) await read(1,i%2 ? points : shifted);
       assert.equal(shots,0,'moving corners cannot trigger');
       await read(1);
-      assert.equal(shots,1,'the second distinct matching sharp frame fires immediately');
+      assert.equal(shots,0,'back-to-back sharp frames alone can be a repeated camera exposure');
+      await read(1);
+      assert.equal(shots,1,'a sharp sheet that remains in place across the short settle interval fires');
       await read(10);
       assert.equal(shots,1,'one shutter per capture session');
       assert.equal(automatic.shutterSignature().scene[0],95);
@@ -129,7 +131,10 @@ test('live corners follow the current sheet, clear on motion and bind only to ma
     try {
       // Old pending work was canceled when the previous preview closed.
       if (pending.length === 2) await resolve(null);
-      for (let i=0; i<10; i++) await reading({corners:points}, {fresh:false});
+      for (let i=0; i<10; i++) {
+        video.currentTime += .13; // Timeline can advance without presenting a new camera frame.
+        await reading({corners:points}, {fresh:false});
+      }
       assert.equal(attempts,0,'multiple reads of one frozen video frame never capture');
       for (let i=0; i<12; i++) await reading({corners:points}, {ticks:5});
       assert.equal(attempts,2,'a rejected capture retries on fresh frames despite a stalled currentTime and 520ms inference');

@@ -66,9 +66,18 @@ function smooth(input,w,h){
   return out;
 }
 
+// A continuous threshold handles broad colored stamps without leaving islands
+// of false color at the edge of a smooth shadow.
+function coloredInkWeight(background,paper) {
+  const red=background[0]/paper[0], green=background[1]/paper[1], blue=background[2]/paper[2];
+  const chroma=Math.max(red,green,blue)-Math.min(red,green,blue);
+  const t=clamp((chroma-.28)/.30,0,1);
+  return t*t*(3-2*t);
+}
+
 // Fill strokes in a reduced analysis image only. Output pixels retain native
 // dimensions. Separate channel surfaces remove local color casts from paper.
-export function cleanupDocumentPaper(image){
+export function cleanupDocumentPaper(image,{interpolateGains=false}={}){
   const {width,height,data}=image,scale=Math.min(1,900/Math.max(width,height)),w=Math.max(1,Math.round(width*scale)),h=Math.max(1,Math.round(height*scale));
   const channels=[new Float32Array(w*h),new Float32Array(w*h),new Float32Array(w*h)];
   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
@@ -94,39 +103,70 @@ export function cleanupDocumentPaper(image){
   const x0s=new Int32Array(width),x1s=new Int32Array(width),fxs=new Float32Array(width);
   for(let x=0;x<width;x++){const gx=clamp((x+.5)*w/width-.5,0,w-1);x0s[x]=Math.floor(gx);x1s[x]=Math.min(w-1,x0s[x]+1);fxs[x]=gx-x0s[x];}
   const curve=Float32Array.from({length:4097},(_,i)=>255*Math.pow(Math.min(1,i/4096/0.985),1.55));
-  for(let y=0;y<height;y++){
-    const gy=clamp((y+.5)*h/height-.5,0,h-1),y0=Math.floor(gy),y1=Math.min(h-1,y0+1),fy=gy-y0;
-    for(let x=0;x<width;x++){
-      const i=(y*width+x)*4,x0=x0s[x],x1=x1s[x],fx=fxs[x];
-      for(let c=0;c<3;c++){
-        const surface=surfaces[c];
-        background[c]=Math.max(65,(surface[y0*w+x0]*(1-fx)+surface[y0*w+x1]*fx)*(1-fy)+(surface[y1*w+x0]*(1-fx)+surface[y1*w+x1]*fx)*fy);
-      }
-      // Warm paper and shadows can have a strong color cast. Preserve broad
-      // colored ink only when its chroma differs from the surrounding paper.
-      const ratios=background.map((value,c)=>value/paper[c]);
-      // A hard threshold turned a smooth blue shadow into purple islands.
-      // Blend continuously; ordinary illumination casts use the local paper,
-      // while strongly saturated stamps retain the bright-paper reference.
-      const chroma=Math.max(...ratios)-Math.min(...ratios);
-      const t=clamp((chroma-.28)/.30,0,1),inkWeight=t*t*(3-2*t);
-      for(let c=0;c<3;c++){
+  if (interpolateGains) {
+    // Lighting varies over the paper, not from stroke to stroke. Calculate
+    // the exposure on the reduced grid and interpolate it at the source
+    // resolution. Each character/bar still comes from its original pixel.
+    for (let p=0; p<w*h; p++) {
+      for (let c=0;c<3;c++) background[c]=Math.max(65,surfaces[c][p]);
+      const inkWeight=coloredInkWeight(background,paper);
+      for (let c=0;c<3;c++) {
         const reference=Math.max(paper[c]*.32,background[c]*(1-inkWeight)+paper[c]*inkWeight);
-        out[i+c]=curve[clamp(Math.round(data[i+c]/reference*4096),0,4096)];
+        surfaces[c][p]=4096/reference;
       }
-      out[i+3]=data[i+3];
+    }
+    const gains=new Float32Array(3*w);
+    for (let y=0;y<height;y++) {
+      const gy=clamp((y+.5)*h/height-.5,0,h-1), y0=Math.floor(gy), y1=Math.min(h-1,y0+1), fy=gy-y0;
+      for (let col=0;col<w;col++) for(let c=0;c<3;c++) {
+        const surface=surfaces[c];
+        gains[3*col+c]=surface[y0*w+col]*(1-fy)+surface[y1*w+col]*fy;
+      }
+      for (let x=0;x<width;x++) {
+        const i=4*(y*width+x),left=3*x0s[x],right=3*x1s[x],fx=fxs[x];
+        for (let c=0;c<3;c++) {
+          const gain=gains[left+c]+(gains[right+c]-gains[left+c])*fx;
+          out[i+c]=curve[Math.min(4096,Math.round(data[i+c]*gain))];
+        }
+        out[i+3]=data[i+3];
+      }
+    }
+  } else {
+    for(let y=0;y<height;y++){
+      const gy=clamp((y+.5)*h/height-.5,0,h-1),y0=Math.floor(gy),y1=Math.min(h-1,y0+1),fy=gy-y0;
+      for(let x=0;x<width;x++){
+        const i=(y*width+x)*4,x0=x0s[x],x1=x1s[x],fx=fxs[x];
+        for(let c=0;c<3;c++){
+          const surface=surfaces[c];
+          background[c]=Math.max(65,(surface[y0*w+x0]*(1-fx)+surface[y0*w+x1]*fx)*(1-fy)+(surface[y1*w+x0]*(1-fx)+surface[y1*w+x1]*fx)*fy);
+        }
+        // Warm paper and shadows can have a strong color cast. Preserve broad
+        // colored ink only when its chroma differs from the surrounding paper.
+        const inkWeight=coloredInkWeight(background,paper);
+        for(let c=0;c<3;c++){
+          const reference=Math.max(paper[c]*.32,background[c]*(1-inkWeight)+paper[c]*inkWeight);
+          out[i+c]=curve[clamp(Math.round(data[i+c]/reference*4096),0,4096)];
+        }
+        out[i+3]=data[i+3];
+      }
     }
   }
   // Edge contrast darkens existing strokes. No dilation: white gaps in digits
   // and adjacent letters must stay open. Positive halos are deliberately absent.
-  const sharpened=new Uint8ClampedArray(out);
-  for(let y=1;y<height-1;y++)for(let x=1;x<width-1;x++){
-    const i=(y*width+x)*4;
-    for(let c=0;c<3;c++){
-      const center=out[i+c],mean=(out[i-4+c]+out[i+4+c]+out[i-width*4+c]+out[i+width*4+c])/4;
+  // Two rows preserve the unsharpened neighbors without copying the entire
+  // output again (48 MB for a 12-megapixel document).
+  const stride=width*4;
+  let above=out.slice(0,stride), row=new Uint8ClampedArray(stride);
+  for(let y=1;y<height-1;y++){
+    const start=y*stride;
+    row.set(out.subarray(start,start+stride));
+    for(let x=4;x<stride-4;x+=4)for(let c=0;c<3;c++){
+      const offset=x+c, center=row[offset];
+      const mean=(row[offset-4]+row[offset+4]+above[offset]+out[start+stride+offset])/4;
       const detail=center-mean;
-      if(detail < -4)sharpened[i+c]=center+Math.max(-24,detail*.35);
+      if(detail < -4)out[start+offset]=center+Math.max(-24,detail*.35);
     }
+    const previous=above;above=row;row=previous;
   }
-  return {width,height,data:sharpened};
+  return {width,height,data:out};
 }

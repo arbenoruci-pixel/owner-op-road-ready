@@ -109,3 +109,36 @@ test('separate sheets need individual framing, while a sliver beside one close p
   assert.ok(fastPaperCorners(close));
   assert.equal(hasMultipleSheets(scene()),false);
 });
+
+test('paper edges on a cream tabletop can follow color when brightness matches', () => {
+  for (const printed of [true,false]) {
+    const image=scene({printed});
+    for (let i=0; i<image.data.length; i+=4) {
+      if (image.data[i]<48) {
+        image.data[i]=185;
+        image.data[i+1]=182;
+        image.data[i+2]=163;
+      }
+    }
+    const corners=fastPaperCorners(image);
+    const hint=paper.map(p=>({x:p.x/width,y:p.y/height}));
+    if (!printed) {
+      assert.equal(corners,null);
+      assert.equal(findPaperContour(image,hint),null,'a live outline alone cannot confirm blank source pixels');
+      continue;
+    }
+    assert.ok(corners);
+    corners.forEach((p,i)=>assert.ok(Math.hypot(p.x*width-paper[i].x,p.y*height-paper[i].y)<6));
+    // Similar colors in the JPEG can join the desk and sheet in the mask.
+    for(let y=125; y<146; y++) for(let x=0; x<42; x++) {
+      const i=4*(y*width+x);
+      image.data.fill(180,i,i+3);
+    }
+    for(let y=0; y<145; y++) for(let x=0; x<19; x++) image.data.fill(180,4*(y*width+x),4*(y*width+x)+3);
+    for(let y=0; y<12; y++) for(let x=0; x<width; x++) image.data.fill(180,4*(y*width+x),4*(y*width+x)+3);
+    assert.equal(findPaperContour(image),null);
+    const recovered=findPaperContour(image,hint);
+    assert.ok(recovered && !recovered.clipped);
+    recovered.corners.forEach((p,i)=>assert.ok(Math.hypot(p.x*width-paper[i].x,p.y*height-paper[i].y)<6));
+  }
+});

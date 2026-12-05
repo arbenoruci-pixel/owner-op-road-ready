@@ -213,10 +213,12 @@ export function estimateOutputGeometryV10934(width, height, normalizedCorners, o
     outputWidth = outputLong;
     outputHeight = Math.max(240, Math.round(outputWidth / outputAspect));
   }
-  if (Math.max(outputWidth, outputHeight) > maxDimension) {
-    const fit = maxDimension / Math.max(outputWidth, outputHeight);
-    outputWidth = Math.round(outputWidth * fit);
-    outputHeight = Math.round(outputHeight * fit);
+  const fit = Math.min(maxDimension / Math.max(outputWidth, outputHeight),
+    Math.sqrt((options.maxPixels || Infinity) / (outputWidth * outputHeight)));
+  if (fit < 1) {
+    const round = options.maxPixels ? Math.floor : Math.round;
+    outputWidth = round(outputWidth * fit);
+    outputHeight = round(outputHeight * fit);
   }
 
   return {
@@ -270,21 +272,28 @@ function cubicWeight(value) {
   return 0;
 }
 
-function bicubicRgb(data, width, height, x, y, output, offset) {
+function bicubicRgb(data, width, height, x, y, output, offset, horizontalWeights, columns) {
   const baseX = Math.floor(x);
   const baseY = Math.floor(y);
   let red = 0;
   let green = 0;
   let blue = 0;
   let total = 0;
+  // Each row uses the same four horizontal taps. The warp reuses these
+  // buffers for every destination pixel, including large phone photographs.
+  for (let tap=0; tap<4; tap++) {
+    const column = baseX + tap - 1;
+    columns[tap] = 4 * Math.max(0, Math.min(width - 1, column));
+    horizontalWeights[tap] = cubicWeight(x-column);
+  }
   for (let oy = -1; oy <= 2; oy += 1) {
     const sampleY = Math.max(0, Math.min(height - 1, baseY + oy));
     const wy = cubicWeight(y - (baseY + oy));
-    for (let ox = -1; ox <= 2; ox += 1) {
-      const sampleX = Math.max(0, Math.min(width - 1, baseX + ox));
-      const weight = cubicWeight(x - (baseX + ox)) * wy;
+    const rowStart = sampleY * width * 4;
+    for (let tap=0; tap<4; tap++) {
+      const weight = horizontalWeights[tap] * wy;
       if (!weight) continue;
-      const source = (sampleY * width + sampleX) * 4;
+      const source = rowStart + columns[tap];
       red += data[source] * weight;
       green += data[source + 1] * weight;
       blue += data[source + 2] * weight;
@@ -325,6 +334,7 @@ export function warpPerspectiveV10934(image, normalizedCorners, options = {}) {
   const useBicubic = options.interpolation !== 'bilinear'
     && geometry.width * geometry.height <= Number(options.bicubicMaxPixels || 6200000);
 
+  const horizontalWeights = new Float64Array(4), columns = new Int32Array(4);
   for (let y = 0; y < geometry.height; y += 1) {
     for (let x = 0; x < geometry.width; x += 1) {
       const sourcePoint = applyHomographyV3(inverse, { x, y });
@@ -337,7 +347,7 @@ export function warpPerspectiveV10934(image, normalizedCorners, options = {}) {
         continue;
       }
       if (useBicubic) {
-        bicubicRgb(image.data, image.width, image.height, sourcePoint.x, sourcePoint.y, out, offset);
+        bicubicRgb(image.data, image.width, image.height, sourcePoint.x, sourcePoint.y, out, offset, horizontalWeights, columns);
       } else {
         bilinearRgb(image.data, image.width, image.height, sourcePoint.x, sourcePoint.y, out, offset);
       }
