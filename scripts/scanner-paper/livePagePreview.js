@@ -22,12 +22,22 @@ function smooth(current, previous) {
   return current.map((p, i) => ({x:p.x * .72 + previous[i].x * .28, y:p.y * .72 + previous[i].y * .28}));
 }
 
-export function watchLivePage(video, predict, onOutline) {
+export function guidedPageIsSharp(assessDocumentQuality, image, corners) {
+  const {metrics} = assessDocumentQuality(image, {corners});
+  // Use the paper interior, especially text-bearing tiles. A crisp page edge
+  // or the pattern on a seat can otherwise mask blurred print.
+  return metrics.mean >= 64 && metrics.sharpness >= 65 && metrics.textTileCount >= 3 &&
+    metrics.textSharpness >= 48 && metrics.edgeRatio >= .003;
+}
+
+export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture, previousCameraScene} = {}) {
   const small = document.createElement('canvas'), probe = document.createElement('canvas');
   probe.width = probeWidth; probe.height = probeHeight;
   const probeContext = probe.getContext('2d', {alpha:false, willReadFrequently:true});
   const smallContext = small.getContext('2d', {alpha:false, willReadFrequently:true});
   let stopped = false, timer, displayed = null, pending = null;
+  let steady = null, triggered = false;
+  let previousPage = previousCameraScene, samePreviousPage = false;
 
   function signature(source) {
     probeContext.drawImage(source, 0, 0, probeWidth, probeHeight);
@@ -38,6 +48,7 @@ export function watchLivePage(video, predict, onOutline) {
   }
 
   function clear() {
+    steady = null;
     if (displayed) { displayed = null; onOutline(null); }
   }
 
@@ -48,6 +59,19 @@ export function watchLivePage(video, predict, onOutline) {
 
   function matches(frame, width, height, sig) {
     return frame.width === width && frame.height === height && !sceneChanged(frame.signature, sig);
+  }
+
+  function readyForShutter(frame, corners, sharp) {
+    if (!sharp || performance.now() - frame.at > 420) { steady = null; return false; }
+    if (!steady || frame.at - steady.last > 420 || sceneChanged(steady.signature,frame.signature) ||
+        corners.some((p,i) => Math.hypot(p.x-steady.corners[i].x, p.y-steady.corners[i].y) > .018)) {
+      steady = {corners, signature:frame.signature, first:frame.at, last:frame.at, time:frame.time, count:1};
+      return false;
+    }
+    // When a camera freezes, timers may continue evaluating the same frame.
+    if (Number.isFinite(frame.time) && steady.time === frame.time) return false;
+    steady.last = frame.at; steady.time = frame.time; steady.count++;
+    return steady.count >= 3 && frame.at - steady.first >= 700;
   }
 
   async function detect(sample, frame) {
@@ -66,7 +90,20 @@ export function watchLivePage(video, predict, onOutline) {
       }
       const corners = smooth(result.corners, displayed?.corners);
       displayed = {...frame, corners};
-      onOutline(corners);
+      if (previousPage && !sceneChanged(previousPage, sig)) {
+        samePreviousPage = true;
+        steady = null;
+        onOutline(corners, undefined, true);
+        return;
+      }
+      previousPage = null;
+      let sharp = false;
+      try { sharp = isSharp?.(sample, corners); } catch { /* Keep the outline and manual shutter available. */ }
+      onOutline(corners, sharp);
+      if (!triggered && onAutoCapture && readyForShutter(frame, result.corners, sharp)) {
+        triggered = true;
+        onAutoCapture();
+      }
     } catch { if (!stopped) clear(); }
     finally { if (pending === frame) pending = null; }
   }
@@ -77,6 +114,7 @@ export function watchLivePage(video, predict, onOutline) {
       const width = video.videoWidth, height = video.videoHeight;
       if (document.hidden || !width || !height || video.readyState < 2 || video.paused) { invalidate(); return; }
       const at = performance.now(), sig = signature(video);
+      if (samePreviousPage && previousPage && sceneChanged(previousPage, sig)) previousPage = null;
       if (displayed && (at - displayed.at > maxAge || !matches(displayed, width, height, sig))) clear();
       if (pending) {
         if (!matches(pending, width, height, sig)) pending.invalid = true;
@@ -87,7 +125,7 @@ export function watchLivePage(video, predict, onOutline) {
       if (small.width !== w || small.height !== h) { small.width = w; small.height = h; }
       smallContext.drawImage(video, 0, 0, w, h);
       const sample = smallContext.getImageData(0, 0, w, h);
-      pending = {at, width, height, signature:sig};
+      pending = {at, width, height, signature:sig, time:video.currentTime};
       void detect(sample, pending);
     } catch { invalidate(); }
     finally { if (!stopped) timer = setTimeout(tick, cadence); }
@@ -97,6 +135,7 @@ export function watchLivePage(video, predict, onOutline) {
   video.addEventListener('resize', invalidate);
   tick();
   return {
+    shutterSignature() { return !stopped && !document.hidden ? signature(video) : null; },
     cornersFor(canvas) {
       if (!displayed || document.hidden || performance.now() - displayed.at > maxAge) return null;
       if (Math.abs((canvas.width / canvas.height) / (displayed.width / displayed.height) - 1) > .005) return null;

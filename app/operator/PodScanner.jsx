@@ -66,6 +66,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   const working = useRef(false);
   const submitting = useRef(false);
   const reviewedPdf = useRef(null);
+  const lastCameraScene = useRef(null);
   const [pages, setPages] = useState([]);
   const [selected, setSelected] = useState(0);
   const [replaceIndex, setReplaceIndex] = useState(null);
@@ -150,6 +151,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
       const next = pages.slice();
       const at = replacing ? replaceIndex : next.length;
       next.splice(at, replacing ? 1 : 0, ...added);
+      lastCameraScene.current = capture?.liveSceneSignature || null;
       setPages(next);
       setSelected(at);
       setReplaceIndex(null);
@@ -164,6 +166,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   }
 
   function removePage() {
+    lastCameraScene.current = null;
     setPages(pages.filter((_, i) => i !== selected));
     setSelected(Math.max(0, Math.min(selected, pages.length - 2)));
     setReplaceIndex(null);
@@ -190,7 +193,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
 
   function applyCorners(corners, session = crop) {
     void run('Applying page edges…', async () => {
-      const result = await finalizePodCrop(session, corners);
+      const result = await finalizePodCrop(session, corners, purpose);
       if (!mounted.current) return;
       const corrected = scannedPage(current.original, result, corners, session.rotation, current.smallPrintReview);
       setPages(pages.map((page, i) => i === selected ? corrected : page));
@@ -232,6 +235,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     onCancel={event => { event.preventDefault(); leave(); }}>
     {view === 'camera' ? <div className={css.cameraStage} data-live-document={liveDocument || undefined}>
       <CameraAdapterV3 profile="pod" onCancel={leave}
+        previousCameraScene={liveDocument && pages.length > 0 && !replacing ? lastCameraScene.current : null}
         contextLabel={liveDocument ? 'Scan ' + documentLabel : undefined}
         findLivePageCorners={liveDocument ? findLivePageCorners : undefined}
         onCapture={(file, capture) => addPhotos([file], 'camera', capture)}/>

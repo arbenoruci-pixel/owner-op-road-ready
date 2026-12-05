@@ -7,6 +7,7 @@ const files={
   'paperQuality.js':'paperQualityV110345.js','safeDocumentBoundary.js':'safeDocumentBoundaryV110428.js','CameraAdapter.jsx':'CameraAdapterV3.jsx',
   'captureGeometry.js':'captureGeometryV1104110.js','podFramePolicy.js':'podFramePolicy.js','cameraAnalysis.js':'cameraAnalysisV1104110.js','cameraAnalysisClient.js':'cameraAnalysisClientV1104110.js','cameraAnalysisWorker.js':'cameraAnalysisWorkerV1104110.js',
   'livePagePreview.js':'livePagePreview.js',
+  'documentStill.js':'documentStill.js',
   'cameraRuntime.js':'cameraRuntimeV1104117.js',
   'cameraRecovery.css':'cameraRecoveryV1104117.css',
   'processDocument.js':'processDocumentV110330.js','processDocumentClient.js':'processDocumentClientV110330.js','documentProcessingWorker.js':'documentProcessingWorkerV110330.js',

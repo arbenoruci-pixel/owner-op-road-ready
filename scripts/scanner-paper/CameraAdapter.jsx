@@ -2,11 +2,13 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {trackBoundary} from './documentBoundaryV110329.js';
 import {canvasToFileV3} from './imageUtilsV3.js';
+import {takeDocumentStill} from './documentStill.js';
 import {captureRank,sameCapturePage,canAutoDeliver} from './captureQualityV1104101.js';
 import {updateCaptureWindow,LIVE_ANALYSIS_INTERVAL_MS} from './captureWindowV110331.js';
 import {lockCapturedPage,observePageTransition} from './pageTransitionV110333.js';
 import {bindCapture} from './captureGeometryV1104110.js';
-import {watchLivePage} from './livePagePreview.js';
+import {guidedPageIsSharp, watchLivePage} from './livePagePreview.js';
+import {assessDocumentQuality} from './DocumentQualityV11036.js';
 import {createCameraAnalyzer} from './cameraAnalysisClientV1104110.js';
 import {canUseSinglePodFrame,needsSmallPrintReview} from './podFramePolicy.js';
 import './cameraRecoveryV1104117.css';
@@ -36,10 +38,11 @@ function frameCanvas(video,maxSide=4096){const s=Math.min(1,maxSide/Math.max(vid
 function timeout(promise,ms){let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Camera took too long')),ms);})]).finally(()=>clearTimeout(timer));}
 async function nextFrame(video){await new Promise(resolve=>{let id;const finish=()=>{clearTimeout(timer);if(id!=null)video.cancelVideoFrameCallback?.(id);resolve();};const timer=setTimeout(finish,120);if(video.requestVideoFrameCallback)id=video.requestVideoFrameCallback(finish);});}
 
-export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,pageCount=0,maxPages=20,lastPage=null,profile}){
+export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,previousCameraScene,pageCount=0,maxPages=20,lastPage=null,profile}){
   const podMode=profile==='pod';
   const guided=typeof findLivePageCorners==='function';
   const livePreview=useRef(null);
+  const cameraEpoch=useRef(0), guidedDelivered=useRef(false);
   const sampleInterval=podMode?POD_SAMPLE_INTERVAL_MS:LIVE_ANALYSIS_INTERVAL_MS;
   const videoRef=useRef(null),containerRef=useRef(null),streamRef=useRef(null),nativeInput=useRef(null),alive=useRef(true),busy=useRef(false),autoRef=useRef(true),captureRef=useRef(null),tracking=useRef(null),captureWindow=useRef(null),pageLock=useRef(null),observation=useRef(null),limit=useRef(false),finishRequested=useRef(false);
   const [liveMode,setLiveMode]=useState(()=>guided||!preferNativeCamera()),[retryKey,setRetryKey]=useState(0);
@@ -48,6 +51,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
   const analyzer=useRef(null);
   limit.current=pageCount>=maxPages;
   function stop(){
+    cameraEpoch.current++;
     const video=videoRef.current;
     if(video){try{video.pause()}catch{}video.srcObject=null;}
     stopCameraStream(streamRef.current);streamRef.current=null;
@@ -83,7 +87,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
     if(!guided)analyzer.current=createCameraAnalyzer();
     setOpened(false);setGuidance('Opening live camera…');setError('');
     (async()=>{try{
-      const constraints=podMode ? {audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1440},aspectRatio:{ideal:4/3},frameRate:{ideal:24,max:30}}} : undefined;
+      const constraints=podMode ? {audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:guided?2560:1920},height:{ideal:guided?1920:1440},aspectRatio:{ideal:4/3},frameRate:{ideal:24,max:30},...(guided?{focusMode:{ideal:'continuous'}}:{})}} : undefined;
       const stream=await acquireCameraStream(navigator.mediaDevices,{isCancelled:()=>cancelled,constraints});
       if(cancelled)return;
       streamRef.current=stream;
@@ -101,7 +105,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
     }})();
     function resume(){
       if(cancelled||!alive.current)return;
-      if(document.hidden){wasHidden=true;resetObservations();return;}
+      if(document.hidden){cameraEpoch.current++;wasHidden=true;resetObservations();return;}
       if(!wasHidden||recovering||!streamRef.current)return;
       wasHidden=false;recovering=true;
       const stream=streamRef.current,video=videoRef.current;
@@ -132,17 +136,22 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
     const reposition=()=>setFrame(fitRect(containerRef.current,video.videoWidth,video.videoHeight));
     reposition();
     video.addEventListener('resize',reposition);
-    const preview=watchLivePage(video,findLivePageCorners,points=>{
+    const preview=watchLivePage(video,findLivePageCorners,(points,sharp,samePage)=>{
       if(busy.current||finishRequested.current)return;
       setCorners(points);
-      setGuidance(points?'Four corners found · Take photo':'Fit the whole page in view');
+      if(samePage)setGuidance('Show the next page or tap Take photo');
+      else setGuidance(points ? (sharp ? 'Hold steady · Auto capture' : 'Hold steady to focus') : 'Fit the whole page in view');
+    }, {
+      previousCameraScene,
+      isSharp:(image,corners)=>guidedPageIsSharp(assessDocumentQuality,image,corners),
+      onAutoCapture:()=>{if(!busy.current&&!finishRequested.current&&!limit.current)captureRef.current?.({automatic:true});},
     });
     livePreview.current=preview;
     return ()=>{
       preview.stop();livePreview.current=null;
       video.removeEventListener('resize',reposition);
     };
-  },[guided,opened,capturing,findLivePageCorners,retryKey]);
+  },[guided,opened,capturing,findLivePageCorners,previousCameraScene,retryKey]);
   useEffect(()=>{
     if(!liveMode||guided)return undefined;
     let cancelled=false,timer;const sample=document.createElement('canvas');
@@ -204,6 +213,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
   }
   async function capture({automatic=false}={}){
     const video=videoRef.current;if(!video?.videoWidth||busy.current||finishRequested.current||!alive.current||limit.current)return;
+    if(guided&&(guidedDelivered.current||document.hidden))return;
     const observed=observation.current;
     const reference=observed?.signature;
     const stablePod=podMode&&captureWindow.current?.ready&&observed&&performance.now()-observed.at<=850;
@@ -215,9 +225,18 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
         // exact still before using the four corners that were on screen.
         best=frameCanvas(video);
         const livePageCorners=livePreview.current?.cornersFor(best) || null;
-        const file=await canvasToFileV3(best,'road-ready-camera.jpg',.99);
-        const reading={width:best.width,height:best.height,detection:{found:false,confidence:0}};
-        if(alive.current)await deliver(file,bindCapture(file,reading,{method:'live-page-frame',livePageCorners}));
+        if(automatic&&!livePageCorners)return;
+        const liveSceneSignature=livePreview.current?.shutterSignature() || null;
+        const epoch=cameraEpoch.current;
+        const isCurrent=()=>alive.current && epoch===cameraEpoch.current && !finishRequested.current && !document.hidden;
+        const still=await takeDocumentStill(streamRef.current?.getVideoTracks()[0],best,livePageCorners,isCurrent);
+        if(!isCurrent())return;
+        const file=still?.file || await canvasToFileV3(best,'road-ready-camera.jpg',.99);
+        const reading={width:still?.width || best.width,height:still?.height || best.height,detection:{found:false,confidence:0}};
+        if(isCurrent()){
+          guidedDelivered.current=true;
+          await deliver(file,bindCapture(file,reading,{method:'live-page-frame',livePageCorners,liveSceneSignature}));
+        }
         return;
       }
       // Retain the actual frame we measured. Re-reading the video after scoring
@@ -259,7 +278,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
       }
       if(!file)file=await canvasToFileV3(best,'road-ready-camera.jpg',.99);
       if(alive.current)await deliver(file,bindCapture(file,bestReading,{method,fallbackReason,stillMilliseconds,...(smallPrintReview?{smallPrintReview:true}:{})}));
-    }catch(cause){pageLock.current=null;if(alive.current)setError(cause.message||'Could not add this page. Try again.');}
+    }catch(cause){guidedDelivered.current=false;pageLock.current=null;if(alive.current)setError(cause.message||'Could not add this page. Try again.');}
     finally{if(best)best.width=best.height=1;busy.current=false;if(alive.current){setCapturing(false);if(finishRequested.current)finishClose();}}
   }
   captureRef.current=capture;

@@ -179,7 +179,9 @@ function nearestStandardPage(portraitRatio, recovered, options = {}) {
 }
 
 export function estimateOutputGeometryV10934(width, height, normalizedCorners, options = {}) {
-  const recovered = estimateProjectiveAspectV10934(width, height, normalizedCorners);
+  const recovered = options.aspectFromEdges
+    ? {...edgeMeasurements(width, height, normalizedCorners), method:'measured-edges', confidence:0, aspect:null}
+    : estimateProjectiveAspectV10934(width, height, normalizedCorners);
   const recoveredAspect = recovered.aspect || recovered.edgeAspect;
   const portrait = recoveredAspect <= 1;
   const portraitRatio = portrait ? recoveredAspect : 1 / Math.max(1e-6, recoveredAspect);

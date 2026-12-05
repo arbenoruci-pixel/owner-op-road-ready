@@ -51,6 +51,44 @@ test('live corners follow the current sheet, clear on motion and bind only to ma
     doc.hidden = false; advance();
     preview.stop(); await resolve({corners:points});
     assert.equal(events.at(-1),null,'late result must not render after leaving camera');
+
+    let shots = 0, sharp = false;
+    const statuses = [];
+    const priorScene = new Uint8Array(24*32).fill(video.tone);
+    video.currentTime = 0;
+    const automatic = watchLivePage(video, () => new Promise(done => pending.push(done)),
+      (_, __, duplicate) => statuses.push(duplicate), {
+        previousCameraScene:priorScene, isSharp:()=>sharp, onAutoCapture:()=>shots++,
+      });
+    try {
+      const read = async (count, corners=points) => {
+        for (let i=0;i<count;i++) {
+          await resolve({corners});
+          video.currentTime += .13; advance();
+        }
+      };
+      sharp = true; await read(9);
+      assert.equal(shots,0,'Add page never automatically duplicates a stationary previous page');
+      assert.equal(statuses.at(-1),true);
+      video.tone = 95; sharp = false;
+      await read(9);
+      assert.equal(shots,0,'blurred text cannot trigger a shutter');
+      sharp = true;
+      await read(3);
+      doc.hidden=true; doc.dispatchEvent(new Event('visibilitychange'));
+      await resolve({corners:points});
+      doc.hidden=false; doc.dispatchEvent(new Event('visibilitychange')); advance();
+      await read(3);
+      assert.equal(shots,0,'observations before backgrounding cannot complete a new capture');
+      const shifted = points.map(p=>({...p,x:p.x+.045}));
+      for (let i=0;i<8;i++) await read(1,i%2 ? points : shifted);
+      assert.equal(shots,0,'moving corners cannot trigger');
+      await read(9);
+      assert.equal(shots,1,'a new sharp stable page automatically fires');
+      await read(10);
+      assert.equal(shots,1,'one shutter per capture session');
+      assert.equal(automatic.shutterSignature()[0],95);
+    } finally { automatic.stop(); }
   } finally {
     preview.stop(); t.mock.timers.reset();
     for (const [key, descriptor] of [['document',previousDocument],['performance',previousClock]]) {

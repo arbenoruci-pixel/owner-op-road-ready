@@ -7,8 +7,8 @@ self.onmessage = async ({data}) => {
       return;
     }
     const value = data.operation === 'crop'
-      ? await renderCrop(data.file, data.rotation, data.corners)
-      : await processPhoto(data.file, data.source, data.capture);
+      ? await renderCrop(data.file, data.rotation, data.corners, null, data.aspectFromEdges)
+      : await processPhoto(data.file, data.source, data.capture, data.aspectFromEdges);
     self.postMessage({value});
   } catch (error) {
     self.postMessage({error: error.message || 'Could not process the POD photo.'});

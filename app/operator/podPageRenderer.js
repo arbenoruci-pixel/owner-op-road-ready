@@ -20,11 +20,13 @@ function rotatePoints(points, degrees) {
 
 // The PDF embeds this color JPEG. Keep the scanner's resolution, geometry and
 // ink-preserving lighting settings, and encode only the image the driver uses.
-async function renderPage(source, corners, allowAutoRotation, preserveExposure = false) {
+async function renderPage(source, corners, allowAutoRotation, preserveExposure = false, aspectFromEdges = false) {
   const quality = assessDocumentQuality(source, {corners});
   let page = preserveExposure ? source : warpPerspectiveV10934(source, corners, {
     maxDimension: scannerEngineV3.maxOutputDimension, maxUpscale: 1,
-    snapToStandard: true, snapTolerance: .095, usLetterBias: true, trimRatio: 0,
+    // A slightly curled page can make a one-pixel corner change switch from
+    // Letter to Legal. Keep driver documents at the measured edge proportions.
+    aspectFromEdges, snapToStandard: !aspectFromEdges, snapTolerance: .095, usLetterBias: true, trimRatio: 0,
     bicubicMaxPixels: 6200000,
   });
   let rotation = 0;
@@ -46,7 +48,7 @@ async function renderPage(source, corners, allowAutoRotation, preserveExposure =
   };
 }
 
-export async function processPhoto(file, source, capture) {
+export async function processPhoto(file, source, capture, aspectFromEdges = false) {
   const session = await scannerEngineV3.prepare(file, {source, fastProcess: true});
   const image = session.workingImage;
   const initial = podCaptureGeometry(file, image, capture, session.detection);
@@ -57,7 +59,7 @@ export async function processPhoto(file, source, capture) {
   const tilt = Math.min(degrees % 90, 90 - degrees % 90);
   const pageSource = geometry.reason === 'pod-confirmed-paper' && !geometry.review
     ? cleanPodExterior(image, session.detection.outerSheet) : image;
-  const result = await renderPage(pageSource, corners, tilt >= 12, geometry.review);
+  const result = await renderPage(pageSource, corners, tilt >= 12, geometry.review, aspectFromEdges);
   const manifest = result.metadata.captureManifest;
   const rotation = manifest.autoRotation;
   manifest.boundary = {needsReview: geometry.review, captureGeometry: geometry.reason};
@@ -68,14 +70,14 @@ export async function processPhoto(file, source, capture) {
 export async function renderLiveFrame(file, confirmed) {
   const image = await decodeImageFileV3(file, {maxDimension:scannerEngineV3.maxFinalInputDimension});
   const corners = confirmed || [{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}];
-  const result = await renderPage(image, corners, false, !confirmed);
+  const result = await renderPage(image, corners, false, !confirmed, true);
   result.metadata.captureManifest.boundary = {
     needsReview: !confirmed, captureGeometry: confirmed ? 'live-page-confirmed' : 'live-page-full',
   };
   return {result, corners, rotation:0};
 }
 
-export async function renderCrop(file, rotation, corners, previewOnDecodeFailure) {
+export async function renderCrop(file, rotation, corners, previewOnDecodeFailure, aspectFromEdges = false) {
   let image;
   try {
     image = await decodeImageFileV3(file, {maxDimension: scannerEngineV3.maxFinalInputDimension});
@@ -84,7 +86,7 @@ export async function renderCrop(file, rotation, corners, previewOnDecodeFailure
     if (!previewOnDecodeFailure) throw error;
     image = previewOnDecodeFailure; // Already oriented by the manual editor.
   }
-  return renderPage(image, preserveCornerOrderV3(corners), false);
+  return renderPage(image, preserveCornerOrderV3(corners), false, false, aspectFromEdges);
 }
 
 export async function preparePodCrop(file, rotation, corners, suggestedCorners) {

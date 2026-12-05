@@ -59,11 +59,15 @@ export async function processPodPage(file, source, capture = null, purpose = nul
     if (boundary.suggested) page.result.metadata.captureManifest.boundary.suggestedCorners = boundary.suggested;
     return page;
   }
-  const page = await runJob({operation:'photo', file, source, capture}, () => processPhoto(file, source, capture));
+  const aspectFromEdges = purpose === 'bol' || purpose === 'pod';
+  const page = await runJob({operation:'photo', file, source, capture, aspectFromEdges},
+    () => processPhoto(file, source, capture, aspectFromEdges));
   return suggestPodCorners(page, purpose, predictPageEdges);
 }
 
-export function finalizePodCrop(session, corners) {
+export function finalizePodCrop(session, corners, purpose = null) {
   const {originalFile: file, rotation, workingImage} = session;
-  return runJob({operation: 'crop', file, rotation, corners}, () => renderCrop(file, rotation, corners, workingImage));
+  const aspectFromEdges = purpose === 'bol' || purpose === 'pod';
+  return runJob({operation: 'crop', file, rotation, corners, aspectFromEdges},
+    () => renderCrop(file, rotation, corners, workingImage, aspectFromEdges));
 }

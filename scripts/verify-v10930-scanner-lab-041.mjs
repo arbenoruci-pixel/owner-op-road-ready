@@ -112,6 +112,15 @@ assert.ok(letterGeometry.aspectMethod.includes('projective-rectangle'));
 assert.ok(Math.abs(letterGeometry.outputAspect - (8.5 / 11)) < .002);
 assert.ok(letterGeometry.scale <= 1, 'perspective render must not invent resolution');
 
+// Almost-parallel edges make an estimated focal length sensitive to even one
+// corner pixel. Driver BOL/POD pages preserve the measured shape in either shot.
+for (const topRightY of [49, 50]) {
+  const corners = [[60,51],[486,topRightY],[500,617],[33,618]].map(([x,y])=>({x:x/512,y:y/682}));
+  const page = perspectiveModule.estimateOutputGeometryV10934(512,682,corners,{aspectFromEdges:true,snapToStandard:false});
+  assert.ok(Math.abs(page.width / page.height - .786) < .005);
+  assert.equal(page.pageFormat,'free');
+}
+
 const lowResolutionGeometry = perspectiveModule.estimateOutputGeometryV10934(
   500,
   700,
