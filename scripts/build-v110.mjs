@@ -195,6 +195,9 @@ steps.push('smart-folders/install-review.mjs', 'smart-folders/review.test.mjs');
 steps.push('owner-invoice-ready/install.mjs', 'owner-invoice-ready/core.test.mjs');
 steps.push('folder-scan/release.mjs', 'verify-isolation-locks-v110.mjs');
 steps.push('scanner-paper/install-roadready.mjs');
+steps.push('reader-intake/install.mjs','reader-intake/runtime.test.mjs','reader-auto/receipt.test.mjs',
+  '../packages/smart-reader-core/test/document-description.test.mjs','../packages/smart-reader-core/test/packet-boundaries.test.mjs',
+  '../packages/smart-reader-core/test/receipt-row-geometry.test.mjs');
 const runAnchor="function run(command,args=[]){const result=spawnSync(command,args,{stdio:'inherit',shell:false});";
 if(original.split(runAnchor).length!==2)throw new Error('Legacy build runner anchor changed');
 const program=original.replace(runAnchor,"function run(command,args=[]){if(args[0])syncLegacyReleaseAssertions(args[0]);const result=spawnSync(command,args,{stdio:'inherit',shell:false});if(result.status!==0)console.error('Build checkpoint failed:',args[0]||command,'status',result.status,'signal',result.signal);")

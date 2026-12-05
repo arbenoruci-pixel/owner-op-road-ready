@@ -51,7 +51,7 @@ export default function TruckTools({operator,refresh,done,onChooseLoad,onScanSta
       const result=job.editing
         ? await correctScannedReceiptTotal(client,operator.id,job.saved.recordId,job.saved.totalCents,job.amountCents)
         : await saveScannedReceipt(client,operator.id,job.id,job.file,job.receipt,job.amountCents,
-            job.totalSource,job.recordedDate,{allowPossibleDuplicate:job.allowPossibleDuplicate===true});
+            job.totalSource,job.recordedDate,{allowPossibleDuplicate:job.allowPossibleDuplicate===true,summary:job.summary});
       if(!mounted.current || active.current?.id!==job.id)return;
       if(result.status==='possible_duplicate'){
         showScan({...job,phase:'duplicate',duplicate:result});
@@ -126,7 +126,7 @@ export default function TruckTools({operator,refresh,done,onChooseLoad,onScanSta
       const next=e.target.files?.[0];e.target.value='';void selectFile(next).catch(err=>setError(err.message));
     }}/>
     {selecting ? <ScanReceiptTotal key={scan.id} scan={{...scan,progress,error:error || scan.error}} originalUrl={url}
-      onConfirm={cents=>persistScan({...scan,amountCents:cents,totalSource:'driver'})}
+      onConfirm={(cents,summary)=>persistScan({...scan,amountCents:cents,summary,totalSource:'driver'})}
       onRetry={()=>persistScan(scan)} onSaveSeparate={()=>persistScan({...scan,allowPossibleDuplicate:true})}
       onKeepExisting={()=>{clear();setMessage('Kept the existing receipt.');}}
       onCancel={()=>{if(scan.editing){showScan({...scan,phase:'saved',editing:false,error:''});}else clear();}}

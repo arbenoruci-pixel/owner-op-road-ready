@@ -28,3 +28,16 @@ test('a weak single read, contradictory totals and unsupported column associatio
   assert.equal(parseMaintenanceReceipt([a]).totalCents,null);
   assert.equal(parseMaintenanceReceipt([observation([[[30,'Total'],[150,'Qty'],[220,'45.89']]])]).totalCents,null);
 });
+
+test('printed split payments stay grounded in their caption and amount column',()=>{
+  const page=observation([
+    [[10,'Grand'],[46,'total'],[145,'155.52']],
+    [[10,'Amount'],[52,'paid'],[145,'42.38']],
+    [[10,'Amount'],[52,'due'],[145,'113.14']],
+    [[10,'Account'],[58,'balance'],[145,'980.00']],
+    [[10,'Cash'],[41,'tendered'],[145,'100.00']],
+  ]);
+  page.lines=page.words.map(word=>({...word,text:word.text}));
+  const receipt=parseMaintenanceReceipt([page]);
+  assert.deepEqual([receipt.printedTotalCents,receipt.paidCents,receipt.balanceDueCents],[15552,4238,11314]);
+});

@@ -1,3 +1,4 @@
+import {savedDocumentDescription} from './documentDescription.js';
 import {resolveEvidence} from './input.js';
 
 export const READER_ANALYSIS_VERSION = 1;
@@ -69,10 +70,12 @@ export function pendingAnalysisGroups(snapshot) {
 // A supported reading is NOT a calibrated probability or human confirmation.
 export function createAnalysisProjection({analysis = {}, review, selectedType = '', selectedLoadNo = '', assignment = 'unassigned', source = {}} = {}) {
   const result = review?.analysis === analysis && review.result?.engine === 'owned-smart-reader' ? review.result : null;
-  const groups = result ? result.documents.map(group => ({id:group.id, kind:group.kind, label:group.label,
+  const groups = result ? result.documents.map(group => ({id:group.id, kind:group.kind, role:group.role||'primary', label:group.label,description:savedDocumentDescription(result,group),
     pageIds:[...group.pageIds], requiresReview:true, canAutoFile:false,
     fields:Object.fromEntries(Object.entries(group.fields || {}).map(([key,field]) => [key,fieldProjection(result,group,field)])),
     boundaryReview:Boolean(group.boundaryReview), checks:copy(group.checks || []),
+    ...(group.sourcePageNumbers?{sourcePageNumbers:[...group.sourcePageNumbers],sourcePageRange:copy(group.sourcePageRange)}:{}),
+    ...(group.boundaryConfirmed?{boundaryConfirmed:true}:{}),
   })) : [];
   const nativePages = list(analysis.pageReadingV110328?.pages || analysis.pages);
   const pages = result ? result.pages.map(page => {
@@ -84,6 +87,7 @@ export function createAnalysisProjection({analysis = {}, review, selectedType = 
   const reviewItems = groups.flatMap(group => Object.entries(group.fields).filter(([,field]) => field.status !== 'confirmed' && (field.status === 'needs_review' || field.required && field.status === 'missing')).map(([key,field]) => ({groupId:group.id,field:key,reason:field.status,issues:field.issues})));
   const mixed = groups.filter(group => group.kind !== 'signing_certificate').length > 1 || Boolean(analysis.typeEvidenceV110334?.mixedDocuments);
   return {version:READER_ANALYSIS_VERSION, engine:result?.engine || null, engineVersion:result?.engineVersion || null,
+    ...(result?.packetBoundaries?{packetBoundaries:copy(result.packetBoundaries)}:{}),
     ...(result?.automaticReading?{automaticReading:copy(result.automaticReading)}:{}),
     documentId:result?.documentId || null, revision:result?.reviewRevision || 0,
     source:{...(validText(source.sha256) ? {sha256:source.sha256} : {}), ...(validText(source.fileName) ? {fileName:source.fileName} : {}), immutable:true},

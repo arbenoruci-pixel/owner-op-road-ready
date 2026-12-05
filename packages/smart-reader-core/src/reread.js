@@ -1,4 +1,5 @@
 import {readDocument} from './engine.js';
+import {restorePacketBoundaries} from './packetReview.js';
 import {buildRereadRequests} from './review.js';
 
 function checkAbort(signal){if(signal?.aborted)throw new DOMException('Reading cancelled','AbortError');}
@@ -27,6 +28,6 @@ export async function rereadRegions(result, recognizer, {signal,maxRegions=8}={}
     }
   }
   checkAbort(signal);
-  const next=readDocument({documentId:result.documentId,pages});
+  const next=restorePacketBoundaries(readDocument({documentId:result.documentId,pages}),result);
   return {...next,reread:{requested:requests.length,attempted:Math.min(requests.length,maxRegions),failures}};
 }

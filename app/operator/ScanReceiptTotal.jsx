@@ -2,12 +2,19 @@
 
 import React, {useState} from 'react';
 import {parseUSDCents} from '../../lib/rr-lease/intake-contract.js';
+import {paymentMismatch, printedReceiptSummary, receiptSummaryLabels} from './maintenanceScanTotal.js';
 import {money} from './Step3Workspace.jsx';
 import css from './maintenance.module.css';
 
-function ConfirmTotal({amountText, reason, originalUrl, onConfirm}) {
+function ConfirmTotal({amountText, reason, originalUrl, receipt, onConfirm}) {
   const [amount, setAmount] = useState(amountText || '');
   const [error, setError] = useState('');
+  const [figures, setFigures] = useState(() => {
+    const values = printedReceiptSummary(receipt);
+    return Object.fromEntries(Object.keys(receiptSummaryLabels)
+      .filter(key => receipt?.summaryNeedsReview || values[key] != null)
+      .map(key => [key,values[key] == null ? '' : (values[key]/100).toFixed(2)]));
+  });
 
   function submit(event) {
     event.preventDefault();
@@ -22,8 +29,15 @@ function ConfirmTotal({amountText, reason, originalUrl, onConfirm}) {
       setError('Enter a receipt total of zero or more.');
       return;
     }
+    const summary = {};
+    for (const [key,value] of Object.entries(figures)) {
+      if (!value.trim()) continue;
+      try { summary[key] = parseUSDCents(value); } catch { setError('Check the '+receiptSummaryLabels[key].toLowerCase()+'.');return; }
+      if (summary[key] < 0 || summary[key] > 100000000000) { setError('Check the '+receiptSummaryLabels[key].toLowerCase()+'.');return; }
+    }
+    if (paymentMismatch(cents,summary)) { setError('Check the amount paid and balance due against the invoice total.');return; }
     setError('');
-    onConfirm(cents);
+    onConfirm(cents,summary);
   }
 
   return <form className={css.box} onSubmit={submit}>
@@ -34,6 +48,11 @@ function ConfirmTotal({amountText, reason, originalUrl, onConfirm}) {
         aria-invalid={Boolean(error)} aria-describedby={error ? 'receipt-amount-error' : undefined}
         onChange={event => {setAmount(event.target.value);setError('');}}/>
     </label>
+    {Object.entries(figures).map(([key,value]) => <label className={css.totalLabel} key={key}>
+      {receiptSummaryLabels[key]} (USD)
+      <input type="text" inputMode="decimal" autoComplete="off" value={value}
+        onChange={event => {setFigures({...figures,[key]:event.target.value});setError('');}}/>
+    </label>)}
     {originalUrl && <a className={css.receiptLink} href={originalUrl} target="_blank" rel="noreferrer">View original receipt</a>}
     {error && <p role="alert" id="receipt-amount-error" className={css.notice}>{error}</p>}
     <button type="submit" className={css.primary}>Confirm &amp; save</button>
@@ -60,7 +79,7 @@ export default function ScanReceiptTotal({
     <header><h2>{headings[phase]}</h2></header>
 
     {phase === 'confirm' && <ConfirmTotal amountText={scan.amountText} reason={scan.reason}
-      originalUrl={originalUrl} onConfirm={onConfirm}/>}
+      originalUrl={originalUrl} receipt={scan.editing ? null : scan.receipt} onConfirm={onConfirm}/>}
 
     {phase === 'reading' && <div className={css.box}>
       <p role="status">{progress?.label || 'Looking for the printed total…'}</p>

@@ -42,7 +42,7 @@ export const truckingCases=[
  ['certificate_of_insurance','CERTIFICATE OF LIABILITY INSURANCE','Producer: Example Agency\nInsured: Example Transport\nPolicy # POL-20\nCertificate holder: Example Broker',{policyNumber:'POL-20',holder:'Example Broker'}],
  ['annual_inspection','ANNUAL VEHICLE INSPECTION REPORT','VIN: 1M8GDM9AXKP042788\nInspection date: 2026-09-17\nInspector: J SAMPLE',{vin:'1M8GDM9AXKP042788',inspector:'J SAMPLE'}],
  ['title','CERTIFICATE OF TITLE','VIN: 1M8GDM9AXKP042788\nOwner: Example Transport\nTitle # TT-20',{titleNumber:'TT-20',owner:'Example Transport'}],
- ['lease_agreement','EQUIPMENT LEASE AGREEMENT','Lessor: Example Rentals\nLessee: Example Transport\nUnit # T-20',{lessor:'Example Rentals',lessee:'Example Transport'}],
+ ['lease_agreement','EQUIPMENT LEASE AGREEMENT','Lessor: Example Rentals\nLessee: Example Transport\nUnit # T-20\nEquipment: Dry van trailer',{lessor:'Example Rentals',lessee:'Example Transport'}],
  ['trailer_interchange','TRAILER INTERCHANGE AGREEMENT','Trailer # TR-20\nCarrier: Example Transport\nOwner: Example Rentals',{trailerNumber:'TR-20',carrier:'Example Transport'}],
  ['operating_authority','CERTIFICATE OF AUTHORITY','MC # 123456\nUSDOT # 2345678\nCarrier: Example Transport',{mcNumber:'123456',dotNumber:'2345678'}],
  ['broker_packet','BROKER SETUP PACKET','Broker: Example Brokerage\nCarrier: Example Transport\nMC # 123456',{broker:'Example Brokerage',carrier:'Example Transport'}],

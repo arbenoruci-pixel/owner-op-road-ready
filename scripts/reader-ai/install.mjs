@@ -15,7 +15,7 @@ export function installAiReader(){
   patch(scan+'engines/isolatedDocumentRouterV10959.js','return finalizeSmartScanAnalysisV11039(await analyzeGenericTruckDocumentV1040(file,options),options,file);',
     'const local=finalizeSmartScanAnalysisV11039(await analyzeGenericTruckDocumentV1040(file,options),options,file);\n  return assistDocumentClassification(local,file,options);');
   const preview=scan+'OwnedReaderPreview.jsx';
-  for(const line of ["import AiExtractionReview from './AiExtractionReviewV110398.jsx';","import {createAnalysisProjection} from '../../../../packages/smart-reader-core/src/analysisProjection.js';","import AiClassificationSummary from './AiClassificationSummaryV110398.jsx';","import {AI_LABELS} from '../../../../lib/reader-ai/policy.js';","import {aiReadingDiagnostics} from '../../../../lib/reader-ai/diagnostics.js';","import {confirmReviewedKind} from '../../../../lib/reader-ai/confirm.js';"]){
+  for(const line of ["import {coreKindForVisual} from '../../../../lib/reader-ai/receiptKind.js';","import AiExtractionReview from './AiExtractionReviewV110398.jsx';","import {createAnalysisProjection} from '../../../../packages/smart-reader-core/src/analysisProjection.js';","import AiClassificationSummary from './AiClassificationSummaryV110398.jsx';","import {AI_LABELS} from '../../../../lib/reader-ai/policy.js';","import {aiReadingDiagnostics} from '../../../../lib/reader-ai/diagnostics.js';","import {confirmReviewedKind} from '../../../../lib/reader-ai/confirm.js';"]){
     const source=fs.readFileSync(preview,'utf8');
     if(!source.includes(line)){
       assert.equal(source.split("'use client';").length,2,'Reader client directive');
@@ -34,7 +34,7 @@ export function installAiReader(){
   originalLink=originalLink.replace('if(hasAiSuggestion&&sourceImageId&&','if(sourceImageId&&');
   fs.writeFileSync(preview,originalLink);
   if(!fs.readFileSync(preview,'utf8').includes('<AiClassificationSummary '))patch(preview,'return <section className="owned-reader-preview">','return <section className="owned-reader-preview">\n    <AiClassificationSummary analysis={analysis}/>');
-  patch(preview,'function sourceFor(group){return sourceOptions(group)[0]||null;}',`function sourceFor(group){return sourceOptions(group)[0]||null;}
+  if(!fs.readFileSync(preview,'utf8').includes('function aiSuggestion(group)'))patch(preview,'function sourceFor(group){return sourceOptions(group)[0]||null;}',`function sourceFor(group){return sourceOptions(group)[0]||null;}
   function aiSuggestion(group){
     if(group.pageIds.length!==1 || group.typeCorrection || Object.values(group.fields).some(field=>field.status==='confirmed'))return null;
     const page=result.pages.find(p=>p.id===group.pageIds[0]);
@@ -48,6 +48,8 @@ export function installAiReader(){
     const evidence=sources[sourceImageId]?{pageId:page.id,pageNumber:page.number,sourceImageId}:sourceFor(group);
     setSelection(value=>({...value,evidence}));
   }`);
+  patch(preview,"p.status==='suggested'&&reviewKinds.some(k=>k.id===p.result?.kind)","p.status==='suggested'&&reviewKinds.some(k=>k.id===coreKindForVisual(p.result?.kind))&&(p.result?.kind!=='receipt'||['unknown','other_expense'].includes(group.kind))");
+  patch(preview,'setDraft(suggestion.kind)','setDraft(coreKindForVisual(suggestion.kind))');
   const fieldReviewAnchor=fs.readFileSync(preview,'utf8').includes('  function steps(current=result,seen=new Set()){')
     ? '  function steps(current=result,seen=new Set()){'
     : '  function openItem(item,current=result,continuing=false){';

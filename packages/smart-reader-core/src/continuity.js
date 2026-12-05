@@ -6,6 +6,7 @@
 import {validateInvoice, validateUnloadingReceipt} from './validation.js';
 import {validateBol} from './bolChecks.js';
 import {isDocumentParty} from './fieldGuards.js';
+import {restorePacketBoundaries} from './packetReview.js';
 
 const copy = value => structuredClone(value);
 const pagesKey = pages => Array.isArray(pages) && pages.length && pages.every(n => Number.isInteger(n) && n > 0)
@@ -18,7 +19,9 @@ export function confirmedFieldCount(summary) {
 }
 
 export function restoreConfirmedReading(result, previous) {
-  if (!result || !previous || !confirmedFieldCount(previous)) return result;
+  if (!result || !previous) return result;
+  result=restorePacketBoundaries(result,previous);
+  if (!confirmedFieldCount(previous)) return result;
   const next = copy(result);
   if (previous.pageCount !== next.pageCount) {
     next.continuityWarning = 'Page count changed. Previous confirmations are preserved in the saved reading.';
@@ -73,6 +76,7 @@ export function restoreConfirmedReading(result, previous) {
 
 /** Reject a save that would silently lose a confirmed value or page scope. */
 export function assertConfirmedReadingPreserved(previous, summary) {
+  if(previous?.packetBoundaries?.confirmed&&(!summary?.packetBoundaries?.confirmed||summary.pageCount!==previous.pageCount))throw new Error('Confirm document page groups before replacing the saved reading.');
   if (!confirmedFieldCount(previous)) return;
   if (previous.pageCount !== summary?.pageCount) throw new Error('Page count changed. Your previous confirmed reading has been kept.');
   for (const old of previous.documents || []) {

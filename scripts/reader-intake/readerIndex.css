@@ -1,0 +1,13 @@
+.rr-reader-index,.rr-reader-boundaries{border:1px solid #8998a6;border-radius:12px;padding:12px 16px;margin:10px 0;overflow-wrap:anywhere}
+.rr-reader-index h3,.rr-reader-index p{margin:.35em 0}
+.rr-reader-index ol{margin:0;padding-left:1.45em}
+.rr-reader-index li+li{margin-top:.7em}
+.rr-reader-index li>small{display:block}
+.rr-reader-index summary,.rr-reader-boundaries summary{cursor:pointer}
+.rr-reader-boundaries label{display:flex;align-items:center;gap:.6em;min-height:44px}
+.rr-reader-boundaries input{width:1.15em;height:1.15em}
+
+.rr-reader-name{display:grid;gap:.4em;margin:8px 0;font-weight:650}
+.rr-reader-name input{max-width:100%;min-height:44px;padding:6px 10px;font:inherit}
+.rr-reader-boundaries>div{padding:.25em 0 .5em}
+.rr-reader-boundaries img{display:block;width:auto;max-width:100%;max-height:70vh;object-fit:contain}

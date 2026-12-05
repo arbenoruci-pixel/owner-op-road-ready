@@ -1,3 +1,4 @@
+import {receiptAmountPattern,labeledReceiptDate} from './receiptEvidence.js';
 import {additionalProfiles} from './additionalProfiles.js';
 // Shared source-review catalog. A form title plus independent field structure
 // establishes a type; a filename, logo or mention in instructions never does.
@@ -21,10 +22,15 @@ const effective=field('Effective date','EFFECTIVE DATE|ISSUE DATE|ISSUED','date'
 const business=field('Business name','BUSINESS NAME|COMPANY NAME|LEGAL NAME','party');
 const carrier=field('Carrier','CARRIER(?: NAME)?','party');
 const driver=field('Driver name','DRIVER(?: NAME)?|NAME');
-const receipt={receiptNumber:id('Receipt number','RECEIPT|TRANSACTION|TICKET'),date,
-  merchant:field('Merchant','MERCHANT|VENDOR|SELLER|SERVICE PROVIDER','party'),
-  subtotal:amount('Subtotal','SUBTOTAL|SUB TOTAL'),tax:amount('Tax','TAX|SALES TAX'),total,
+const receipt={receiptNumber:id('Receipt number','RECEIPT|TRANSACTION|TICKET'),date:{...date,pattern:labeledReceiptDate,receiptDate:true},
+  merchant:{...field('Merchant','MERCHANT(?: NAME)?|VENDOR(?: NAME)?|SELLER|SERVICE PROVIDER','party'),receiptMerchant:true},
+  subtotal:amount('Subtotal','SUBTOTAL|SUB TOTAL'),tax:amount('Tax','TAX|SALES TAX'),
+  tip:amount('Tip','TIP|GRATUITY'),
+  total:{label:'Total',kind:'amount',required:true,pattern:receiptAmountPattern('total')},
+  amountPaid:{label:'Amount paid',kind:'amount',required:false,pattern:receiptAmountPattern('amountPaid')},
+  amountDue:{label:'Amount due',kind:'amount',required:false,pattern:receiptAmountPattern('amountDue')},
   currency:field('Currency','CURRENCY','currency')};
+for(const key of ['subtotal','tax','tip','total','amountPaid','amountDue'])receipt[key].receiptAmountRow=key;
 const invoice={invoiceNumber:id('Invoice number','INVOICE',true),date,
   vendor:field('Vendor','VENDOR|SELLER|SUPPLIER','party'),billTo:field('Bill to','BILL TO','party'),
   subtotal:amount('Subtotal','SUBTOTAL|SUB TOTAL'),tax:amount('Tax','TAX|SALES TAX'),total};
@@ -111,7 +117,7 @@ export function truckingProfiles(base){
       {location:field('Location','LOCATION|PLAZA|FACILITY'),entry:field('Entry','ENTRY(?: TIME)?'),exit:field('Exit','EXIT(?: TIME)?')}),
     receiptType('washout_receipt','Trailer washout receipt','(?:TRAILER |TANK )?WASHOUT(?: RECEIPT)?|TRAILER WASH RECEIPT',[],{trailerNumber:id('Trailer number','TRAILER')}),
     receiptType('truck_wash_receipt','Truck wash receipt','TRUCK WASH(?: RECEIPT)?|TRACTOR WASH(?: RECEIPT)?',[],{unitNumber:unit}),
-    receiptType('tire_receipt','Tire receipt','TIRE (?:RECEIPT|INVOICE|SALES)|RECEIPT',[sig('TIRE SIZE|TREAD|MOUNT|BALANCE')],{tireSize:field('Tire size','TIRE SIZE'),quantity:field('Quantity','QUANTITY|QTY')}),
+    receiptType('tire_receipt','Tire receipt','TIRE (?:RECEIPT|INVOICE|SALES)|RECEIPT',[sig('TIRE SIZE|TREAD|MOUNT|BALANCE(?!\\s+DUE\\b)')],{tireSize:field('Tire size','TIRE SIZE'),quantity:field('Quantity','QUANTITY|QTY')}),
     receiptType('parts_receipt','Truck parts receipt','(?:TRUCK |AUTO )?PARTS (?:RECEIPT|INVOICE)|RECEIPT',[sig('PART NUMBER|PART NO|CORE CHARGE|SKU')],{partNumber:id('Part number','PART'),quantity:field('Quantity','QUANTITY|QTY')}),
     p('repair_invoice','Repair / service invoice','REPAIR (?:INVOICE|ORDER)|SERVICE INVOICE|INVOICE',
       [sig('LABOR|WORK PERFORMED'),sig('PARTS|ODOMETER|VIN|SERVICE ADVISOR'),totalSignal],
@@ -153,7 +159,13 @@ export function truckingProfiles(base){
     p('annual_inspection','Annual DOT inspection','ANNUAL (?:VEHICLE )?INSPECTION(?: REPORT)?|PERIODIC INSPECTION(?: REPORT)?',
       [sig('VIN|VEHICLE IDENTIFICATION|UNIT'),sig('INSPECTOR|INSPECTION DATE|BRAKES')],{...equipment,date:field('Inspection date','INSPECTION DATE|DATE','date'),inspector:field('Inspector','INSPECTOR')}),
     p('title','Vehicle title','CERTIFICATE OF TITLE|VEHICLE TITLE',[sig('VIN|VEHICLE IDENTIFICATION'),sig('OWNER|LIENHOLDER')],{...equipment,titleNumber:id('Title number','TITLE'),lienholder:field('Lienholder','LIENHOLDER','party')}),
-    p('lease_agreement','Truck / trailer lease','(?:TRUCK |TRAILER |EQUIPMENT )?LEASE AGREEMENT',[sig('LESSOR'),sig('LESSEE')],{...equipment,lessor:field('Lessor','LESSOR','party'),lessee:field('Lessee','LESSEE','party')}),
+    p('lease_agreement','Truck / trailer lease','(?:TRUCK|TRACTOR|TRAILER) LEASE AGREEMENT',
+      [sig('LESSOR'),sig('LESSEE')],{...equipment,
+        effectiveDate:field('Effective date','(?:LEASE )?EFFECTIVE DATE|(?:LEASE )?START DATE|COMMENCEMENT DATE','date'),
+        issueDate:field('Issue date','ISSUE DATE|DATE ISSUED|ISSUED','date'),
+        lessor:field('Lessor','LESSOR','party'),lessee:field('Lessee','LESSEE','party')},
+      {variants:[{heading:title('(?:(?:EQUIPMENT|VEHICLE) )?LEASE AGREEMENT'),sameObservation:true,minSignalConfidence:.8,
+        signals:[sig('LESSOR'),sig('LESSEE'),/^\s*(?:(?:VIN|VEHICLE IDENTIFICATION NUMBER)\s*[:#]\s*[A-HJ-NPR-Z0-9]{17}\s*$|(?:TRACTOR|TRUCK|TRAILER)\s*(?:#|NO\.?|NUMBER|ID)\s*[:#]?\s*[A-Z0-9-]*\d|(?:LEASED\s+)?(?:ASSET|EQUIPMENT|VEHICLE)(?:\s+(?:TYPE|DESCRIPTION|LEASED))?\s*:\s*(?:[\w -]*?\s)?(?:TRACTOR|SEMI[- ]?TRAILER|TRAILER|SEMI[- ]?TRUCK|TRUCK)\s*$)/i]}]}),
     p('trailer_interchange','Trailer interchange agreement','TRAILER INTERCHANGE AGREEMENT|EQUIPMENT INTERCHANGE (?:AGREEMENT|RECEIPT)',
       [sig('TRAILER|EQUIPMENT|VIN'),sig('CARRIER|OWNER|INTERCHANGE DATE')],{...equipment,carrier,trailerNumber:id('Trailer number','TRAILER'),date}),
     p('operating_authority','Operating authority','OPERATING AUTHORITY|CERTIFICATE OF AUTHORITY|CERTIFICATE OF PUBLIC CONVENIENCE AND NECESSITY',
@@ -177,7 +189,7 @@ export function truckingProfiles(base){
       {taxYear:field('Tax year','TAX YEAR'),payer:field('Payer','PAYER','party'),recipient:field('Recipient','RECIPIENT','party'),income:amount('Reported income','INCOME|NONEMPLOYEE COMPENSATION')}),
     p('bank_statement','Bank / card statement','BANK STATEMENT|ACCOUNT STATEMENT|CREDIT CARD STATEMENT',[sig('STATEMENT PERIOD'),sig('BEGINNING BALANCE|ENDING BALANCE|PREVIOUS BALANCE|NEW BALANCE')],
       {period:field('Statement period','STATEMENT PERIOD'),openingBalance:amount('Opening balance','BEGINNING BALANCE|PREVIOUS BALANCE'),closingBalance:amount('Closing balance','ENDING BALANCE|NEW BALANCE')}),
-    p('other_expense','Business receipt',/^\s*(?:RECEIPT|SALES RECEIPT|PAYMENT RECEIPT|CUSTOMER COPY)\s*$/i,receiptSignals,receipt,{family:'expense'}),
+    p('other_expense','Business receipt',/^\s*(?:RECEIPT|SALES RECEIPT|PAYMENT RECEIPT|CUSTOMER RECEIPT|CUSTOMER COPY)\s*$/i,receiptSignals,receipt,{family:'expense'}),
     p('accident_report','Accident / incident report','ACCIDENT REPORT|INCIDENT REPORT|COLLISION REPORT',[sig('DATE|INCIDENT DATE'),sig('LOCATION|VEHICLE|DRIVER')],
       {reportNumber:id('Report number','REPORT|INCIDENT'),date,location:field('Location','LOCATION'),driverName:driver,vin}),
     p('police_report','Police report','POLICE REPORT|TRAFFIC CRASH REPORT',[sig('CASE|REPORT'),sig('OFFICER|AGENCY')],
@@ -187,9 +199,14 @@ export function truckingProfiles(base){
     p('signing_certificate','Signing certificate',/^\s*(?:REF\. NUMBER\s+DOCUMENT COMPLETED BY ALL PARTIES ON|CERTIFICATE OF COMPLETION|AUDIT TRAIL)\s*$/i,
       [sig('SIGNER|SIGNATURE'),sig('SIGNED|COMPLETED|SENT')],{documentReference:{...id('Document reference','DOCUMENT REF|DOCUMENT REFERENCE|ENVELOPE'),certificatePart:'reference'},date:{...date,label:'Completion date',certificatePart:'date'}},{role:'supporting',filingType:null}),
   ];
+  profiles.find(p=>p.id==='meal_receipt').variants=[{
+    heading:title('(?:MEAL|RESTAURANT|DINING|FOOD) RECEIPT|GUEST CHECK'),
+    signals:[totalSignal,sig('DATE|RECEIPT NO|RECEIPT #|SUBTOTAL|SALES TAX|AMOUNT PAID|PAID|TIP|GRATUITY')],
+    distinctSignals:true
+  }];
   profiles.find(p=>p.id==='meal_receipt').structuralSignals=[sig('SERVER|TABLE|DINE IN|TAKE OUT|TAKEOUT'),sig('TIP|GRATUITY'),totalSignal];
   profiles.find(p=>p.id==='fuel_receipt').structuralSignals=[sig('DIESEL|ULSD|FUEL TYPE'),sig('GALLONS|GAL'),totalSignal,sig('PAID|PAYMENT|CARD|TRANSACTION')];
-  profiles.find(p=>p.id==='other_expense').structuralSignals=[sig('SUBTOTAL'),totalSignal,sig('PAYMENT METHOD|CARD TYPE|PAID|CASH|CHANGE')];
+  profiles.find(p=>p.id==='other_expense').structuralSignals=[sig('SUBTOTAL'),totalSignal,/^(?:PAYMENT METHOD|CARD TYPE|AMOUNT PAID|PAID|CASH|CHANGE)\b|^(?:(?:TAP|CHIP|CONTACTLESS|CREDIT|DEBIT) )?CARD (?:PAYMENT )?APPROVED\b|^(?:VISA|MASTERCARD|AMEX|DISCOVER)\b.*(?:END(?:ING|S)?(?: IN)?|[*X]{2,})\s*\d{4}\b/i];
   profiles.find(p=>p.id==='other_expense').fallback=true;
   const agreement=profiles.find(p=>p.id==='carrier_agreement');
   agreement.distinctSignals=true;

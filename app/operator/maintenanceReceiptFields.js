@@ -1,3 +1,4 @@
+import {paymentMismatch, receiptSummaryLabels} from './maintenanceScanTotal.js';
 import {readDocument} from '../../packages/smart-reader-core/src/index.js';
 import {maintenanceHeader, printedDate} from './maintenanceReceiptHeader.js';
 import {pageMoneyEvidence, moneyRole, splitPrice} from './maintenanceReceiptMoney.js';
@@ -175,7 +176,7 @@ export function parseMaintenanceReceipt(originalPages) {
   for (const key of faintRoles) {
     if (result[key] == null && !conflicts.has(key)) issues.add('The printed '+moneyNames[key]+' is too faint to read. Check it on the original.');
   }
-  const {subtotalCents, taxCents, totalCents, paidCents, balanceDueCents} = result;
+  const {subtotalCents, taxCents, totalCents} = result;
   result.printedTotalCents = totalCents;
   result.competingFinal = finalReadings.size > 1;
   // Repeated totals on two pages can represent separate receipts for the same price.
@@ -207,9 +208,9 @@ export function parseMaintenanceReceipt(originalPages) {
     inconsistentMoney = true;
     issues.add('Verify the tax on the original. The scan read the invoice total in the tax column.');
   }
-  if (totalCents != null && paidCents != null && balanceDueCents != null && paidCents + balanceDueCents !== totalCents) {
+  if (totalCents != null && paymentMismatch(totalCents, result)) {
     inconsistentMoney = true;
-    issues.add('The payment plus balance differs from the invoice total.');
+    issues.add('Check the amount paid and balance due against the invoice total.');
   }
   if (weakItems) issues.add('Some item prices were too faint to read. Check the line items on the original.');
   if (clipped) { result.partialRead = true; issues.add('This receipt exceeds the reading limit. Review the full original.'); }
@@ -217,6 +218,10 @@ export function parseMaintenanceReceipt(originalPages) {
     [...conflicts].some(key => key in moneyNames);
   if (result.foreignCurrency || result.partialRead || inconsistentMoney || incompleteTax || weakItems || unresolvedMoney) result.totalCents = null;
   if (totalCents == null && !conflicts.has('totalCents') && !faintRoles.has('totalCents')) issues.add('No single printed invoice total was found. Check the original before entering an amount.');
+  result.summaryNeedsReview = incompleteTax || Object.keys(receiptSummaryLabels).some(key =>
+    conflicts.has(key) || (faintRoles.has(key) && result[key] == null) || result[key] < 0 || result[key] > 100000000000) ||
+    (totalCents != null && (paymentMismatch(totalCents, result) ||
+      (subtotalCents != null && taxCents != null && subtotalCents + taxCents !== totalCents)));
   result.conflictFields = [...conflicts];
   result.issues = [...issues];
   return result;

@@ -4,7 +4,7 @@ import {readDocument,textObservation} from '../../packages/smart-reader-core/src
 import {scanWithSourceFields} from '../../packages/smart-reader-core/src/scanFields.js';
 import {compactRateConSaveFieldsV10964} from '../../source/src/modules/scan/rateConSaveStabilityV10964.js';
 
-const fuel='FUEL RECEIPT\nRECEIPT NO: R-123\nDATE: 2026-10-13\nMERCHANT: GOOD TRUCK STOP\nGALLONS: 10\nDIESEL\nPRICE PER GALLON: 3.00\nSUBTOTAL: 28.00\nTAX: 2.00\nTOTAL: 30.00\nSTATE: TX';
+const fuel='FUEL RECEIPT\nRECEIPT NO: R-123\nDATE: 2026-10-13\nMERCHANT: GOOD TRUCK STOP\nGALLONS: 10\nDIESEL\nPRICE PER GALLON: 3.00\nSUBTOTAL: 28.00\nTAX: 2.00\nTOTAL: 30.00\nAMOUNT PAID: 24.75\nBALANCE DUE: 5.25\nSTATE: TX';
 const repair='REPAIR INVOICE\nINVOICE NO: I-123\nDATE: 2026-10-13\nVENDOR: GOOD SERVICE SHOP\nUNIT NO: T-42\nLABOR: 20.00\nPARTS: 10.00\nTOTAL: 30.00';
 const invoice='CARRIER INVOICE\nINVOICE NO: C-123\nDATE: 2026-10-13\nLOAD NO: L-123\nBILL TO: GOOD BROKER\nCARRIER: GOOD CARRIER\nTOTAL: 30.00';
 function fixture(type,text){
@@ -64,7 +64,7 @@ test('actual save compactor preserves receipt and invoice values through JSON re
     const {analysis,review}=fixture(type,text),projected=scanWithSourceFields(analysis,review,type);
     const saved=JSON.parse(JSON.stringify(compactRateConSaveFieldsV10964(projected.fields)));
     assert.equal(saved[identifier],value);assert.equal(saved.merchant,projected.fields.merchant);assert.equal(saved.total,'30.00');
-    if(type==='fuel_receipt'){assert.equal(saved.subtotal,'28.00');assert.equal(saved.tax,'2.00');assert.equal(saved.fuelProvider,'GOOD TRUCK STOP');}
+    if(type==='fuel_receipt'){assert.equal(saved.subtotal,'28.00');assert.equal(saved.tax,'2.00');assert.equal(saved.fuelProvider,'GOOD TRUCK STOP');assert.equal(saved.amountPaid,'24.75');assert.equal(saved.amountDue,'5.25');}
     else assert.equal(saved.unitNumber,'T-42');
   }
 });

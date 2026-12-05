@@ -1,3 +1,4 @@
+import {savedDocumentDescription} from './documentDescription.js';
 import {referenceDiscrepancies} from './referenceDiscrepancies.js';
 import {fieldsForProfile} from './engine.js';
 import {PROFILES,normalizeValue} from './profiles.js';
@@ -56,7 +57,10 @@ export function reviewQueue(result){
 export function savedReadingReview(result){
   if(!result)return null;
   return {version:1,engineVersion:result.engineVersion,reviewRevision:result.reviewRevision,pageCount:result.pageCount,
-    documents:result.documents.map(g=>({id:g.id,kind:g.kind,label:g.label,pages:g.pageIds.map(id=>result.pages.find(p=>p.id===id).number),typeCorrection:g.typeCorrection||null,fields:Object.fromEntries(Object.entries(g.fields).filter(([,f])=>f.status==='confirmed').map(([key,f])=>[key,{label:f.label,value:f.value,correction:f.correction}])),checks:g.checks})),
+    ...(result.packetBoundaries?{packetBoundaries:structuredClone(result.packetBoundaries)}:{}),
+    documents:result.documents.map(g=>({id:g.id,kind:g.kind,role:g.role||'primary',boundaryReview:Boolean(g.boundaryReview),
+      ...(g.sourcePageNumbers?{sourcePageNumbers:[...g.sourcePageNumbers],sourcePageRange:structuredClone(g.sourcePageRange)}:{}),
+      ...(g.boundaryConfirmed?{boundaryConfirmed:true}:{}),label:g.label,description:savedDocumentDescription(result,g),pages:g.pageIds.map(id=>result.pages.find(p=>p.id===id).number),typeCorrection:g.typeCorrection||null,fields:Object.fromEntries(Object.entries(g.fields).filter(([,f])=>f.status==='confirmed').map(([key,f])=>[key,{label:f.label,value:f.value,correction:f.correction}])),checks:g.checks})),
     remaining:reviewQueue(result).length,referenceWarnings:referenceDiscrepancies(result).map(({primaryEvidence,supportingEvidence,...warning})=>warning),trainingEligible:false};
 }
 

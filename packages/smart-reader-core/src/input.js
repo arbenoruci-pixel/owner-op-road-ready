@@ -45,7 +45,7 @@ export function normalizeInput(input) {
 }
 
 export function textObservation(text, {id='text', source='text-input'}={}) {
-  return {id,source,lines:String(text).split(/\r?\n/).map((text,i)=>({id:`line-${i+1}`,text}))};
+  return {id,source,lines:String(text).split(/\r\n|[\r\n]/).map((text,i)=>({id:`line-${i+1}`,text}))};
 }
 
 export function evidenceFor(page, observation, line, start, end) {

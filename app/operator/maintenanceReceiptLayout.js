@@ -79,13 +79,24 @@ function amountCandidates(observation) {
       let token = label(word);
       if (/(?:^|\s)TAX[.:;|]*$/i.test(word.text.trim())) token = 'tax';
       if (observation.region === 'small-total' && /^total[dp]?[.:$§►▸]*$/i.test(word.text)) token = 'total';
-      if (!['total','subtotal','tax','balance'].includes(token)) continue;
+      if (!['total','subtotal','tax','balance','paid','due'].includes(token)) continue;
       const previous = row[i-1];
       const neighbor = previous && captionGap(previous,word);
       const prefix = neighbor ? label(previous) : '';
       if (excluded.test(prefix)) continue;
       let at = i+1;
       let role = token==='subtotal' ? 'subtotalCents' : token==='tax' ? 'taxCents' : token==='balance' ? 'balanceDueCents' : 'totalCents';
+      if (token==='paid') {
+        if (prefix && !['amount','total','deposit'].includes(prefix)) continue;
+        role = 'paidCents';
+      }
+      if (token==='due') {
+        if (!['amount','total','balance'].includes(prefix)) continue;
+        // The preceding BALANCE token already accounts for this caption.
+        if (prefix === 'balance') continue;
+        role = 'balanceDueCents';
+      }
+      if (token==='balance' && prefix && prefix!=='remaining') continue;
       if (token==='total' && (prefix==='tax' || label(row[at])==='tax')) continue;
       if (token==='total' && stop.test(label(row[at]))) continue;
       if (token==='balance' && ['due','owed'].includes(label(row[at]))) at++;
@@ -112,7 +123,8 @@ function amountCandidates(observation) {
       if (row[next] && numeric.test(row[next].text)) continue;
       if (role==='totalCents' && row.slice(at+1).some(w => /[a-z]{2}/i.test(w.text)) && !qualified.has(prefix) && !marked && !value.text.includes('$')) continue;
       candidates.push({role, taxLabel:caption?.name, key:value.text.replace(/[$,]/g,''), top:value.top, height:value.height,
-        labelConfidence:caption?.confidence ?? word.confidence ?? 100, valueConfidence:value.confidence ?? 100});
+        labelConfidence:caption?.confidence ?? (['paid','due'].includes(token) && prefix
+          ? Math.min(previous.confidence ?? 100,word.confidence ?? 100) : word.confidence ?? 100), valueConfidence:value.confidence ?? 100});
     }
   }
   return candidates;

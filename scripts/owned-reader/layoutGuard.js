@@ -7,10 +7,10 @@ import {reviewScanAnalysis} from './ownedReaderAdapter.js';
 export function guardOcrLayoutReading(result={}) {
   const owned=reviewScanAnalysis(result);
   const primary=owned.documents.filter(document=>document.role!=='supporting');
-  const separated=primary.length>1&&(primary.some(document=>document.kind!=='unknown')||['bol','lumper_receipt','invoice'].includes(result.type?.id));
+  const separated=primary.length>1;
   if(result.typeEvidenceV110334?.mixedDocuments||separated){
     const review=result.evidenceReviewV11036||{};
-    const reason='Separate documents are included. Review the fields under each document; the PDF keeps all pages.';
+    const reason='Review the proposed document groups against the original PDF. Each page keeps its own source evidence.';
     return {...result,fields:{references:[],poNumbers:[],needsFieldReview:true},fieldEvidence:{},fieldConfidence:{},
       needsReview:true,needsFieldReview:true,matchedLoad:null,matchedLoadNo:'',routing:{...result.routing,autoFile:false},
       confidence:Math.min(.49,Number(result.confidence||0)),

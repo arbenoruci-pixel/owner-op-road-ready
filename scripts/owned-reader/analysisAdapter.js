@@ -4,11 +4,17 @@ import {separateWordColumns} from '../../../../packages/smart-reader-core/src/wo
 // The existing phone recognizer remains explicitly identified at this boundary.
 // This adapter makes no OCR request, changes no legacy field and stores no file.
 export function inputFromScanAnalysis(analysis, {documentId='scan-review',dimensions={}}={}) {
-  const marked=[...String(analysis.text||'').matchAll(/\[\[PAGE:(\d+)\]\]([\s\S]*?)(?=\[\[PAGE:\d+\]\]|$)/g)].map(m=>({page:Number(m[1]),text:m[2]}));
-  const explicit=(analysis.pages||[]).map((p,i)=>({page:Number(p.page??p.pageNumber??i+1),text:String(p.text||'')}));
+  const explicit=(analysis.pages||[]).map((p,i)=>({page:Number(p.page??p.pageNumber??i+1),text:typeof p.text==='string'?p.text:null}));
+  // The legacy PDF supplement has no page coordinates. Only the source before
+  // its delimiter can be recovered into a page when original page reads are absent.
+  const combined=String(analysis.text||'').replace(/\r\n?/g,'\n');
+  const pageText=combined.split(/^[ \t]*\[\[SUPPLEMENTAL PDF TEXT\]\][ \t]*$/m,1)[0];
+  const boundaries=[...pageText.matchAll(/^[ \t]*\[\[PAGE:(\d+)\]\][ \t]*$/gm)];
+  const marked=boundaries.map((match,index)=>({page:Number(match[1]),
+    text:pageText.slice(match.index+match[0].length,boundaries[index+1]?.index??pageText.length)}));
   const passes=analysis.ocrEvidenceV110323||[];
   const declared=Number(analysis.pageReadingV110328?.total||analysis.pageCount||0);
-  const count=Math.max(1,declared,...marked.map(p=>p.page),...explicit.map(p=>p.page),...passes.map(p=>Number(p.page||1)));
+  const count=Math.max(1,declared,...marked.filter(p=>!declared||p.page<=declared).map(p=>p.page),...explicit.map(p=>p.page),...passes.map(p=>Number(p.page||1)));
   if(!Number.isInteger(count)||count>200)throw new Error('Unsupported page count');
   const pages=Array.from({length:count},(_,i)=>{
     const number=i+1,id=`page-${number}`;
@@ -33,7 +39,7 @@ export function inputFromScanAnalysis(analysis, {documentId='scan-review',dimens
       return observation;
     });
     if(!observations.length){
-      const text=marked.find(p=>p.page===number)?.text??explicit.find(p=>p.page===number)?.text??(count===1?analysis.text||'':'');
+      const text=explicit.find(p=>p.page===number)?.text??marked.find(p=>p.page===number)?.text??(count===1?pageText:'');
       observations.push(textObservation(text,{source:analysis.nativeText?'pdf-text-layer':'existing-document-text'}));
     }
     return {id,number,observations};

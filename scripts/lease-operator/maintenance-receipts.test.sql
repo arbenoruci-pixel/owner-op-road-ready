@@ -143,4 +143,32 @@ begin
   exception when invalid_parameter_value then null; end;
   reset role;
 end $$;
+-- Scans save printed figures on the same record, even without individual item rows.
+do $$
+declare
+    op uuid := 'ac011000-0000-4000-8000-000000000001';
+    driver uuid := 'ab011000-0000-4000-8000-000000000002';
+    form jsonb := '{"kind":"maintenance","record_date":"2026-01-02","description":"Invoice","expense_category":"service","amount_cents":12600,"file_name":"scan.pdf","mime_type":"application/pdf"}';
+    base64_ text := encode(convert_to('%PDF-1.7 scanned fixture for invoice summary','UTF8'),'base64');
+    reply jsonb;
+    scan_ jsonb := '{"mode":"total_only","payer":"unknown","lines":[],"totalCents":12600,"totalConfirmed":false,"dateSource":"printed","totalSource":"reader","subtotalCents":12000,"taxCents":600,"paidCents":2500,"balanceDueCents":10100}';
+    id_ uuid;
+    bad_ jsonb;
+  begin
+    set local role authenticated;
+    perform pg_temp.receipt_user(driver);
+    reply := public.rr_lease_save_maintenance_receipt(op,gen_random_uuid(),form,base64_,scan_);
+    id_ := (reply->>'recordId')::uuid;
+    assert (select value->'receipt' = scan_ from public.rr_lease_maintenance_receipt_history(op) value where value->>'id'=id_::text);
+    perform public.rr_lease_correct_scanned_maintenance_total(op,id_,12600,12600);
+    assert (select value->'receipt'->>'paidCents'='2500' from public.rr_lease_maintenance_receipt_history(op) value where value->>'id'=id_::text);
+    foreach bad_ in array array['{"taxCents":"600"}','{"subtotalCents":1.5}','{"taxCents":-1}','{"paidCents":2000}']::jsonb[] loop
+      begin
+        perform public.rr_lease_save_maintenance_receipt(op,gen_random_uuid(),form,base64_,scan_ || bad_);
+        raise 'Invalid scan accepted';
+      exception when invalid_parameter_value then null;
+      end;
+    end loop;
+    reset role;
+  end $$;
 rollback;

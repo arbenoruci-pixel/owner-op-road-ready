@@ -1,4 +1,6 @@
 import {carrierTenderMatches} from './carrierTender.js';
+import {receiptRowMatches} from './receiptRowGeometry.js';
+import {receiptHeaderMerchant,receiptDateMatches} from './receiptEvidence.js';
 import {fieldMatches} from './layout.js';
 import {recoverPartyContinuations} from './partyEvidence.js';
 import {recoverConsigneeBlocks} from './partyBlocks.js';
@@ -28,6 +30,17 @@ import {rateRouteMatches} from './rateRouteTable.js';
 import {numberedRateMatches} from './numberedRate.js';
 export function pageFieldMatches(page,spec){
   const matches=spec.pattern?page.observations.flatMap(observation=>fieldMatches(observation.lines,spec).map(match=>({observation,...match}))):[];
+  if(spec.receiptMerchant || spec.receiptDate)for(const observation of page.observations){
+    const current=matches.filter(match=>match.observation===observation);
+    if(spec.receiptDate){
+      const dateMatches=receiptDateMatches(observation,current);
+      if(!current.length)matches.push(...dateMatches);
+    }else if(!current.length){
+      const merchant=receiptHeaderMerchant(observation.lines);
+      if(merchant)matches.push({observation,...merchant});
+    }
+  }
+  if(spec.receiptAmountRow)matches.push(...receiptRowMatches(page,spec.receiptAmountRow));
   if(spec.referenceRow)matches.push(...referenceRowMatches(page,spec));
   if(spec.bolWeightColumn)matches.push(...bolTableMeasurementMatches(page,spec));
   if(spec.bolHeaderContext)matches.push(...bolHeaderMatches(page,spec.bolHeaderContext));

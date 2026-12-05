@@ -197,7 +197,7 @@ async function readPdfPage(page, options) {
     if (!options.focusTotal) return {...native,text};
     const {parseMaintenanceReceipt} = await import('./maintenanceReceiptFields.js');
     const parsed = parseMaintenanceReceipt([{...native,text}]);
-    if (parsed.strongFinal || scanTotalDecision(parsed).status !== 'confirm') return {...native,text};
+    if (parsed.strongFinal || parsed.competingFinal || scanTotalDecision(parsed).status !== 'confirm') return {...native,text};
   }
   const canvas = document.createElement('canvas');
   const raster = page.getViewport({scale:Math.min(4, 2400 / Math.max(viewport.width, viewport.height))});

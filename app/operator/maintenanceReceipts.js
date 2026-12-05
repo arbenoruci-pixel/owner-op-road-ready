@@ -1,4 +1,5 @@
 import { maintenanceRecordInput } from './step3Actions.js';
+import {paymentMismatch, printedReceiptSummary, receiptSummaryLabels, scanTotalDecision} from './maintenanceScanTotal.js';
 import { allRows } from './portalData.js';
 
 export async function saveMaintenanceReceipt(client, operatorId, requestId, form, file, details, options = {}) {
@@ -49,8 +50,15 @@ export async function saveScannedReceipt(client, operatorId, requestId, file, re
   const odometer = field('odometer');
   if (Number.isSafeInteger(odometer) && odometer >= 0 && odometer <= 99_999_999) form.set('odometer',String(odometer));
 
+  if (totalSource === 'reader') {
+    const decision = scanTotalDecision(receipt);
+    if (decision.status !== 'auto' || decision.cents !== totalCents) throw Error('Review the printed total before saving.');
+  }
+  const summary = totalSource === 'driver' && options.summary ? options.summary : printedReceiptSummary(receipt);
+  if (Object.entries(summary).some(([key,cents]) => !Object.hasOwn(receiptSummaryLabels,key) || !validCents(cents)) ||
+      paymentMismatch(totalCents, summary)) throw Error('Check the printed amounts against the receipt total.');
   const details = {
-    mode:'total_only',
+    ...summary, mode:'total_only',
     assetType:['truck','trailer'].includes(field('assetType')) ? field('assetType') : 'unknown',
     invoiceNumber:text('invoiceNumber',160),
     payer:'unknown', lines:[], totalCents, totalSource,

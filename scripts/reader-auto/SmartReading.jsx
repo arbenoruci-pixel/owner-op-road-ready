@@ -25,7 +25,7 @@ export default function SmartReading(props){
       const prepared=retry===0&&analysis.automaticReadingStage?analysis:await readDocumentAutomatically(analysis,file,{signal:request.signal});
       if(request.signal.aborted||active.current!==generation)return;
       const stage=prepared?.automaticReadingStage;
-      if(!stage){finish('legacy','');return;}
+      if(!stage||stage.state==='local'){finish(stage?.state==='local'?'local':'legacy','');return;}
       const {state,reason,httpStatus,limitScope,outputIssue,model,version}=stage;
       const diagnostic={state,reason,httpStatus,limitScope,outputIssue,model,version};
       if(stage.state!=='completed'){
@@ -47,7 +47,7 @@ export default function SmartReading(props){
       .finally(()=>clearTimeout(timer));
     return()=>{active.current++;request.abort();clearTimeout(timer);props.signal?.removeEventListener('abort',abort);};
   },[analysis,result.documentId,page?.id,retry]);
-  if(mode==='legacy')return <CompactReading {...props} autoRead={!analysis.automaticReadingStage}/>;
+  if(mode==='local'||mode==='legacy')return <CompactReading {...props} autoRead={mode==='legacy'&&result.pageCount===1&&!analysis.automaticReadingStage&&!analysis.userSelectedTypeV11036}/>;
   const verified=Object.entries(group.fields).filter(([,f])=>f.status==='confirmed'&&f.value);
   return <section className={styles.card} aria-label={`Automatic reading for ${group.label}`}>
     <h3>{mode==='reading'?'Reading and checking…':result.automaticReading?.ready?'Details ready':group.label}</h3>

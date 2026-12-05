@@ -62,3 +62,36 @@ test('returning to pages while waiting for allowance cancels the queued read',as
  await assert.rejects(h.read({signal:stop.signal}),{name:'AbortError'});
  assert.deepEqual(h.statuses,[429]);assert.equal(h.calls(),4);
 });
+
+const clearPage = 'INVOICE\nInvoice No: RB-204\nVendor: Alder Goods\nDate: 2026-12-01\nCurrency: USD\nSubtotal: 10.00\nTax: 1.25\nTotal: 11.25';
+async function localInvoice(text = clearPage,source = 'pdf-text-layer',confidence = .97) {
+  const {readDocument,textObservation} = await import('../../packages/smart-reader-core/src/index.js');
+  const observation = textObservation(text,{source});
+  for (const line of observation.lines) line.confidence = confidence;
+  return readDocument({documentId:'local-invoice',pages:[{id:'p1',number:1,observations:[observation]}]});
+}
+test('a sourced invoice with matching cents and date is reviewed locally on native PDF and clean phone OCR',async()=>{
+  for(const source of ['pdf-text-layer','existing-phone-ocr']) {
+    const review = await localInvoice(clearPage,source);
+    const assist = createAiFallback({identify:()=>review,fetcher:()=>assert.fail('Unexpected network'),sources:()=>assert.fail('Unexpected image preparation')});
+    const checked = await assist({pageCount:1},file,{automaticReading:true});
+    assert.equal(checked.automaticReadingStage.reason,'key_fields_read_locally');
+    assert.equal(checked.automaticReadingStage.attempted,false);
+    assert.equal(checked.automaticReading,undefined);
+  }
+});
+test('failed arithmetic, partial pages and weak recognition keep visual review available',async()=>{
+  const {localReadingReason} = await import('../../lib/reader-ai/localReading.js');
+  const parsed = await localInvoice();
+  assert.equal(localReadingReason({pageReadingV110328:{partialPages:[1]}},parsed,parsed.pages[0]),null);
+  const wrong = await localInvoice(clearPage.replace('11.25','14.40'));
+  assert.equal(localReadingReason({},wrong,wrong.pages[0]),null);
+  const weak = await localInvoice(clearPage,'existing-phone-ocr',.62);
+  assert.equal(localReadingReason({},weak,weak.pages[0]),null);
+});
+test('a typed shop receipt still needs help when its merchant or total cannot be read',async()=>{
+  const {localReadingReason} = await import('../../lib/reader-ai/localReading.js');
+  const group = await localInvoice('RESTAURANT RECEIPT\nServer: Sam\nTip 5.50\nTotal $83.45\nDate: 2026-12-01');
+  assert.equal(group.documents[0].kind,'meal_receipt');
+  assert.equal(localReadingReason({},group,group.pages[0]),null);
+});
