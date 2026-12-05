@@ -6,6 +6,7 @@ import {captureRank,sameCapturePage,canAutoDeliver} from './captureQualityV11041
 import {updateCaptureWindow,LIVE_ANALYSIS_INTERVAL_MS} from './captureWindowV110331.js';
 import {lockCapturedPage,observePageTransition} from './pageTransitionV110333.js';
 import {bindCapture} from './captureGeometryV1104110.js';
+import {watchLivePage} from './livePagePreview.js';
 import {createCameraAnalyzer} from './cameraAnalysisClientV1104110.js';
 import {canUseSinglePodFrame,needsSmallPrintReview} from './podFramePolicy.js';
 import './cameraRecoveryV1104117.css';
@@ -35,11 +36,13 @@ function frameCanvas(video,maxSide=4096){const s=Math.min(1,maxSide/Math.max(vid
 function timeout(promise,ms){let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Camera took too long')),ms);})]).finally(()=>clearTimeout(timer));}
 async function nextFrame(video){await new Promise(resolve=>{let id;const finish=()=>{clearTimeout(timer);if(id!=null)video.cancelVideoFrameCallback?.(id);resolve();};const timer=setTimeout(finish,120);if(video.requestVideoFrameCallback)id=video.requestVideoFrameCallback(finish);});}
 
-export default function CameraAdapterV3({onCapture,onCancel,pageCount=0,maxPages=20,lastPage=null,profile}){
+export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,pageCount=0,maxPages=20,lastPage=null,profile}){
   const podMode=profile==='pod';
+  const guided=typeof findLivePageCorners==='function';
+  const livePreview=useRef(null);
   const sampleInterval=podMode?POD_SAMPLE_INTERVAL_MS:LIVE_ANALYSIS_INTERVAL_MS;
   const videoRef=useRef(null),containerRef=useRef(null),streamRef=useRef(null),nativeInput=useRef(null),alive=useRef(true),busy=useRef(false),autoRef=useRef(true),captureRef=useRef(null),tracking=useRef(null),captureWindow=useRef(null),pageLock=useRef(null),observation=useRef(null),limit=useRef(false),finishRequested=useRef(false);
-  const [liveMode,setLiveMode]=useState(()=>!preferNativeCamera()),[retryKey,setRetryKey]=useState(0);
+  const [liveMode,setLiveMode]=useState(()=>guided||!preferNativeCamera()),[retryKey,setRetryKey]=useState(0);
   const [corners,setCorners]=useState(null),[frame,setFrame]=useState({x:0,y:0,width:0,height:0}),[ready,setReady]=useState(false),[opened,setOpened]=useState(false),[capturing,setCapturing]=useState(false),[guidance,setGuidance]=useState('Opening camera…'),[error,setError]=useState(''),[auto,setAuto]=useState(true),[torch,setTorch]=useState(false),[hasTorch,setHasTorch]=useState(false),[thumbnail,setThumbnail]=useState(''),[options,setOptions]=useState(false),[capturePreview,setCapturePreview]=useState(''),[finishing,setFinishing]=useState(false);
   const previousPage=useRef(lastPage),previewTimer=useRef(null);
   const analyzer=useRef(null);
@@ -77,7 +80,7 @@ export default function CameraAdapterV3({onCapture,onCancel,pageCount=0,maxPages
     // Preserve identifiable live-page locks across retry to avoid duplicates.
     if(!pageLock.current?.signature)pageLock.current=null;
     let cancelled=false,recovering=false,wasHidden=false;
-    analyzer.current=createCameraAnalyzer();
+    if(!guided)analyzer.current=createCameraAnalyzer();
     setOpened(false);setGuidance('Opening live camera…');setError('');
     (async()=>{try{
       const constraints=podMode ? {audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1440},aspectRatio:{ideal:4/3},frameRate:{ideal:24,max:30}}} : undefined;
@@ -91,10 +94,10 @@ export default function CameraAdapterV3({onCapture,onCancel,pageCount=0,maxPages
       const track=stream.getVideoTracks()[0];let caps={};
       try{caps=track?.getCapabilities?.()||{}}catch{}
       setHasTorch(caps.torch===true);
-      setOpened(true);setGuidance('Point the camera at your document');
+      setOpened(true);setGuidance(guided?'Fit the whole page in view':'Point the camera at your document');
       setFrame(fitRect(containerRef.current,video.videoWidth,video.videoHeight));
     }catch(cause){
-      if(!cancelled){setError(cameraMessage(cause));setGuidance('Choose phone camera or try live scanner again.');setOpened(false);stop();}
+      if(!cancelled){setError(guided ? (cause?.name==='NotAllowedError'?'Allow camera access, then tap Retry.':'Could not open the camera. Tap Retry.') : cameraMessage(cause));setGuidance('Choose phone camera or try live scanner again.');setOpened(false);stop();}
     }})();
     function resume(){
       if(cancelled||!alive.current)return;
@@ -103,12 +106,12 @@ export default function CameraAdapterV3({onCapture,onCancel,pageCount=0,maxPages
       wasHidden=false;recovering=true;
       const stream=streamRef.current,video=videoRef.current;
       if(!video||stream.getVideoTracks?.().some(t=>t.readyState==='ended')){
-        setOpened(false);setError('Camera paused. Tap Retry live scanner or use phone camera.');
+        setOpened(false);setError(guided?'Camera paused. Tap Retry.':'Camera paused. Tap Retry live scanner or use phone camera.');
         recovering=false;return;
       }
       void refreshCameraPreview(video,stream,{isCancelled:()=>cancelled})
-        .then(()=>{if(!cancelled){setOpened(true);setError('');setGuidance('Point the camera at your document');}})
-        .catch(cause=>{if(!cancelled){setOpened(false);setError(cameraMessage(cause));}})
+        .then(()=>{if(!cancelled){setOpened(true);setError('');setGuidance(guided?'Fit the whole page in view':'Point the camera at your document');}})
+        .catch(cause=>{if(!cancelled){setOpened(false);setError(guided?'Camera paused. Tap Retry.':cameraMessage(cause));}})
         .finally(()=>{recovering=false;});
     }
     document.addEventListener('visibilitychange',resume);
@@ -119,12 +122,29 @@ export default function CameraAdapterV3({onCapture,onCancel,pageCount=0,maxPages
       window.removeEventListener('pageshow',resume);
       analyzer.current?.dispose();analyzer.current=null;stop();
     };
-  },[liveMode,retryKey,podMode]);
+  },[liveMode,retryKey,podMode,guided]);
   useEffect(()=>{
     const update=()=>setFrame(fitRect(containerRef.current,videoRef.current?.videoWidth,videoRef.current?.videoHeight));const observer=typeof ResizeObserver!=='undefined'?new ResizeObserver(update):null;if(containerRef.current)observer?.observe(containerRef.current);window.addEventListener('resize',update);return()=>{observer?.disconnect();window.removeEventListener('resize',update);};
   },[]);
   useEffect(()=>{
-    if(!liveMode)return undefined;
+    if(!guided||!opened||capturing||!videoRef.current)return;
+    const video=videoRef.current;
+    const reposition=()=>setFrame(fitRect(containerRef.current,video.videoWidth,video.videoHeight));
+    reposition();
+    video.addEventListener('resize',reposition);
+    const preview=watchLivePage(video,findLivePageCorners,points=>{
+      if(busy.current||finishRequested.current)return;
+      setCorners(points);
+      setGuidance(points?'Four corners found · Take photo':'Fit the whole page in view');
+    });
+    livePreview.current=preview;
+    return ()=>{
+      preview.stop();livePreview.current=null;
+      video.removeEventListener('resize',reposition);
+    };
+  },[guided,opened,capturing,findLivePageCorners,retryKey]);
+  useEffect(()=>{
+    if(!liveMode||guided)return undefined;
     let cancelled=false,timer;const sample=document.createElement('canvas');
     const tick=async()=>{
       if(cancelled||finishRequested.current)return;
@@ -159,7 +179,7 @@ export default function CameraAdapterV3({onCapture,onCancel,pageCount=0,maxPages
       timer=setTimeout(tick,nextSampleDelay(performance.now()-started,podMode));
     };
     timer=setTimeout(tick,150);return()=>{cancelled=true;clearTimeout(timer);sample.width=sample.height=1;};
-  },[liveMode,retryKey,podMode,sampleInterval]);
+  },[liveMode,retryKey,podMode,sampleInterval,guided]);
   async function deliver(file,capture=null){
     setCorners(null);setReady(false);setGuidance('Preparing page…');await onCapture?.(file,capture);
     if(!alive.current)return;tracking.current=null;captureWindow.current=null;setCorners(null);setReady(false);setGuidance(finishRequested.current?'Finishing captured page…':'Page captured · Done or show the next sheet');
@@ -190,6 +210,16 @@ export default function CameraAdapterV3({onCapture,onCancel,pageCount=0,maxPages
     busy.current=true;pageLock.current=lockCapturedPage(observation.current?.detection,reference);setCapturing(true);setCorners(null);setReady(false);setOptions(false);setError('');setGuidance('Capturing…');
     let best=null,bestReading=null,singlePod=false,smallPrintReview=false;
     try{
+      if(guided){
+        // Freeze the frame at shutter time. The crop pipeline rechecks this
+        // exact still before using the four corners that were on screen.
+        best=frameCanvas(video);
+        const livePageCorners=livePreview.current?.cornersFor(best) || null;
+        const file=await canvasToFileV3(best,'road-ready-camera.jpg',.99);
+        const reading={width:best.width,height:best.height,detection:{found:false,confidence:0}};
+        if(alive.current)await deliver(file,bindCapture(file,reading,{method:'live-page-frame',livePageCorners}));
+        return;
+      }
       // Retain the actual frame we measured. Re-reading the video after scoring
       // can otherwise save the next blurred frame instead of the winning one.
       for(let i=0;i<3;i++){
@@ -249,21 +279,25 @@ export default function CameraAdapterV3({onCapture,onCancel,pageCount=0,maxPages
     </header>
     <div ref={containerRef} className="scan-camera-view-v333">
       <video ref={videoRef} autoPlay playsInline muted/>
-      {points&&frame.width>0&&opened&&!capturing&&!capturePreview&&<svg viewBox={`0 0 ${frame.width+frame.x*2} ${frame.height+frame.y*2}`} preserveAspectRatio="none" className="scan-camera-outline-v333"><polygon points={points} fill={ready?'rgba(38,190,125,.18)':'rgba(56,163,255,.08)'} stroke={ready?'#26be7d':'#38a3ff'} strokeWidth="2" vectorEffect="non-scaling-stroke"/></svg>}
+      {points&&frame.width>0&&opened&&!capturing&&!capturePreview&&<svg viewBox={`0 0 ${frame.width+frame.x*2} ${frame.height+frame.y*2}`} preserveAspectRatio="none" className="scan-camera-outline-v333" data-live-page-outline={guided?'true':undefined} aria-hidden="true">{guided ? <>
+        <polygon points={points} fill="rgba(22,190,102,.06)" stroke="#44ef86" strokeWidth="3" vectorEffect="non-scaling-stroke"/>
+        {corners.map((point,i)=><circle key={i} cx={frame.x+point.x*frame.width} cy={frame.y+point.y*frame.height} r="4" fill="#44ef86" stroke="#133523" strokeWidth="1"/>)}
+      </> : <polygon points={points} fill={ready?'rgba(38,190,125,.18)':'rgba(56,163,255,.08)'} stroke={ready?'#26be7d':'#38a3ff'} strokeWidth="2" vectorEffect="non-scaling-stroke"/>}</svg>}
       {capturePreview&&<div className="scan-capture-preview-v334" aria-label="Captured page preview" key={capturePreview}><img src={capturePreview} alt="Captured document"/><span><Icon name="check"/>Page added</span></div>}
       <div className="scan-camera-guidance-v333" role="status">{error||guidance}</div>
-             {(!opened||!liveMode||error)&&<div className="scan-camera-recovery-v1104117">
+      {guided && error && <div className="scan-camera-recovery-v1104117"><button type="button" className="scan-camera-retry-v1104117" onClick={startLiveScanner}>Retry</button></div>}
+      {!guided&&(!opened||!liveMode||error)&&<div className="scan-camera-recovery-v1104117">
          <button type="button" className="scan-camera-fallback-v333" disabled={capturing} onClick={()=>{setLiveMode(false);nativeInput.current?.click();}}>{podMode?'Take phone photo':'Take photo with phone camera'}</button>
          {(!liveMode||error)&&<button type="button" className="scan-camera-retry-v1104117" disabled={capturing} onClick={startLiveScanner}>Try live scanner</button>}
        </div>}
     </div>
     <footer>
       <div className="scan-camera-controls-v333">
-        <button type="button" disabled={capturing} aria-pressed={auto} onClick={()=>{autoRef.current=!auto;setAuto(!auto);captureWindow.current=null;}}><Icon name="auto"/><span>{auto?'Auto':'Manual'}</span></button>
+        {!guided&&<button type="button" disabled={capturing} aria-pressed={auto} onClick={()=>{autoRef.current=!auto;setAuto(!auto);captureWindow.current=null;}}><Icon name="auto"/><span>{auto?'Auto':'Manual'}</span></button>}
         {hasTorch&&<button type="button" disabled={capturing} aria-label={torch?'Flash on':'Flash off'} aria-pressed={torch} onClick={toggleTorch}><Icon name="flash"/><span>Flash</span></button>}
-        <button type="button" disabled={capturing} aria-label="Camera options" aria-expanded={options} onClick={()=>setOptions(!options)}><Icon name="more"/><span>More</span></button>
+        {!guided&&<button type="button" disabled={capturing} aria-label="Camera options" aria-expanded={options} onClick={()=>setOptions(!options)}><Icon name="more"/><span>More</span></button>}
       </div>
-      {options&&<div className="scan-camera-options-v333"><button type="button" disabled={capturing||pageCount>=maxPages} onClick={()=>{autoRef.current=false;setAuto(false);setLiveMode(false);nativeInput.current?.click();}}>Use phone camera</button></div>}
+      {!guided&&options&&<div className="scan-camera-options-v333"><button type="button" disabled={capturing||pageCount>=maxPages} onClick={()=>{autoRef.current=false;setAuto(false);setLiveMode(false);nativeInput.current?.click();}}>Use phone camera</button></div>}
       <div className="scan-camera-shutter-row-v333">
         {thumbnail?<button type="button" className="scan-camera-thumbnail-v333" disabled={finishing} onClick={close} aria-label={`Open ${pageCount} captured pages`}><img src={thumbnail} alt="Last captured page"/><span>{pageCount}</span></button>:<span/>}
         <button type="button" className="scan-camera-shutter-v333" disabled={!opened||capturing||pageCount>=maxPages} onClick={capture} aria-label={podMode?'Take photo':'Capture document'}>{capturing&&<span className="scan-camera-spinner-v333"/>}{podMode&&<span className="pod-camera-shutter-label">Take photo</span>}</button>

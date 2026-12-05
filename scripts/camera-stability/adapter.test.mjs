@@ -13,6 +13,7 @@ const url=code=>'data:text/javascript;base64,'+Buffer.from(code).toString('base6
 const file=path=>pathToFileURL(require.resolve(path)).href;
 let source=fs.readFileSync('scripts/scanner-paper/CameraAdapter.jsx','utf8');
 const modules={
+ './livePagePreview.js':file('../scanner-paper/livePagePreview.js'),
  './podFramePolicy.js':file('../scanner-paper/podFramePolicy.js'),
  'react':file('react'),
  './documentBoundaryV110329.js':url('export const trackBoundary=(_,d)=>({corners:d.corners});'),

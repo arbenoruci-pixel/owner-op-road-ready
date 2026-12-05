@@ -5,6 +5,7 @@ import CameraAdapterV3 from '../../source/src/modules/scan/v3/CameraAdapterV3.js
 import ReviewScreenV3 from '../../source/src/modules/scan/v3/ReviewScreenV3.jsx';
 import {scannerEngineV3} from '../../source/src/modules/scan/v3/ScannerEngineV3.js';
 import {finalizePodCrop, findPodEdges, preparePodCrop, processPodPage} from './podPageClient.js';
+import {findLivePageCorners, warmLivePageCorners} from './liveDocCorners.js';
 import {MAX_PHOTO_PAGES, MAX_POD_PHOTO_PAGES, MAX_POD_SOURCE_BYTES, PHOTO_ACCEPT, normalizeScanFile, validateSelection} from '../../scripts/v110328/scanIntake.js';
 import {buildPodScanPdf} from './podScanPdf.js';
 import {rememberReceiptPhotos,rememberReceiptPhotoSource} from './maintenanceReceiptPhotos.js';
@@ -74,6 +75,11 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   const [error, setError] = useState('');
   const current = pages[selected];
   const replacing = replaceIndex !== null;
+  const liveDocument = purpose === 'bol' || purpose === 'pod';
+
+  useEffect(() => {
+    if (liveDocument && view === 'camera') void warmLivePageCorners();
+  }, [liveDocument, view]);
 
   useEffect(() => {
     mounted.current = true;
@@ -224,8 +230,10 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
 
   return <dialog ref={dialog} className={css.dialog} aria-label={scanLabel}
     onCancel={event => { event.preventDefault(); leave(); }}>
-    {view === 'camera' ? <div className={css.cameraStage}>
+    {view === 'camera' ? <div className={css.cameraStage} data-live-document={liveDocument || undefined}>
       <CameraAdapterV3 profile="pod" onCancel={leave}
+        contextLabel={liveDocument ? 'Scan ' + documentLabel : undefined}
+        findLivePageCorners={liveDocument ? findLivePageCorners : undefined}
         onCapture={(file, capture) => addPhotos([file], 'camera', capture)}/>
       <button className={css.importButton} type="button" onClick={() => setView('import')}>Import</button>
     </div>

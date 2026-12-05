@@ -1,0 +1,107 @@
+// The video and shutter use the same unmirrored, upright pixels. Keep only one
+// inference in flight, and invalidate it as soon as the phone or page moves.
+const cadence = 130;
+const maxAge = 850;
+const probeWidth = 24;
+const probeHeight = 32;
+
+function sceneChanged(a, b) {
+  if (!a || !b || a.length !== b.length) return true;
+  let sum = 0, changed = 0;
+  for (let i = 0; i < a.length; i++) {
+    const diff = Math.abs(a[i] - b[i]);
+    sum += diff;
+    if (diff > 25) changed++;
+  }
+  return sum / a.length > 12 || changed / a.length > .13;
+}
+
+function smooth(current, previous) {
+  if (!previous || current.some((p, i) => Math.hypot(p.x - previous[i].x, p.y - previous[i].y) > .018)) return current;
+  return current.map((p, i) => ({x:p.x * .72 + previous[i].x * .28, y:p.y * .72 + previous[i].y * .28}));
+}
+
+export function watchLivePage(video, predict, onOutline) {
+  const small = document.createElement('canvas'), probe = document.createElement('canvas');
+  probe.width = probeWidth; probe.height = probeHeight;
+  const probeContext = probe.getContext('2d', {alpha:false, willReadFrequently:true});
+  const smallContext = small.getContext('2d', {alpha:false, willReadFrequently:true});
+  let stopped = false, timer, displayed = null, pending = null;
+
+  function signature(source) {
+    probeContext.drawImage(source, 0, 0, probeWidth, probeHeight);
+    const bytes = probeContext.getImageData(0, 0, probeWidth, probeHeight).data;
+    const result = new Uint8Array(probeWidth * probeHeight);
+    for (let i = 0; i < result.length; i++) result[i] = (bytes[i*4] + bytes[i*4+1]*2 + bytes[i*4+2]) / 4;
+    return result;
+  }
+
+  function clear() {
+    if (displayed) { displayed = null; onOutline(null); }
+  }
+
+  function invalidate() {
+    if (pending) pending.invalid = true;
+    clear();
+  }
+
+  function matches(frame, width, height, sig) {
+    return frame.width === width && frame.height === height && !sceneChanged(frame.signature, sig);
+  }
+
+  async function detect(sample, frame) {
+    try {
+      const result = await predict(sample);
+      if (stopped || frame.invalid) return;
+      if (document.hidden || !result?.corners || performance.now() - frame.at > maxAge ||
+          !matches(frame, video.videoWidth, video.videoHeight, signature(video))) { clear(); return; }
+      const corners = smooth(result.corners, displayed?.corners);
+      displayed = {...frame, corners};
+      onOutline(corners);
+    } catch { if (!stopped) clear(); }
+    finally { if (pending === frame) pending = null; }
+  }
+
+  function tick() {
+    if (stopped) return;
+    try {
+      const width = video.videoWidth, height = video.videoHeight;
+      if (document.hidden || !width || !height || video.readyState < 2 || video.paused) { invalidate(); return; }
+      const at = performance.now(), sig = signature(video);
+      if (displayed && (at - displayed.at > maxAge || !matches(displayed, width, height, sig))) clear();
+      if (pending) {
+        if (!matches(pending, width, height, sig)) pending.invalid = true;
+        return;
+      }
+      const scale = Math.min(1, 448 / Math.max(width, height));
+      const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
+      if (small.width !== w || small.height !== h) { small.width = w; small.height = h; }
+      smallContext.drawImage(video, 0, 0, w, h);
+      const sample = smallContext.getImageData(0, 0, w, h);
+      pending = {at, width, height, signature:sig};
+      void detect(sample, pending);
+    } catch { invalidate(); }
+    finally { if (!stopped) timer = setTimeout(tick, cadence); }
+  }
+
+  document.addEventListener('visibilitychange', invalidate);
+  video.addEventListener('resize', invalidate);
+  tick();
+  return {
+    cornersFor(canvas) {
+      if (!displayed || document.hidden || performance.now() - displayed.at > maxAge) return null;
+      if (Math.abs((canvas.width / canvas.height) / (displayed.width / displayed.height) - 1) > .005) return null;
+      // The shutter freezes video synchronously just before this probe. Use the
+      // same video resampler here: canvas-to-canvas downsampling of dense print
+      // can look like motion. The independent JPEG reading confirms the crop.
+      try { return sceneChanged(displayed.signature, signature(video)) ? null : displayed.corners; }
+      catch { return null; }
+    },
+    stop() {
+      stopped = true; clearTimeout(timer); displayed = null;
+      document.removeEventListener('visibilitychange', invalidate);
+      video.removeEventListener('resize', invalidate);
+      small.width = small.height = probe.width = probe.height = 1;
+    },
+  };
+}

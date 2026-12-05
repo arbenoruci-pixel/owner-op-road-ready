@@ -4,6 +4,7 @@ const runtime=root+'ort-1.21.0/';
 const model='/scanner-models/docaligner-lc100-f4117b78.onnx';
 const cacheName='myload-doc-aligner-lc100-v1';
 let engine=null, queue=Promise.resolve(), idleTimer, retryAfter=0;
+let pendingPredictions=0;
 
 async function asset(url,cache,signal){
   const cached=await cache?.match(url).catch(()=>null);
@@ -108,7 +109,21 @@ async function predict(image){
 }
 
 export function predictDocCorners(imageData){
-  const next=queue.then(()=>predict(imageData));
+  pendingPredictions++;
+  const next=queue.then(()=>predict(imageData)).finally(()=>{pendingPredictions--;});
   queue=next.catch(()=>null);
   return next;
+}
+
+export function warmDocAligner(){
+  if(typeof Worker==='undefined' || Date.now()<retryAfter)return;
+  if(!engine)startEngine();
+}
+
+// The next live frame is always a better input than a frame queued while the
+// model was loading or processing a still. Stills keep their existing priority.
+export function predictLiveDocCorners(imageData){
+  warmDocAligner();
+  if(!engine?.initialized || pendingPredictions)return Promise.resolve(null);
+  return predictDocCorners(imageData);
 }

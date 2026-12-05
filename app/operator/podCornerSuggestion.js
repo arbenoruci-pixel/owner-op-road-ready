@@ -11,6 +11,23 @@ export function reviewedDocCorners(candidate, width, height) {
   return padPaperQuad(points);
 }
 
+// The shutter accepts the displayed outline. Confirm it on the exact saved
+// JPEG before using it for the PDF, especially if the phone moved on tap.
+export function confirmedLiveCorners(file, capture, image, candidate) {
+  if (capture.version !== 1 || !capture.file ||
+      !['name','size','type','lastModified'].every(key => capture.file[key] === file[key])) return null;
+  if (!(capture.width > 0 && capture.height > 0) ||
+      Math.abs((capture.width / capture.height) / (image.width / image.height) - 1) > .02) return null;
+  const shown = capture.livePageCorners;
+  if (!isPaperQuad(shown, image.width, image.height)) return null;
+  const verified = reviewedDocCorners(candidate, image.width, image.height);
+  if (!verified) return null;
+  const tolerance = .035 * Math.min(image.width, image.height);
+  const agrees = verified.every((p,i) =>
+    Math.hypot((p.x-shown[i].x)*image.width, (p.y-shown[i].y)*image.height) <= tolerance);
+  return agrees ? verified : null;
+}
+
 // This proposal is displayed on the intact exposure. Only a driver's explicit
 // acceptance can replace that exposure with a perspective-corrected crop.
 export async function suggestPodCorners(processed, purpose, predict) {

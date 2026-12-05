@@ -1,7 +1,11 @@
-import {processPhoto, renderCrop} from './podPageRenderer.js';
+import {processPhoto, renderCrop, renderLiveFrame} from './podPageRenderer.js';
 
 self.onmessage = async ({data}) => {
   try {
+    if (data.operation === 'live-frame') {
+      self.postMessage({value: await renderLiveFrame(data.file, data.corners)});
+      return;
+    }
     const value = data.operation === 'crop'
       ? await renderCrop(data.file, data.rotation, data.corners)
       : await processPhoto(data.file, data.source, data.capture);

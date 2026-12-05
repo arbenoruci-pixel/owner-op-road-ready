@@ -65,6 +65,16 @@ export async function processPhoto(file, source, capture) {
   return {result, corners: rotatePoints(corners, rotation), rotation};
 }
 
+export async function renderLiveFrame(file, confirmed) {
+  const image = await decodeImageFileV3(file, {maxDimension:scannerEngineV3.maxFinalInputDimension});
+  const corners = confirmed || [{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}];
+  const result = await renderPage(image, corners, false, !confirmed);
+  result.metadata.captureManifest.boundary = {
+    needsReview: !confirmed, captureGeometry: confirmed ? 'live-page-confirmed' : 'live-page-full',
+  };
+  return {result, corners, rotation:0};
+}
+
 export async function renderCrop(file, rotation, corners, previewOnDecodeFailure) {
   let image;
   try {
