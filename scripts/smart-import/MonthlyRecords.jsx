@@ -18,8 +18,8 @@ function Card({title, value, detail, children}) {
   return <section className="rr-month-card"><h2>{title}</h2><strong>{value}</strong><p>{detail}</p>{children}</section>;
 }
 
-export default function MonthlyRecords({state = {}, onBack, onImport, onDocuments, onLog, onWallet}) {
-  const [auditOpen,setAuditOpen] = useState(false);
+export default function MonthlyRecords({state = {}, onBack, onImport, onDocuments, onLog, onWallet, onOpenExistingDay}) {
+  const [auditView,setAuditView] = useState('');
   // This display zone does not change the stored terminal policy or old events.
   const today = dayInZone('America/Chicago');
   const [month, setMonth] = useState(today.slice(0, 7));
@@ -44,10 +44,11 @@ export default function MonthlyRecords({state = {}, onBack, onImport, onDocument
     const result = await openVaultDocumentV102(document);
     if (!result.ok) setError('The original is not available on this device yet. Open Documents to check its saved or cloud copy.');
   }
-  if (auditOpen) return <TruckAuditScreen state={state} business={business} owner={owner} documents={documents} today={today} initialDriverId={driverId} initialMonth={month} onWallet={onWallet} onBack={()=>setAuditOpen(false)} onOriginal={async doc=>{const result=await openVaultDocumentV102(doc); if(!result.ok)throw Error("The original is unavailable on this device.");}}/>;
+  if (auditView) return <TruckAuditScreen view={auditView} onOpenExistingDay={onOpenExistingDay} state={state} business={business} owner={owner} documents={documents} today={today} initialDriverId={driverId} initialMonth={month} onWallet={onWallet} onBack={()=>setAuditView('')} onOriginal={async doc=>{const result=await openVaultDocumentV102(doc); if(!result.ok)throw Error("The original is unavailable on this device.");}}/>;
   return <main className="rr-month" aria-label="My month">
     <header><button type="button" onClick={onBack}>‹ Home</button><h1>My month</h1><button type="button" className="rr-smart-primary" onClick={onImport}>Import</button></header>
-    <section className="rr-smart-review rr-audit-launch"><div><h2>Truck audit</h2><p>Review DOT safety, IRP and IFTA evidence by unit.</p></div><button type="button" onClick={()=>setAuditOpen(true)}>Open truck audit</button></section>
+    <section className="rr-smart-review rr-audit-launch"><div><h2>DOT officer simulator</h2><p>Check a quarter for hours-of-service violations, missing evidence and mileage differences.</p></div><button className="rr-smart-primary" type="button" onClick={()=>setAuditView('officer')}>Run officer simulation</button></section>
+    <section className="rr-smart-review rr-audit-launch"><div><h2>Truck audit</h2><p>Review DOT safety, IRP and IFTA evidence by unit.</p></div><button type="button" onClick={()=>setAuditView('checklist')}>Open truck audit</button></section>
     <div className="rr-smart-fields"><label>Month<input type="month" value={month} onChange={event => { if (event.target.value) setMonth(event.target.value); }}/></label><label>Driver<select value={driverId} onChange={event => setDriverId(event.target.value)}><option value="">All drivers</option>{(state.teamDrivers?.length ? state.teamDrivers : [{id: state.activeDriverId || 'driver_primary', name: state.driverProfile?.name || 'Current driver'}]).map(driver => <option key={driver.id} value={driver.id}>{driver.name}</option>)}</select></label></div>
     <p>Saved records and source documents for {month}. Loads spanning two months keep their original identity.</p>
     {loading ? <p role="status">Loading saved source files…</p> : null}
@@ -55,7 +56,7 @@ export default function MonthlyRecords({state = {}, onBack, onImport, onDocument
     <QuarterlyMileage state={state} driverId={driverId} owner={owner} documents={documents} today={today} onImport={onImport} onOriginal={original}/>
     <div className="rr-month-grid">
       <Card title="Logs" value={`${model.logs.length} saved days`} detail={`${model.logs.filter(log => log.signature).length} saved signatures · ${model.archives.length} imported reports`}>
-        <button type="button" onClick={onLog}>Open logbook</button>
+        <button type="button" onClick={()=>onLog?.()}>Open logbook</button>
         {model.missingLocalDays.length ? <details><summary>{model.missingLocalDays.length} days have no local log</summary><p>Imported PDF ranges need individual review. A local gap may have an original report on file.</p><p>{model.missingLocalDays.join(' · ')}</p></details> : null}
       </Card>
       <Card title="State miles" value={model.miles.toFixed(1) + ' mi'} detail={`${model.mileage.length} source rows · ${model.jurisdictions.join(', ') || 'No state miles imported'}`}>

@@ -1,0 +1,27 @@
+.rr-officer-report{display:grid;gap:12px;padding:4px 0 20px}
+.rr-officer-report h2,.rr-officer-report p{margin:5px 0 9px}
+.rr-officer-report .rr-smart-review{margin:0}
+.rr-officer-summary,.rr-officer-settings,.rr-officer-panel{border:1px solid #a3b6c4;border-radius:12px;padding:14px;background:var(--card,#fff)}
+.rr-officer-summary{border-left:5px solid #2466a3}
+.rr-officer-summary h2{font-size:1.3rem;line-height:1.25}
+.rr-officer-settings{display:grid;gap:14px}
+.rr-officer-settings>label{display:flex;align-items:flex-start;gap:9px;font-size:.95rem}
+.rr-officer-settings input{width:20px;height:20px;flex:0 0 20px;margin:2px 0 0}
+.rr-officer-settings .rr-officer-cycle{align-items:center;flex-wrap:wrap;font-weight:650}
+.rr-officer-cycle select{font:inherit;font-size:16px;min-height:42px;border:1px solid #9cabc0;border-radius:8px;padding:5px 8px;color:inherit;background:var(--card,#fff)}
+.rr-month details.rr-officer-panel,.rr-month details.rr-officer-finding{margin:0}
+.rr-officer-panel>summary,.rr-officer-finding>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;list-style:none;min-height:44px}
+.rr-officer-panel>summary::-webkit-details-marker,.rr-officer-finding>summary::-webkit-details-marker{display:none}
+.rr-officer-panel>summary::after,.rr-officer-finding>summary::after{content:'›';font-size:1.3em}
+.rr-officer-panel[open]>summary::after,.rr-officer-finding[open]>summary::after{transform:rotate(90deg)}
+.rr-officer-panel>summary>span{margin-left:auto;text-align:right;font-size:.83rem}
+.rr-officer-finding{padding:6px 0 6px 12px;border-left:3px solid #ac750b;border-top:1px solid #bdc9d1}
+.rr-officer-finding.is-violation{border-left-color:#ad2934}
+.rr-officer-finding small,.rr-officer-finding strong,.rr-officer-mile-row small,.rr-officer-mile-row strong{display:block}
+.rr-officer-source{margin:6px 0 8px;padding:4px 8px;border-left:2px solid #a3b6c4}
+.rr-officer-report a{color:inherit;text-decoration:underline;display:inline-block;margin:6px 0}
+.rr-officer-rule-list,.rr-officer-mile-list{list-style:none;padding:0;margin:0}
+.rr-officer-rule-list li>button,.rr-officer-mile-list li>.rr-officer-mile-row{display:flex;width:100%;text-align:left;align-items:center;justify-content:space-between;gap:10px;padding:10px;margin:4px 0}
+.rr-officer-mile-row small{margin-top:3px;font-weight:400}
+.rr-officer-mile-row>b{flex-shrink:0}
+@media(max-width:440px){.rr-officer-panel,.rr-officer-summary,.rr-officer-settings{padding:10px}.rr-officer-mile-list li>.rr-officer-mile-row{flex-wrap:wrap}.rr-officer-rule-list small{max-width:35%;text-align:right}}

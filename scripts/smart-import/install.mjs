@@ -22,7 +22,10 @@ export function installSmartImport(root = process.cwd()) {
   fs.mkdirSync(path.join(root, base), {recursive: true});
   for (const file of ['core.js', 'storage.js', 'month.js', 'SmartImportPanel.jsx', 'MonthlyRecords.jsx', 'QuarterlyMileage.jsx', 'smartImport.css',
     'TruckAuditScreen.jsx', 'TruckAuditProfile.jsx', 'TruckAuditRule.jsx', 'TruckAuditLoads.jsx', 'truckAudit.css',
-    'truckAuditCandidates.js', 'truckAuditRules.js', 'truckAuditInventory.js', 'truckAuditData.js', 'myLoadAuditSource.js', 'gatewayArchive.js', 'quarterDistance.js', 'QuarterDistanceReview.jsx']) fs.copyFileSync(path.join(root, 'scripts/smart-import', file), path.join(root, base, file));
+    'truckAuditCandidates.js', 'truckAuditRules.js', 'truckAuditInventory.js', 'truckAuditData.js', 'myLoadAuditSource.js', 'gatewayArchive.js', 'quarterDistance.js', 'QuarterDistanceReview.jsx',
+    'OfficerSimulationScreen.jsx', 'officerSimulation.css', 'officerSimulation.js',
+    'MileageEvidenceCorrection.jsx', 'officerMileage.js', 'officerTeamMileage.js',
+    'officerGatewayQuarter.js', 'useOfficerGatewayQuarter.js']) fs.copyFileSync(path.join(root, 'scripts/smart-import', file), path.join(root, base, file));
   fs.copyFileSync(path.join(root, 'scripts/smart-import/fuelStatement.js'), path.join(root, 'source/src/modules/document-readers/fuel-receipt/fuelStatementV1103.js'));
   fs.copyFileSync(path.join(root, 'scripts/smart-import/ImportDocumentsScreen.jsx'), path.join(root, 'source/src/modules/home/ImportDocumentsScreenV110435.jsx'));
 
@@ -59,7 +62,15 @@ export function installSmartImport(root = process.cwd()) {
 
   const home = 'source/src/modules/home/HomeScreen.jsx';
   patch(home, 'import ImportDocumentsScreen from', "import MonthlyRecords from '../smart-import/MonthlyRecords.jsx';\nimport ImportDocumentsScreen from");
-  patch(home, "  if(businessSection==='import_documents')return <ImportDocumentsScreen onBack={()=>setBusinessSection('')} onBackup={onOpenBackup}/>;", `  if(businessSection==='my_month')return <MonthlyRecords state={state} onBack={()=>setBusinessSection('')} onImport={()=>setBusinessSection('import_documents')} onDocuments={()=>setBusinessSection('documents')} onLog={()=>onOpenDay?.(today)} onWallet={onOpenWallet}/>;\n  if(businessSection==='import_documents')return <ImportDocumentsScreen state={state} onBack={()=>setBusinessSection('')} onBackup={onOpenBackup} onMonth={()=>setBusinessSection('my_month')} onScan={type=>{setBusinessSection('');setScanPreferredType(type||'auto');setScanOpen(true);}}/>;`);
+  // Opening a day in the logbook can initialize it. Audit links are limited to
+  // existing historical days in the active driver's timeline.
+  const oldMonthEntry = 'onLog={()=>onOpenDay?.(today)} onWallet={onOpenWallet}/>;';
+  const monthEntry = `onLog={()=>onOpenDay?.(today)} onOpenExistingDay={(date, driverId)=>{
+    const activeDriver = state.activeDriverId || state.teamDrivers?.[0]?.id || 'driver_primary';
+    if (driverId === activeDriver && typeof date === 'string' && date < today && Array.isArray(state.eventsByDay?.[date]) && state.eventsByDay[date].length) onOpenDay?.(date);
+  }} onWallet={onOpenWallet}/>;`;
+  if (read(home).includes(oldMonthEntry)) patch(home, oldMonthEntry, monthEntry);
+  patch(home, "  if(businessSection==='import_documents')return <ImportDocumentsScreen onBack={()=>setBusinessSection('')} onBackup={onOpenBackup}/>;", `  if(businessSection==='my_month')return <MonthlyRecords state={state} onBack={()=>setBusinessSection('')} onImport={()=>setBusinessSection('import_documents')} onDocuments={()=>setBusinessSection('documents')} ${monthEntry}\n  if(businessSection==='import_documents')return <ImportDocumentsScreen state={state} onBack={()=>setBusinessSection('')} onBackup={onOpenBackup} onMonth={()=>setBusinessSection('my_month')} onScan={type=>{setBusinessSection('');setScanPreferredType(type||'auto');setScanOpen(true);}}/>;`);
   const tools = 'source/src/modules/home/PhoneHomeToolsV110435.jsx';
   patch(tools, "    ['import','Import',()=>onSection('import_documents')],", "    ['documents','My month',()=>onSection('my_month')],\n    ['import','Import',()=>onSection('import_documents')],");
   const build = 'scripts/build-v110.mjs', hook = "steps.push('smart-import/install.mjs','smart-import/core.test.mjs','smart-import/storage.test.mjs','smart-import/runtime.test.mjs');";

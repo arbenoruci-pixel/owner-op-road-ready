@@ -2,9 +2,11 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {quarterPeriod} from './core.js';
 import {quarterDistance} from './quarterDistance.js';
+import {useOfficerGatewayQuarter} from './useOfficerGatewayQuarter.js';
 import {auditCandidates,walletCandidateFile} from './truckAuditCandidates.js';
 import QuarterlyMileage from './QuarterlyMileage.jsx';
 import SmartImportPanel from './SmartImportPanel.jsx';
+import OfficerSimulationScreen from './OfficerSimulationScreen.jsx';
 import TruckAuditProfile from './TruckAuditProfile.jsx';
 import TruckAuditLoads from './TruckAuditLoads.jsx';
 import TruckAuditRule, {statusNames} from './TruckAuditRule.jsx';
@@ -28,8 +30,9 @@ function exportReview(items,truck,driver,quarter) {
   download(new Blob([rows.map(r=>r.map(escape).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}),'truck-'+truck.replace(/[^a-z0-9_-]/gi,'-')+'-'+quarter+'-audit-checklist.csv');
 }
 
-export default function TruckAuditScreen({state={},business={},owner={},documents=[],today,initialDriverId,initialMonth,onBack,onWallet,onOriginal}) {
+export default function TruckAuditScreen({state={},business={},owner={},documents=[],today,initialDriverId,initialMonth,onBack,onWallet,onOriginal,view,onOpenExistingDay}) {
   const [account,setAccount]=useState(auditAccountId);
+  const entryAccount=useRef(account);
   useEffect(()=>{
     const update=()=>setAccount(auditAccountId());
     const events=['storage','focus','pageshow','road-ready-truck-audit-updated'];
@@ -37,11 +40,16 @@ export default function TruckAuditScreen({state={},business={},owner={},document
     document.addEventListener('visibilitychange',update);
     return ()=>{events.forEach(name=>window.removeEventListener(name,update)); document.removeEventListener('visibilitychange',update);};
   },[]);
-  if (!account) return <main className="rr-month" aria-label="Truck audit"><header><button type="button" onClick={onBack}>‹ My month</button><h1>Truck audit</h1></header><p role="status">Sign in to your RoadReady account to open truck records and save evidence.</p></main>;
-  return <AuditWorkspace key={account} {...{account,state,business,owner,documents,today,initialDriverId,initialMonth,onBack,onWallet,onOriginal}}/>;
+  const title=view==='officer'?'DOT officer simulator':'Truck audit';
+  if (!account) return <main className="rr-month" aria-label={title}><header><button type="button" onClick={onBack}>‹ My month</button><h1>{title}</h1></header><p role="status">Sign in to your RoadReady account to open truck records and save evidence.</p></main>;
+  // The old Home props can outlive an account-change event while the new workspace loads.
+  if(view==='officer' && account!==entryAccount.current) return <main className="rr-month" aria-label={title}><header><button type="button" onClick={onBack}>‹ My month</button><h1>{title}</h1></header><p role="status">Account changed. Reopen My month in the new workspace to review its records.</p></main>;
+  return <AuditWorkspace key={account} {...{account,state,business,owner,documents,today,initialDriverId,initialMonth,onBack,onWallet,onOriginal,view,onOpenExistingDay}}/>;
 }
 
-function AuditWorkspace({account,state,business,owner,documents,today,initialDriverId,initialMonth,onBack,onWallet,onOriginal}) {
+function AuditWorkspace({account,state,business,owner,documents,today,initialDriverId,initialMonth,onBack,onWallet,onOriginal,view,onOpenExistingDay}) {
+  const officerView=view==='officer';
+  const title=officerView?'DOT officer simulator':'Truck audit';
   const [driverId,setDriver]=useState(initialDriverId || state.activeDriverId || state.teamDrivers?.[0]?.id || 'driver_primary');
   const drivers=state.teamDrivers?.length ? state.teamDrivers : [{id:state.activeDriverId || 'driver_primary',name:state.driverProfile?.name || 'Current driver'}];
   const driverName=drivers.find(d=>d.id===driverId)?.name || driverId;
@@ -85,7 +93,13 @@ function AuditWorkspace({account,state,business,owner,documents,today,initialDri
     }
   },[inventory.trucks,archiveStatus,myLoad]);
   const period=quarterPeriod(quarter);
-  const distance=useMemo(()=>quarterDistance({state,owner,driverId,truck,quarter,today}),[state,owner,driverId,truck,quarter,today]);
+  const mileageOwner=useMemo(()=>({...owner,mileageImports:(owner.mileageImports || []).filter(row=>!(row.workspaceId || row.accountId) || (row.workspaceId || row.accountId)===account)}),[owner,account]);
+  const gateway=useOfficerGatewayQuarter({accountId:officerView?account:'',truck,quarter,owner:mileageOwner,revision:sourceRevision});
+  const distanceOwner=officerView?gateway.owner:mileageOwner;
+  const distance=useMemo(()=>{
+    const result=quarterDistance({state,owner:distanceOwner,driverId,truck,quarter,today});
+    return officerView && gateway.status==='ready' ? {...result,officerGatewayChecked:true} : result;
+  },[state,distanceOwner,driverId,truck,quarter,today,officerView,gateway.status]);
   const candidates=useMemo(()=>auditCandidates({inventory,wallet:state.dotWallet,business,truck,accountId:account,period:quarterPeriod(quarter),documents:documents.filter(doc=>!(doc.accountId || doc.workspaceId) || (doc.accountId || doc.workspaceId)===account),distance}),[inventory,documents,distance,account,state.dotWallet,business,truck,quarter]);
   const previousProfile=Object.values(archive.profileByTruck).filter(row=>row.truck===truck && row.driverId===driverId && row.quarter<quarter).sort((a,b)=>b.quarter.localeCompare(a.quarter))[0];
   const report=useMemo(()=>{
@@ -128,8 +142,8 @@ function AuditWorkspace({account,state,business,owner,documents,today,initialDri
   }
   const scopeKey=JSON.stringify([truck,driverId,quarter]);
   const counts=report.counts;
-  function renderRule(item) {
-    return <TruckAuditRule key={scopeKey+item.id} {...{item,busy,writable,period,today}} attachments={inventory.evidence.filter(row=>row.ruleId===item.id)} review={inventory.reviews[item.id]} candidate={candidates[item.id]} onOpenCandidate={showOriginal} onWallet={onWallet}
+  function renderRule(item,initialOpen=false) {
+    return <TruckAuditRule key={scopeKey+item.id} {...{item,busy,writable,period,today}} initialOpen={initialOpen===true} attachments={inventory.evidence.filter(row=>row.ruleId===item.id)} review={inventory.reviews[item.id]} candidate={candidates[item.id]} onOpenCandidate={showOriginal} onWallet={onWallet}
             onLink={(doc,periodStart,periodEnd)=>act(async()=>{
               if(doc.source==='Wallet')return saveTruckAuditEvidence({...selection,ruleId:item.id,periodStart,periodEnd,file:walletCandidateFile(doc)});
               if(doc.source==='MyLoad'){
@@ -144,12 +158,12 @@ function AuditWorkspace({account,state,business,owner,documents,today,initialDri
   }
 
   if(gatewayIntent) return <main className="rr-month rr-truck-audit" aria-label="Import gateway report">
-    <header><button type="button" onClick={()=>setGatewayIntent(null)}>‹ Truck audit</button><h1>Import gateway report</h1></header>
+    <header><button type="button" onClick={()=>setGatewayIntent(null)}>‹ {title}</button><h1>Import gateway report</h1></header>
     <SmartImportPanel state={state} initialGateway={gatewayIntent} onDone={()=>{setGatewayIntent(null);setNotice('Gateway report saved. Review the refreshed comparison.');}}/>
   </main>;
 
-  return <main className="rr-month rr-truck-audit" aria-label="Truck audit">
-    <header><button type="button" onClick={onBack}>‹ My month</button><h1>Truck audit</h1></header>
+  return <main className="rr-month rr-truck-audit" aria-label={title}>
+    <header><button type="button" onClick={onBack}>‹ My month</button><h1>{title}</h1></header>
     <section aria-label="Audit selection" className="rr-audit-scope">
       <div className="rr-smart-fields"><label>Driver<select aria-label="Driver" value={driverId} disabled={busy} onChange={e=>{setDriver(e.target.value);setNotice('');setError('');}}>{drivers.map(d=><option key={d.id} value={d.id}>{d.name || d.id}</option>)}</select></label>
         <label>Truck<select aria-label="Audit truck" value={inventory.trucks.includes(truck) ? truck : ''} disabled={busy} onChange={e=>{if(e.target.value)selectTruck(e.target.value);else{setTruck('');setUnitInput('');setCompare(false);}}}><option value="">Choose or enter a unit</option>{inventory.trucks.map(t=><option key={t} value={t}>{t}</option>)}</select></label>
@@ -157,15 +171,19 @@ function AuditWorkspace({account,state,business,owner,documents,today,initialDri
         <label>Audit quarter<select value={quarter.slice(-1)} disabled={busy} onChange={e=>{setQuarter(quarter.slice(0,5)+'Q'+e.target.value);setError('');setNotice('');}}>{[1,2,3,4].map(q=><option key={q} value={q}>Q{q}</option>)}</select></label>
       </div>
       {!truck && <form onSubmit={e=>{e.preventDefault();selectTruck(unitInput);}}><div className="rr-smart-fields"><label>Truck or unit number<input value={unitInput} maxLength={48} onChange={e=>setUnitInput(e.target.value)}/></label></div><button type="submit" disabled={!unitInput.trim()}>Use this truck</button></form>}
-      {truck && <TruckAuditProfile key={scopeKey} profile={inventory.profile} previous={previousProfile} disabled={!writable || busy} onSave={profile=>act(()=>saveTruckAuditProfile({...selection,profile}),'Applicability saved.')}/>}
+      {truck && !officerView && <TruckAuditProfile key={scopeKey} profile={inventory.profile} previous={previousProfile} disabled={!writable || busy} onSave={profile=>act(()=>saveTruckAuditProfile({...selection,profile}),'Applicability saved.')}/>}
     </section>
     {archiveStatus==='unlinked' && <p role="status">Sign in to your RoadReady account to save truck evidence and review decisions.</p>}
     {archiveStatus==='loading' && <p role="status">Reading audit records…</p>}
     {archiveStatus==='unavailable' && <p role="alert">Saved audit records are unavailable. Reopen this view after restoring access.</p>}
     {error && <p className="rr-smart-error" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     {myLoad?.status==='unavailable' && <p role="status">MyLoad is unavailable. The inventory below includes available RoadReady records.</p>}
-    <details><summary>Data sources</summary>{inventory.sourceNotes.map(note=><p key={note}>{note}</p>)}{!myLoad && <p>Checking MyLoad…</p>}<button type="button" onClick={()=>setSourceRevision(n=>n+1)}>Refresh MyLoad</button></details>
-    {truck && archiveStatus!=='loading' && archiveStatus!=='unavailable' && <>
+    {!officerView && <details><summary>Data sources</summary>{inventory.sourceNotes.map(note=><p key={note}>{note}</p>)}{!myLoad && <p>Checking MyLoad…</p>}<button type="button" onClick={()=>setSourceRevision(n=>n+1)}>Refresh MyLoad</button></details>}
+    {officerView && truck && <OfficerSimulationScreen key={scopeKey} {...{account,state,truck,driverId,driverName,quarter,today,report,distance,archiveStatus,renderRule,onOpenExistingDay}}
+      owner={distanceOwner} gateway={gateway} documents={documents.filter(doc=>!(doc.accountId || doc.workspaceId) || (doc.accountId || doc.workspaceId)===account)} profile={inventory.profile} onImport={()=>setGatewayIntent({truck,quarter,driverId})}
+      profileControl={<TruckAuditProfile key={scopeKey} profile={inventory.profile} previous={previousProfile} disabled={!writable || busy} onSave={profile=>act(()=>saveTruckAuditProfile({...selection,profile}),'Applicability saved.')}/>}
+      onRefresh={()=>{setSourceRevision(n=>n+1);window.dispatchEvent(new Event('road-ready-truck-audit-updated'));}}/>}
+    {!officerView && truck && archiveStatus!=='loading' && archiveStatus!=='unavailable' && <>
       <section><h2>Audit checklist · {truck}</h2>
         <p>{period.start} to {period.end} · {driverName}</p>
         <div className="rr-audit-filters" aria-label="Filter checklist">{[['attention','Needs attention',counts.review+counts.missing],['all','All',report.items.length],['missing','Missing',counts.missing],['review','To review',counts.review],['verified','Verified',counts.verified],['notApplicable','Does not apply',counts.notApplicable]].map(([value,label,count])=><button key={value} type="button" aria-pressed={filter===value} onClick={()=>setFilter(value)}>{label} ({count})</button>)}</div>
@@ -193,6 +211,6 @@ function AuditWorkspace({account,state,business,owner,documents,today,initialDri
         {compare && <QuarterlyMileage key={scopeKey} {...{state,driverId,owner,documents,today,onOriginal:showOriginal}} onImport={value=>setGatewayIntent(value?.truck ? {...value,driverId} : {truck,quarter,driverId})} initialTruck={truck} initialQuarter={quarter}/>}
       </section>
     </>}
-    <TruckAuditLoads key={scopeKey} {...{inventory,truck,quarter,busy,writable}} onAssign={load=>act(()=>assignTruckAuditLoad({...selection,loadId:load.id}),'Truck and driver assignment saved in the audit archive.')} onOriginal={showOriginal}/>
+    {!officerView && <TruckAuditLoads key={scopeKey} {...{inventory,truck,quarter,busy,writable}} onAssign={load=>act(()=>assignTruckAuditLoad({...selection,loadId:load.id}),'Truck and driver assignment saved in the audit archive.')} onOriginal={showOriginal}/>}
   </main>;
 }

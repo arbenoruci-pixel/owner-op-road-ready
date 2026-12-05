@@ -3,7 +3,7 @@ import React, {useState} from 'react';
 
 export const statusNames = {verified:'Verified', missing:'Missing', review:'To review', notApplicable:'Does not apply'};
 
-export default function TruckAuditRule({item, attachments, review, period, today, onAttach, onLink, onOpen, onOpenCandidate, onWallet, candidate, onReview, busy, writable}) {
+export default function TruckAuditRule({item, attachments, review, period, today, onAttach, onLink, onOpen, onOpenCandidate, onWallet, candidate, onReview, busy, writable, initialOpen=false}) {
   const [editing, setEditing] = useState(false);
   const [file, setFile] = useState(null);
   const [candidateId,setCandidateId] = useState('');
@@ -34,7 +34,7 @@ export default function TruckAuditRule({item, attachments, review, period, today
     const success = await onReview({status,sourceRef,periodStart:start,periodEnd:end,note:note.trim()});
     if (success) { setEditing(false); setError(''); setChecked(false); }
   }
-  return <details className="rr-audit-rule">
+  return <details className="rr-audit-rule" open={initialOpen || undefined}>
     <summary><span>{item.title}</span><span className={'rr-audit-status is-'+item.state}>{statusNames[item.state] || 'To review'}</span></summary>
     <div className="rr-audit-rule-body">
       <p><b>{item.reason}</b></p><p>{item.detail}</p>
