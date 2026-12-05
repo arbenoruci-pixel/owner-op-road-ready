@@ -2,6 +2,7 @@
 // inference in flight, and invalidate it as soon as the phone or page moves.
 const cadence = 130;
 const maxAge = 850;
+const briefMissMs = 400;
 const probeWidth = 24;
 const probeHeight = 32;
 
@@ -53,8 +54,16 @@ export function watchLivePage(video, predict, onOutline) {
     try {
       const result = await predict(sample);
       if (stopped || frame.invalid) return;
-      if (document.hidden || !result?.corners || performance.now() - frame.at > maxAge ||
-          !matches(frame, video.videoWidth, video.videoHeight, signature(video))) { clear(); return; }
+      if (document.hidden || performance.now() - frame.at > maxAge) { clear(); return; }
+      const sig = signature(video);
+      if (!matches(frame, video.videoWidth, video.videoHeight, sig)) { clear(); return; }
+      if (!result?.corners) {
+        // One missed reading on an unchanged page should not flash the line
+        // off. A miss never extends the lifetime of the last actual detection.
+        if (displayed && (performance.now() - displayed.at > briefMissMs ||
+            !matches(displayed, video.videoWidth, video.videoHeight, sig))) clear();
+        return;
+      }
       const corners = smooth(result.corners, displayed?.corners);
       displayed = {...frame, corners};
       onOutline(corners);

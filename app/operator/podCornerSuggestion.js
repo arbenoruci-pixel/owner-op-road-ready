@@ -11,21 +11,30 @@ export function reviewedDocCorners(candidate, width, height) {
   return padPaperQuad(points);
 }
 
-// The shutter accepts the displayed outline. Confirm it on the exact saved
-// JPEG before using it for the PDF, especially if the phone moved on tap.
-export function confirmedLiveCorners(file, capture, image, candidate) {
+// The JPEG is the source of truth at shutter time. A new physical perimeter
+// can recover a page between preview updates. A model-only estimate needs a
+// matching live observation before it can replace pixels in the saved PDF.
+export async function readCapturedBoundary(file, capture, image, detectPaper, predict) {
   if (capture.version !== 1 || !capture.file ||
-      !['name','size','type','lastModified'].every(key => capture.file[key] === file[key])) return null;
-  if (!(capture.width > 0 && capture.height > 0) ||
-      Math.abs((capture.width / capture.height) / (image.width / image.height) - 1) > .02) return null;
+      !['name','size','type','lastModified'].every(key => capture.file[key] === file[key]) ||
+      !(capture.width > 0 && capture.height > 0) ||
+      Math.abs((capture.width / capture.height) / (image.width / image.height) - 1) > .02) return {};
+
+  const {width, height} = image;
   const shown = capture.livePageCorners;
-  if (!isPaperQuad(shown, image.width, image.height)) return null;
-  const verified = reviewedDocCorners(candidate, image.width, image.height);
-  if (!verified) return null;
-  const tolerance = .035 * Math.min(image.width, image.height);
-  const agrees = verified.every((p,i) =>
-    Math.hypot((p.x-shown[i].x)*image.width, (p.y-shown[i].y)*image.height) <= tolerance);
-  return agrees ? verified : null;
+  const tolerance = .035 * Math.min(width, height);
+  const agrees = (left, right) => Array.isArray(left) && Array.isArray(right) &&
+    left.length === 4 && right.length === 4 &&
+    left.every((p,i) => Math.hypot((p.x-right[i].x)*width, (p.y-right[i].y)*height) <= tolerance);
+  const physical = reviewedDocCorners({corners:detectPaper(image)}, width, height);
+  if (physical && (!shown || agrees(physical, shown))) return {confirmed:physical};
+
+  const predicted = reviewedDocCorners(await predict(image), width, height);
+  if (predicted && agrees(predicted, physical)) return {confirmed:physical};
+  if (predicted && agrees(predicted, shown)) return {confirmed:predicted};
+  // Start the optional editor on the fresh measurement. The driver's original
+  // photo remains intact if detection failed or two readings disagreed.
+  return {suggested:physical || predicted};
 }
 
 // This proposal is displayed on the intact exposure. Only a driver's explicit

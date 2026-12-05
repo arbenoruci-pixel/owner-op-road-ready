@@ -30,6 +30,11 @@ test('live corners follow the current sheet, clear on motion and bind only to ma
     assert.deepEqual(preview.cornersFor(capture()),points);
     assert.deepEqual(preview.cornersFor({...capture(),tone:150}),points,'JPEG handoff uses the same live sampler on dense print');
     assert.equal(preview.cornersFor({...capture(),width:480,height:360}),null);
+    advance(); await resolve(null);
+    assert.deepEqual(events.at(-1),points,'a brief miss with the same page in view keeps the outline');
+    for (let i=0;i<3;i++) { advance(); await resolve(null); }
+    assert.equal(events.at(-1),null,'misses do not renew the last measured outline');
+    advance(); await resolve({corners:points});
     advance();
     video.tone = 48;
     assert.equal(preview.cornersFor(capture()),null,'shutter notices movement before the next sample');

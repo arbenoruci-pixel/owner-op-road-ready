@@ -52,7 +52,7 @@ function samplePaper(image, w, h) {
 
 // Flood the dominant foreground component. Row endpoints are enough to enclose
 // every pixel; interior print and signatures never influence the hull directly.
-function paperComponent(mask, w, h) {
+export function paperComponent(mask, w, h) {
   const queue=new Int32Array(w*h);
   let best=[], substantial=0;
   for (let start=0; start<mask.length; start++) {
@@ -84,7 +84,7 @@ function paperComponent(mask, w, h) {
   return {points,count:best.length,leftByRow:rows,rightByRow:ends,topByColumn:tops,bottomByColumn:bottoms};
 }
 
-function enclosingRectangle(points) {
+export function enclosingRectangle(points) {
   const cross=(a,b,c)=>(b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
   points.sort((p,q)=>p.x-q.x||p.y-q.y);
   function half(input) {

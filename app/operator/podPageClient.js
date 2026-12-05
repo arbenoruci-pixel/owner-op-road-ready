@@ -1,5 +1,5 @@
 import {decodeImageFileV3} from '../../source/src/modules/scan/v3/imageUtilsV3.js';
-import {confirmedLiveCorners, reviewedDocCorners, suggestPodCorners} from './podCornerSuggestion.js';
+import {readCapturedBoundary, reviewedDocCorners, suggestPodCorners} from './podCornerSuggestion.js';
 import {processPhoto, renderCrop, renderLiveFrame} from './podPageRenderer.js';
 
 export {preparePodCrop} from './podPageRenderer.js';
@@ -43,17 +43,21 @@ export async function findPodEdges(session) {
 
 export async function processPodPage(file, source, capture = null, purpose = null) {
   if (source === 'camera' && capture?.method === 'live-page-frame' && (purpose === 'bol' || purpose === 'pod')) {
-    let corners = null;
-    if (capture.livePageCorners?.length === 4) {
-      try {
-        const image = await decodeImageFileV3(file, {maxDimension:512});
+    let boundary = {};
+    try {
+      const image = await decodeImageFileV3(file, {maxDimension:900});
+      const {fastPaperCorners} = await import('./fastPaperCorners.js');
+      boundary = await readCapturedBoundary(file, capture, image, fastPaperCorners, async pixels => {
         const {predictDocCorners} = await import('./docAligner.js');
-        corners = confirmedLiveCorners(file, capture, image, await predictDocCorners(image));
-      } catch {
-        // A missed or unavailable second reading leaves every pixel in view.
-      }
+        return predictDocCorners(pixels);
+      });
+    } catch {
+      // The original remains usable even if a detector is unavailable.
     }
-    return runJob({operation:'live-frame', file, corners}, () => renderLiveFrame(file, corners));
+    const corners = boundary.confirmed || null;
+    const page = await runJob({operation:'live-frame', file, corners}, () => renderLiveFrame(file, corners));
+    if (boundary.suggested) page.result.metadata.captureManifest.boundary.suggestedCorners = boundary.suggested;
+    return page;
   }
   const page = await runJob({operation:'photo', file, source, capture}, () => processPhoto(file, source, capture));
   return suggestPodCorners(page, purpose, predictPageEdges);
