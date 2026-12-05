@@ -2,14 +2,20 @@
 
 import {useEffect, useId, useRef, useState} from 'react';
 import {driverSharedDocuments,loadOriginal} from './portalData.js';
+import {enablePdfPinchZoom} from './pdfPinchZoom.js';
 import styles from './operator.module.css';
 
-export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading = "Rate confirmation", driverPreview=false, toolbarAction, renderToolbar}) {
+export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading = "Rate confirmation", driverPreview=false, toolbarAction, renderToolbar, keepPinchZoom=false}) {
   const dialog = useRef(null);
   const pages = useRef(null);
   const title = useId();
   const [attempt, setAttempt] = useState(0);
-  const [enlarged, setEnlarged] = useState(false);
+  const [scale, setScale] = useState(1);
+  const enlarged = scale > 1;
+  const toggleZoom = () => setScale(enlarged ? 1 : 2);
+  useEffect(() => {
+    if (keepPinchZoom) return enablePdfPinchZoom(pages.current, setScale);
+  }, [keepPinchZoom]);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   // Keep the original across render retries. The caller keys the viewer to a document revision.
@@ -78,18 +84,18 @@ export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading
   return <dialog ref={dialog} className={styles.pdfDialog} aria-labelledby={title}
     onCancel={event => { event.preventDefault(); onClose(); }}>
     <header className={styles.pdfToolbar}>
-      {renderToolbar ? renderToolbar({title, enlarged, toggleZoom:() => setEnlarged(value => !value)}) : <>
+      {renderToolbar ? renderToolbar({title, enlarged, toggleZoom}) : <>
       <h3 id={title}>{heading}</h3>
       <div className={styles.pdfActions}>
         {toolbarAction}
-        <button type="button" onClick={() => setEnlarged(value => !value)}>{enlarged ? 'Fit width' : 'Zoom 2×'}</button>
+        <button type="button" onClick={toggleZoom}>{enlarged ? 'Fit width' : 'Zoom 2×'}</button>
         <button type="button" autoFocus onClick={onClose}>Close</button>
       </div></>}
     </header>
-    <div className={styles.pdfScroll}>
+    <div className={styles.pdfScroll} style={keepPinchZoom ? {touchAction:"pan-x pan-y"} : undefined}>
       {message && <p role="status">{message}</p>}
       {error && <div role="alert"><p>{error}</p><button type="button" onClick={() => setAttempt(n => n + 1)}>Try again</button></div>}
-      <div ref={pages} data-reading-surface className={styles.pdfPages} style={{width: enlarged ? '200%' : '100%'}}/>
+      <div ref={pages} data-reading-surface={keepPinchZoom ? undefined : ''} className={styles.pdfPages} style={{width: (scale*100)+'%'}}/>
     </div>
   </dialog>;
 }
@@ -106,6 +112,6 @@ export default function PilotRateconReview({client, doc, review, onReviewed, acc
       aria-haspopup="dialog" onClick={() => setOpen(true)}>
       {label || (accepted || review ? 'View rate confirmation' : 'Review rate confirmation')}
     </button>
-    {open && <PdfDialog client={client} doc={doc} cachedBlob={review?.blob} driverPreview={driverPreview} onReviewed={onReviewed} onClose={close}/>}
+    {open && <PdfDialog keepPinchZoom client={client} doc={doc} cachedBlob={review?.blob} driverPreview={driverPreview} onReviewed={onReviewed} onClose={close}/>}
   </>;
 }
