@@ -16,7 +16,7 @@ function readPosition(key, count) {
   } catch { return 0; }
 }
 
-function ReadAloud({text}) {
+function ReadAloud({text, all=false}) {
   const utterance = useRef(null);
   const [status, setStatus] = useState('');
   useEffect(() => () => {
@@ -38,39 +38,49 @@ function ReadAloud({text}) {
     }
     try {
       window.speechSynthesis.cancel();
-      const message = new window.SpeechSynthesisUtterance(text);
-      message.lang = 'en-US';
-      function finish(next) {
-        if (utterance.current !== message) return;
-        utterance.current = null;
-        setStatus(next);
+      const chunks = text.match(/.{1,180}(?:\s+|$)|.{1,180}/gs) || [];
+      let index = 0;
+      function speakNext() {
+        if (index === chunks.length) {
+          utterance.current = null;
+          setStatus('');
+          return;
+        }
+        const message = new window.SpeechSynthesisUtterance(chunks[index++]);
+        message.lang = 'en-US';
+        utterance.current = message;
+        message.onend = () => { if (utterance.current === message) speakNext(); };
+        message.onerror = event => {
+          if (utterance.current !== message) return;
+          utterance.current = null;
+          setStatus(['interrupted','canceled'].includes(event.error) ? '' : 'Audio unavailable. Tap to retry.');
+        };
+        window.speechSynthesis.speak(message);
       }
-      message.onend = () => finish('');
-      message.onerror = e => finish(['interrupted','canceled'].includes(e.error) ? '' : 'Audio unavailable. Tap Read aloud to retry.');
-      utterance.current = message;
       setStatus('reading');
-      window.speechSynthesis.speak(message);
+      speakNext();
     } catch {
       utterance.current = null;
       setStatus('Audio unavailable. Tap Read aloud to retry.');
     }
   }
   return <div>
-    <button type="button" aria-pressed={status === 'reading'} onClick={toggle}>{status === 'reading' ? 'Stop audio' : 'Read aloud'}</button>
+    <button type="button" aria-pressed={status === 'reading'} onClick={toggle}>{status === 'reading' ? 'Stop audio' : all ? 'Read all' : 'Read aloud'}</button>
     {status && status !== 'reading' && <small role="status">{status}</small>}
   </div>;
 }
 
-function InstructionActions({item, load, stop, readOnly}) {
+function InstructionActions({item, load, stop, readOnly, inReader=false, close}) {
   function openBol() {
     const panel = document.getElementById('rr-pickup-bol-' + load.id + '-' + stop.key);
     if (!panel) return;
+    close?.();
     panel.open = true;
-    panel.querySelector('summary')?.focus({preventScroll:true});
+    requestAnimationFrame(() => panel.querySelector('summary')?.focus({preventScroll:true}));
     panel.scrollIntoView({block:'center'});
   }
   return <div className={css.actions}>
-    <ReadAloud text={item.body}/>
+    {!inReader && <ReadAloud text={item.body}/>}
     {!readOnly && stop.kind === 'pickup' && load.load_type === 'FREIGHT' && ['assigned','picked_up','delivered'].includes(load.status) && requestsBrokerBol(item) &&
       <button type="button" onClick={openBol}>Open pickup BOL</button>}
     {stepPhones(item, load).map((phone, i) => <a key={phone.href + i} href={phone.href}>Call {phone.label}</a>)}
@@ -78,39 +88,69 @@ function InstructionActions({item, load, stop, readOnly}) {
   </div>;
 }
 
+function instructionCategory(item) {
+  const text = item.label + ' ' + item.body;
+  if (/\b(do not|must not|never|prohibited|no onsite waiting)\b/i.test(text)) return ['Restrictions','warning'];
+  if (/\b(POD|BOL|paperwork|bill of lading|documents?)\b/i.test(text)) return ['Paperwork','paper'];
+  if (/\b(call|text|phone|contact|tracking)\b/i.test(text)) return ['Contact & tracking','contact'];
+  if (/\b(check[ -]in|appointment|gate|dock|detention|before arrival)\b/i.test(text)) return ['Timing & check-in','timing'];
+  return ['Stop instructions','stop'];
+}
+
 function Instructions({items, load, stop, label, arrived, readOnly, close}) {
   const storageKey = guideStorageKey(load.id, stop.key, items);
-  // Viewing instructions before arrival never marks them reviewed.
-  const [index, setIndex] = useState(() => arrived ? readPosition(storageKey, items.length) : 0);
-  const heading = useRef(null);
-  const item = items[index];
-  function go(next) {
-    setIndex(next);
-    if (arrived) {
-      try { window.localStorage.setItem(storageKey, String(next)); } catch { /* private browsing */ }
-    }
-    heading.current?.focus({preventScroll:true});
+  const dialog = useRef(null);
+  const [reviewed, setReviewed] = useState(() => arrived && readPosition(storageKey, items.length) === items.length);
+  const [large, setLarge] = useState(() => {
+    try { return localStorage.getItem('rr:instruction-large') === '1'; } catch { return false; }
+  });
+  useEffect(() => {
+    const element = dialog.current;
+    element.showModal();
+    return () => element.close();
+  }, []);
+  function resize() {
+    setLarge(!large);
+    try { localStorage.setItem('rr:instruction-large', large ? '0' : '1'); } catch {}
   }
-  return <section className={css.guide} aria-label={label + ' instructions'}>
-    <div className={css.heading}>
-      <h4 ref={heading} tabIndex="-1">{label} instructions</h4>
-      <button type="button" aria-label={'Close ' + label.toLowerCase() + ' instructions'} onClick={close}>Close</button>
-    </div>
-    {item ? <>
-      <small>Step {index + 1} of {items.length}{item.label !== item.body && ' · ' + item.label}</small>
-      <p className={css.instruction} aria-live="polite">{item.body}</p>
-      <InstructionActions key={index} item={item} load={load} stop={stop} readOnly={readOnly}/>
-      <div className={css.actions}>
-        {index > 0 && <button type="button" onClick={() => go(index - 1)}>Back</button>}
-        <button className={css.primary} type="button" onClick={() => go(index + 1)}>
-          {arrived ? (index + 1 === items.length ? 'Finish review' : 'Reviewed · next') : (index + 1 === items.length ? 'Finish preview' : 'Next')}
-        </button>
+  function finish() {
+    try { localStorage.setItem(storageKey, String(items.length)); } catch {}
+    setReviewed(true);
+  }
+  const groups = [];
+  for (const item of items) {
+    const body = item.body;
+    const [name,tone] = instructionCategory(item);
+    const source = item.label === body ? '' : item.label;
+    let group = groups.at(-1);
+    if (!group || group.name !== name || group.source !== source) {
+      group = {name,tone,source,items:[]};
+      groups.push(group);
+    }
+    group.items.push(item);
+  }
+  const speech = groups.map(group => [group.source, ...group.items.map(i => i.body)].filter(Boolean).join('. ')).join('. ');
+  return <dialog ref={dialog} className={css.reader} data-large={large || undefined} aria-label={label+' instructions'}
+    onCancel={event => {event.preventDefault();close();}}>
+    <header className={css.readerHeader}>
+      <div><small>{label}{stop.place && ' · '+stop.place}</small><h2>Driver instructions</h2></div>
+      <button type="button" onClick={close} aria-label={'Close '+label.toLowerCase()+' instructions'}>Close</button>
+      <div className={css.readerTools}><ReadAloud text={speech} all/>
+        <button type="button" aria-pressed={large} onClick={resize}>Larger text</button>
       </div>
-    </> : <>
-      <p role="status">{arrived ? 'Instructions reviewed.' : 'End of preview.'}</p>
-      <button type="button" onClick={() => go(0)}>Review again</button>
-    </>}
-  </section>;
+    </header>
+    <div className={css.readerContent}>
+      {groups.map((group,index) => <section className={css.readerGroup} key={index} data-tone={group.tone}>
+        <h3>{group.name}</h3>
+        {group.source && group.source.toLowerCase() !== group.name.toLowerCase() && <small>{group.source}</small>}
+        {group.items.map((item,i) => <div key={i}>
+          <p>{item.body.split(/(\b(?:do not|must not|never|required|must|before arrival|before leaving|check[ -]in|call|POD|BOL|seal|gate|dock)\b|\b\d[\d:,./–-]*(?:\s?(?:AM|PM|°[FC]|minutes?|hours?|lbs?))?\b)/gi).map((part,n) => n%2 ? <strong key={n}>{part}</strong> : part)}</p>
+          <InstructionActions item={item} load={load} stop={stop} readOnly={readOnly} inReader close={close}/>
+        </div>)}
+      </section>)}
+      {arrived && (reviewed ? <p role="status">Instructions reviewed ✓</p> : <button type="button" onClick={finish}>Mark instructions reviewed</button>)}
+    </div>
+  </dialog>;
 }
 
 const noticeStatus = {
@@ -295,17 +335,17 @@ export default function StopArrivalGuide({client, load, route, stop, label, canA
       {officeStatus && <small>{officeStatus}</small>}
       {brokerStatus && <small>{brokerStatus}</small>}
     </div>}
+      {items.length > 0 && !open && <button type="button" className={css.ruleLauncher} aria-haspopup="dialog" ref={launcher} onClick={() => setOpen(true)}>
+        <span aria-hidden="true">≡</span> Driver instructions <small>({items.length})</small>
+      </button>}
+      {open && items.length > 0 && <Instructions key={(reportedAt ? 'arrived' : 'preview') + guideStorageKey(load.id, stop.key, items)}
+        items={items} load={load} stop={stop} label={label} arrived={Boolean(reportedAt) && !readOnly} readOnly={readOnly} close={closeGuide}/>}
     {!reportedAt && !open && priority && <section className={css.guide} aria-label={label + ' special instructions'} data-priority="true">
       <h4>{timed ? 'Before arrival' : label + ' instructions'}</h4>
       <p className={css.instruction}>{priority.body}</p>
       <InstructionActions item={priority} load={load} stop={stop} readOnly={readOnly}/>
     </section>}
     <div className={css.stopFollowUp}>
-      {items.length > 0 && !open && <button type="button" className={css.ruleLauncher} ref={launcher} onClick={() => setOpen(true)}>
-        <span aria-hidden="true">≡</span> {reportedAt ? 'Review stop instructions' : 'Preview stop instructions'} <small>({items.length})</small>
-      </button>}
-      {open && items.length > 0 && <Instructions key={(reportedAt ? 'arrived' : 'preview') + guideStorageKey(load.id, stop.key, items)}
-        items={items} load={load} stop={stop} label={label} arrived={Boolean(reportedAt) && !readOnly} readOnly={readOnly} close={closeGuide}/>}
       {showEmail && !readOnly && canArrive && !stop.doneAt && !stop.terminalProgress?.handledAt && !stop.pods?.length && <DetentionReminder
         load={load} stop={stop} label={label} recordedAt={stop.terminalProgress?.checkedInAt || reportedAt} synced={Boolean(arrivedAt)} onCheckInTime={setDetentionCheckIn}/>}
     </div>

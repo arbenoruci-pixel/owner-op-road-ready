@@ -178,6 +178,6 @@ test('a carrier can review the stop without recording arrival or preparing a dri
   assert.match(preview(pickup), /<button[^>]*disabled=""[^>]*>.*?Arrive at shipper</s);
   const html = preview({...pickup, arrivedAt:'2026-12-02T17:45:00Z', officeNotice:'submitted'});
   assert.match(html, /Dispatch email submitted/);
-  assert.match(html, /Review stop instructions/);
+  assert.match(html, /Driver instructions/);
   assert.doesNotMatch(html, /mailto:|aria-label="Arrival email"/);
 });

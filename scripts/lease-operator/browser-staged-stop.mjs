@@ -206,15 +206,26 @@ async function activeRoute(browser,status,height) {
     await neutralEmail(page,pickup,requests);
     if(status==='staging') {
       assert.equal(await pickup.getByText(/Possible site: Example Metal/).isVisible(),false,'Secondary instructions start collapsed.');
-      await pickup.getByRole('button',{name:/Preview stop instructions/i}).click();
-      const notes=pickup.getByRole('region',{name:'Pickup instructions',exact:true});
-      const allNotes=[];
-      while(await button(notes,'Next').count()) {
-        allNotes.push(await notes.locator('p[aria-live]').innerText());
-        await button(notes,'Next').click();
-      }
-      allNotes.push(await notes.locator('p[aria-live]').innerText());
+      await pickup.getByRole('button',{name:/Driver instructions/i}).click();
+      const notes=page.getByRole('dialog',{name:'Pickup instructions',exact:true});
+      const allNotes=await notes.locator('section p').allTextContents();
       assert.equal(allNotes.join(' '),pickupNote,'All words of the instructions remain accessible.');
+      const paragraph=notes.locator('section p').first();
+      const size=await paragraph.evaluate(p=>parseFloat(getComputedStyle(p).fontSize));
+      await button(notes,'Larger text').click();
+      assert.ok(await paragraph.evaluate(p=>parseFloat(getComputedStyle(p).fontSize))>size);
+      await page.evaluate(()=>{
+        window.spoken=[];
+        Object.defineProperty(window,'SpeechSynthesisUtterance',{configurable:true,value:class {constructor(text){this.text=text;}}});
+        Object.defineProperty(window,'speechSynthesis',{configurable:true,value:{
+          cancel(){},speak(message){window.spoken.push(message.text);setTimeout(()=>message.onend(),5);}
+        }});
+      });
+      await button(notes,'Read all').click();
+      await button(notes,'Read all').waitFor();
+      const speech=await page.evaluate(()=>window.spoken.join(''));
+      for(const sentence of allNotes) assert.ok(speech.includes(sentence));
+
       await button(notes,'Close pickup instructions').click();
       await stagedAction(page,button(pickup,'Arrive at shipper'));
       await stagedAction(page,button(pickup,'Add BOL'));
