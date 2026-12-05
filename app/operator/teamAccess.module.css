@@ -1,0 +1,11 @@
+.team {border:1px solid var(--line,#9baab4);border-radius:12px;padding:0 14px;overflow-wrap:anywhere;}
+.team summary {padding:14px 0;cursor:pointer;font-weight:700;}
+.body,.body form,.members,.member {display:grid;gap:8px;}
+.body {padding-bottom:14px;}
+.body p {margin:2px 0 6px;line-height:1.45;}
+.body label {display:grid;gap:4px;font-weight:650;}
+.body input {min-width:0;width:100%;box-sizing:border-box;font:inherit;padding:10px;}
+.body button {cursor:pointer;min-height:44px;justify-self:start;}
+.body form button {font-weight:700;}
+.member {border-top:1px solid var(--line,#9baab4);padding-top:12px;}
+.member small {color:var(--muted,inherit);}

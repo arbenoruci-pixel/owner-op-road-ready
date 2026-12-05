@@ -303,6 +303,45 @@ begin
  assert dr->>'status'=expected, format('expected %s but observed %s',expected,dr);
  assert blocked is null or exists(select 1 from jsonb_array_elements_text(dr->'blocking_reasons') x where x=blocked), 'Missing blocker '||blocked;
 end $$;
+-- Membership removal preserves the authenticated manager's POD approval.
+savepoint before_manager_review;
+reset role;
+insert into auth.users(id,email,email_confirmed_at)
+  values ('ab000000-0000-4000-8000-000000000004','qa-company-admin@example.test',now());
+insert into public.rr_lease_operators(id,carrier_user_id,workspace_kind,share_bps,company_name,driver_name)
+  values ('ac000000-0000-4000-8000-000000000004','ab000000-0000-4000-8000-000000000001','carrier',10000,'Fixture Carrier','Owner');
+insert into rr_lease_private.company_admin_memberships(owner_id,email,member_id,created_by,status,accepted_at) values
+  ('ab000000-0000-4000-8000-000000000001','qa-company-admin@example.test','ab000000-0000-4000-8000-000000000004','ab000000-0000-4000-8000-000000000001','active',now());
+set local role authenticated;
+reset role;
+insert into rr_lease_private.intake_review(carrier_user_id,source_ref,attachment_ref,reason)
+ select 'ab000000-0000-4000-8000-000000000001','driver_upload:'||d.id,d.sha256,'Synthetic pending POD'
+ from public.rr_lease_documents d where d.id=current_setting('qa.pod1')::uuid on conflict do nothing;
+set local role authenticated;
+select pg_temp.sign_in('ab000000-0000-4000-8000-000000000004');
+select public.rr_lease_step2c_assign_execute('driver_upload:'||d.id,d.sha256,'ac000000-0000-4000-8000-000000000001',d.load_id,
+ 'pod','Synthetic manager matched POD',null,null,null,null,null,null,null)
+ from public.rr_lease_documents d where d.id=current_setting('qa.pod1')::uuid;
+select public.rr_lease_step2b_review_pod(current_setting('qa.pod1')::uuid,true,true,'Manager verified signed original');
+select public.rr_lease_step3_finalize(current_setting('qa.load')::uuid,current_date,'Manager verified final delivery');
+reset role;
+update rr_lease_private.company_admin_memberships set status='revoked',revoked_at=now(),revoked_by=owner_id
+  where member_id='ab000000-0000-4000-8000-000000000004';
+do $$ begin
+  assert exists(select from rr_lease_private.step2c_assignment_execution where source_ref='driver_upload:'||current_setting('qa.pod1')
+    and executed_by='ab000000-0000-4000-8000-000000000004' and carrier_user_id='ab000000-0000-4000-8000-000000000001');
+  assert rr_lease_private.phase1_load_eligible(current_setting('qa.load')::uuid);
+  assert (select approved_by='ab000000-0000-4000-8000-000000000004' from public.rr_lease_mail_events where document_id=current_setting('qa.pod1')::uuid);
+  assert (select decided_by='ab000000-0000-4000-8000-000000000004' from rr_lease_private.step2b_pod_decisions where document_id=current_setting('qa.pod1')::uuid);
+  assert (select decided_by='ab000000-0000-4000-8000-000000000004' from rr_lease_private.step3_decisions where entity_id=current_setting('qa.load')::uuid and kind='FINALIZE');
+end $$;
+set local role authenticated;
+do $$begin
+ perform public.rr_lease_step2b_review_pod(current_setting('qa.pod1')::uuid,true,true,'Manager verified signed original');
+ raise exception 'Revoked manager can still review a POD';
+exception when insufficient_privilege then null; end $$;
+rollback to savepoint before_manager_review;
+
 savepoint before_review;
 select public.rr_lease_step2b_review_pod(current_setting('qa.pod1')::uuid,true,true,'Received one original, final delivery verified');
 set local role service_role;

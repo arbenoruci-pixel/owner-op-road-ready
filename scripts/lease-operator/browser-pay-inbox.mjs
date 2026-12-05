@@ -65,6 +65,9 @@ try {
     let data;
     switch(name) {
       case 'rr_lease_open_driver_workspace': data=ownerPortal ? [owner,leasePreview] : [operator];break;
+      case 'rr_company_my_offices':data=ownerPortal?[{owner_id:owner.carrier_user_id,role:'owner'}]:[];break;
+      case 'rr_company_pending_admin_invites':data=[];break;
+      case 'rr_company_office_operators':data=ownerPortal?[owner,leasePreview]:[];break;
       case 'rr_lease_operators':
         assert.equal(url.searchParams.get('carrier_user_id'),'eq.'+owner.carrier_user_id);
         data=[owner,leasePreview];break;
@@ -152,6 +155,7 @@ try {
     ownerPortal=true;
     for (const path of ['/operator','/operator/carrier']) {
       await page.goto(origin+path,{waitUntil:'domcontentloaded'});
+      if(path==='/operator/carrier')await page.getByRole('button',{name:'Other carrier tools'}).tap();
       await page.getByRole('button',{name:/^Pay$/i}).tap();
       await page.getByRole('heading',{name:'Settlements',exact:true}).waitFor();
       const ownRow = page.locator('button[data-unread]').filter({hasText:'Own truck'});

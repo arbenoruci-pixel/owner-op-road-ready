@@ -552,6 +552,14 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    window.history.replaceState(window.history.state,'',url);
  }
  const profile=useRef(null);
+ const [adminOffice,setAdminOffice]=useState(false);
+ async function checkAdminOffice(event){
+   if(!event.currentTarget.open || !driverView || company)return;
+   try{
+     const roles=await rows(arrivalClient.rpc('rr_company_my_offices'));
+     setAdminOffice(roles.some(r=>r.role==='admin'));
+   }catch{setAdminOffice(false);}
+ }
  useEffect(()=>{
    if (!personalLayout) return;
    const dismiss=e=>{if(!profile.current?.open)return;
@@ -582,7 +590,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    <div><h1 className={css.wordmark}>MyLoad</h1>
      {driverPreview && tab!=='company' && <small>Viewing {operator.driver_name || operator.company_name}</small>}
    </div>
-   <details className={css.profile} ref={profile} style={{'--driver-initials':JSON.stringify(initials)}}><summary aria-label="Profile">Profile</summary>
+   <details className={css.profile} ref={profile} onToggle={checkAdminOffice} style={{'--driver-initials':JSON.stringify(initials)}}><summary aria-label="Profile">Profile</summary>
      <div className={css.profileMenu}><strong>{operator.driver_name}</strong><small>{operator.company_name}</small>
        {workspacePicker}
        {own && <DriverPhoneAlertSettings operatorId={operator.id} detentionOnly/>}
@@ -590,6 +598,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
        <button type="button" onClick={reload}>Refresh</button>
        {driverView && <DriverLoadAlerts key={operator.id} operatorId={operator.id} onRefresh={reload} noticeTarget={noticeTarget}/>}
        {company&&<button type="button" onClick={()=>selectTab('company')}>Company control</button>}
+       {driverView&&adminOffice&&<a href="/operator?company=1">Company control</a>}
        {driverView && session.user.email && <DriverPassword key={session.user.id} email={session.user.email} />}
        <button type="button" onClick={onSignOut}>Sign out</button>
      </div>
@@ -640,7 +649,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  </aside>}
  {(tab==='truck'||truckScan)&&<div hidden={tab!=='truck'}><TruckTools operator={operator} refresh={refresh} done={reload} driverPreview={driverPreview} onScanStatus={setTruckScan}
    onChooseLoad={file=>{setTransportFile(file);selectTab('load')}}/></div>}
- {tab==='company'&&company&&<CarrierControl operators={operators.filter(o=>o.carrier_user_id===session.user.id)} refresh={refresh} done={reload} podLoadId={podLoadId} onClearPodLoad={clearPodLoad}
+ {tab==='company'&&company&&<CarrierControl ownerId={session.user.id} canManageTeam operators={operators.filter(o=>o.carrier_user_id===session.user.id)} refresh={refresh} done={reload} podLoadId={podLoadId} onClearPodLoad={clearPodLoad}
    openNotice={carrierFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>}
  </div></section></PendingArrivalProvider>;
 }

@@ -33,6 +33,32 @@ try {
   });
   await page.locator('summary').filter({hasText:/^Profile$/}).click();
   await page.getByRole('button',{name:'Company control',exact:true}).click();
+  const team=page.locator('details').filter({has:page.getByText('Team & access',{exact:true})}).last();
+  const recipient='trusted-manager@example.test';
+  const ownerId='00000000-0000-4000-8000-000000000011';
+  let members=[];
+  await page.route('**/rest/v1/rpc/rr_company_team',async route=>{
+    assert.deepEqual(route.request().postDataJSON(),{p_owner:ownerId});
+    return route.fulfill({json:members});
+  });
+  await page.route('**/api/operator/team/invite',async route=>{
+    assert.deepEqual(route.request().postDataJSON(),{ownerId,email:recipient});
+    members=[{id:'synthetic-invitation',email:recipient,status:'pending'}];
+    return route.fulfill({json:{ok:true}});
+  });
+  await page.route('**/rest/v1/rpc/rr_company_revoke_admin',async route=>{
+    assert.deepEqual(route.request().postDataJSON(),{p_owner:ownerId,p_invite_id:'synthetic-invitation'});
+    members=[{...members[0],status:'revoked'}];
+    return route.fulfill({json:true});
+  });
+  await team.locator('summary').click();
+  await team.getByLabel('Employee email').fill(recipient);
+  await team.getByRole('button',{name:'Send full-access invitation'}).click();
+  await team.getByText('Pending acceptance',{exact:true}).waitFor();
+  await team.getByRole('button',{name:'Cancel invitation'}).click();
+  await team.getByRole('button',{name:'Confirm',exact:true}).click();
+  await team.getByText('Access removed',{exact:true}).waitFor();
+  await team.locator('summary').click();
   await page.getByRole('button',{name:/Fixture driver/}).click();
   await page.getByRole('button',{name:/CONTROL-01/}).click();
   await page.getByRole('button',{name:/Open POD/}).click();

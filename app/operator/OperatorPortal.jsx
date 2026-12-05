@@ -18,7 +18,7 @@ import LegacyHistory from './LegacyHistory.jsx';
 import DriverTools from './DriverTools.jsx';
 import { activityDays, formatDay as dateOnly, paymentRecorded, recordedRevenue } from './financials.js';
 import styles from './operator.module.css';
-import CompanyDirectory from './CompanyDirectory.jsx';
+import CompanyOffice, {officeLocation} from './CompanyOffice.jsx';
 import RateconDriverTest from './RateconDriverTest.jsx';
 
 const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -759,7 +759,7 @@ function OpeningWorkspace() {
 function Membership({ session, carrierEntry, returningFromEmail, onSignOut }) {
   const client = usePortalClient();
   const [operators, setOperators] = useState(null);
-  const [directory, setDirectory] = useState(true);
+  const [officeEntry] = useState(() => carrierEntry || (typeof window !== 'undefined' && officeLocation(window.location.search)));
   const [selected, setSelected] = useState('');
   const [openNotice, setOpenNotice] = useState(null);
   const [error, setError] = useState(false);
@@ -768,12 +768,9 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut }) {
     let active = true;
     async function resolve() {
       setError(false);
-      const membership = carrierEntry
-        ? client.from('rr_lease_operators')
-            .select('id,company_name,driver_name,pay_weekday,carrier_user_id,driver_user_id,workspace_kind')
-            .eq('carrier_user_id', session.user.id).order('company_name').order('id')
-        : client.rpc('rr_lease_open_driver_workspace');
-      const list = await rows(membership);
+      if (officeEntry) return;
+      const memberships = await rows(client.rpc('rr_lease_open_driver_workspace'));
+      const list = memberships.filter(o => o.carrier_user_id === session.user.id || o.driver_user_id === session.user.id);
       if (active) {
         const own = list.find((o) => o.workspace_kind === 'carrier' && o.carrier_user_id === session.user.id);
         if (own && returningFromEmail) {
@@ -803,7 +800,7 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut }) {
     return () => {
       active = false;
     };
-  }, [client, carrierEntry, returningFromEmail, session.user.id, session.user.email, retry]);
+  }, [client, officeEntry, carrierEntry, returningFromEmail, session.user.id, session.user.email, retry]);
   useEffect(() => {
     if (carrierEntry || !operators?.length) return;
     const isAccessible = target => target && operators.some(o => o.id === target.operatorId);
@@ -834,28 +831,13 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut }) {
     clearNoticeLink(openNotice);
     setOpenNotice(null);
   }
-  if (!carrierEntry && !error && operators === null) return <OpeningWorkspace />;
-  if (error || !operators?.length)
-    return (
-      <section className={styles.notice}>
-        <h1>My loads &amp; pay</h1>
-        <p role="status">
-          {error
-            ? 'Could not verify your operator access.'
-            : operators
-              ? 'Dispatch has not assigned access to this email yet.'
-              : 'Opening your workspace…'}
-        </p>
-        {(operators || error) && (
-          <button type="button" onClick={() => setRetry((v) => v + 1)}>
-            Check access again
-          </button>
-        )}
-      </section>
-    );
-  const operator = operators.find((o) => o.id === selected);
-  const managed = operators.filter(o=>o.carrier_user_id===session.user.id);
-  const showDirectory = carrierEntry && managed.length > 0 && directory;
+  if (officeEntry || (!error && operators?.length===0))
+    return <CompanyOffice session={session}
+      renderOwnerTools={carrierEntry ? operator=><Workspace key={operator.id} operator={operator} userId={session.user.id}/> : undefined}/>;
+  if (!error && operators === null) return <OpeningWorkspace />;
+  if (error) return <section className={styles.notice}><p role="alert">Could not verify your operator access.</p>
+    <button type="button" onClick={()=>setRetry(v=>v+1)}>Check access again</button></section>;
+  const operator = operators.find(o=>o.id===selected);
   const workspacePicker = operators.length > 1 && (
         <label className={styles.select}>
           Workspace
@@ -868,18 +850,9 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut }) {
           </select>
         </label>
       );
-  return (
-    <>
-      {carrierEntry && managed.length>0 && <div className={styles.form}><button onClick={()=>setDirectory(!directory)}>{directory?'Other carrier tools':'Company control'}</button>
-        {directory&&<><h2>Company control</h2><CompanyDirectory operators={managed} refresh={retry}/></>}</div>}
-      {carrierEntry && !showDirectory && workspacePicker}
-      {carrierEntry && operator && operator.workspace_kind === 'leased' && operator.driver_user_id === session.user.id && <DriverLoadAlerts key={operator.id} operatorId={operator.id} onRefresh={() => window.dispatchEvent(new Event('rr-driver-load-assigned'))} />}
-      {!showDirectory && operator && (carrierEntry
-        ? <Workspace key={operator.id} operator={operator} userId={session.user.id} />
-        : <Step3Workspace key={operator.id} operator={operator} session={session} operators={operators} workspacePicker={workspacePicker} onSignOut={onSignOut}
-            openNotice={openNotice} onNoticeOpened={clearNoticeLink} onDismissNotice={dismissNotice} />)}
-    </>
-  );
+  return operator && <Step3Workspace key={operator.id} operator={operator} session={session} operators={operators} workspacePicker={workspacePicker} onSignOut={onSignOut}
+    openNotice={openNotice} onNoticeOpened={clearNoticeLink} onDismissNotice={dismissNotice}/>;
+
 }
 
 export default function OperatorPortal({ client, carrierEntry = false }) {

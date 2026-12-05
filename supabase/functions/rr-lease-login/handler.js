@@ -1,3 +1,4 @@
+import {ensureInvitedAccount} from '../_shared/operator-account.js';
 import { sendPilotCode } from '../_shared/operator-outlook.js';
 
 const portalOrigin = 'https://owner-op-road-ready.vercel.app';
@@ -30,21 +31,7 @@ async function sendForInvitedMailbox(email, challenge, { getEnv, request }) {
   if (!reserved.ok) throw new Error('membership');
   if ((await reserved.json()) !== true) return;
 
-  // Create only an invited, unconfirmed identity. Access still requires verifying the email.
-  const user = await request(project + '/auth/v1/admin/users', {
-    method: 'POST',
-    headers: serviceHeaders,
-    body: JSON.stringify({ email, email_confirm: false }),
-  });
-  if (!user.ok) {
-    const reason = await user.json().catch(() => ({}));
-    const duplicate =
-      [409, 422].includes(user.status) &&
-      [reason.error_code, reason.code].some(
-        (code) => code === 'email_exists' || code === 'user_already_exists'
-      );
-    if (!duplicate) throw new Error('provisioning');
-  }
+  await ensureInvitedAccount(email, serviceHeaders, request);
   if (await sendPilotCode(email, { getEnv, request })) {
     console.info('Outlook accepted operator sign-in email');
     return;

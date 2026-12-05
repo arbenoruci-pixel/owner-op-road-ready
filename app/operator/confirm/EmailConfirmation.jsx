@@ -8,6 +8,7 @@ import styles from '../operator.module.css';
 export default function EmailConfirmation() {
   const [ready, setReady] = useState(false);
   const [tokenHash, setTokenHash] = useState('');
+  const [companyInvite,setCompanyInvite] = useState('');
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
@@ -15,9 +16,11 @@ export default function EmailConfirmation() {
   const submitting = useRef(false);
 
   useEffect(() => {
+    const id=new URLSearchParams(window.location.search).get('companyInvite');
+    if (/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id || '')) setCompanyInvite(id);
     if (window.location.hash) {
       const hash = new URLSearchParams(window.location.hash.slice(1)).get('token_hash');
-      window.history.replaceState(window.history.state, '', window.location.pathname);
+      window.history.replaceState(window.history.state, '', window.location.pathname+window.location.search);
       if (hash && /^[a-zA-Z0-9_-]{24,160}$/.test(hash)) setTokenHash(hash);
     }
     setReady(true);
@@ -39,6 +42,10 @@ export default function EmailConfirmation() {
         setMessage('This link or code could not be verified. Use your newest Road Ready email.');
         return;
       }
+      if (companyInvite) {
+        window.location.replace('/operator?company=1&invite='+companyInvite);
+        return;
+      }
       const loadId = takePodInvoice(data.session.user.email);
       window.location.replace(loadId ? '/operator?podInvoice=' + loadId : '/operator');
     } catch {
@@ -52,10 +59,10 @@ export default function EmailConfirmation() {
   return (
     <main className={styles.page}>
       <section className={styles.signin}>
-        <header className={styles.cover}><h1>My loads &amp; pay</h1></header>
+        <header className={styles.cover}><h1>{companyInvite?'Company Control':'My loads & pay'}</h1></header>
         {ready && (
           <form className={styles.form} onSubmit={confirm}>
-            {tokenHash ? <p>Confirm your email sign-in to open your driver workspace.</p> : (
+            {tokenHash ? <p>{companyInvite?'Confirm your email sign-in to review the company invitation.':'Confirm your email sign-in to open your driver workspace.'}</p> : (
               <>
                 <label>Operator email
                   <input type="email" autoComplete="email" required value={email}
@@ -69,10 +76,10 @@ export default function EmailConfirmation() {
               </>
             )}
             <button type="submit" className={styles.primary} disabled={busy}>
-              {busy ? 'Signing in…' : tokenHash ? 'Open My Loads' : 'Verify email code'}
+              {busy ? 'Signing in…' : tokenHash ? (companyInvite?'Review invitation':'Open My Loads') : 'Verify email code'}
             </button>
             {message && <p role="alert">{message}</p>}
-            {!tokenHash && <a href="/operator">Request a new sign-in email</a>}
+            {!tokenHash && <a href={companyInvite?"/operator?company=1&invite="+companyInvite:"/operator"}>Request a new sign-in email</a>}
           </form>
         )}
       </section>

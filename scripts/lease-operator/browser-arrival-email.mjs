@@ -159,6 +159,7 @@ export async function visit(browser, viewport, options = {}) {
         data={status:statusOnly ? 'accepted' : options.arrivalPod, recipient:payload.recipient};
         break;
       }
+      case 'rr_company_my_offices': data=office?[{owner_id:carrierUserId,role:'owner'}]:[];break;
       case 'rr_lease_open_driver_workspace':
         data = office ? [carrierSpace,{...operator,carrier_user_id:carrierUserId}] : [options.owner ? {...operator,workspace_kind:'carrier',driver_user_id:null,carrier_user_id:uid} : operator];
         break;

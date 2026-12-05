@@ -62,8 +62,12 @@ test('installed driver entry uses the four-tab workspace and keeps carrier acces
   const driverPage = await read('app/operator/page.jsx');
   assert.match(driverPage, /return <OperatorPortal\s*\/>/);
   const portal = await read('app/operator/OperatorPortal.jsx');
-  assert.match(portal, /operator && \(carrierEntry\s*\? <Workspace\b[^\n]+\s*: <Step3Workspace\b/);
-  assert.doesNotMatch(portal, /\{operator && <Workspace\b/);
+  assert.match(portal, /if \(officeEntry[\s\S]+?return <CompanyOffice/);
+  assert.match(portal, /renderOwnerTools=\{carrierEntry \? operator=><Workspace/);
+  assert.match(portal, /return operator && <Step3Workspace/);
+  const companyPortal = await read('app/operator/CompanyOffice.jsx');
+  assert.match(companyPortal, /showPay \|\| \(owner && renderOwnerTools && legacy\)/);
+
 });
 
 test('each assigned training candidate checks the server using its own load identity', async () => {

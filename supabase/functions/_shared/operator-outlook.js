@@ -46,11 +46,17 @@ export async function mailbox(access, request) {
 }
 
 // Called only after the existing membership, rate limit and provisioning checks.
-export async function sendPilotCode(email, deps) {
+export async function sendPilotCode(email, deps, invite = null) {
   if (!deps.getEnv('RR_OPERATOR_MAIL_CLIENT_SECRET')) return false;
-  const grant = await rpc('rr_operator_mail_token', { p_email: email }, deps);
+  const grant = invite
+    ? await rpc('rr_company_admin_invite_mail_grant',{p_owner:invite.ownerId,p_email:email,p_invite:invite.id},deps)
+    : await rpc('rr_operator_mail_token', { p_email: email }, deps);
   if (!grant) return false;
   const token = await exchange({ grant_type: 'refresh_token', refresh_token: grant.refresh }, deps);
+  if (invite) {
+    const me = await mailbox(token.access_token, deps.request);
+    if (me.id !== grant.subject || ![me.mail,me.userPrincipalName].some(address=>address?.toLowerCase()===grant.sender.toLowerCase())) throw Error('mail_identity');
+  }
   if (token.refresh_token && token.refresh_token !== grant.refresh) {
     // A concurrent refresh may have saved a newer grant. Either access token is valid for this request.
     await rpc(
@@ -81,8 +87,13 @@ export async function sendPilotCode(email, deps) {
     !/^[a-zA-Z0-9_-]{32,256}$/.test(issued.hashed_token)
   )
     throw Error('code_generation');
-  const confirm = portal + '/operator/confirm';
-  const body =
+  const confirm = portal + '/operator/confirm' + (invite ? '?companyInvite='+invite.id : '');
+  const body = invite ? [
+    'You have been invited to manage Company Control in MyLoad. Company admins can manage dispatch, documents and payments.',
+    'Sign in with this email address and review the invitation: '+confirm+'#token_hash='+issued.hashed_token,
+    'Or enter code '+issued.email_otp+' at '+confirm+'. If the sign-in code expires, request a fresh one at '+portal+'/operator?company=1&invite='+invite.id+'.',
+    'If you did not expect this invitation, you can ignore it.',
+  ].join('\n\n') :
     'Your RoadReady sign-in code is ' +
     issued.email_otp +
     '.\n\nEnter the code at ' +
@@ -97,7 +108,7 @@ export async function sendPilotCode(email, deps) {
     headers: { Authorization: 'Bearer ' + token.access_token, 'Content-Type': 'application/json' },
     body: JSON.stringify({
       message: {
-        subject: 'Your RoadReady sign-in code',
+        subject: invite ? 'Invitation to MyLoad Company Control' : 'Your RoadReady sign-in code',
         body: { contentType: 'Text', content: body },
         toRecipients: [{ emailAddress: { address: email } }],
       },
