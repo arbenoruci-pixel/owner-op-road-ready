@@ -18,6 +18,7 @@ import LegacyHistory from './LegacyHistory.jsx';
 import DriverTools from './DriverTools.jsx';
 import { activityDays, formatDay as dateOnly, paymentRecorded, recordedRevenue } from './financials.js';
 import styles from './operator.module.css';
+import CompanyDirectory from './CompanyDirectory.jsx';
 import RateconDriverTest from './RateconDriverTest.jsx';
 
 const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -758,6 +759,7 @@ function OpeningWorkspace() {
 function Membership({ session, carrierEntry, returningFromEmail, onSignOut }) {
   const client = usePortalClient();
   const [operators, setOperators] = useState(null);
+  const [directory, setDirectory] = useState(true);
   const [selected, setSelected] = useState('');
   const [openNotice, setOpenNotice] = useState(null);
   const [error, setError] = useState(false);
@@ -852,6 +854,8 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut }) {
       </section>
     );
   const operator = operators.find((o) => o.id === selected);
+  const managed = operators.filter(o=>o.carrier_user_id===session.user.id);
+  const showDirectory = carrierEntry && managed.length > 0 && directory;
   const workspacePicker = operators.length > 1 && (
         <label className={styles.select}>
           Workspace
@@ -866,9 +870,11 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut }) {
       );
   return (
     <>
-      {carrierEntry && workspacePicker}
+      {carrierEntry && managed.length>0 && <div className={styles.form}><button onClick={()=>setDirectory(!directory)}>{directory?'Other carrier tools':'Company control'}</button>
+        {directory&&<><h2>Company control</h2><CompanyDirectory operators={managed} refresh={retry}/></>}</div>}
+      {carrierEntry && !showDirectory && workspacePicker}
       {carrierEntry && operator && operator.workspace_kind === 'leased' && operator.driver_user_id === session.user.id && <DriverLoadAlerts key={operator.id} operatorId={operator.id} onRefresh={() => window.dispatchEvent(new Event('rr-driver-load-assigned'))} />}
-      {operator && (carrierEntry
+      {!showDirectory && operator && (carrierEntry
         ? <Workspace key={operator.id} operator={operator} userId={session.user.id} />
         : <Step3Workspace key={operator.id} operator={operator} session={session} operators={operators} workspacePicker={workspacePicker} onSignOut={onSignOut}
             openNotice={openNotice} onNoticeOpened={clearNoticeLink} onDismissNotice={dismissNotice} />)}

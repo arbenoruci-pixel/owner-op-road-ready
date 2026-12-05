@@ -366,7 +366,7 @@ function LoadDetails({load:sourceLoad,pods,driverView,driverPreview=false,person
        if (saved !== true) throw Error('Completion could not be confirmed. Refresh this load and try again.');
      }} done={() => setRouteVersion(v => v+1)}>{waiting ? 'Waiting for arrival to sync…' : 'Complete ' + label.toLowerCase()}</Action>;
    return <div className={css.stack} id={'rr-detention-'+load.id+'-'+stop.key}>
-     {guide && <StopArrivalGuide key={load.id + ':' + stop.key} readOnly={driverPreview} client={c} route={stops}
+     {guide && <StopArrivalGuide ratecon={ratecon} key={load.id + ':' + stop.key} readOnly={driverPreview} client={c} route={stops}
        load={load} stop={{...stop,address:stopPresentation(load,stop,stops).address}} label={label} quickTools={quickTools} completionAction={completion} canFile={hasDocumentTool} openPaperwork={()=>showPaperwork(stop)} canArrive={!completed && (arrivalActive || staged) && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
        beforeArrival={staged ? ()=>confirmStart('record your arrival at '+label.toLowerCase()+' · '+(stop.place || stop.address || 'this stop')) : undefined}
        recordArrival={() => rpc(c, stop.autoBrokerArrivalEnabled ? 'rr_driver_stop_arrive_notify' : 'rr_lease_driver_stop_arrive', {p_load_id:load.id, p_stop_key:stop.key})}
@@ -536,7 +536,9 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  const [podLoadId,setPodLoadId]=useState(null);
  useEffect(()=>{
    if (!company) return;
-   const value=new URL(window.location.href).searchParams.get('podInvoice');
+   const params=new URL(window.location.href).searchParams;
+   if(params.get('company')==='1')setTab('company');
+   const value=params.get('podInvoice');
    if (value && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(value)) {
      setPodLoadId(value);
      setTab('company');

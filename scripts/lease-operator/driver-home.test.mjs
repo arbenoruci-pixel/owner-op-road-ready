@@ -65,7 +65,7 @@ test('signed-in drivers can open the inbox and only dispatch gets the publishing
   const {default: CarrierControl} = await import('../../app/operator/Step3Carrier.jsx');
   const own = {...operator, id:'office-workspace', workspace_kind:'carrier', driver_user_id:null};
   const office = renderToStaticMarkup(React.createElement(PortalSession.Provider, {value:{}},
-    React.createElement(CarrierControl, {operators:[own,operator], done(){}})));
+    React.createElement(CarrierControl, {operators:[own,operator], openNotice:{operatorId:own.id}, done(){}})));
   assert.match(office, /Publish to fleet drivers/);
   assert.equal((office.match(/Write a driver notice/g) || []).length, 1);
 });

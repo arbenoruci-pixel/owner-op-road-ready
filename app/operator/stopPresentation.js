@@ -26,7 +26,7 @@ function streetAddress(value, place) {
   return parts.slice(first).join(', ');
 }
 
-function sourceKind(step) {
+export function sourceKind(step) {
   const value = clean(step?.kind || step?.type || clean(step?.title).split(/[·|]/)[0]);
   if (/^pick[ -]?up(?:\s*#?\s*\d+)?$/i.test(value)) return 'pickup';
   if (/^(?:final\s+)?(?:delivery|drop(?:[ -]?off)?)(?:\s*#?\s*\d+)?$/i.test(value)) return 'delivery';

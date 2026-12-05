@@ -1,0 +1,17 @@
+.directory,.stack,.editor,.card,.editor fieldset {display:grid;gap:10px;min-width:0;}
+.directory {padding-block:8px;overflow-wrap:anywhere;}
+.directory h3,.directory h4,.directory p {margin:0;}
+.directory h3 {font-size:1.4rem;}
+.directory .row,.card {display:grid;position:relative;gap:5px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface);text-align:start;color:var(--fg);}
+.directory .row {width:100%;min-height:58px;padding-right:30px;}
+.row::after {content:'›';position:absolute;right:12px;top:50%;transform:translateY(-50%);color:var(--muted);}
+.directory small,.row span {color:var(--muted);}
+.directory button,.directory summary,.directory select,.directory input {min-height:44px;}
+.title,.actions {display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;}
+.directory .back,.directory .file {text-align:start;color:var(--accent);justify-self:start;}
+.directory details {padding:8px;border:1px solid var(--line);border-radius:8px;}
+.directory summary {align-content:center;cursor:pointer;font-weight:650;}
+.directory label {display:grid;gap:4px;margin:6px 0;}
+.directory input,.directory textarea,.directory select {box-sizing:border-box;width:100%;font:inherit;}
+.editor fieldset {border:0;padding:0;margin:0;}
+.directory .save {background:var(--primary);color:var(--on-primary);}

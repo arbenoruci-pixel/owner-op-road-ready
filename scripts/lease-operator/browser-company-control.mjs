@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {PDFDocument} from 'pdf-lib';
+import {visit} from './browser-arrival-email.mjs';
+
+const {chromium}=await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const browser=await chromium.launch({executablePath:process.env.TEST_CHROMIUM_PATH || undefined,headless:true});
+const viewport={width:390,height:844};
+const operatorId='00000000-0000-4000-8000-000000000002';
+const load={id:'00000000-0000-4000-8000-000000000003',operator_id:operatorId,load_number:'CONTROL-01',broker_name:'Test broker',steps:[],updated_at:'2026-01-02T09:00:00Z',load_type:'FREIGHT',status:'assigned',broker_rules:{}};
+const pdf=await PDFDocument.create();
+pdf.addPage().drawText('Signed fixture');
+const bytes=Buffer.from(await pdf.save());
+const doc={id:'fixture-pod',kind:'pod',file_name:'signed-fixture.pdf',mime_type:'application/pdf',storage_backend:'database',chunk_count:1,is_ready:true,is_current:true,byte_size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
+try {
+  const office=await visit(browser,viewport,{profile:'carrier'});
+  const page=office.page;
+  await page.route('**/rest/v1/**',async route=>{
+    const url=new URL(route.request().url()),name=url.pathname.split('/').pop();
+    if(name==='rr_lease_loads' && url.searchParams.get('operator_id')==='eq.'+operatorId){
+      return route.fulfill({json:url.searchParams.has('id')?load:[load],headers:{'content-range':'0-0/1'}});
+    }
+    if(name==='rr_lease_documents')return route.fulfill({json:[doc]});
+    if(name==='rr_lease_driver_route') return route.fulfill({json:[office.stops[0],{...office.stops[1],pods:[{id:doc.id,name:doc.file_name}]}]});
+    if(name==='rr_lease_download_chunk')return route.fulfill({json:bytes.toString('base64')});
+    if(name==='rr_company_edit_load'){
+      const args=route.request().postDataJSON();
+      assert.deepEqual(args,{p_operator_id:operatorId,p_load_id:load.id,p_version:load.updated_at,p_changes:{broker_name:'Updated broker'}});
+      Object.assign(load,args.p_changes);
+      return route.fulfill({json:'2026-01-03T09:00:00Z'});
+    }
+    return route.fallback();
+  });
+  await page.locator('summary').filter({hasText:/^Profile$/}).click();
+  await page.getByRole('button',{name:'Company control',exact:true}).click();
+  await page.getByRole('button',{name:/Fixture driver/}).click();
+  await page.getByRole('button',{name:/CONTROL-01/}).click();
+  await page.getByRole('button',{name:/Open POD/}).click();
+  await page.getByRole('img',{name:'Page 1 of 1'}).waitFor();
+  await page.getByRole('dialog').getByRole('button',{name:'Close'}).click();
+  await page.getByRole('button',{name:'Edit load'}).click();
+  await page.getByLabel('Broker',{exact:true}).fill('Updated broker');
+  await page.getByRole('button',{name:'Save changes'}).click();
+  await page.getByText('Updated broker',{exact:true}).waitFor();
+  office.check();
+  await office.context.close();
+  const driver=await visit(browser,viewport,{ratecon:{doc:{...doc,id:"fixture-rate",kind:"ratecon",file_name:"ratecon.pdf",revision:1},encoded:bytes.toString("base64")},intercept:async ({url,route,stops})=>{
+    if(!url.pathname.endsWith('/rpc/rr_lease_driver_route'))return false;
+    stops[0].note='Pickup reference 012345. Keep tracking active to avoid a $150 deduction.';
+    await route.fulfill({json:stops});return true;
+  }});
+  await driver.page.getByRole('button',{name:/Driver instructions/}).first().click();
+  const dialog=driver.page.getByRole('dialog',{name:/instructions/i});
+  await dialog.locator('[data-tone="pickup"] strong').filter({hasText:'012345'}).waitFor();
+  await dialog.locator('[data-tone="penalty"] strong').filter({hasText:'$150'}).waitFor();
+  await dialog.getByRole('button',{name:'Larger text'}).click();
+  await dialog.getByRole('button',{name:'Read all'}).waitFor();
+  await dialog.getByRole('button',{name:'Original rate confirmation'}).click();
+  await driver.page.getByRole('dialog',{name:'Rate confirmation',exact:true}).getByRole('img',{name:'Page 1 of 1'}).waitFor();
+  driver.check();
+  console.log('Passed company directory, POD PDF, load edit and colored driver instructions.');
+} finally { await browser.close(); }

@@ -16,7 +16,7 @@ const mailStatuses = {
   retry:'Waiting for retry', review:'Check Hotmail before retrying',
 };
 
-async function readPod(client, id) {
+export async function readPod(client, id) {
   const name = 'rr_lease_pod_workflow_original';
   const first = await rpc(client, name, {p_document_id:id, p_index:0});
   if (!first?.base64) throw Error('The original is unavailable for this office account.');

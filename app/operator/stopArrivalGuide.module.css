@@ -155,3 +155,13 @@
   .readerHeader {padding-top:max(12px,env(safe-area-inset-top));}
   .readerContent {padding-bottom:max(24px,env(safe-area-inset-bottom));}
 }
+
+.readerGroup[data-tone="penalty"] {--tone:#ffaaaa; background:#341f25;}
+.readerGroup[data-tone="pickup"] {--tone:#90e5ac; background:#152c23;}
+.readerGroup:is([data-tone="pickup"],[data-tone="penalty"]) {padding:12px 14px;border-radius:8px;}
+.readerGroup:is([data-tone="pickup"],[data-tone="penalty"]) strong {color:var(--tone);}
+[data-theme='light'] .readerGroup[data-tone="penalty"] {--tone:#951c2b;background:#fff0f1;}
+[data-theme='light'] .readerGroup[data-tone="pickup"] {--tone:#11623b;background:#edf9f0;}
+[data-theme='light'] .readerGroup[data-tone="warning"],[data-theme='light'] .readerGroup[data-tone="timing"] {--tone:#795100;}
+[data-theme='light'] .readerGroup[data-tone="paper"] {--tone:#195789;}
+[data-theme='light'] .readerGroup[data-tone="contact"] {--tone:#146251;}

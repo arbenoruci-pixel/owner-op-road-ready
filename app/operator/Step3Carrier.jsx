@@ -1,5 +1,6 @@
 'use client';
 import React,{useState,useRef} from 'react';
+import CompanyDirectory from './CompanyDirectory.jsx';
 import DriverNotices from './DriverNotices.jsx';
 import CarrierPodInvoiceInbox from './PodInvoiceDrafts.jsx';
 import {usePortalClient} from './PortalSession.jsx';
@@ -81,9 +82,9 @@ function SettlementControl({s,done,refresh}){const c=usePortalClient(),state=use
  {['insurance','fuel','eld'].map(k=><div key={k} className={css.panel}><div className={css.detail}><h3>{k.toUpperCase()}</h3>{k!=='fuel'&&<Submit label={'Apply authorized weekly '+k} done={done} run={f=>rpc(c,'rr_lease_step3_apply_weekly_cost',{p_settlement_id:s.id,p_kind:k,p_reason:val(f,'reason')})}>{reasonField}</Submit>}<Submit label={'Save '+k+' review'} done={done} run={f=>rpc(c,'rr_lease_step3_cost_review',{p_settlement_id:s.id,p_kind:k,p_outcome:val(f,'outcome'),p_reason:val(f,'reason')})}><label>Outcome<select name="outcome"><option value="complete">Complete</option><option value="none">Confirmed none</option><option value="deferred">Documented defer</option></select></label>{reasonField}</Submit></div></div>)}
  <Submit label="Issue settlement · LOCKED snapshot" done={done} run={f=>{if(!f.has('confirm'))throw Error('Confirm issue');return rpc(c,'rr_lease_step3_issue',{p_settlement_id:s.id,p_reason:val(f,'reason')})}}><label className={css.checkbox}><input name="confirm" type="checkbox" required/>I reviewed the statement and understand issuance is immutable.</label>{reasonField}</Submit></Panel>}
 function ReportUpload({kind,done}){const c=usePortalClient(),[file,setFile]=useState(null),[result,setResult]=useState(null);return <Panel title={kind==='amazon'?'Import Amazon Relay CSV/XLSX':'Import FirstLine CSV'}><label>Original report<input type="file" accept={kind==='amazon'?'.csv,.xlsx':'.csv'} onChange={e=>setFile(e.target.files?.[0]||null)}/></label><Action run={async()=>{if(!file)throw Error('Select original report');const ext=file.name.toLowerCase().split('.').at(-1);if(ext!=='csv'&&(ext!=='xlsx'||kind!=='amazon'))throw Error('Unsupported format');const result=await api(c,'imports/'+kind,file,{'Content-Type':ext==='csv'?'text/csv':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});setResult(result);done?.()}}>Archive and import for review</Action>{result&&<p>Original archived · {JSON.stringify(result.results||{})} · no automatic payout</p>}</Panel>}
-export default function CarrierControl({operators,refresh,done,podLoadId,onClearPodLoad,openNotice,onNoticeOpened}){const c=usePortalClient(),[week,setWeek]=useState(()=>currentWeek());
+function OfficeTools({operators,refresh,done,podLoadId,onClearPodLoad,openNotice,onNoticeOpened}){const c=usePortalClient(),[week,setWeek]=useState(()=>currentWeek());
  const state=useRead(async()=>{const ids=operators.map(o=>o.id);const [inbox,reports,work,proofs,loads]=await Promise.all([api(c,'intake/review'),api(c,'imports/review'),rpc(c,'rr_lease_step3_worklist'),rpc(c,'rr_lease_step3_firstline_proofs'),allRows(()=>c.from('rr_lease_loads').select('id,operator_id,broker_name,load_number,status,billing_channel,ledger_mode,final_pod_id,gross_cents,settlement_id,actual_delivery_date,load_type').in('operator_id',ids).order('id'))]);return {inbox,reports,work,proofs,loads}},[c,refresh,operators.map(o=>o.id).join(',')]);
- return <div className={css.stack}><h2>Company control · private</h2>
+ return <div className={css.stack}>
  {operators.filter(o=>o.workspace_kind==='carrier').map(o=><DriverNotices key={o.id} operatorId={o.id} publish openNotice={openNotice?.operatorId===o.id ? openNotice : null} onNoticeOpened={onNoticeOpened}/>)}
  <CarrierPodInvoiceInbox key={podLoadId || 'all'} refresh={refresh} done={done} loadId={podLoadId} onClear={onClearPodLoad}
    renderReview={p=><PhonePodDecision p={p} done={done}/>}/>
@@ -92,4 +93,14 @@ export default function CarrierControl({operators,refresh,done,podLoadId,onClear
  <h2>Verified financial decisions</h2>{work.rates?.map(r=><RateReview key={r.id} r={r} done={done}/>)}{work.attachments?.map(d=><AttachmentReview key={d.id} d={d} done={done}/>)}{work.expenses?.map(a=><ExpenseReview key={a.id} a={a} done={done}/>)}{loads.filter(l=>l.final_pod_id&&!l.actual_delivery_date&&['assigned','picked_up','delivered'].includes(l.status)).map(l=><Finalize key={l.id} l={l} done={done}/>)}{loads.filter(l=>l.ledger_mode==='ITEMIZED'&&l.settlement_id&&l.gross_cents!=null).map(l=><ComponentReview key={l.id} l={l} done={done}/>)}
  {loads.filter(l=>l.billing_channel==='FIRSTLINE_FACTORED'&&l.load_type==='FREIGHT'&&['assigned','picked_up'].includes(l.status)&&!l.settlement_id&&!l.final_pod_id&&!l.actual_delivery_date&&l.gross_cents!=null).map(l=><TonuReview key={'tonu:'+l.id} l={l} done={done} refresh={refresh}/>)}
  <h2>Weekly settlement controls</h2>{work.settlements?.map(s=><SettlementControl key={s.id} s={s} done={done} refresh={refresh}/>)}</>}</ReadState></div>;
+}
+
+export default function CarrierControl(props){
+ const [office,setOffice]=useState(Boolean(props.podLoadId||props.openNotice));
+ React.useEffect(()=>{if(props.podLoadId||props.openNotice)setOffice(true);},[props.podLoadId,props.openNotice]);
+ return <div className={css.stack}><h2>Company control · private</h2>
+   <div className={css.bar}><button aria-pressed={!office} onClick={()=>setOffice(false)}>Drivers &amp; loads</button>
+   <button aria-pressed={office} onClick={()=>setOffice(true)}>Office tools</button></div>
+   {office?<OfficeTools {...props}/>:<CompanyDirectory operators={props.operators} refresh={props.refresh}/>}
+ </div>;
 }

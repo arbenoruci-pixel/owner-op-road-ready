@@ -1,6 +1,7 @@
 'use client';
 
 import React, {useEffect, useRef, useState} from 'react';
+import PilotRateconReview from './PilotRateconReview.jsx';
 import StopTerminalProgress from './StopTerminalProgress.jsx';
 import {arrivalEmail, brokerEmail, facilityEmail, guideStorageKey, requestsBrokerBol, stepPhones, stopArrivalTime, stopGuideItems} from './stopGuide.js';
 import {usePendingStop} from './PendingStopArrivals.jsx';
@@ -88,8 +89,11 @@ function InstructionActions({item, load, stop, readOnly, inReader=false, close})
   </div>;
 }
 
-function instructionCategory(item) {
+function instructionCategory(item, stop) {
   const text = item.label + ' ' + item.body;
+  if (/\b(?:deduct(?:ed|ion|ions)?|penalt(?:y|ies)|fines?|charge[ -]?backs?|forfeit(?:ed|ure)?)\b/i.test(text)) return ['Penalty / deduction','penalty'];
+  if (/reefer|cycle sentry|temperature|continuous mode/i.test(text)) return ['Temperature','warning'];
+  if (/^pickup\b/i.test(item.label) || (stop.kind === 'pickup' && item.label === 'At this stop')) return ['Pickup information','pickup'];
   if (/\b(do not|must not|never|prohibited|no onsite waiting)\b/i.test(text)) return ['Restrictions','warning'];
   if (/\b(POD|BOL|paperwork|bill of lading|documents?)\b/i.test(text)) return ['Paperwork','paper'];
   if (/\b(call|text|phone|contact|tracking)\b/i.test(text)) return ['Contact & tracking','contact'];
@@ -97,7 +101,7 @@ function instructionCategory(item) {
   return ['Stop instructions','stop'];
 }
 
-function Instructions({items, load, stop, label, arrived, readOnly, close}) {
+function Instructions({client, ratecon, items, load, stop, label, arrived, readOnly, close}) {
   const storageKey = guideStorageKey(load.id, stop.key, items);
   const dialog = useRef(null);
   const [reviewed, setReviewed] = useState(() => arrived && readPosition(storageKey, items.length) === items.length);
@@ -120,7 +124,7 @@ function Instructions({items, load, stop, label, arrived, readOnly, close}) {
   const groups = [];
   for (const item of items) {
     const body = item.body;
-    const [name,tone] = instructionCategory(item);
+    const [name,tone] = instructionCategory(item, stop);
     const source = item.label === body ? '' : item.label;
     let group = groups.at(-1);
     if (!group || group.name !== name || group.source !== source) {
@@ -136,6 +140,7 @@ function Instructions({items, load, stop, label, arrived, readOnly, close}) {
       <div><small>{label}{stop.place && ' · '+stop.place}</small><h2>Driver instructions</h2></div>
       <button type="button" onClick={close} aria-label={'Close '+label.toLowerCase()+' instructions'}>Close</button>
       <div className={css.readerTools}><ReadAloud text={speech} all/>
+        {ratecon && <PilotRateconReview client={client} doc={ratecon} driverPreview={readOnly} label="Original rate confirmation"/>}
         <button type="button" aria-pressed={large} onClick={resize}>Larger text</button>
       </div>
     </header>
@@ -144,7 +149,7 @@ function Instructions({items, load, stop, label, arrived, readOnly, close}) {
         <h3>{group.name}</h3>
         {group.source && group.source.toLowerCase() !== group.name.toLowerCase() && <small>{group.source}</small>}
         {group.items.map((item,i) => <div key={i}>
-          <p>{item.body.split(/(\b(?:do not|must not|never|required|must|before arrival|before leaving|check[ -]in|call|POD|BOL|seal|gate|dock)\b|\b\d[\d:,./–-]*(?:\s?(?:AM|PM|°[FC]|minutes?|hours?|lbs?))?\b)/gi).map((part,n) => n%2 ? <strong key={n}>{part}</strong> : part)}</p>
+          <p>{item.body.split(/(\$\d[\d,]*(?:\.\d{2})?|\b(?=[a-z0-9]*\d)(?=[a-z0-9]*[a-z])[a-z0-9]{6,}\b|\b(?:do not|must not|never|required|must|before arrival|before leaving|check[ -]in|call|POD|BOL|seal|gate|dock)\b|\b\d[\d:,./–-]*(?:\s?(?:AM|PM|°[FC]|minutes?|hours?|lbs?))?\b)/gi).map((part,n) => n%2 ? <strong key={n}>{part}</strong> : part)}</p>
           <InstructionActions item={item} load={load} stop={stop} readOnly={readOnly} inReader close={close}/>
         </div>)}
       </section>)}
@@ -232,7 +237,7 @@ function ArrivalEmailSheet({client, load, route, stop, label, at, synced, open, 
   </dialog>;
 }
 
-export default function StopArrivalGuide({client, load, route, stop, label, canArrive, isExpected, beforeArrival, recordArrival, onRecorded, completionAction, quickTools, openPaperwork, canFile, readOnly=false}) {
+export default function StopArrivalGuide({client, ratecon, load, route, stop, label, canArrive, isExpected, beforeArrival, recordArrival, onRecorded, completionAction, quickTools, openPaperwork, canFile, readOnly=false}) {
   const items = stopGuideItems(load, stop);
   const timed = items.find(item => /\b(?:ahead|in advance|before arriv\w*|prior to arriv\w*|before check[ -]?in|en route|before pickup|before delivery|minutes? (?:out|away|prior)|hours? (?:out|away|prior))\b/i.test(item.body));
   const localRule = items.find(item => /^(At this stop|Pickup instruction|Delivery instruction|Reefer instructions)$/i.test(item.label) || /\b(check[ -]?in|dock|gate|appointment|pickup|delivery|temperature|seal|lumpers?)\b/i.test(item.label));
@@ -339,7 +344,7 @@ export default function StopArrivalGuide({client, load, route, stop, label, canA
         <span aria-hidden="true">≡</span> Driver instructions <small>({items.length})</small>
       </button>}
       {open && items.length > 0 && <Instructions key={(reportedAt ? 'arrived' : 'preview') + guideStorageKey(load.id, stop.key, items)}
-        items={items} load={load} stop={stop} label={label} arrived={Boolean(reportedAt) && !readOnly} readOnly={readOnly} close={closeGuide}/>}
+        client={client} ratecon={ratecon} items={items} load={load} stop={stop} label={label} arrived={Boolean(reportedAt) && !readOnly} readOnly={readOnly} close={closeGuide}/>}
     {!reportedAt && !open && priority && <section className={css.guide} aria-label={label + ' special instructions'} data-priority="true">
       <h4>{timed ? 'Before arrival' : label + ' instructions'}</h4>
       <p className={css.instruction}>{priority.body}</p>
