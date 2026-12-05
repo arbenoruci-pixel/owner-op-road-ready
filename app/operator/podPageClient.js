@@ -39,8 +39,9 @@ async function predictPageEdges(fullPhoto) {
 }
 
 export async function findPodEdges(session) {
-  // The manual editor's reviewFile is the intact exposure in its current rotation.
-  const candidate = await predictPageEdges(session.reviewFile);
+  // Measure the editor's upright pixels directly. Re-encoding and shrinking
+  // a partly clipped sheet before fitting can shift a tip by several pixels.
+  const candidate = findPaperContour(session.workingImage) || await predictPageEdges(session.reviewFile);
   return reviewedDocCorners(candidate, session.workingImage.width, session.workingImage.height);
 }
 
