@@ -1,6 +1,7 @@
 import {decodeImageFileV3} from '../../source/src/modules/scan/v3/imageUtilsV3.js';
 import {readCapturedBoundary, reviewedDocCorners, suggestPodCorners} from './podCornerSuggestion.js';
 import {processPhoto, renderCrop, renderLiveFrame} from './podPageRenderer.js';
+import {findPaperContour} from './fastPaperCorners.js';
 
 export {preparePodCrop} from './podPageRenderer.js';
 
@@ -30,8 +31,10 @@ async function runJob(job, fallback) {
 }
 
 async function predictPageEdges(fullPhoto) {
-  const {predictDocCorners} = await import('./docAligner.js');
   const input = await decodeImageFileV3(fullPhoto, {maxDimension:512});
+  const contour = findPaperContour(input);
+  if (contour) return contour;
+  const {predictDocCorners} = await import('./docAligner.js');
   return predictDocCorners(input);
 }
 
@@ -46,8 +49,7 @@ export async function processPodPage(file, source, capture = null, purpose = nul
     let boundary = {};
     try {
       const image = await decodeImageFileV3(file, {maxDimension:900});
-      const {fastPaperCorners} = await import('./fastPaperCorners.js');
-      boundary = await readCapturedBoundary(file, capture, image, fastPaperCorners, async pixels => {
+      boundary = await readCapturedBoundary(file, capture, image, findPaperContour, async pixels => {
         const {predictDocCorners} = await import('./docAligner.js');
         return predictDocCorners(pixels);
       });
@@ -56,7 +58,11 @@ export async function processPodPage(file, source, capture = null, purpose = nul
     }
     const corners = boundary.confirmed || null;
     const page = await runJob({operation:'live-frame', file, corners}, () => renderLiveFrame(file, corners));
-    if (boundary.suggested) page.result.metadata.captureManifest.boundary.suggestedCorners = boundary.suggested;
+    if (boundary.suggested) {
+      const review = page.result.metadata.captureManifest.boundary;
+      review.suggestedCorners = boundary.suggested;
+      review.captureGeometry = boundary.clipped ? 'partial-page-review' : 'paper-contour-review';
+    }
     return page;
   }
   const aspectFromEdges = purpose === 'bol' || purpose === 'pod';

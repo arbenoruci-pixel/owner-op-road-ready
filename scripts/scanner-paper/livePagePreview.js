@@ -17,6 +17,91 @@ function sceneChanged(a, b) {
   return sum / a.length > 12 || changed / a.length > .13;
 }
 
+// Compare print on the paper, independent of where the phone put it in view.
+// The coarse scene probe is suitable for motion, but two successive BOLs
+// can have the same brightness and margins and entirely different barcodes.
+const printWidth = 128, printHeight = 160;
+function samplePrint(image, corners) {
+  const {width, height, data} = image;
+  const [tl, tr, br, bl] = corners;
+  const values = new Uint8Array(printWidth * printHeight);
+  // Map the unit square back onto the perspective of the observed paper.
+  const ax = tr.x - br.x, ay = tr.y - br.y;
+  const bx = bl.x - br.x, by = bl.y - br.y;
+  const cx = tl.x - tr.x + br.x - bl.x, cy = tl.y - tr.y + br.y - bl.y;
+  const determinant = ax*by - ay*bx;
+  const g = (cx*by - cy*bx)/determinant, h = (ax*cy - ay*cx)/determinant;
+  const ux = tr.x*(1+g) - tl.x, uy = tr.y*(1+g) - tl.y;
+  const vx = bl.x*(1+h) - tl.x, vy = bl.y*(1+h) - tl.y;
+  for (let y = 0; y < printHeight; y++) {
+    const v = .04 + .92*(y+.5)/printHeight;
+    for (let x = 0; x < printWidth; x++) {
+      const u = .04 + .92*(x+.5)/printWidth;
+      const divisor = 1 + g*u + h*v;
+      const px = Math.min(width-2, Math.max(1, Math.round((tl.x+ux*u+vx*v)*(width-1)/divisor)));
+      const py = Math.min(height-2, Math.max(1, Math.round((tl.y+uy*u+vy*v)*(height-1)/divisor)));
+      let light = 0;
+      for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+        const index = 4*((py+j)*width+px+i);
+        light += data[index] + 2*data[index+1] + data[index+2];
+      }
+      values[y*printWidth+x] = light/36;
+    }
+  }
+  return values;
+}
+
+const matchOffsets = [0, -1, 1, -2, 2];
+function printChanged(before, after) {
+  // Permit small registration errors and exposure shifts in each print patch.
+  // Sparse edits (e.g. a signature) need matching texture elsewhere on the sheet.
+  let changed = 0, edited = 0, textured = 0, aligned = 0;
+  let registered = 0, localEdits = 0;
+  for (let y = 3; y < printHeight - 9; y += 8) {
+    for (let x = 3; x < printWidth - 9; x += 8) {
+      let total = 0, squares = 0;
+      for (let j = 0; j < 8; j += 2) for (let i = 0; i < 8; i += 2) {
+        const value = after[(y+j)*printWidth+x+i];
+        total += value;
+        squares += value*value;
+      }
+      const variance = Math.max(0, squares/16 - (total/16)**2);
+      const matchLimit = Math.max(9, .14**2*variance);
+      let best = Infinity;
+      for (const dy of matchOffsets) {
+        for (const dx of matchOffsets) {
+          let totalDiff = 0, squareDiff = 0;
+          for (let j = 0; j < 8; j += 2) for (let i = 0; i < 8; i += 2) {
+            const pos = (y+j)*printWidth+x+i;
+            const diff = after[pos]-before[pos+dy*printWidth+dx];
+            totalDiff += diff;
+            squareDiff += diff*diff;
+          }
+          const difference = squareDiff/16 - (totalDiff/16)**2;
+          if (dx === 0 && dy === 0 && variance >= 144) {
+            if (difference <= 4) registered++;
+            if (difference > 225) localEdits++;
+          }
+          best = Math.min(best, difference);
+          if (best <= matchLimit) break;
+        }
+        if (best <= matchLimit) break;
+      }
+      if (best > Math.max(225, .65**2*variance) && ++changed >= 5) return true;
+      if (best > Math.max(100, .45**2*variance)) edited++;
+      if (variance >= 144) {
+        textured++;
+        if (best <= matchLimit) aligned++;
+      }
+    }
+  }
+  // An exactly registered form can have a tiny barcode whose new bars match
+  // neighboring old bars. Trust the unshifted location when the print across
+  // nearly the whole page agrees within two gray levels.
+  if (registered >= 20 && registered >= textured*.88 && localEdits >= 4) return true;
+  return edited >= 4 && aligned >= 8 && aligned >= textured*.30;
+}
+
 function smooth(current, previous) {
   if (!previous || current.some((p, i) => Math.hypot(p.x - previous[i].x, p.y - previous[i].y) > .018)) return current;
   return current.map((p, i) => ({x:p.x * .72 + previous[i].x * .28, y:p.y * .72 + previous[i].y * .28}));
@@ -37,7 +122,16 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
   const smallContext = small.getContext('2d', {alpha:false, willReadFrequently:true});
   let stopped = false, timer, displayed = null, pending = null;
   let steady = null, triggered = false;
-  let previousPage = previousCameraScene, samePreviousPage = false;
+  let previousPage = previousCameraScene, awaySince = null;
+  let presented = 0, frameCallback;
+  if (video.requestVideoFrameCallback) {
+    const advanceFrame = () => {
+      if (stopped) return;
+      presented++;
+      frameCallback = video.requestVideoFrameCallback(advanceFrame);
+    };
+    frameCallback = video.requestVideoFrameCallback(advanceFrame);
+  }
 
   function signature(source) {
     probeContext.drawImage(source, 0, 0, probeWidth, probeHeight);
@@ -47,9 +141,13 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
     return result;
   }
 
+  function hideOutline() {
+    if (displayed) { displayed = null; onOutline(null); }
+  }
+
   function clear() {
     steady = null;
-    if (displayed) { displayed = null; onOutline(null); }
+    hideOutline();
   }
 
   function invalidate() {
@@ -62,15 +160,15 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
   }
 
   function readyForShutter(frame, corners, sharp) {
-    if (!sharp || performance.now() - frame.at > 420) { steady = null; return false; }
-    if (!steady || frame.at - steady.last > 420 || sceneChanged(steady.signature,frame.signature) ||
-        corners.some((p,i) => Math.hypot(p.x-steady.corners[i].x, p.y-steady.corners[i].y) > .018)) {
-      steady = {corners, signature:frame.signature, first:frame.at, last:frame.at, time:frame.time, count:1};
+    if (!sharp) { steady = null; return false; }
+    if (!steady || frame.at - steady.last > maxAge+cadence || sceneChanged(steady.signature,frame.signature) ||
+        corners.some((p,i) => Math.hypot(p.x-steady.corners[i].x, p.y-steady.corners[i].y) > .025)) {
+      steady = {corners, signature:frame.signature, first:frame.at, last:frame.at, time:frame.time, serial:frame.serial, count:1};
       return false;
     }
     // When a camera freezes, timers may continue evaluating the same frame.
-    if (Number.isFinite(frame.time) && steady.time === frame.time) return false;
-    steady.last = frame.at; steady.time = frame.time; steady.count++;
+    if (Number.isFinite(frame.time) && steady.time === frame.time && steady.serial===frame.serial) return false;
+    steady.last = frame.at; steady.time = frame.time; steady.serial = frame.serial; steady.count++;
     return steady.count >= 3 && frame.at - steady.first >= 700;
   }
 
@@ -82,6 +180,10 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
       const sig = signature(video);
       if (!matches(frame, video.videoWidth, video.videoHeight, sig)) { clear(); return; }
       if (!result?.corners) {
+        if (previousPage && sceneChanged(previousPage.scene || previousPage, sig)) {
+          if (awaySince === null) awaySince = frame.at;
+          else if (frame.at-awaySince >= 180) previousPage = null;
+        } else awaySince = null;
         // One missed reading on an unchanged page should not flash the line
         // off. A miss never extends the lifetime of the last actual detection.
         if (displayed && (performance.now() - displayed.at > briefMissMs ||
@@ -89,20 +191,29 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
         return;
       }
       const corners = smooth(result.corners, displayed?.corners);
-      displayed = {...frame, corners};
-      if (previousPage && !sceneChanged(previousPage, sig)) {
-        samePreviousPage = true;
+      awaySince = null;
+      displayed = {...frame, corners, sample, clipped:!!result.clipped};
+      if (result.clipped) {
+        steady = null;
+        onOutline(corners, false, false, true);
+        return;
+      }
+      const samePage = previousPage && (previousPage.print
+        ? !printChanged(previousPage.print, samplePrint(sample, corners))
+        : !sceneChanged(previousPage.scene || previousPage, sig));
+      if (samePage) {
         steady = null;
         onOutline(corners, undefined, true);
         return;
       }
-      previousPage = null;
       let sharp = false;
       try { sharp = isSharp?.(sample, corners); } catch { /* Keep the outline and manual shutter available. */ }
       onOutline(corners, sharp);
       if (!triggered && onAutoCapture && readyForShutter(frame, result.corners, sharp)) {
         triggered = true;
-        onAutoCapture();
+        try {
+          if (await onAutoCapture() === false) { triggered = false; steady = null; }
+        } catch { triggered = false; steady = null; }
       }
     } catch { if (!stopped) clear(); }
     finally { if (pending === frame) pending = null; }
@@ -114,8 +225,10 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
       const width = video.videoWidth, height = video.videoHeight;
       if (document.hidden || !width || !height || video.readyState < 2 || video.paused) { invalidate(); return; }
       const at = performance.now(), sig = signature(video);
-      if (samePreviousPage && previousPage && sceneChanged(previousPage, sig)) previousPage = null;
-      if (displayed && (at - displayed.at > maxAge || !matches(displayed, width, height, sig))) clear();
+      if (displayed && !matches(displayed, width, height, sig)) clear();
+      // The old outline can expire while a slow inference is processing. A
+      // matching fresh observation still belongs to the same stability window.
+      if (displayed && at - displayed.at > maxAge) hideOutline();
       if (pending) {
         if (!matches(pending, width, height, sig)) pending.invalid = true;
         return;
@@ -125,7 +238,7 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
       if (small.width !== w || small.height !== h) { small.width = w; small.height = h; }
       smallContext.drawImage(video, 0, 0, w, h);
       const sample = smallContext.getImageData(0, 0, w, h);
-      pending = {at, width, height, signature:sig, time:video.currentTime};
+      pending = {at, width, height, signature:sig, time:video.currentTime, serial:presented || video.webkitDecodedFrameCount};
       void detect(sample, pending);
     } catch { invalidate(); }
     finally { if (!stopped) timer = setTimeout(tick, cadence); }
@@ -135,9 +248,15 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
   video.addEventListener('resize', invalidate);
   tick();
   return {
-    shutterSignature() { return !stopped && !document.hidden ? signature(video) : null; },
+    shutterSignature() {
+      if (stopped || document.hidden) return null;
+      const scene = signature(video);
+      const usable = displayed && !displayed.clipped && performance.now()-displayed.at <= maxAge &&
+        matches(displayed,video.videoWidth,video.videoHeight,scene);
+      return {scene, print:usable ? samplePrint(displayed.sample, displayed.corners) : null};
+    },
     cornersFor(canvas) {
-      if (!displayed || document.hidden || performance.now() - displayed.at > maxAge) return null;
+      if (!displayed || displayed.clipped || document.hidden || performance.now() - displayed.at > maxAge) return null;
       if (Math.abs((canvas.width / canvas.height) / (displayed.width / displayed.height) - 1) > .005) return null;
       // The shutter freezes video synchronously just before this probe. Use the
       // same video resampler here: canvas-to-canvas downsampling of dense print
@@ -147,6 +266,7 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
     },
     stop() {
       stopped = true; clearTimeout(timer); displayed = null;
+      if (frameCallback !== undefined) video.cancelVideoFrameCallback?.(frameCallback);
       document.removeEventListener('visibilitychange', invalidate);
       video.removeEventListener('resize', invalidate);
       small.width = small.height = probe.width = probe.height = 1;

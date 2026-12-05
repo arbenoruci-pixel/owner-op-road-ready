@@ -7,10 +7,26 @@ test('live corners follow the current sheet, clear on motion and bind only to ma
   const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
   const previousClock = Object.getOwnPropertyDescriptor(globalThis, 'performance');
   const doc = Object.assign(new EventTarget(), {hidden:false,createElement:() => {
-    let tone;
+    let tone, form;
     const context = {
-      drawImage(source) { tone = source.tone; },
-      getImageData(x, y, width, height) { return {width, height, data:new Uint8ClampedArray(width * height * 4).fill(tone)}; },
+      drawImage(source) { tone = source.tone; form = source.form; },
+      getImageData(x, y, width, height) {
+        const data = new Uint8ClampedArray(width * height * 4).fill(tone);
+        // Both forms have identical coarse backgrounds. Only printed bars differ.
+        if (form && width > 24) {
+          for (let row = 0; row < height; row++) {
+            for (let col = 0; col < width; col++) {
+              const narrow = form >= 3;
+              const barcode = col > width*.25 && col < width*.75 && row > height*.26 && row < height*(narrow ? .32 : .48);
+              const bars = narrow ? (col+(form-3)*2)%10 < 4 : form === 1 ? col%12 < 5 : row%16 < 7;
+              const ink = barcode && bars;
+              const line = row%22 < 2 && col > width*.20 && col < width*.80;
+              if (ink || line) data.fill(30,4*(row*width+col),4*(row*width+col)+3);
+            }
+          }
+        }
+        return {width, height, data};
+      },
     };
     return {getContext:() => context};
   }});
@@ -68,7 +84,7 @@ test('live corners follow the current sheet, clear on motion and bind only to ma
         }
       };
       sharp = true; await read(9);
-      assert.equal(shots,0,'Add page never automatically duplicates a stationary previous page');
+      assert.equal(shots,0,'the continuous camera never duplicates a stationary previous page');
       assert.equal(statuses.at(-1),true);
       video.tone = 95; sharp = false;
       await read(9);
@@ -87,8 +103,77 @@ test('live corners follow the current sheet, clear on motion and bind only to ma
       assert.equal(shots,1,'a new sharp stable page automatically fires');
       await read(10);
       assert.equal(shots,1,'one shutter per capture session');
-      assert.equal(automatic.shutterSignature()[0],95);
+      assert.equal(automatic.shutterSignature().scene[0],95);
     } finally { automatic.stop(); }
+
+    video.tone = 196;
+    video.form = 1;
+    let frameListener, canceled;
+    video.requestVideoFrameCallback = callback => { frameListener = callback; return 17; };
+    video.cancelVideoFrameCallback = id => { canceled = id; };
+    const captureOutcome = [false, true];
+    let attempts = 0;
+    const retry = watchLivePage(video, () => new Promise(done => pending.push(done)), () => {}, {
+      isSharp:()=>true, onAutoCapture:async () => captureOutcome[attempts++],
+    });
+    const reading = async (result, {ticks=1, fresh=true}={}) => {
+      // Timer probes continue while a mobile detector is processing earlier pixels.
+      if (fresh) frameListener();
+      for (let i=1; i<ticks; i++) advance();
+      await resolve(result);
+      await Promise.resolve();
+      await Promise.resolve();
+      advance();
+    };
+    let pageSignature;
+    try {
+      // Old pending work was canceled when the previous preview closed.
+      if (pending.length === 2) await resolve(null);
+      for (let i=0; i<10; i++) await reading({corners:points}, {fresh:false});
+      assert.equal(attempts,0,'multiple reads of one frozen video frame never capture');
+      for (let i=0; i<12; i++) await reading({corners:points}, {ticks:5});
+      assert.equal(attempts,2,'a rejected capture retries on fresh frames despite a stalled currentTime and 520ms inference');
+      pageSignature = retry.shutterSignature();
+      assert.equal(pageSignature.scene[0],196);
+      assert.ok(pageSignature.print.length > 24*32);
+    } finally {retry.stop();}
+    assert.equal(canceled,17);
+
+    let nextShots = 0, outline;
+    const continuous = watchLivePage(video, () => new Promise(done => pending.push(done)),
+      (...args) => {outline=args;}, {isSharp:()=>true, onAutoCapture:()=>nextShots++, previousCameraScene:pageSignature});
+    try {
+      await resolve(null); // Canceled retry preview's final in-flight callback.
+      for (let i=0; i<12; i++) await reading({corners:points});
+      assert.equal(nextShots,0,'a settled sheet is never rearmed by a timer');
+      assert.equal(outline[2],true);
+      video.form = 2;
+      for (let i=0; i<10; i++) await reading({corners:points,clipped:true});
+      assert.equal(nextShots,0,'a clipped sheet cannot trigger a shutter');
+      assert.equal(outline[3],true,'a visible partial sheet can still guide the driver');
+      assert.equal(continuous.cornersFor(capture()),null);
+      assert.equal(continuous.shutterSignature().print,null);
+      for (let i=0; i<9; i++) await reading({corners:points});
+      assert.equal(nextShots,1,'a changed barcode unlocks a full sheet at the same location and exposure');
+    } finally {continuous.stop();}
+
+    video.form = 3;
+    const reference = watchLivePage(video, async () => ({corners:points}), () => {});
+    await Promise.resolve();
+    const smallBarcode = reference.shutterSignature();
+    reference.stop();
+    video.form = 4;
+    let barcodeShots = 0;
+    const lastPage = watchLivePage(video, () => new Promise(done => pending.push(done)), () => {}, {
+      isSharp:()=>true, onAutoCapture:()=>barcodeShots++, previousCameraScene:smallBarcode,
+    });
+    try {
+      await resolve(null); // Canceled continuous preview.
+      for (let i=0; i<10; i++) await reading({corners:points});
+      assert.equal(barcodeShots,1,'a narrow shifted barcode on an otherwise exactly registered form counts as a new page');
+    } finally {lastPage.stop();}
+
+
   } finally {
     preview.stop(); t.mock.timers.reset();
     for (const [key, descriptor] of [['document',previousDocument],['performance',previousClock]]) {

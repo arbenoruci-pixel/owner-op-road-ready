@@ -109,6 +109,10 @@
 .cameraStage[data-live-document] :global(.scan-camera-v333) > header button {
   justify-self: start; width: 44px; height: 44px; display: grid; place-items: center;
 }
+.cameraStage[data-live-document] :global(.scan-camera-v333) > header button[data-review-pages] {
+  width: auto; min-width: 44px; padding: 0 .65rem; white-space: nowrap; color: white;
+  background: #15251fef; border: 1px solid #668778; border-radius: .55rem;
+}
 .cameraStage[data-live-document] :global(.scan-camera-shutter-row-v333) {
   display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
 }

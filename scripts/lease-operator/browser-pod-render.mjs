@@ -12,7 +12,8 @@ const server = createServer(async (req, res) => {
   const pathname = new URL(req.url, 'http://localhost').pathname;
   const file = resolve(root, '.' + pathname);
   const scannerModule = pathname.startsWith('/source/src/') || pathname.startsWith('/app/operator/podPage') ||
-    ['/app/operator/podExterior.js', '/app/operator/podCornerSuggestion.js', '/scripts/scanner-paper/paperQuality.js'].includes(pathname);
+    ['/app/operator/podExterior.js', '/app/operator/podCornerSuggestion.js', '/app/operator/fastPaperCorners.js',
+      '/scripts/scanner-paper/outerSheet.js', '/scripts/scanner-paper/paperQuality.js'].includes(pathname);
   if (!file.startsWith(resolve(root) + sep) || !scannerModule || !file.endsWith('.js')) {
     return res.writeHead(404).end();
   }

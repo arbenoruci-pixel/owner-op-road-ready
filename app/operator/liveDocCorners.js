@@ -1,14 +1,13 @@
 import {predictLiveDocCorners, warmDocAligner} from './docAligner.js';
-import {reviewedDocCorners} from './podCornerSuggestion.js';
-
-import {fastPaperCorners} from './fastPaperCorners.js';
+import {partialPage, reviewedDocCorners} from './podCornerSuggestion.js';
+import {findPaperContour} from './fastPaperCorners.js';
 
 export const warmLivePageCorners = warmDocAligner;
 
 export async function findLivePageCorners(image) {
-  const quick = fastPaperCorners(image);
-  const result = quick ? {corners:quick, method:'paper-contour'} : await predictLiveDocCorners(image);
+  const quick = findPaperContour(image);
+  const result = quick ? {...quick, method:'paper-contour'} : await predictLiveDocCorners(image);
   if (!result) return null;
   const corners = reviewedDocCorners(result, image.width, image.height);
-  return corners ? {...result, corners} : null;
+  return corners ? {...result, corners, clipped:partialPage(result)} : null;
 }

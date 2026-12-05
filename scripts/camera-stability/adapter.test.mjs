@@ -13,7 +13,7 @@ const url=code=>'data:text/javascript;base64,'+Buffer.from(code).toString('base6
 const file=path=>pathToFileURL(require.resolve(path)).href;
 let source=fs.readFileSync('scripts/scanner-paper/CameraAdapter.jsx','utf8');
 const modules={
- './DocumentQualityV11036.js':url('export const assessDocumentQuality=()=>({metrics:{}});'),
+ './DocumentQualityV11036.js':url('export const assessDocumentQuality=()=>({metrics:globalThis.__cameraFixture.qualityMetrics || {}});'),
  './documentStill.js':file('../scanner-paper/documentStill.js'),
  './livePagePreview.js':file('../scanner-paper/livePagePreview.js'),
  './podFramePolicy.js':file('../scanner-paper/podFramePolicy.js'),
@@ -150,6 +150,90 @@ test('POD stable single frame and legacy burst use the same quality checks', asy
     assert.equal((await run('pod',833,30)).captures.length,0,'weaker contrast still needs a better photo');
     assert.equal((await run('pod',833,64,true)).captures.length,0,'swapped sheet cannot bypass capture confirmation');
   } finally {
+    t.mock.timers.reset();
+    for(const key of keys){if(saved[key])Object.defineProperty(globalThis,key,saved[key]);else delete globalThis[key];}
+  }
+});
+
+
+test('guided BOL/POD rearms after failed processing and captures successive pages on the same stream',async t=>{
+  const keys=['window','document','navigator','performance','__cameraFixture'];
+  const saved=Object.fromEntries(keys.map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]));
+  let now=0, turns=0, attempts=0, opens=0, reviewed=0, releaseFirst, camera;
+  const video=Object.assign(new EventTarget(),{videoWidth:720,videoHeight:960,readyState:3,currentTime:0,play:async()=>{},pause(){}});
+  const track={readyState:'live',stop(){this.readyState='ended'}};
+  const stream={getTracks:()=>[track],getVideoTracks:()=>[track]};
+  const doc=Object.assign(new EventTarget(),{hidden:false});
+  doc.createElement=()=>({getContext:()=>({
+    drawImage(){},
+    getImageData(x,y,width,height){
+      const data=new Uint8ClampedArray(width*height*4);
+      for(let j=0;j<height;j++)for(let i=0;i<width;i++){
+        const ink=turns%2 ? i%21<7 : j%17<5;
+        data.fill(ink?44:207,4*(j*width+i),4*(j*width+i)+3);
+        data[4*(j*width+i)+3]=255;
+      }
+      return {width,height,data};
+    },
+  })});
+  const globals={window:new EventTarget(),document:doc,navigator:{mediaDevices:{getUserMedia:async()=>{opens++;return stream;}}},
+    performance:{now:()=>now},__cameraFixture:{qualityMetrics:{mean:160,sharpness:130,textSharpness:100,textTileCount:12,edgeRatio:.04}}};
+  for(const [key,value] of Object.entries(globals))Object.defineProperty(globalThis,key,{configurable:true,value});
+  t.mock.timers.enable({apis:['setTimeout']});
+  let clipped=true;
+  const findLivePageCorners=async()=>clipped ? {...detection,clipped:true} : detection;
+  function Driver(){
+    const [count,setCount]=React.useState(0);
+    return React.createElement(Camera,{profile:'pod',pageCount:count,maxPages:4,findLivePageCorners,onCancel:()=>{reviewed=count;},
+      onCapture:async(file,meta)=>{
+        assert.ok(file instanceof File);
+        assert.equal(meta.method,'live-page-frame');
+        assert.equal(meta.livePageCorners.length,4);
+        assert.equal(meta.liveSceneSignature,undefined);
+        attempts++;
+        if(attempts===1)return false;
+        if(attempts===2)await new Promise(resolve=>{releaseFirst=resolve;});
+        setCount(n=>n+1);
+        return true;
+      }});
+  }
+  const advance=async ms=>{for(let elapsed=0;elapsed<ms;elapsed+=130)await act(async()=>{
+    now+=130;video.currentTime+=.13;t.mock.timers.tick(130);
+  });};
+  const button=label=>camera.root.findAllByType('button').find(b=>b.props['aria-label']===label);
+  const reviewButton=()=>camera.root.findByProps({'data-review-pages':true});
+  try{
+    await act(async()=>{camera=TestRenderer.create(React.createElement(Driver),{
+      createNodeMock:e=>e.type==='video'?video:e.type==='div'?{clientWidth:390,clientHeight:700}:null,
+    });});
+    await advance(2000);
+    assert.equal(attempts,0,'a detected page cut off by the frame waits for the driver');
+    assert.equal(camera.root.findByProps({role:'status'}).children.join(''),'Move back to show all four corners');
+    assert.equal(button('Take photo').props.disabled,false);
+    clipped=false;
+    await advance(3200);
+    assert.equal(attempts,2,'a declined capture has a fresh automatic attempt');
+    assert.equal(button('Close camera').props.disabled,true);
+    assert.equal(button('Take photo').props.disabled,true);
+    await advance(3000);
+    assert.equal(attempts,2,'pending delivery is exclusive');
+    await act(async()=>releaseFirst());
+    assert.equal(reviewButton().children.join(''),'Review (1)');
+    await advance(2400);
+    assert.equal(attempts,2,'holding the accepted sheet does not add it again');
+    turns++;
+    await advance(2300);
+    assert.equal(reviewButton().children.join(''),'Review (2)');
+    turns++;
+    await advance(2300);
+    assert.equal(reviewButton().children.join(''),'Review (3)');
+    assert.equal(attempts,4);
+    assert.equal(opens,1,'one camera stream covers every sheet');
+    await act(async()=>reviewButton().props.onClick());
+    assert.equal(reviewed,3,'review callback sees the latest count');
+    assert.equal(track.readyState,'ended');
+  }finally{
+    await act(async()=>camera?.unmount());
     t.mock.timers.reset();
     for(const key of keys){if(saved[key])Object.defineProperty(globalThis,key,saved[key]);else delete globalThis[key];}
   }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {fastPaperCorners} from '../../app/operator/fastPaperCorners.js';
+import {fastPaperCorners, findPaperContour} from '../../app/operator/fastPaperCorners.js';
 
 const width=250, height=340;
 const paper=[{x:35,y:32},{x:215,y:23},{x:224,y:284},{x:24,y:302}];
@@ -31,4 +31,61 @@ test('missing sides, a blank rectangle, a dark seat and a printed interior rule 
   for(const options of [{clipped:true},{printed:false},{form:false},{innerRule:true}]) {
     assert.equal(fastPaperCorners(scene(options)),null,JSON.stringify(options));
   }
+});
+
+// Draw the same form at either diagonal, with a patterned seat, stray cord,
+// and a bright object near the paper. The real source photograph stays private.
+function diagonalScene(paper) {
+  const width=285, height=380;
+  const data=new Uint8ClampedArray(width*height*4);
+  const corners=paper.map(([x,y])=>({x:x*width,y:y*height}));
+  for(let y=0;y<height;y++) for(let x=0;x<width;x++) {
+    const inside=corners.every((p,i)=>{
+      const q=corners[(i+1)%4];
+      return (q.x-p.x)*(y-p.y)-(q.y-p.y)*(x-p.x)>=0;
+    });
+    let value=62+(x*3+y*7)%14;
+    if(y<25+.24*x && x<.48*width) value=170+(x+y)%11;
+    if(Math.abs(y-.8*height-.09*x)<2) value=152;
+    if(inside){
+      value=202+Math.floor(8*x/width);
+      const u=Math.floor(.83*x+.55*y),v=Math.floor(-.55*x+.83*y);
+      if(v%16>=0 && v%16<2 && u%23>3 && u%23<15)value=65;
+    }
+    const i=4*(y*width+x);
+    data[i]=data[i+1]=data[i+2]=value; data[i+3]=255;
+  }
+  return {width,height,data};
+}
+
+function assertTips(actual,expected,image) {
+  assert.equal(actual?.length,4);
+  actual.forEach((p,i)=>{
+    const x=Math.max(0,Math.min(1,expected[i][0])), y=expected[i][1];
+    assert.ok(Math.hypot((p.x-x)*image.width,(p.y-y)*image.height)<8,JSON.stringify({p,x,y}));
+  });
+}
+
+test('diagonal sheets select all four paper tips in order on either side of 45 degrees',()=>{
+  for(const tips of [
+    [[.53,.14],[.935,.377],[.53,.88],[.09,.6]],
+    [[.095,.389],[.513,.077],[.935,.626],[.512,.948]],
+    [[.68,.105],[.955,.413],[.30,.855],[.039,.52]],
+  ]) {
+    const image=diagonalScene(tips), result=findPaperContour(image);
+    assert.equal(result?.clipped,false,JSON.stringify(tips));
+    assertTips(result.corners,tips,image);
+    assertTips(fastPaperCorners(image),tips,image);
+  }
+});
+
+test('one slightly clipped diagonal tip offers bounded review corners and cannot confirm a crop',()=>{
+  const tips=[[.53,.115],[.976,.381],[.498,.874],[-.03,.531]];
+  const image=diagonalScene(tips), result=findPaperContour(image);
+  assert.equal(result?.clipped,true);
+  assertTips(result.corners,tips,image);
+  assert.equal(result.corners[3].x,0);
+  assert.equal(fastPaperCorners(image),null);
+  const missingTwo=diagonalScene([[.54,.16],[1.18,.39],[.48,.92],[-.28,.58]]);
+  assert.equal(findPaperContour(missingTwo),null);
 });

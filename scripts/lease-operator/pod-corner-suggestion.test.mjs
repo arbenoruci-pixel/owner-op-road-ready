@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {readCapturedBoundary, reviewedDocCorners, suggestPodCorners} from '../../app/operator/podCornerSuggestion.js';
+import {readCapturedBoundary, reviewedDocCorners, reviewPhotoContour, suggestPodCorners} from '../../app/operator/podCornerSuggestion.js';
 
 const sheet=[{x:.1,y:.1},{x:.9,y:.1},{x:.9,y:.88},{x:.1,y:.88}];
 const frame=[{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}];
@@ -79,4 +79,32 @@ test('failure and implausible corners preserve any existing manually reviewable 
     assert.equal(p.result.metadata.captureManifest.boundary,prior);
     assert.deepEqual(prior.suggestedCorners,frame);
   }
+});
+
+test('a diagonal sheet with a clipped tip stays a full exposure with an editable suggestion',async()=>{
+  const contour={clipped:true,corners:[
+    {x:.53,y:.12},{x:.98,y:.37},{x:.5,y:.87},{x:0,y:.52},
+  ]};
+  const image={width:633,height:844};
+  const file={name:'example.jpg',size:89543,type:'image/jpeg',lastModified:576};
+  const proposal=reviewedDocCorners(contour,image.width,image.height);
+  assert.ok(proposal);
+  const capture={version:1,file:{...file},...image,livePageCorners:proposal};
+  const unexpected=()=>assert.fail('measured partial page must take precedence over a model');
+  assert.deepEqual(await readCapturedBoundary(file,capture,image,()=>contour,unexpected),
+    {suggested:proposal,clipped:true});
+  const imported=reviewPhotoContour(image,{corners:sheet,review:false,reason:'pod-confirmed-paper'},contour);
+  assert.deepEqual(imported,{corners:frame,suggestedCorners:proposal,review:true,reason:'partial-page-review'});
+  for(const purpose of ['bol','pod']) {
+    const p=page(imported.reason), original=p.result.displayFile;
+    p.result.metadata.captureManifest.boundary.suggestedCorners=proposal;
+    assert.equal((await suggestPodCorners(p,purpose,unexpected)).result.displayFile,original);
+    assert.deepEqual(p.corners,frame);
+  }
+  const complete={corners:sheet};
+  const ready={corners:sheet,review:false,reason:'pod-confirmed-paper'};
+  assert.equal(reviewPhotoContour(image,ready,complete),ready);
+  const unrelated=reviewPhotoContour(image,{corners:frame,review:false},complete);
+  assert.equal(unrelated.reason,'paper-contour-review');
+  assert.deepEqual(unrelated.corners,frame);
 });

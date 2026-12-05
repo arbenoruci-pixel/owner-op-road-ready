@@ -11,6 +11,38 @@ export function reviewedDocCorners(candidate, width, height) {
   return padPaperQuad(points);
 }
 
+// A contour may continue beyond the camera. Test the measured coordinates
+// before padding so a safe, close-fitting page can still be captured.
+export function partialPage(candidate) {
+  return !!candidate && (candidate.clipped === true ||
+    candidate.corners.some(p => Math.min(p.x,p.y,1-p.x,1-p.y) <= .004));
+}
+
+function cornersAgree(left, right, width, height) {
+  if (left?.length !== 4 || right?.length !== 4) return false;
+  const tolerance = .035 * Math.min(width, height);
+  // Both lists are clockwise, but an angled page can have two contenders
+  // for the first corner when successive measurements have different scales.
+  return right.some((_,offset) => left.every((p,i) => {
+    const q = right[(i+offset)%4];
+    return Math.hypot((p.x-q.x)*width,(p.y-q.y)*height) <= tolerance;
+  }));
+}
+
+export function reviewPhotoContour(image, geometry, contour) {
+  if (!contour || geometry.reason === 'capture-file-mismatch' ||
+      geometry.reason === 'capture-orientation-mismatch') return geometry;
+  const {width, height} = image;
+  const suggestedCorners = reviewedDocCorners(contour, width, height);
+  if (!suggestedCorners) return geometry;
+  const clipped = partialPage(contour);
+  if (!clipped && !geometry.review && cornersAgree(suggestedCorners, geometry.corners, width, height)) return geometry;
+  return {
+    review:true, reason:clipped ? 'partial-page-review' : 'paper-contour-review', suggestedCorners,
+    corners:[{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}],
+  };
+}
+
 // The JPEG is the source of truth at shutter time. A new physical perimeter
 // can recover a page between preview updates. A model-only estimate needs a
 // matching live observation before it can replace pixels in the saved PDF.
@@ -22,14 +54,16 @@ export async function readCapturedBoundary(file, capture, image, detectPaper, pr
 
   const {width, height} = image;
   const shown = capture.livePageCorners;
-  const tolerance = .035 * Math.min(width, height);
-  const agrees = (left, right) => Array.isArray(left) && Array.isArray(right) &&
-    left.length === 4 && right.length === 4 &&
-    left.every((p,i) => Math.hypot((p.x-right[i].x)*width, (p.y-right[i].y)*height) <= tolerance);
-  const physical = reviewedDocCorners({corners:detectPaper(image)}, width, height);
+  const agrees = (left, right) => cornersAgree(left, right, width, height);
+  const reading = detectPaper(image);
+  const contour = Array.isArray(reading) ? {corners:reading} : reading;
+  const physical = reviewedDocCorners(contour, width, height);
+  if (physical && partialPage(contour)) return {suggested:physical, clipped:true};
   if (physical && (!shown || agrees(physical, shown))) return {confirmed:physical};
 
-  const predicted = reviewedDocCorners(await predict(image), width, height);
+  const model = await predict(image);
+  const predicted = reviewedDocCorners(model, width, height);
+  if (predicted && partialPage(model)) return {suggested:physical || predicted, clipped:!physical};
   if (predicted && agrees(predicted, physical)) return {confirmed:physical};
   if (predicted && agrees(predicted, shown)) return {confirmed:predicted};
   // Start the optional editor on the fresh measurement. The driver's original
@@ -43,6 +77,8 @@ export async function suggestPodCorners(processed, purpose, predict) {
   const manifest = processed.result.metadata.captureManifest;
   const previous = manifest.boundary;
   if ((purpose !== 'bol' && purpose !== 'pod') || !previous.needsReview ||
+      previous.captureGeometry === 'partial-page-review' ||
+      previous.captureGeometry === 'paper-contour-review' ||
       previous.captureGeometry === 'capture-file-mismatch' ||
       previous.captureGeometry === 'capture-orientation-mismatch') return processed;
   let candidate;
@@ -54,6 +90,7 @@ export async function suggestPodCorners(processed, purpose, predict) {
   }
   const {width, height} = manifest.perspective;
   const suggestedCorners = reviewedDocCorners(candidate, width, height);
-  if (suggestedCorners) manifest.boundary = {...previous, captureGeometry:'docaligner-review', suggestedCorners};
+  if (suggestedCorners) manifest.boundary = {...previous,
+    captureGeometry:partialPage(candidate) ? 'partial-page-review' : 'docaligner-review', suggestedCorners};
   return processed;
 }

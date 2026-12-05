@@ -42,11 +42,14 @@ function PagePhoto({file, alt = ''}) {
 
 function scannedPage(original, result, corners, rotation, smallPrintReview) {
   const manifest = result.metadata.captureManifest;
+  const {captureGeometry, suggestedCorners} = manifest.boundary;
   return {
     original, preview: result.displayFile, width: manifest.perspective.width, height: manifest.perspective.height,
     corners, rotation, needsReview: Boolean(manifest.boundary.needsReview),
-    hasSuggestedCrop: manifest.boundary.captureGeometry === 'docaligner-review',
-    suggestedCorners: manifest.boundary.suggestedCorners, smallPrintReview: Boolean(smallPrintReview),
+    hasSuggestedCrop: suggestedCorners?.length === 4 &&
+      ['docaligner-review', 'paper-contour-review', 'partial-page-review'].includes(captureGeometry),
+    partialPage: captureGeometry === 'partial-page-review',
+    suggestedCorners, smallPrintReview: Boolean(smallPrintReview),
     issue: result.metadata.documentQualityV11036?.issues?.[0] || '',
   };
 }
@@ -66,7 +69,6 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   const working = useRef(false);
   const submitting = useRef(false);
   const reviewedPdf = useRef(null);
-  const lastCameraScene = useRef(null);
   const [pages, setPages] = useState([]);
   const [selected, setSelected] = useState(0);
   const [replaceIndex, setReplaceIndex] = useState(null);
@@ -90,12 +92,12 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   }, []);
 
   async function run(message, action) {
-    if (working.current) return;
+    if (working.current) return false;
     working.current = true;
     setBusy(message);
     setError('');
-    try { await action(); }
-    catch (cause) { if (mounted.current) setError(cause.message || 'This page could not be prepared. Try another photo.'); }
+    try { await action(); return true; }
+    catch (cause) { if (mounted.current) setError(cause.message || 'This page could not be prepared. Try another photo.'); return false; }
     finally { working.current = false; if (mounted.current) setBusy(''); }
   }
 
@@ -106,7 +108,10 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
       return;
     }
     if (view === 'discard') return setView('pages');
-    if (view === 'import') { setView('camera'); return; }
+    if (view === 'import') {
+      setView(liveDocument && pages.length && !replacing ? 'pages' : 'camera');
+      return;
+    }
     if (view === 'camera' && !pages.length) return onCancel();
     if (view === 'camera') { setReplaceIndex(null); return setView('pages'); }
     if (view === 'crop' || view === 'zoom') {
@@ -126,11 +131,11 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   }
 
   async function addPhotos(files, source, capture = null) {
-    if (!files.length || working.current) return;
-    // Return from the live camera immediately, so its stream can stop while the worker prepares the page.
-    setView('pages');
+    if (!files.length || working.current) return false;
+    const continuous = liveDocument && source === 'camera' && capture?.method === 'live-page-frame' && !replacing;
+    if (!continuous) setView('pages');
     setReplaceIndex(null);
-    await run('Preparing page…', async () => {
+    const addedToScan = await run('Preparing page…', async () => {
       const incoming = [];
       for (const file of files) {
         const photo = await normalizeScanFile(file);
@@ -151,12 +156,13 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
       const next = pages.slice();
       const at = replacing ? replaceIndex : next.length;
       next.splice(at, replacing ? 1 : 0, ...added);
-      lastCameraScene.current = capture?.liveSceneSignature || null;
       setPages(next);
       setSelected(at);
       setReplaceIndex(null);
-      setView('pages');
+      if (!continuous || next.length >= pageLimit) setView('pages');
     });
+    if (!addedToScan && mounted.current) setView('pages');
+    return addedToScan && mounted.current;
   }
 
   function changed(event, source) {
@@ -166,7 +172,6 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   }
 
   function removePage() {
-    lastCameraScene.current = null;
     setPages(pages.filter((_, i) => i !== selected));
     setSelected(Math.max(0, Math.min(selected, pages.length - 2)));
     setReplaceIndex(null);
@@ -226,6 +231,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   const uploading = busy === submitStatus;
   const canAdd = pages.length < pageLimit;
   const reviewNote = [
+    current?.partialPage ? 'Part of the page is outside the photo. Retake to include it, or adjust the visible edges.' :
     current?.hasSuggestedCrop ? 'Check the outline and signature. The full photo is kept until you use these edges.' :
       current?.needsReview && (receipt ? 'Full photo kept. Check that every item and the total are visible.' : 'Full photo kept. Check the edges and signature.'),
     current?.smallPrintReview ? 'Check small print before using this PDF.' : current?.issue,
@@ -235,11 +241,12 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     onCancel={event => { event.preventDefault(); leave(); }}>
     {view === 'camera' ? <div className={css.cameraStage} data-live-document={liveDocument || undefined}>
       <CameraAdapterV3 profile="pod" onCancel={leave}
-        previousCameraScene={liveDocument && pages.length > 0 && !replacing ? lastCameraScene.current : null}
+        pageCount={liveDocument ? pages.length - (replacing ? 1 : 0) : 0}
+        maxPages={pageLimit}
         contextLabel={liveDocument ? 'Scan ' + documentLabel : undefined}
         findLivePageCorners={liveDocument ? findLivePageCorners : undefined}
         onCapture={(file, capture) => addPhotos([file], 'camera', capture)}/>
-      <button className={css.importButton} type="button" onClick={() => setView('import')}>Import</button>
+      <button className={css.importButton} type="button" disabled={Boolean(busy)} onClick={() => setView('import')}>Import</button>
     </div>
     : view === 'crop' && crop ? <ReviewScreenV3 session={crop} processing={Boolean(busy)} status={busy} error={error}
       onRetake={leave} onDone={applyCorners}
