@@ -1,0 +1,9 @@
+.coverage-gap-actions {
+  display:flex; flex-wrap:wrap; gap:6px; padding:4px 8px 8px;
+}
+.coverage-gap-actions button {
+  min-height:44px; padding:6px 10px; border:1px solid #e6bf70; border-radius:8px;
+  background:#fff6df; color:#653d06; font:inherit; font-size:0.88rem; font-weight:650; text-align:left;
+}
+.coverage-gap-actions button:focus-visible {outline:3px solid #2964cc; outline-offset:2px}
+.coverage-wizard-actions button:disabled {opacity:.5;cursor:default}

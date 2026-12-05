@@ -203,6 +203,9 @@ steps.push('smart-import/myLoadAuditSource.test.mjs','smart-import/gatewayArchiv
   'smart-import/truckAuditData.test.mjs','smart-import/quarterDistance.test.mjs',
   'smart-import/officerSimulation.test.mjs','smart-import/officerMileage.test.mjs','smart-import/officerTeamMileage.test.mjs',
   'smart-import/officerGatewayQuarter.test.mjs');
+steps.push('duty-continuity/live.mjs','duty-continuity/transitions.mjs','duty-continuity/day.mjs','duty-continuity/insert.mjs',
+  'duty-continuity/live.test.mjs','duty-continuity/transitions.test.mjs','duty-continuity/day.test.mjs',
+  'duty-continuity/insert.test.mjs','duty-continuity/integration.test.mjs','verify-isolation-locks-v110.mjs');
 const runAnchor="function run(command,args=[]){const result=spawnSync(command,args,{stdio:'inherit',shell:false});";
 if(original.split(runAnchor).length!==2)throw new Error('Legacy build runner anchor changed');
 const program=original.replace(runAnchor,"function run(command,args=[]){if(args[0])syncLegacyReleaseAssertions(args[0]);const result=spawnSync(command,args,{stdio:'inherit',shell:false});if(result.status!==0)console.error('Build checkpoint failed:',args[0]||command,'status',result.status,'signal',result.signal);")
