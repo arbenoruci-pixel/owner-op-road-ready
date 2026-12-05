@@ -1,6 +1,23 @@
 /* Road Ready owner-approved Home and Active Load presentation. Scoped; no DOT, HOS or storage styling changes. */
 .rr-driver-home,.rr-driver-mission{--rrd-panel:rgba(9,24,42,.91);--rrd-stroke:rgba(134,181,228,.23);--rrd-blue:#35a3ff;--rrd-muted:#b7c7db;color:#f4f8fd!important;background:#03101e!important;color-scheme:dark;position:relative;isolation:isolate;width:100%;max-width:1100px!important;min-height:100dvh;margin:0 auto!important;padding:calc(8px + env(safe-area-inset-top)) 13px 36px!important;overflow-x:clip;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif}
-.rr-driver-home::before{content:'';position:absolute;inset:0;z-index:-1;pointer-events:none;background:linear-gradient(180deg,#03101e 0%,rgba(3,16,30,.98) 26%,rgba(3,16,30,.75) 52%,rgba(3,16,30,.6) 75%,#03101e 100%),url('/driver-dashboard/highway-sunset.webp') center 66% / cover no-repeat;opacity:.88}
+.rr-driver-home{--rrd-home-scenery:linear-gradient(180deg,#03101e 0%,rgba(3,16,30,.98) 26%,rgba(3,16,30,.75) 52%,rgba(3,16,30,.6) 75%,#03101e 100%),url('/driver-dashboard/highway-sunset.webp') center 66% / cover no-repeat}
+.rr-driver-home::before{content:'';position:absolute;inset:0;z-index:-1;pointer-events:none;background:var(--rrd-home-scenery);opacity:.88}
+@media screen and (max-width:650px){
+  /* Keep mobile Home on the document's scroll surface, including the areas
+     exposed during iOS scrolling. The day editor keeps its own layout. */
+  html:has(.rr-driver-home),body:has(.rr-driver-home){
+    background:#09121e!important;
+    overscroll-behavior-y:none;
+  }
+  html:has(.rr-driver-home){overflow-x:clip!important;overflow-y:auto!important}
+  body:has(.rr-driver-home),.screen.rr-driver-home{overflow-x:clip!important;overflow-y:visible!important}
+  .rr-driver-home nav.rrd-icon-grid,.rr-driver-home nav.rrd-secondary-tools{overflow:visible!important}
+  .screen.rr-driver-home{
+    isolation:auto;
+    background:linear-gradient(rgba(9,18,30,.12),rgba(9,18,30,.12)),var(--rrd-home-scenery),#09121e!important;
+  }
+  .rr-driver-home::before{content:none}
+}
 .rr-driver-home :focus-visible,.rr-driver-mission :focus-visible{outline:2px solid #90ceff!important;outline-offset:3px!important}
 .rr-driver-home button,.rr-driver-mission button{touch-action:manipulation;font-family:inherit;cursor:pointer}
 .rr-driver-home>header.rrd-header{display:flex!important;align-items:center;gap:9px;background:transparent!important;padding:10px 0 16px!important;margin:0!important;border:0!important;min-height:66px}

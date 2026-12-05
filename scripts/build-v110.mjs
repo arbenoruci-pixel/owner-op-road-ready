@@ -222,6 +222,7 @@ steps.push('recovery-ready/install.mjs','recovery-ready/page.mjs',
 steps.push('recovery-ready/archive-history-install.mjs','recovery-ready/archive-history.test.mjs',
   'recovery-ready/runtime.test.mjs','recovery-ready/sync-link-install.mjs','recovery-ready/sync-link.test.mjs',
   'recovery-ready/archive-release.mjs','verify-isolation-locks-v110.mjs');
+steps.push('driver-dashboard/phone-logbook.mjs','driver-dashboard/phone-logbook-release.mjs','verify-isolation-locks-v110.mjs');
 const runAnchor="function run(command,args=[]){const result=spawnSync(command,args,{stdio:'inherit',shell:false});";
 if(original.split(runAnchor).length!==2)throw new Error('Legacy build runner anchor changed');
 const program=original.replace(runAnchor,"function run(command,args=[]){if(args[0])syncLegacyReleaseAssertions(args[0]);const result=spawnSync(command,args,{stdio:'inherit',shell:false});if(result.status!==0)console.error('Build checkpoint failed:',args[0]||command,'status',result.status,'signal',result.signal);")

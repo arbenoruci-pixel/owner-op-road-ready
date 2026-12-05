@@ -20,7 +20,17 @@ for(const [name,engine]of [['chromium',chromium],['webkit',webkit]]){
   }
   await page.setViewportSize({width:390,height:844});
   await page.getByRole('button',{name:'Open shipment log',exact:true}).click();await page.locator('.phone-day-v435').waitFor();assert.equal((await snapshot(page)).activeDay,'2026-10-14');await page.getByRole('button',{name:'⌂ Home',exact:true}).click();
-  await page.getByRole('button',{name:'Open logbook',exact:true}).click();await page.getByRole('button',{name:'Open today',exact:true}).waitFor();await page.getByRole('button',{name:'Home',exact:true}).click();
+  const logbook=page.getByRole('button',{name:'Open logbook',exact:true});
+  await logbook.evaluate(button=>button.scrollIntoView({block:'center',behavior:'instant'}));
+  assert.ok(await page.evaluate(()=>window.scrollY>0),'Start from the scrolled phone dashboard');
+  await logbook.click();
+  const todayButton=page.getByRole('button',{name:'Open today',exact:true});
+  await todayButton.waitFor();
+  assert.ok(await todayButton.evaluate(button=>{
+    const rect=button.getBoundingClientRect();
+    return window.scrollY===0 && rect.top>=0 && rect.bottom<=window.innerHeight;
+  }),'Open today is on screen immediately after tapping Logbook');
+  await page.getByRole('button',{name:'Home',exact:true}).click();
   for(const [button,arrival]of [['DOT Mode','Begin Inspection'],['Export & Backup','Export Everything']]){
    await page.getByRole('button',{name:button,exact:true}).click();await page.getByRole('button',{name:arrival,exact:true}).waitFor();await page.getByRole('button',{name:'Back',exact:true}).click();await home();
   }
