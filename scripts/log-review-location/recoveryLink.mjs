@@ -1,23 +1,27 @@
 import assert from 'node:assert/strict';
-import {readFileSync, writeFileSync} from 'node:fs';
+import {copyFileSync, readFileSync, writeFileSync} from 'node:fs';
 
 const panel = 'source/src/modules/logbook/LogCheckPanel.jsx';
 let source = readFileSync(panel, 'utf8');
-const destination = '/logbook-recovery#confirmed-duty';
 assert.ok(source.includes('import {locationWarnings}'), 'Install recorded location review first');
-
-if (!source.includes(destination)) {
-  const insertion = '      {open && (';
-  assert.equal(source.split(insertion).length, 2, 'Expected the Log Check disclosure');
-  source = "import {activeDutyDriver} from '../../core/timeline/liveDutyOwnership.js';\n" + source;
-  source = source.replace(insertion, `      {state.view === 'day' && activeDutyDriver(state) === 'driver_primary' &&
+for (const name of ['RecoveryLink.jsx', 'recoveryHandoff.js']) {
+  copyFileSync(new URL('./' + name, import.meta.url), 'source/src/modules/logbook/' + name);
+}
+if (!source.includes("import RecoveryLink from './RecoveryLink.jsx'")) {
+  const oldLink = /<a href="\/logbook-recovery#confirmed-duty" lang="sq" style=\{\{display:'inline-flex',[\s\S]*?Rregullo ndërprerjet\s*<\/a>/g;
+  if (source.includes('/logbook-recovery#confirmed-duty')) {
+    assert.equal([...source.matchAll(oldLink)].length, 1, 'Expected the existing correction link');
+    source = source.replace(oldLink, '<RecoveryLink/>');
+  } else {
+    const insertion = '      {open && (';
+    assert.equal(source.split(insertion).length, 2, 'Expected the Log Check disclosure');
+    source = "import {activeDutyDriver} from '../../core/timeline/liveDutyOwnership.js';\n" + source;
+    source = source.replace(insertion,`      {state.view === 'day' && activeDutyDriver(state) === 'driver_primary' &&
         !state.dotPreparationReturn && !state.sheet && !state.selectMode && state.currentStatus !== 'D' && (
-        <a href="${destination}" lang="sq" style={{display:'inline-flex',alignItems:'center',
-          minHeight:44,padding:'0 12px',fontWeight:700,textDecoration:'underline'}}>
-          Rregullo ndërprerjet
-        </a>
+        <RecoveryLink/>
       )}
 
 ${insertion}`);
-  writeFileSync(panel, source);
+  }
+  writeFileSync(panel, "import RecoveryLink from './RecoveryLink.jsx';\n" + source);
 }

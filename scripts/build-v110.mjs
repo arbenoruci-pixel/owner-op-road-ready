@@ -216,6 +216,9 @@ steps.push('shared-duty/install-boundary.mjs','shared-duty/ui-install.mjs','shar
 steps.push('log-review-location/install.mjs','log-review-location/regression.test.mjs',
   'log-review-location/recoveryLink.mjs','log-review-location/recoveryLink.test.mjs',
   'log-review-location/release.mjs','verify-isolation-locks-v110.mjs');
+steps.push('recovery-ready/install.mjs','recovery-ready/page.mjs',
+  'log-review-location/recoveryHandoff.test.mjs','recovery-ready/runtime.test.mjs',
+  'recovery-ready/page.test.mjs','recovery-ready/release.mjs','verify-isolation-locks-v110.mjs');
 const runAnchor="function run(command,args=[]){const result=spawnSync(command,args,{stdio:'inherit',shell:false});";
 if(original.split(runAnchor).length!==2)throw new Error('Legacy build runner anchor changed');
 const program=original.replace(runAnchor,"function run(command,args=[]){if(args[0])syncLegacyReleaseAssertions(args[0]);const result=spawnSync(command,args,{stdio:'inherit',shell:false});if(result.status!==0)console.error('Build checkpoint failed:',args[0]||command,'status',result.status,'signal',result.signal);")
