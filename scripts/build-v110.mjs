@@ -209,9 +209,13 @@ steps.push('duty-continuity/live.mjs','duty-continuity/transitions.mjs','duty-co
   'duty-continuity/insert.test.mjs','duty-continuity/integration.test.mjs',
   'duty-continuity/reviewLink.mjs','duty-continuity/bulkReview.mjs','duty-continuity/repairHistory.test.mjs',
   'duty-continuity/reviewLink.test.mjs','duty-continuity/bulkReview.test.mjs',
-  'duty-continuity/confirmedDelivery.mjs','duty-continuity/delivery.test.mjs','verify-isolation-locks-v110.mjs');
+  'duty-continuity/confirmedDelivery.mjs','duty-continuity/delivery.test.mjs',
+  'exact-duty/install.mjs','exact-duty/core.test.mjs','verify-isolation-locks-v110.mjs');
 steps.push('shared-duty/install-boundary.mjs','shared-duty/ui-install.mjs','shared-duty/boundary.test.mjs',
   'shared-duty/ui.test.mjs','shared-duty/undo.test.mjs','shared-duty/release.mjs','verify-isolation-locks-v110.mjs');
+steps.push('log-review-location/install.mjs','log-review-location/regression.test.mjs',
+  'log-review-location/recoveryLink.mjs','log-review-location/recoveryLink.test.mjs',
+  'log-review-location/release.mjs','verify-isolation-locks-v110.mjs');
 const runAnchor="function run(command,args=[]){const result=spawnSync(command,args,{stdio:'inherit',shell:false});";
 if(original.split(runAnchor).length!==2)throw new Error('Legacy build runner anchor changed');
 const program=original.replace(runAnchor,"function run(command,args=[]){if(args[0])syncLegacyReleaseAssertions(args[0]);const result=spawnSync(command,args,{stdio:'inherit',shell:false});if(result.status!==0)console.error('Build checkpoint failed:',args[0]||command,'status',result.status,'signal',result.signal);")

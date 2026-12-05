@@ -1,4 +1,6 @@
 import React, {useEffect, useId, useMemo, useRef, useState} from 'react';
+import {isRecordedDutyRow} from '../../core/timeline/coverageGuard.js';
+import {timeLabel} from '../../shared/utils/time.js';
 import {getSharedDutyBoundaries, previewSharedDutyBoundary} from './sharedDutyBoundary.js';
 
 const names = {SB:'Sleeper', OFF:'Off Duty', ON:'On Duty', D:'Driving'};
@@ -16,15 +18,16 @@ function getMinute(input) {
   const [hour,minute]=input.split(':').map(Number);
   return hour*60+minute;
 }
-function readable(day, time) {
-  const minute=getMinute(time);
-  if (!day || !Number.isFinite(minute)) return '—';
-  return new Intl.DateTimeFormat('en-US',{timeZone:'UTC',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})
-    .format(new Date(day+'T'+time+':00Z'));
-}
-function boundaryLabel(b) {
-  const at=civilTime(b.day,b.minute);
-  return names[b.leftStatus]+' → '+names[b.rightStatus]+' · '+readable(at.day,at.time);
+const formatDay = day => new Intl.DateTimeFormat('en-US',{
+  timeZone:'UTC', month:'short', day:'numeric'
+}).format(new Date(day+'T12:00:00Z'));
+
+function selectedBoundary(boundaries, row) {
+  if (!row) return null;
+  const start = boundaries.find(b => b.minute === row.startMin && b.rightStatus === row.status);
+  if (start) return {boundary:start, edge:'start'};
+  const end = boundaries.find(b => b.minute === row.endMin && b.leftStatus === row.status);
+  return end ? {boundary:end, edge:'end'} : null;
 }
 
 export default function SharedBoundaryPanel({state, enabled, onCommit, children}) {
@@ -34,6 +37,9 @@ export default function SharedBoundaryPanel({state, enabled, onCommit, children}
   const [commitError,setCommitError]=useState('');
   const day=state.activeDay, driver=state.activeDriverId;
   const boundaries=useMemo(()=>enabled && onCommit ? getSharedDutyBoundaries(state,day) : [],[enabled,onCommit,state,day]);
+  const stored=state.eventsByDay?.[day];
+  const focusedRow=Array.isArray(stored) && stored.find(row=>isRecordedDutyRow(row) && row.id===state.selectedEventId);
+  const selected=selectedBoundary(boundaries,focusedRow);
   const open=Boolean(draft && enabled && draft.viewDay===day && draft.driver===driver);
   useEffect(()=>{
     if (!open) return;
@@ -68,32 +74,30 @@ export default function SharedBoundaryPanel({state, enabled, onCommit, children}
     if (result?.ok) setDraft(null);
     else setCommitError(result?.error || 'This change could not be saved. Reopen the timeline and try again.');
   };
-  const picker=boundaries.some(b=>b.id===draft?.boundary.id) ? boundaries : open ? [draft.boundary,...boundaries] : boundaries;
+
   return <>
     {children({sharedBoundaries:boundaries,onSharedMove:choose})}
-    {boundaries.length>0 && <button className="rr-boundary-open" type="button" onClick={()=>choose(boundaries[0])}>Move a status change</button>}
+    {selected && <button className="rr-boundary-open" type="button" onClick={()=>choose(selected.boundary)}>
+      Edit {names[focusedRow.status]} {selected.edge} · {timeLabel(selected.boundary.minute)}
+    </button>}
     {open && <dialog ref={dialog} aria-labelledby={titleId} className="rr-boundary-dialog" onCancel={e=>{e.preventDefault();setDraft(null);}}>
       <form onSubmit={save}>
-        <h2 id={titleId}>Move status change</h2>
-        <label>Status change<select value={draft.boundary.id} onChange={e=>{
-          const b=boundaries.find(item=>item.id===e.target.value);
-          if(b) choose(b);
-        }}>{picker.map(b=><option key={b.id} value={b.id}>{boundaryLabel(b)}</option>)}</select></label>
+        <h2 id={titleId}>
+          <span><b>{names[draft.boundary.leftStatus]}</b> ends</span>
+          <span><b>{names[draft.boundary.rightStatus]}</b> starts</span>
+        </h2>
         <div className="rr-boundary-times">
-          <label>Date<input type="date" value={draft.day} min={draft.boundary.minDay} max={draft.boundary.maxDay}
-            required onChange={e=>update('day',e.target.value)} /></label>
-          <label>Change time<input type="time" value={draft.time} step="60" required
+          <label>Time<input type="time" value={draft.time} step="60" required
             onChange={e=>update('time',e.target.value)} /></label>
+          {draft.boundary.minDay!==draft.boundary.maxDay &&
+            <label>Date<input type="date" value={draft.day} min={draft.boundary.minDay} max={draft.boundary.maxDay}
+              required onChange={e=>update('day',e.target.value)} /></label>}
         </div>
-        <div className="rr-boundary-preview" aria-live="polite">
-          <div><b>{names[draft.boundary.leftStatus]}</b> ends <strong>{readable(draft.day,draft.time)}</strong></div>
-          <div><b>{names[draft.boundary.rightStatus]}</b> starts <strong>{readable(draft.day,draft.time)}</strong></div>
-        </div>
-        {preview?.changedDays?.length>1 && <p>Updates {preview.changedDays.join(' and ')}.</p>}
+        {preview?.changedDays?.length>1 && <p>Updates {preview.changedDays.map(formatDay).join(' and ')}.</p>}
         {preview?.changedDays?.some(date=>state.signatureByDay?.[date]?.signed) && <p>Review and sign the affected days again.</p>}
         {(!preview?.ok || commitError) && <p role="alert">{commitError || preview?.error}</p>}
         <div className="rr-boundary-actions"><button type="button" onClick={()=>setDraft(null)}>Cancel</button>
-          <button type="submit" disabled={!pending}>Save change</button></div>
+          <button type="submit" disabled={!pending}>Save</button></div>
       </form>
     </dialog>}
   </>;

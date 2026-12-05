@@ -5,10 +5,10 @@
 .rr-boundary-dialog form{display:grid;gap:14px;margin:0}
 .rr-boundary-dialog h2,.rr-boundary-dialog p{margin:0}
 .rr-boundary-dialog label{display:grid;gap:5px;min-width:0;font-weight:650}
-.rr-boundary-dialog input,.rr-boundary-dialog select{box-sizing:border-box;min-width:0;max-width:100%;width:100%;min-height:46px;border:1px solid #a4b1c0;border-radius:8px;padding:5px 7px;background:#fff;color:#172437;font-size:16px}
-.rr-boundary-times{display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.rr-boundary-preview{display:grid;gap:6px;background:#eff5fc;border-radius:8px;padding:11px}
-.rr-boundary-preview strong{font-variant-numeric:tabular-nums}
+.rr-boundary-dialog input{box-sizing:border-box;min-width:0;max-width:100%;width:100%;min-height:46px;border:1px solid #a4b1c0;border-radius:8px;padding:5px 7px;background:#fff;color:#172437;font-size:16px}
+.rr-boundary-times{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8.25rem),1fr));gap:10px}
+.rr-boundary-dialog h2{display:grid;gap:4px;font-size:1.15rem;font-weight:500;line-height:1.35}
+.rr-boundary-dialog h2 b{font-weight:750}
 .rr-boundary-dialog [role=alert]{color:#8c241a}
 .rr-boundary-actions{display:flex;gap:10px}
 .rr-boundary-actions button{min-height:46px;flex:1;padding:6px 10px;font:inherit;font-weight:700;background:white;color:#1f3652;border:1px solid #a4b1c0;border-radius:9px}

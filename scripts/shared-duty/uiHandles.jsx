@@ -2,6 +2,8 @@ import React, {useRef, useState} from 'react';
 import {GRAPH, graphX, graphY} from './graphGeometryV110.js';
 import {timeLabel} from '../../shared/utils/time.js';
 
+const statusNames = {SB:'Sleeper', OFF:'Off Duty', ON:'On Duty', D:'Driving'};
+
 export default function SharedBoundaryHandles({boundaries, onMove}) {
   const pointer = useRef(null);
   const skipClick = useRef(false);
@@ -39,7 +41,7 @@ export default function SharedBoundaryHandles({boundaries, onMove}) {
     {boundaries.map(b=><line key={b.id} data-duty-boundary={b.id} className="rr-boundary-target"
       x1={graphX(b.minute)} x2={graphX(b.minute)} y1={graphY(b.leftStatus)} y2={graphY(b.rightStatus)}
       vectorEffect="non-scaling-stroke" stroke="transparent" strokeWidth="14"
-      tabIndex="0" role="button" aria-label={`Move ${b.leftStatus} to ${b.rightStatus} change at ${timeLabel(b.minute,true)}`}
+      tabIndex="0" role="button" aria-label={`Edit time: ${statusNames[b.leftStatus]} ends and ${statusNames[b.rightStatus]} starts at ${timeLabel(b.minute,true)}`}
       style={{touchAction:'none',cursor:'ew-resize'}}
       onPointerDown={e=>start(e,b)} onPointerMove={move} onPointerUp={e=>stop(e,false)} onPointerCancel={e=>stop(e,true)}
       onClick={e=>{e.stopPropagation();if (skipClick.current) {skipClick.current=false;return;}onMove(b,b.minute);}}

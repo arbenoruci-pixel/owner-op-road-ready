@@ -23,14 +23,17 @@ function render(state,editable=true) {
   return renderToStaticMarkup(React.createElement(DayLog,{state,events:[],liveCurrent:{status:'ON'},
     onSaveSharedBoundary:editable?()=>{throw Error('Rendering must never save');}:undefined}));
 }
-test('the editable day graph exposes its two real transitions and a picker',()=>{
+test('each real transition opens directly and the day has no global status picker',()=>{
   const state=sample(), snapshot=structuredClone(state);
   const boundaries=getSharedDutyBoundaries(state,day);
   assert.deepEqual(boundaries.map(b=>b.minute),[360,390]);
   const html=render(state);
   assert.equal((html.match(/data-duty-boundary=/g)||[]).length,2);
-  assert.match(html,/role="button" aria-label="Move SB to ON change at /);
-  assert.match(html,/>Move a status change</);
+  assert.match(html,/role="button" aria-label="Edit time: Sleeper ends and On Duty starts at /);
+  assert.doesNotMatch(html,/>Move a status change<|rr-boundary-open/);
+  const selected=render({...state,selectedEventId:'inspect'});
+  assert.match(selected,/Edit On Duty start · 6:00 AM/);
+  assert.equal((selected.match(/rr-boundary-open/g)||[]).length,1);
   assert.deepEqual(state,snapshot);
 });
 test('gaps have no move handle and graph-only and bulk selection views remain independent',()=>{
