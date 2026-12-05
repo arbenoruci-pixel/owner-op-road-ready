@@ -37,8 +37,8 @@ function page(reason='capture-edges-uncertain', needsReview=true) {
   }}},corners:frame,rotation:0};
 }
 
-test('BOL and POD show a padded proposal while the PDF source stays full until accepted', async()=>{
-  for (const kind of ['bol','pod']) {
+test('BOL, POD and maintenance receipts show a padded proposal while the PDF source stays full until accepted', async()=>{
+  for (const kind of ['bol','pod','maintenance']) {
     const before=page();
     const fullPhoto=before.result.displayFile;
     const after=await suggestPodCorners(before,kind,async file=>{
@@ -54,9 +54,9 @@ test('BOL and POD show a padded proposal while the PDF source stays full until a
   }
 });
 
-test('ready crops, receipts and mismatched capture geometry bypass the model',async()=>{
+test('ready crops, unspecified purposes and mismatched capture geometry bypass the model',async()=>{
   for(const [purpose,p] of [
-    ['pod',page('pod-confirmed-paper',false)],['maintenance',page()],[null,page()],
+    ['pod',page('pod-confirmed-paper',false)],['maintenance',page('live-page-confirmed',false)],[null,page()],
     ['bol',page('capture-file-mismatch')],['pod',page('capture-orientation-mismatch')],
   ]) {
     let calls=0;

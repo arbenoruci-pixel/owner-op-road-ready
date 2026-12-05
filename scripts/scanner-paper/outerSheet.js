@@ -52,7 +52,7 @@ function samplePaper(image, w, h) {
 
 // Flood the dominant foreground component. Row endpoints are enough to enclose
 // every pixel; interior print and signatures never influence the hull directly.
-export function paperComponent(mask, w, h) {
+export function paperComponent(mask, w, h, minimumArea = .25) {
   const queue=new Int32Array(w*h);
   let best=[], substantial=0;
   for (let start=0; start<mask.length; start++) {
@@ -64,9 +64,9 @@ export function paperComponent(mask, w, h) {
         if (n>=0 && n<mask.length && mask[n]) {mask[n]=0; queue[tail++]=n;}
       }
     }
-    if (tail>w*h*.12) substantial++;
+    if (tail>w*h*Math.min(.12,minimumArea)) substantial++;
     if (substantial>1) return null;
-    if (tail>w*h*.25) best=queue.slice(0,tail);
+    if (tail>w*h*minimumArea) best=queue.slice(0,tail);
   }
   if (!best.length) return null;
   const rows=new Int16Array(h).fill(w), ends=new Int16Array(h).fill(-1);
@@ -78,7 +78,8 @@ export function paperComponent(mask, w, h) {
     tops[x]=Math.min(tops[x],y); bottoms[x]=Math.max(bottoms[x],y);
     cx+=x;cy+=y;
   }
-  if (Math.abs(cx/best.length/w-.5)>.22 || Math.abs(cy/best.length/h-.5)>.22) return null;
+  const centerTolerance=minimumArea<.25 ? .35 : .22;
+  if (Math.abs(cx/best.length/w-.5)>centerTolerance || Math.abs(cy/best.length/h-.5)>centerTolerance) return null;
   const points=[];
   for (let y=0;y<h;y++) if(ends[y]>=0) points.push({x:rows[y],y},{x:ends[y],y});
   return {points,count:best.length,leftByRow:rows,rightByRow:ends,topByColumn:tops,bottomByColumn:bottoms};

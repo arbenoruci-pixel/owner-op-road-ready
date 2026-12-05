@@ -1,7 +1,7 @@
 import {decodeImageFileV3} from '../../source/src/modules/scan/v3/imageUtilsV3.js';
 import {readCapturedBoundary, reviewedDocCorners, suggestPodCorners} from './podCornerSuggestion.js';
 import {processPhoto, renderCrop, renderLiveFrame} from './podPageRenderer.js';
-import {findPaperContour, hasMultipleSheets} from './fastPaperCorners.js';
+import {findDocumentContour, findPaperContour, hasMultipleSheets} from './fastPaperCorners.js';
 
 export {preparePodCrop} from './podPageRenderer.js';
 
@@ -30,35 +30,45 @@ async function runJob(job, fallback) {
   return fallback();
 }
 
-async function predictPageEdges(fullPhoto) {
+function contourFor(purpose) {
+  return purpose === 'bol' || purpose === 'pod' ? findPaperContour : findDocumentContour;
+}
+
+async function predictPageEdges(fullPhoto, detectPaper) {
   const input = await decodeImageFileV3(fullPhoto, {maxDimension:512});
   if (hasMultipleSheets(input)) return null;
-  const contour = findPaperContour(input);
+  const contour = detectPaper(input);
   if (contour) return contour;
   const {predictDocCorners} = await import('./docAligner.js');
   return predictDocCorners(input);
 }
 
-export async function findPodEdges(session) {
+export async function findPodEdges(session, purpose = 'pod') {
   // Measure the editor's upright pixels directly. Re-encoding and shrinking
   // a partly clipped sheet before fitting can shift a tip by several pixels.
   if (hasMultipleSheets(session.workingImage)) return null;
-  const candidate = findPaperContour(session.workingImage) || await predictPageEdges(session.reviewFile);
+  const detectPaper = contourFor(purpose);
+  const candidate = detectPaper(session.workingImage) || await predictPageEdges(session.reviewFile, detectPaper);
   return reviewedDocCorners(candidate, session.workingImage.width, session.workingImage.height);
 }
 
+export async function readLiveFileBoundary(file, capture, purpose = 'document') {
+  if (capture?.method !== 'live-page-frame') return {};
+  try {
+    const image = await decodeImageFileV3(file, {maxDimension:900});
+    if (!hasMultipleSheets(image)) return await readCapturedBoundary(file, capture, image, contourFor(purpose), async pixels => {
+      const {predictDocCorners} = await import('./docAligner.js');
+      return predictDocCorners(pixels);
+    });
+  } catch {
+    // Keep the full original whenever its four corners cannot be confirmed.
+  }
+  return {};
+}
+
 export async function processPodPage(file, source, capture = null, purpose = null) {
-  if (source === 'camera' && capture?.method === 'live-page-frame' && (purpose === 'bol' || purpose === 'pod')) {
-    let boundary = {};
-    try {
-      const image = await decodeImageFileV3(file, {maxDimension:900});
-      if (!hasMultipleSheets(image)) boundary = await readCapturedBoundary(file, capture, image, findPaperContour, async pixels => {
-        const {predictDocCorners} = await import('./docAligner.js');
-        return predictDocCorners(pixels);
-      });
-    } catch {
-      // The original remains usable even if a detector is unavailable.
-    }
+  if (source === 'camera' && capture?.method === 'live-page-frame') {
+    const boundary = await readLiveFileBoundary(file, capture, purpose);
     const corners = boundary.confirmed || null;
     const page = await runJob({operation:'live-frame', file, corners}, () => renderLiveFrame(file, corners));
     if (boundary.suggested) {
@@ -68,15 +78,16 @@ export async function processPodPage(file, source, capture = null, purpose = nul
     }
     return page;
   }
-  const aspectFromEdges = purpose === 'bol' || purpose === 'pod';
-  const page = await runJob({operation:'photo', file, source, capture, aspectFromEdges},
-    () => processPhoto(file, source, capture, aspectFromEdges));
-  return suggestPodCorners(page, purpose, predictPageEdges);
+  const aspectFromEdges = Boolean(purpose);
+  const receiptShape = contourFor(purpose) === findDocumentContour;
+  const page = await runJob({operation:'photo', file, source, capture, aspectFromEdges, receiptShape},
+    () => processPhoto(file, source, capture, aspectFromEdges, receiptShape));
+  return suggestPodCorners(page, purpose, file => predictPageEdges(file, contourFor(purpose)));
 }
 
 export function finalizePodCrop(session, corners, purpose = null) {
   const {originalFile: file, rotation, workingImage} = session;
-  const aspectFromEdges = purpose === 'bol' || purpose === 'pod';
+  const aspectFromEdges = Boolean(purpose);
   return runJob({operation: 'crop', file, rotation, corners, aspectFromEdges},
     () => renderCrop(file, rotation, corners, workingImage, aspectFromEdges));
 }

@@ -1,7 +1,7 @@
 // Preview only needs a small luminance plane. Sample four pixels per cell so
 // fine print and camera noise don't turn into spurious exterior components.
 import {paperComponent, enclosingRectangle} from '../../scripts/scanner-paper/outerSheet.js';
-import {isPaperQuad} from '../../scripts/scanner-paper/paperQuality.js';
+import {isLongReceipt, isPaperQuad} from '../../scripts/scanner-paper/paperQuality.js';
 
 function percentile(hist, count, fraction) {
   let remaining = Math.ceil(count * fraction);
@@ -12,7 +12,7 @@ function percentile(hist, count, fraction) {
   return 255;
 }
 
-function samplePlane(image, w, h) {
+function samplePlane(image, w, h, allowReceipt) {
   const light = new Uint8Array(w*h), inner = new Uint32Array(256), border = new Uint32Array(256);
   let innerCount=0, borderCount=0;
   const sx=image.width/w, sy=image.height/h;
@@ -28,28 +28,29 @@ function samplePlane(image, w, h) {
       if (x>w*.25&&x<w*.75&&y>h*.25&&y<h*.75) {inner[value]++;innerCount++;}
     }
   }
-  const paper=percentile(inner,innerCount,.65), background=percentile(border,borderCount,.45);
+  const paper=percentile(inner,innerCount,allowReceipt ? .85 : .65), background=percentile(border,borderCount,.45);
   if (paper<80) return null;
-  if (paper-background<48) return paperColorPlane(image,w,h,light);
+  if (paper-background<48) return paperColorPlane(image,w,h,light,allowReceipt);
   return {light, background, paper};
 }
 
 // White paper can have the same luminance as a cream-colored tabletop.
 // Use the strongest measured color difference between the central paper and
 // the rim to locate edges. Confirm the print separately on real luminance.
-function paperColorPlane(image,w,h,ink) {
+function paperColorPlane(image,w,h,ink,allowReceipt) {
   const count=w*h;
   const redBlue=new Int16Array(count), greenCast=new Int16Array(count);
   const histograms=()=>[new Uint32Array(511),new Uint32Array(1021)];
   const center=histograms(),rim=histograms();
   let centerCount=0,rimCount=0;
+  const inset=allowReceipt ? .40 : .25;
   for (let y=0; y<h; y++) for (let x=0; x<w; x++) {
     const pos=y*w+x;
     const i=4*(Math.floor((y+.5)*image.height/h)*image.width+Math.floor((x+.5)*image.width/w));
     const r=image.data[i],g=image.data[i+1],b=image.data[i+2];
     redBlue[pos]=r-b; greenCast[pos]=2*g-r-b;
     const target=x<2||x>=w-2||y<2||y>=h-2 ? rim :
-      (x>w*.25&&x<w*.75&&y>h*.25&&y<h*.75 ? center : null);
+      (x>w*inset&&x<w*(1-inset)&&y>h*inset&&y<h*(1-inset) ? center : null);
     if (target) {
       target[0][redBlue[pos]+255]++;
       target[1][greenCast[pos]+510]++;
@@ -69,7 +70,7 @@ function paperColorPlane(image,w,h,ink) {
 
 // All four sides must have a darker surface outside. Ignore printed boxes and
 // blank bright rectangles by also requiring short, distributed interior strokes.
-function formEvidence(corners,light,w,h,threshold,ink=light) {
+function formEvidence(corners,light,w,h,threshold,ink=light,receipt=false) {
   const unit=Math.min(w,h);
   function read(x,y) {
     x=Math.round(x); y=Math.round(y);
@@ -113,7 +114,8 @@ function formEvidence(corners,light,w,h,threshold,ink=light) {
       if(!occupied[cell]){occupied[cell]=1;cells++;}
     }
   }
-  return cells>=4 && printed>=12 && printed/scanned<.22;
+  // A narrow receipt can have lines of print nearly edge-to-edge.
+  return cells>=4 && printed>=12 && printed/scanned<(receipt ? .30 : .22);
 }
 
 // Refine each hull side with measured light-to-dark transitions along the edge.
@@ -178,9 +180,9 @@ function orient(points,w,h) {
   return points.slice(first).concat(points.slice(0,first));
 }
 
-function findAtThreshold(sample,threshold,w,h,image) {
+function findAtThreshold(sample,threshold,w,h,image,allowReceipt) {
   const mask=sample.light.map(value=>value>threshold?1:0);
-  const region=paperComponent(mask,w,h);
+  const region=paperComponent(mask,w,h,allowReceipt ? .075 : .25);
   if(!region) return null;
   const box=enclosingRectangle(region.points);
   if(!box || region.count<box.area*.73 || box.area>w*h*.98) return null;
@@ -211,37 +213,52 @@ function findAtThreshold(sample,threshold,w,h,image) {
   if(clippedTips.length>1 || measured.some(p=>!Number.isFinite(p.x)||!Number.isFinite(p.y)||
     p.x<-margin||p.y<-margin||p.x>w-1+margin||p.y>h-1+margin)) return null;
   const bounded=raw.map(p=>({x:Math.max(0,Math.min(1,p.x)), y:Math.max(0,Math.min(1,p.y))}));
-  if(!isPaperQuad(bounded,image.width,image.height) || !formEvidence(raw,sample.light,w,h,threshold,sample.ink)) return null;
-  return {corners:orient(bounded,w,h),clipped:clippedTips.length>0};
+  const pageSize=isPaperQuad(bounded,image.width,image.height);
+  const receipt=allowReceipt && isLongReceipt(bounded,image.width,image.height);
+  if ((!pageSize && !receipt) || !formEvidence(raw,sample.light,w,h,threshold,sample.ink,receipt)) return null;
+  return {corners:orient(bounded,w,h),clipped:clippedTips.length>0,...(!pageSize && {narrowReceipt:true})};
 }
 
 export function findPaperContour(image, liveCorners) {
+  return measureContour(image, liveCorners, false);
+}
+
+export function findDocumentContour(image, liveCorners) {
+  // Retain the proven full-sheet measurement, including pale desktop JPEGs.
+  // A thermal receipt needs a smaller minimum foreground area.
+  return findPaperContour(image, liveCorners) || measureContour(image, liveCorners, true);
+}
+
+function measureContour(image, liveCorners, allowReceipt) {
   if (!image?.data || image.width<60 || image.height<60 || image.data.length!==image.width*image.height*4) return null;
   const scale=Math.min(1,192/Math.max(image.width,image.height));
   const w=Math.round(image.width*scale),h=Math.round(image.height*scale);
   if(Math.min(w,h)<44) return null;
-  const sample=samplePlane(image,w,h);
+  const sample=samplePlane(image,w,h,allowReceipt);
   if(!sample) return null;
   // A lighter segmentation breaks faint connections with cables and shadows.
   // Every candidate must still exhibit four physical edges and interior print.
   for(const fraction of [.42,.73,.88]) {
     const threshold=sample.background+fraction*(sample.paper-sample.background);
-    const candidate=findAtThreshold(sample,threshold,w,h,image);
+    const candidate=findAtThreshold(sample,threshold,w,h,image,allowReceipt);
     if(candidate)return candidate;
   }
   // Chroma subsampling in a JPEG can connect pale paper and desk in the
   // segmentation mask. Use the live outline as a search window and refit
   // all four physical sides on the saved pixels. The caller also checks
   // agreement with the live view before replacing any of the original.
-  if (sample.ink && isPaperQuad(liveCorners,image.width,image.height)) {
+  if (sample.ink && (isPaperQuad(liveCorners,image.width,image.height) ||
+      allowReceipt && isLongReceipt(liveCorners,image.width,image.height))) {
     const hint=liveCorners.map(p=>({x:p.x*w-.5,y:p.y*h-.5}));
     const sides=fitSides(hint,sample.light,w,h);
     if (sides && sides.every((p,i)=>Math.hypot(p.x-hint[i].x,p.y-hint[i].y)<.035*Math.min(w,h) &&
         p.x>=1 && p.x<w-2 && p.y>=1 && p.y<h-2)) {
       const corners=sides.map(p=>({x:(p.x+.5)/w,y:(p.y+.5)/h}));
       const threshold=sample.background+.42*(sample.paper-sample.background);
-      if (isPaperQuad(corners,image.width,image.height) && formEvidence(corners,sample.light,w,h,threshold,sample.ink)) {
-        return {corners,clipped:false};
+      const pageSize=isPaperQuad(corners,image.width,image.height);
+      const receipt=allowReceipt && isLongReceipt(corners,image.width,image.height);
+      if ((pageSize || receipt) && formEvidence(corners,sample.light,w,h,threshold,sample.ink,receipt)) {
+        return {corners,clipped:false,...(!pageSize && {narrowReceipt:true})};
       }
     }
   }
@@ -256,7 +273,7 @@ export function fastPaperCorners(image) {
 // Two adjacent sheets can resemble a single wide form to the corner model.
 // Look for separate, similarly sized bright surfaces with exposed background
 // between them. A narrow sliver of the next sheet is fine during close-ups.
-export function hasMultipleSheets(image) {
+export function hasMultipleSheets(image, includeReceipts = false) {
   if (!image?.data || Math.min(image.width,image.height)<60) return false;
   const scale=112/Math.max(image.width,image.height);
   const w=Math.round(image.width*scale), h=Math.round(image.height*scale);
@@ -290,8 +307,10 @@ export function hasMultipleSheets(image) {
       }
     }
     const width=right-left+1,height=bottom-top+1;
+    const long=Math.max(width,height), short=Math.min(width,height);
+    const fullReceipt=includeReceipts && long>=.55*Math.min(w,h) && short>=.11*Math.min(w,h);
     if (count<.04*mask.length || count>.48*mask.length || count<.58*width*height ||
-        Math.min(width,height)<.54*Math.max(width,height)) continue;
+        short<.54*long && !fullReceipt) continue;
     for (const other of sheets) {
       if (Math.min(count,other.count)<.55*Math.max(count,other.count)) continue;
       const xOverlap=Math.min(right,other.right)-Math.max(left,other.left);

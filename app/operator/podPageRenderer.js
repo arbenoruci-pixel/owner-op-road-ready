@@ -1,6 +1,6 @@
 import {recoverPageBoundary} from './podPageBoundary.js';
 import {reviewPhotoContour} from './podCornerSuggestion.js';
-import {findPaperContour, hasMultipleSheets} from './fastPaperCorners.js';
+import {findDocumentContour, findPaperContour, hasMultipleSheets} from './fastPaperCorners.js';
 import {cleanPodExterior} from './podExterior.js';
 import {scannerEngineV3} from '../../source/src/modules/scan/v3/ScannerEngineV3.js';
 import {podCaptureGeometry} from '../../source/src/modules/scan/v3/captureGeometryV1104110.js';
@@ -53,16 +53,17 @@ async function renderPage(source, corners, allowAutoRotation, preserveExposure =
   };
 }
 
-export async function processPhoto(file, source, capture, aspectFromEdges = false) {
+export async function processPhoto(file, source, capture, aspectFromEdges = false, receiptShape = false) {
   const session = await scannerEngineV3.prepare(file, {source, fastProcess: true});
   const image = session.workingImage;
   const initial = podCaptureGeometry(file, image, capture, session.detection);
   const recovered = recoverPageBoundary(image, session.detection, initial, capture);
   let geometry = recovered;
   if (aspectFromEdges) {
+    const detectPaper = receiptShape ? findDocumentContour : findPaperContour;
     geometry = hasMultipleSheets(image)
       ? {review:true, reason:'multiple-sheets', corners:[{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}]}
-      : reviewPhotoContour(image, recovered, findPaperContour(image));
+      : reviewPhotoContour(image, recovered, detectPaper(image));
   }
   const corners = preserveCornerOrderV3(geometry.corners);
   const [first, next] = corners;
@@ -118,8 +119,8 @@ export async function receiptSourcePixels({original,rotation,corners,needsReview
   const raw = await decodeImageFileV3(original, {maxDimension:scannerEngineV3.maxFinalInputDimension});
   const oriented = rotate(raw,rotation);
   const page = warpPerspectiveV10934(oriented, preserveCornerOrderV3(corners), {
-    maxDimension:scannerEngineV3.maxOutputDimension, maxUpscale:1,
-    snapToStandard:true, snapTolerance:.095, usLetterBias:true, trimRatio:0,
+    maxDimension:scannerEngineV3.maxFinalInputDimension, maxPixels:12_000_000, maxUpscale:1,
+    aspectFromEdges:true, snapToStandard:false, trimRatio:0,
     bicubicMaxPixels:6200000,
   });
   return imageDataToFileV3(page,'receipt-source.png');

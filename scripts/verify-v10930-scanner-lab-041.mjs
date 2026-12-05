@@ -147,6 +147,12 @@ const receiptGeometry = perspectiveModule.estimateOutputGeometryV10934(
   { maxDimension:3600, maxUpscale:1 },
 );
 assert.equal(receiptGeometry.pageFormat, 'free');
+for (const [width, height] of [[112,548], [548,112]]) {
+  const full = [{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}];
+  const result = perspectiveModule.estimateOutputGeometryV10934(width,height,full,{aspectFromEdges:true,snapToStandard:false});
+  assert.equal(result.width,width,'preserve the native thermal receipt width');
+  assert.equal(result.height,height,'preserve the native thermal receipt height');
+}
 
 function luma(image, pixel) {
   const offset = pixel * 4;

@@ -202,16 +202,19 @@ export function estimateOutputGeometryV10934(width, height, normalizedCorners, o
     : nativeShort * Math.max(.1, outputAspect);
   const nativeLongEstimate = Math.max(nativeLong, longFromShort * .985);
   const scale = Math.min(maxUpscale, maxDimension / Math.max(1, nativeLongEstimate));
-  const outputLong = Math.max(320, Math.round(nativeLongEstimate * scale));
+  // A thermal slip can be less than 240 pixels wide on a live exposure.
+  // Preserve its measured proportions even at the camera's lowest resolution.
+  const minimumSide = options.aspectFromEdges ? 2 : 240;
+  const outputLong = Math.max(options.aspectFromEdges ? 2 : 320, Math.round(nativeLongEstimate * scale));
 
   let outputWidth;
   let outputHeight;
   if (portrait) {
     outputHeight = outputLong;
-    outputWidth = Math.max(240, Math.round(outputHeight * outputAspect));
+    outputWidth = Math.max(minimumSide, Math.round(outputHeight * outputAspect));
   } else {
     outputWidth = outputLong;
-    outputHeight = Math.max(240, Math.round(outputWidth / outputAspect));
+    outputHeight = Math.max(minimumSide, Math.round(outputWidth / outputAspect));
   }
   const fit = Math.min(maxDimension / Math.max(outputWidth, outputHeight),
     Math.sqrt((options.maxPixels || Infinity) / (outputWidth * outputHeight)));
@@ -222,8 +225,8 @@ export function estimateOutputGeometryV10934(width, height, normalizedCorners, o
   }
 
   return {
-    width:Math.max(240, outputWidth),
-    height:Math.max(240, outputHeight),
+    width:Math.max(minimumSide, outputWidth),
+    height:Math.max(minimumSide, outputHeight),
     measuredWidth:recovered.measuredWidth,
     measuredHeight:recovered.measuredHeight,
     measuredAspect:recovered.edgeAspect,

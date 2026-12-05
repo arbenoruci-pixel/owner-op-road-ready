@@ -5,7 +5,7 @@ import CameraAdapterV3 from '../../source/src/modules/scan/v3/CameraAdapterV3.js
 import ReviewScreenV3 from '../../source/src/modules/scan/v3/ReviewScreenV3.jsx';
 import {scannerEngineV3} from '../../source/src/modules/scan/v3/ScannerEngineV3.js';
 import {finalizePodCrop, findPodEdges, preparePodCrop, processPodPage} from './podPageClient.js';
-import {findLivePageCorners, warmLivePageCorners} from './liveDocCorners.js';
+import {findLiveDocumentCorners, findLivePageCorners, warmLivePageCorners} from './liveDocCorners.js';
 import {MAX_PHOTO_PAGES, MAX_POD_PHOTO_PAGES, MAX_POD_SOURCE_BYTES, PHOTO_ACCEPT, normalizeScanFile, validateSelection} from '../../scripts/v110328/scanIntake.js';
 import {buildPodScanPdf} from './podScanPdf.js';
 import {rememberReceiptPhotos,rememberReceiptPhotoSource} from './maintenanceReceiptPhotos.js';
@@ -13,7 +13,7 @@ import {uploadReviewedPod} from './podUpload.js';
 import css from './podScanner.module.css';
 
 export async function prepareReceiptImage(file) {
-  const {result,corners,rotation} = await processPodPage(file, 'photo-intake');
+  const {result,corners,rotation} = await processPodPage(file, 'photo-intake', null, 'maintenance');
   if (result.metadata.captureManifest.boundary.needsReview) return file;
   rememberReceiptPhotoSource(result.displayFile, {original:file,corners,rotation,allowFull:true});
   return result.displayFile;
@@ -59,7 +59,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   const bol = purpose === 'bol';
   const pageLimit = receipt || bol ? MAX_PHOTO_PAGES : MAX_POD_PHOTO_PAGES;
   const selectionLimits = receipt || bol ? undefined : {maxPages: pageLimit, maxBytes: MAX_POD_SOURCE_BYTES};
-  const documentLabel = bol ? 'BOL' : 'POD';
+  const documentLabel = receipt ? 'receipt' : bol ? 'BOL' : 'POD';
   const scanLabel = receipt ? 'Receipt scanner' : documentLabel + ' scanner';
   const submitStatus = receipt ? 'Preparing receipt…' : bol ? 'Saving BOL…' : 'Uploading POD…';
   const dialog = useRef(null);
@@ -79,11 +79,10 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   const [error, setError] = useState('');
   const current = pages[selected];
   const replacing = replaceIndex !== null;
-  const liveDocument = purpose === 'bol' || purpose === 'pod';
 
   useEffect(() => {
-    if (liveDocument && view === 'camera') void warmLivePageCorners();
-  }, [liveDocument, view]);
+    if (view === 'camera') void warmLivePageCorners();
+  }, [view]);
 
   useEffect(() => {
     mounted.current = true;
@@ -110,7 +109,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     }
     if (view === 'discard') return setView('pages');
     if (view === 'import') {
-      setView(liveDocument && pages.length && !replacing ? 'pages' : 'camera');
+      setView(pages.length && !replacing ? 'pages' : 'camera');
       return;
     }
     if (view === 'camera' && !pages.length) return onCancel();
@@ -134,7 +133,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   async function addPhotos(files, source, capture = null, cameraScene = null) {
     if (!files.length || working.current) return false;
     // Keep the shutter confirmation visible until the new page is ready to review.
-    const guidedShot = liveDocument && source === 'camera' && capture?.method === 'live-page-frame';
+    const guidedShot = source === 'camera' && capture?.method === 'live-page-frame';
     if (!guidedShot) setView('pages');
     setReplaceIndex(null);
     const addedToScan = await run('Preparing page…', async () => {
@@ -235,27 +234,27 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   const canAdd = pages.length < pageLimit;
   const reviewNote = [
     current?.partialPage ? 'Part of the page is outside the photo. Retake to include it, or adjust the visible edges.' :
-    current?.hasSuggestedCrop ? 'Check the outline and signature. The full photo is kept until you use these edges.' :
+    current?.hasSuggestedCrop ? (receipt ? 'Check that all items and the total fit inside the outline.' : 'Check the outline and signature. The full photo is kept until you use these edges.') :
       current?.needsReview && (receipt ? 'Full photo kept. Check that every item and the total are visible.' : 'Full photo kept. Check the edges and signature.'),
     current?.smallPrintReview ? 'Check small print before using this PDF.' : current?.issue,
   ].filter(Boolean).join(' ');
 
   return <dialog ref={dialog} className={css.dialog} aria-label={scanLabel}
     onCancel={event => { event.preventDefault(); leave(); }}>
-    {view === 'camera' ? <div className={css.cameraStage} data-live-document={liveDocument || undefined}>
+    {view === 'camera' ? <div className={css.cameraStage} data-live-document>
       <CameraAdapterV3 profile="pod" onCancel={leave}
-        previousCameraScene={liveDocument && pages.length && !replacing ? lastCameraScene.current : null}
-        pageCount={liveDocument ? pages.length - (replacing ? 1 : 0) : 0}
+        previousCameraScene={pages.length && !replacing ? lastCameraScene.current : null}
+        pageCount={pages.length - (replacing ? 1 : 0)}
         maxPages={pageLimit}
-        contextLabel={liveDocument ? 'Scan ' + documentLabel : undefined}
-        findLivePageCorners={liveDocument ? findLivePageCorners : undefined}
+        contextLabel={'Scan ' + documentLabel}
+        findLivePageCorners={receipt ? findLiveDocumentCorners : findLivePageCorners}
         onCapture={(file, capture, cameraScene) => addPhotos([file], 'camera', capture, cameraScene)}/>
       <button className={css.importButton} type="button" disabled={Boolean(busy)} onClick={() => setView('import')}>Import</button>
     </div>
     : view === 'crop' && crop ? <ReviewScreenV3 session={crop} processing={Boolean(busy)} status={busy} error={error}
       onRetake={leave} onDone={applyCorners}
-      onFindEdges={receipt ? undefined : () => run('Looking for page edges…', async () => {
-        const corners = await findPodEdges(crop);
+      onFindEdges={() => run('Looking for page edges…', async () => {
+        const corners = await findPodEdges(crop, purpose);
         if (!corners) throw new Error('Could not find four edges. Drag the handles around the paper.');
         if (mounted.current) setCrop({...crop, corners});
       })}
@@ -290,13 +289,13 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
         </div>
       </section>
       : view === 'zoom' ? <div className={css.zoom} tabIndex={0} aria-label="Enlarged page, scroll to inspect">
-        <PagePhoto file={current.preview} alt={'Enlarged ' + (receipt ? 'receipt' : documentLabel) + ' page ' + (selected + 1)}/>
+        <PagePhoto file={current.preview} alt={'Enlarged ' + documentLabel + ' page ' + (selected + 1)}/>
       </div>
       : <>
         <main className={review ? css.reviewBody : css.body}>
           {review ? <section className={css.review} aria-label="Page review">
             <button type="button" className={css.paper} disabled={Boolean(busy)} onClick={() => setView('zoom')} aria-label="Enlarge selected page">
-              <PagePhoto file={current.preview} alt={'Scanned ' + (receipt ? 'receipt' : documentLabel) + ' page ' + (selected + 1)}/>
+              <PagePhoto file={current.preview} alt={'Scanned ' + documentLabel + ' page ' + (selected + 1)}/>
               {current.hasSuggestedCrop && <svg className={css.suggestedOutline} aria-hidden="true" viewBox={'0 0 '+current.width+' '+current.height}>
                 <polygon points={current.suggestedCorners.map(p=>(p.x*current.width)+','+(p.y*current.height)).join(' ')} fill="none" stroke="currentColor" strokeWidth="3" vectorEffect="non-scaling-stroke"/>
               </svg>}
@@ -321,8 +320,8 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
         {error && <p className={css.error} role="alert">{error}</p>}
         {review && <footer className={css.footer}>
           <button type="button" disabled={Boolean(busy)} onClick={adjust}><ScanIcon name="frame"/>Adjust edges</button>
-          {canAdd && <button type="button" className={liveDocument ? css.primary : undefined} disabled={Boolean(busy)} onClick={() => openCamera()}><ScanIcon name="camera"/>{liveDocument ? 'Add more' : 'Add page'}</button>}
-          <button type="button" disabled={Boolean(busy)} className={canAdd && liveDocument ? undefined : css.primary} onClick={upload}>{receipt ? (uploading ? 'Preparing…' : 'Use receipt') : bol ? (uploading ? 'Saving…' : 'Save BOL') : (uploading ? 'Uploading…' : 'Upload POD')}</button>
+          {canAdd && <button type="button" className={css.primary} disabled={Boolean(busy)} onClick={() => openCamera()}><ScanIcon name="camera"/>Add more</button>}
+          <button type="button" disabled={Boolean(busy)} className={canAdd ? undefined : css.primary} onClick={upload}>{receipt ? (uploading ? 'Preparing…' : 'Use receipt') : bol ? (uploading ? 'Saving…' : 'Save BOL') : (uploading ? 'Uploading…' : 'Upload POD')}</button>
         </footer>}
       </>}
     </div>}

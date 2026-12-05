@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {fastPaperCorners, findPaperContour, hasMultipleSheets} from '../../app/operator/fastPaperCorners.js';
+import {findLiveDocumentCorners} from '../../app/operator/liveDocCorners.js';
+import {readCapturedBoundary} from '../../app/operator/podCornerSuggestion.js';
+import {fastPaperCorners, findDocumentContour, findPaperContour, hasMultipleSheets} from '../../app/operator/fastPaperCorners.js';
 
 const width=250, height=340;
 const paper=[{x:35,y:32},{x:215,y:23},{x:224,y:284},{x:24,y:302}];
@@ -141,4 +143,45 @@ test('paper edges on a cream tabletop can follow color when brightness matches',
     assert.ok(recovered && !recovered.clipped);
     recovered.corners.forEach((p,i)=>assert.ok(Math.hypot(p.x*width-paper[i].x,p.y*height-paper[i].y)<6));
   }
+});
+
+test('thermal receipts keep their original proportions through live and saved corner confirmation',async () => {
+  const width=360, height=480;
+  function slips(centers,{printed=true,angle=0,cream=false}={}) {
+    const data=new Uint8ClampedArray(width*height*4);
+    const cos=Math.cos(angle),sin=Math.sin(angle);
+    const bg=cream?[217,210,182,255]:[54,52,48,255];
+    for(let y=0;y<height;y++) for(let x=0;x<width;x++) {
+      const i=4*(y*width+x);
+      data.set(bg,i);
+      for(const cx of centers) {
+        const u=(x-cx)*cos+(y-height/2)*sin, v=-(x-cx)*sin+(y-height/2)*cos;
+        if (Math.abs(u)>37 || Math.abs(v)>188) continue;
+        const column=Math.floor(u+37),row=Math.floor(v+188);
+        // Vary the length of item names and leave space before their amounts.
+        const amount=column>54 && column<68;
+        const item=column>=7 && column<24+(Math.floor(row/13)%4)*6;
+        const ink=(item||amount) && row>20 && row<342 && row%13<4 && column%5<3;
+        const tone=printed && ink ? 42 : 221;
+        data.fill(tone,i,i+3);
+      }
+    }
+    return {width,height,data};
+  }
+  const file={name:'thermal.jpg',size:17800,type:'image/jpeg',lastModified:100};
+  for (const image of [slips([106]),slips([180],{angle:.36}),slips([180],{cream:true})]) {
+    const live=await findLiveDocumentCorners(image);
+    assert.equal(live?.narrowReceipt,true);
+    assert.equal(live.clipped,false);
+    assert.equal(findPaperContour(image),null,'a BOL still needs its usual page area');
+    const capture={version:1,file,width,height,livePageCorners:live.corners};
+    const saved=await readCapturedBoundary(file,capture,image,findDocumentContour,async()=>null);
+    assert.deepEqual(saved.confirmed,live.corners);
+  }
+  for (const image of [slips([]),slips([180],{printed:false})]) {
+    assert.equal(await findLiveDocumentCorners(image),null,'a bright strip or table has no printed page');
+  }
+  const pair=slips([108,248]);
+  assert.equal(hasMultipleSheets(pair,true),true);
+  assert.equal((await findLiveDocumentCorners(pair)).multipleSheets,true);
 });

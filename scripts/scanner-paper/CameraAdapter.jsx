@@ -90,7 +90,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
     if(!guided)analyzer.current=createCameraAnalyzer();
     setOpened(false);setGuidance('Opening live camera…');setError('');
     (async()=>{try{
-      const constraints=podMode ? {audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:guided?4032:1920},height:{ideal:guided?3024:1440},aspectRatio:{ideal:4/3},frameRate:{ideal:24,max:30},...(guided?{focusMode:{ideal:'continuous'},resizeMode:{ideal:'none'}}:{})}} : undefined;
+      const constraints=(guided||podMode) ? {audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:guided?4032:1920},height:{ideal:guided?3024:1440},aspectRatio:{ideal:4/3},frameRate:{ideal:24,max:30},...(guided?{focusMode:{ideal:'continuous'},resizeMode:{ideal:'none'}}:{})}} : undefined;
       const stream=await acquireCameraStream(navigator.mediaDevices,{isCancelled:()=>cancelled,constraints});
       if(cancelled)return;
       streamRef.current=stream;
@@ -320,7 +320,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
         ? <button type="button" data-review-pages disabled={finishing||capturing} onClick={close}>Review ({pageCount})</button>
         : <button type="button" disabled={finishing||(guided&&capturing)} onClick={close} aria-label="Close camera"><Icon name="close"/></button>}
       <b>Scan document</b>
-      {(pageCount>0||capturing)&&!podMode?<button type="button" className="scan-camera-done-v333" disabled={finishing} onClick={close} aria-label={pageCount?`Review (${pageCount})`:'Finish capture'}><Icon name="check"/><span>{finishing?'Finishing…':'Done'}</span></button>:<span className="scan-camera-header-space-v333"/>}
+      {(pageCount>0||capturing)&&!podMode&&!guided?<button type="button" className="scan-camera-done-v333" disabled={finishing} onClick={close} aria-label={pageCount?`Review (${pageCount})`:'Finish capture'}><Icon name="check"/><span>{finishing?'Finishing…':'Done'}</span></button>:<span className="scan-camera-header-space-v333"/>}
     </header>
     <div ref={containerRef} className="scan-camera-view-v333">
       <video ref={videoRef} autoPlay playsInline muted/>

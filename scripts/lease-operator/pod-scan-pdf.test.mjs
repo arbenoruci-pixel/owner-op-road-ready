@@ -99,7 +99,7 @@ test('17 iPhone photos can be selected together and all 17 pages are exported', 
   assert.ok(pdf.size <= 3*1024*1024);
 });
 
-test('BOL and POD keep the native page dimensions when JPEG quality alone fits the PDF budget', async t => {
+test('BOL, POD and receipt PDFs keep the native page dimensions when JPEG quality alone fits the PDF budget', async t => {
   const width=3024, height=4032;
   globalThis.Image=class {
     naturalWidth=width;
@@ -116,7 +116,7 @@ test('BOL and POD keep the native page dimensions when JPEG quality alone fits t
   })};
   t.after(()=>{delete globalThis.Image;delete globalThis.document;});
   const preview=new Blob([new Uint8Array(3_200_000)],{type:'image/jpeg'});
-  for (const purpose of ['bol','pod']) {
+  for (const purpose of ['bol','pod','maintenance']) {
     const pdf=await buildPodScanPdf([{width,height,preview}],'FINE-PRINT',purpose);
     const doc=await PDFDocument.load(await pdf.arrayBuffer());
     const objects=doc.getPage(0).node.Resources().lookup(PDFName.of('XObject'),PDFDict);

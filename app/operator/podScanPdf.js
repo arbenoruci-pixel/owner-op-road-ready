@@ -47,7 +47,7 @@ async function fitPage(page, budget, purpose) {
     }
     // Keep native barcode modules when a modest JPEG quality reduction alone
     // fits the attachment. Dense multi-page packets still use measured resizing.
-    if (purpose !== 'maintenance' && longEdge > 3000 && page.file.size <= budget * 5) {
+    if (longEdge > 3000 && page.file.size <= budget * 5) {
       const nativeBytes = await encode(longEdge, .88);
       if (nativeBytes <= budget || (nativeBytes <= budget * 1.6 && await encode(longEdge, .75) <= budget)) return best;
     }

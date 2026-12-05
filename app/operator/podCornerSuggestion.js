@@ -1,10 +1,10 @@
-import {isPaperQuad, padPaperQuad} from '../../scripts/scanner-paper/paperQuality.js';
+import {isLongReceipt, isPaperQuad, padPaperQuad} from '../../scripts/scanner-paper/paperQuality.js';
 
 export function reviewedDocCorners(candidate, width, height) {
   const points = candidate?.corners;
   if (!Array.isArray(points) || points.length !== 4 ||
       points.some(p => !Number.isFinite(p?.x) || !Number.isFinite(p?.y)) ||
-      !isPaperQuad(points, width, height)) return null;
+      !(isPaperQuad(points, width, height) || candidate.narrowReceipt && isLongReceipt(points,width,height))) return null;
   // The manual editor and the PDF warp both expect a clockwise perimeter.
   const [a,b,c] = points;
   if ((b.x-a.x)*(c.y-b.y) - (b.y-a.y)*(c.x-b.x) <= 0) return null;
@@ -76,7 +76,7 @@ export async function readCapturedBoundary(file, capture, image, detectPaper, pr
 export async function suggestPodCorners(processed, purpose, predict) {
   const manifest = processed.result.metadata.captureManifest;
   const previous = manifest.boundary;
-  if ((purpose !== 'bol' && purpose !== 'pod') || !previous.needsReview ||
+  if (!purpose || !previous.needsReview ||
       previous.captureGeometry === 'multiple-sheets' ||
       previous.captureGeometry === 'partial-page-review' ||
       previous.captureGeometry === 'paper-contour-review' ||

@@ -32,7 +32,7 @@ export function closeBoundaryChannels(frame) {
 }
 
 // Normalized corners in perimeter order. Measure angles in source pixels.
-export function isPaperQuad(points, width, height) {
+export function isPaperQuad(points, width, height, minimumArea = .25) {
   if (points?.length !== 4 || width <= 1 || height <= 1) return false;
   const limit = Math.cos(65 * Math.PI / 180) + 1e-12;
   let twiceArea = 0, winding = 0;
@@ -47,7 +47,21 @@ export function isPaperQuad(points, width, height) {
     winding = turn;
     twiceArea += p.x * q.y - q.x * p.y;
   }
-  return Math.abs(twiceArea) > .5;
+  return Math.abs(twiceArea) > 2 * minimumArea;
+}
+
+// A complete thermal roll can cover less than a quarter of the camera while
+// spanning most of its height. Accept this geometry only after the detector
+// has verified the four physical paper sides and ink in the saved/live pixels.
+export function isLongReceipt(points, width, height) {
+  if (!isPaperQuad(points, width, height, .09)) return false;
+  const edges = points.map((p, i) => {
+    const q = points[(i+1)%4];
+    return Math.hypot((p.x-q.x)*width, (p.y-q.y)*height);
+  });
+  const pairA = (edges[0] + edges[2])/2, pairB = (edges[1] + edges[3])/2;
+  const long = Math.max(pairA,pairB), short = Math.min(pairA,pairB);
+  return long >= 2.1*short && long >= .66*Math.min(width,height);
 }
 
 export function padPaperQuad(points) {
