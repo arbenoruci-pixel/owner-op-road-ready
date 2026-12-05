@@ -138,7 +138,16 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
     const bytes = probeContext.getImageData(0, 0, probeWidth, probeHeight).data;
     const result = new Uint8Array(probeWidth * probeHeight);
     for (let i = 0; i < result.length; i++) result[i] = (bytes[i*4] + bytes[i*4+1]*2 + bytes[i*4+2]) / 4;
-    return result;
+    // Average neighboring samples. Tiny hand movement across carpet or fine
+    // print otherwise looks like a different scene even with a steady outline.
+    const averaged = new Uint8Array(result.length);
+    for (let y=0; y<probeHeight; y++) for (let x=0; x<probeWidth; x++) {
+      const i=y*probeWidth+x;
+      averaged[i]=(4*result[i] + result[y*probeWidth+Math.max(0,x-1)] +
+        result[y*probeWidth+Math.min(probeWidth-1,x+1)] + result[Math.max(0,y-1)*probeWidth+x] +
+        result[Math.min(probeHeight-1,y+1)*probeWidth+x])/8;
+    }
+    return averaged;
   }
 
   function hideOutline() {
@@ -161,15 +170,16 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
 
   function readyForShutter(frame, corners, sharp) {
     if (!sharp) { steady = null; return false; }
-    if (!steady || frame.at - steady.last > maxAge+cadence || sceneChanged(steady.signature,frame.signature) ||
-        corners.some((p,i) => Math.hypot(p.x-steady.corners[i].x, p.y-steady.corners[i].y) > .025)) {
-      steady = {corners, signature:frame.signature, first:frame.at, last:frame.at, time:frame.time, serial:frame.serial, count:1};
+    if (!steady || frame.at - steady.at > maxAge+cadence || sceneChanged(steady.signature,frame.signature) ||
+        corners.some((p,i) => Math.hypot(p.x-steady.corners[i].x, p.y-steady.corners[i].y) > .038)) {
+      steady = {corners, signature:frame.signature, at:frame.at, time:frame.time, serial:frame.serial};
       return false;
     }
     // When a camera freezes, timers may continue evaluating the same frame.
     if (Number.isFinite(frame.time) && steady.time === frame.time && steady.serial===frame.serial) return false;
-    steady.last = frame.at; steady.time = frame.time; steady.serial = frame.serial; steady.count++;
-    return steady.count >= 3 && frame.at - steady.first >= 700;
+    // Capture on the first corroborating fresh exposure; the green frame is
+    // shown by the shutter only once it has frozen the matching pixels.
+    return true;
   }
 
   async function detect(sample, frame) {
@@ -179,15 +189,22 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
       if (document.hidden || performance.now() - frame.at > maxAge) { clear(); return; }
       const sig = signature(video);
       if (!matches(frame, video.videoWidth, video.videoHeight, sig)) { clear(); return; }
+      if (result?.multipleSheets) {
+        clear();
+        onOutline(null, false, false, false, true);
+        return;
+      }
       if (!result?.corners) {
+        steady = null;
         if (previousPage && sceneChanged(previousPage.scene || previousPage, sig)) {
           if (awaySince === null) awaySince = frame.at;
           else if (frame.at-awaySince >= 180) previousPage = null;
         } else awaySince = null;
         // One missed reading on an unchanged page should not flash the line
         // off. A miss never extends the lifetime of the last actual detection.
-        if (displayed && (performance.now() - displayed.at > briefMissMs ||
-            !matches(displayed, video.videoWidth, video.videoHeight, sig))) clear();
+        if (!displayed) onOutline(null);
+        else if (performance.now() - displayed.at > briefMissMs ||
+            !matches(displayed, video.videoWidth, video.videoHeight, sig)) clear();
         return;
       }
       const corners = smooth(result.corners, displayed?.corners);

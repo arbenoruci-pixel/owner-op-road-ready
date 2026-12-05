@@ -139,12 +139,12 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
     const reposition=()=>setFrame(fitRect(containerRef.current,video.videoWidth,video.videoHeight));
     reposition();
     video.addEventListener('resize',reposition);
-    const preview=watchLivePage(video,findLivePageCorners,(points,sharp,samePage,clipped)=>{
+    const preview=watchLivePage(video,findLivePageCorners,(points,sharp,samePage,clipped,multipleSheets)=>{
       if(busy.current||finishRequested.current)return;
-      setCorners(points);
-      if(clipped)setGuidance('Move back to show all four corners');
+      if(multipleSheets)setGuidance('Move closer to one page');
+      else if(clipped)setGuidance('Move back to show all four corners');
       else if(samePage)setGuidance('Show the next page or tap Take photo');
-      else setGuidance(points ? (sharp ? 'Hold steady · Auto capture' : 'Hold steady to focus') : 'Fit the whole page in view');
+      else setGuidance(points ? (sharp ? 'Hold steady' : 'Hold steady to focus') : 'Fit the whole page in view');
     }, {
       previousCameraScene:lastAcceptedScene || previousCameraScene,
       isSharp:(image,corners)=>guidedPageIsSharp(assessDocumentQuality,image,corners),
@@ -193,13 +193,14 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
     };
     timer=setTimeout(tick,150);return()=>{cancelled=true;clearTimeout(timer);sample.width=sample.height=1;};
   },[liveMode,retryKey,podMode,sampleInterval,guided]);
-  async function deliver(file,capture=null){
-    setCorners(null);setReady(false);setGuidance('Preparing page…');
-    const accepted=await onCapture?.(file,capture);
+  async function deliver(file,capture=null,acceptedScene=null){
+    if(!guided)setCorners(null);
+    setReady(false);setGuidance('Preparing page…');
+    const accepted=guided ? await onCapture?.(file,capture,acceptedScene) : await onCapture?.(file,capture);
     if(accepted===false)return false;
     if(alive.current){
       tracking.current=null;captureWindow.current=null;setCorners(null);setReady(false);
-      setGuidance(finishRequested.current?'Finishing captured page…':guided?'Page captured · Show the next page':'Page captured · Done or show the next sheet');
+      setGuidance(finishRequested.current?'Finishing captured page…':guided?'Page captured':'Page captured · Done or show the next sheet');
     }
     return true;
   }
@@ -240,7 +241,9 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
         if(automatic&&!liveSceneSignature)return false;
       }
       pageLock.current=lockCapturedPage(observation.current?.detection,reference);
-      setCapturing(true);setCorners(null);setReady(false);setOptions(false);setError('');setGuidance('Capturing…');
+      // The green frame acknowledges the exposure we have just frozen.
+      setCorners(guided&&automatic ? livePageCorners : null);
+      setCapturing(true);setReady(false);setOptions(false);setError('');setGuidance('Capturing…');
       if(guided){
         const epoch=cameraEpoch.current;
         const isCurrent=()=>alive.current && epoch===cameraEpoch.current && !finishRequested.current && !document.hidden;
@@ -249,7 +252,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
         const file=still?.file || await canvasToFileV3(best,'road-ready-camera.jpg',.99);
         const reading={width:still?.width || best.width,height:still?.height || best.height,detection:{found:false,confidence:0}};
         if(!isCurrent())return false;
-        const accepted=await deliver(file,bindCapture(file,reading,{method:'live-page-frame',livePageCorners}));
+        const accepted=await deliver(file,bindCapture(file,reading,{method:'live-page-frame',livePageCorners}),liveSceneSignature);
         if(accepted&&alive.current)setLastAcceptedScene(liveSceneSignature);
         return accepted;
       }
@@ -293,7 +296,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
       if(!file)file=await canvasToFileV3(best,'road-ready-camera.jpg',.99);
       if(alive.current)await deliver(file,bindCapture(file,bestReading,{method,fallbackReason,stillMilliseconds,...(smallPrintReview?{smallPrintReview:true}:{})}));
     }catch(cause){pageLock.current=null;if(alive.current)setError(cause.message||'Could not add this page. Try again.');return false;}
-    finally{if(best)best.width=best.height=1;busy.current=false;if(alive.current){setCapturing(false);if(finishRequested.current)finishClose();}}
+    finally{if(best)best.width=best.height=1;busy.current=false;if(alive.current){if(guided)setCorners(null);setCapturing(false);if(finishRequested.current)finishClose();}}
   }
   captureRef.current=capture;
   async function nativeChanged(event){const file=event.target.files?.[0];event.target.value='';if(!file||busy.current||finishRequested.current||limit.current)return;busy.current=true;pageLock.current=lockCapturedPage(observation.current?.detection,observation.current?.signature);setCapturing(true);setCorners(null);setOptions(false);setError('');try{await deliver(file);}catch(cause){pageLock.current=null;if(alive.current)setError(cause.message||'Could not add this page.');}finally{busy.current=false;if(alive.current){setCapturing(false);if(finishRequested.current)finishClose();}}}
@@ -314,7 +317,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
     </header>
     <div ref={containerRef} className="scan-camera-view-v333">
       <video ref={videoRef} autoPlay playsInline muted/>
-      {points&&frame.width>0&&opened&&!capturing&&!capturePreview&&<svg viewBox={`0 0 ${frame.width+frame.x*2} ${frame.height+frame.y*2}`} preserveAspectRatio="none" className="scan-camera-outline-v333" data-live-page-outline={guided?'true':undefined} aria-hidden="true">{guided ? <>
+      {points&&frame.width>0&&opened&&(guided?capturing:!capturing)&&!capturePreview&&<svg viewBox={`0 0 ${frame.width+frame.x*2} ${frame.height+frame.y*2}`} preserveAspectRatio="none" className="scan-camera-outline-v333" data-live-page-outline={guided?'true':undefined} aria-hidden="true">{guided ? <>
         <polygon points={points} fill="rgba(22,190,102,.06)" stroke="#44ef86" strokeWidth="3" vectorEffect="non-scaling-stroke"/>
         {corners.map((point,i)=><circle key={i} cx={frame.x+point.x*frame.width} cy={frame.y+point.y*frame.height} r="4" fill="#44ef86" stroke="#133523" strokeWidth="1"/>)}
       </> : <polygon points={points} fill={ready?'rgba(38,190,125,.18)':'rgba(56,163,255,.08)'} stroke={ready?'#26be7d':'#38a3ff'} strokeWidth="2" vectorEffect="non-scaling-stroke"/>}</svg>}

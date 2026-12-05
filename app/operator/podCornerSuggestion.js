@@ -77,6 +77,7 @@ export async function suggestPodCorners(processed, purpose, predict) {
   const manifest = processed.result.metadata.captureManifest;
   const previous = manifest.boundary;
   if ((purpose !== 'bol' && purpose !== 'pod') || !previous.needsReview ||
+      previous.captureGeometry === 'multiple-sheets' ||
       previous.captureGeometry === 'partial-page-review' ||
       previous.captureGeometry === 'paper-contour-review' ||
       previous.captureGeometry === 'capture-file-mismatch' ||

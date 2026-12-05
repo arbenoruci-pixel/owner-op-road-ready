@@ -46,19 +46,27 @@ function formEvidence(corners,light,w,h,threshold) {
     const dx=b.x*(w-1)-a.x,dy=b.y*(h-1)-a.y,len=Math.hypot(dx,dy);
     return {...a,dx,dy,nx:-dy/len,ny:dx/len};
   });
+  let clearSides=0;
   for (const side of lines) {
-    let checked=0,good=0;
+    let checked=0,good=0,wide=0;
     for (let k=1;k<20;k++) {
       const x=side.x+side.dx*k/20,y=side.y+side.dy*k/20;
       const at=d=>read(x+side.nx*d*unit,y+side.ny*d*unit);
-      const outside=[at(-.018),at(-.045),at(-.075)].filter(Number.isFinite);
+      // A neighboring page can begin just beyond the strip of exposed floor.
+      const outside=[at(-.018),at(-.038)].filter(Number.isFinite);
       if (!outside.length) continue;
       checked++;
       const surrounding=Math.max(...outside), interior=Math.max(at(.025),at(.05));
-      if (surrounding<threshold && interior>threshold && interior-surrounding>=35) good++;
+      if (surrounding<threshold && interior>threshold && interior-surrounding>=35) {
+        good++;
+        const further=at(-.075);
+        if (!Number.isFinite(further) || further<threshold) wide++;
+      }
     }
     if (checked<6||good<.68*checked) return false;
+    if (wide>=.68*checked) clearSides++;
   }
+  if(clearSides<2) return false;
   let printed=0, cells=0, occupied=new Uint8Array(16), scanned=0;
   for(let y=4;y<h-4;y+=2)for(let x=4;x<w-4;x++){
     if(lines.some(s=>(x-s.x)*s.nx+(y-s.y)*s.ny<4)) continue;
@@ -190,4 +198,70 @@ export function findPaperContour(image) {
 export function fastPaperCorners(image) {
   const candidate=findPaperContour(image);
   return candidate && !candidate.clipped ? candidate.corners : null;
+}
+
+// Two adjacent sheets can resemble a single wide form to the corner model.
+// Look for separate, similarly sized bright surfaces with exposed background
+// between them. A narrow sliver of the next sheet is fine during close-ups.
+export function hasMultipleSheets(image) {
+  if (!image?.data || Math.min(image.width,image.height)<60) return false;
+  const scale=112/Math.max(image.width,image.height);
+  const w=Math.round(image.width*scale), h=Math.round(image.height*scale);
+  if (Math.min(w,h)<32) return false;
+  const light=new Uint8Array(w*h), hist=new Uint32Array(256);
+  for (let y=0; y<h; y++) for (let x=0; x<w; x++) {
+    const i=4*(Math.floor((y+.5)*image.height/h)*image.width+Math.floor((x+.5)*image.width/w));
+    const value=(image.data[i]+2*image.data[i+1]+image.data[i+2])>>2;
+    light[y*w+x]=value;
+    hist[value]++;
+  }
+  const floor=percentile(hist,light.length,.18), paper=percentile(hist,light.length,.88);
+  if (paper-floor<48 || paper<110) return false;
+  const threshold=floor+.60*(paper-floor);
+  // Isolated bright carpet fibers can bridge the gap between two pages.
+  const mask=new Uint8Array(w*h);
+  for(let y=1; y<h-1; y++) for(let x=1; x<w-1; x++) {
+    const i=y*w+x;
+    if(Math.min(light[i],light[i-1],light[i+1],light[i-w],light[i+w])>threshold) mask[i]=1;
+  }
+  const queue=new Int32Array(mask.length), sheets=[];
+  for (let start=0; start<mask.length; start++) {
+    if (!mask[start]) continue;
+    let left=w,right=0,top=h,bottom=0,head=0,count=1;
+    mask[start]=0;queue[0]=start;
+    while(head<count) {
+      const i=queue[head++],x=i%w,y=Math.floor(i/w);
+      left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
+      for (const n of [x>0?i-1:-1,x+1<w?i+1:-1,i-w,i+w]) {
+        if(n>=0 && n<mask.length && mask[n]) {mask[n]=0;queue[count++]=n;}
+      }
+    }
+    const width=right-left+1,height=bottom-top+1;
+    if (count<.04*mask.length || count>.48*mask.length || count<.58*width*height ||
+        Math.min(width,height)<.54*Math.max(width,height)) continue;
+    for (const other of sheets) {
+      if (Math.min(count,other.count)<.55*Math.max(count,other.count)) continue;
+      const xOverlap=Math.min(right,other.right)-Math.max(left,other.left);
+      const yOverlap=Math.min(bottom,other.bottom)-Math.max(top,other.top);
+      const adjacent=(xOverlap<=1 && yOverlap>.65*Math.min(height,other.height)) ||
+        (yOverlap<=1 && xOverlap>.65*Math.min(width,other.width));
+      if (!adjacent) continue;
+      // Sample the gap at several heights/widths. A line of dark ink inside
+      // one sheet has a different tone from the surrounding surface.
+      const horizontal=xOverlap<=1;
+      let exposed=0;
+      for(let k=1;k<=7;k++) {
+        const t=k/8;
+        const x=horizontal?(Math.min(right,other.right)+Math.max(left,other.left))/2:Math.max(left,other.left)+xOverlap*t;
+        const y=horizontal?Math.max(top,other.top)+yOverlap*t:(Math.min(bottom,other.bottom)+Math.max(top,other.top))/2;
+        const i=Math.round(y)*w+Math.round(x), stride=horizontal?1:w;
+        // A slightly tilted gap drifts sideways from the bounding-box center.
+        if ([light[i-stride],light[i],light[i+stride]].some(value =>
+            value<threshold && Math.abs(value-floor)<45)) exposed++;
+      }
+      if(exposed>=4) return true;
+    }
+    sheets.push({left,right,top,bottom,width,height,count});
+  }
+  return false;
 }

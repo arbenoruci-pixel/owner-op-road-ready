@@ -185,8 +185,9 @@ test('guided BOL/POD rearms after failed processing and captures successive page
   function Driver(){
     const [count,setCount]=React.useState(0);
     return React.createElement(Camera,{profile:'pod',pageCount:count,maxPages:4,findLivePageCorners,onCancel:()=>{reviewed=count;},
-      onCapture:async(file,meta)=>{
+      onCapture:async(file,meta,scene)=>{
         assert.ok(file instanceof File);
+        assert.ok(scene?.print, 'a new camera can suppress the last page without attaching pixels to the document');
         assert.equal(meta.method,'live-page-frame');
         assert.equal(meta.livePageCorners.length,4);
         assert.equal(meta.liveSceneSignature,undefined);
@@ -210,6 +211,8 @@ test('guided BOL/POD rearms after failed processing and captures successive page
     assert.equal(attempts,0,'a detected page cut off by the frame waits for the driver');
     assert.equal(camera.root.findByProps({role:'status'}).children.join(''),'Move back to show all four corners');
     assert.equal(button('Take photo').props.disabled,false);
+    const green=()=>camera.root.findAllByProps({'data-live-page-outline':'true'});
+    assert.equal(green().length,0,'clipped sheet does not display a capture confirmation');
     clipped=false;
     await advance(3200);
     assert.equal(attempts,2,'a declined capture has a fresh automatic attempt');
@@ -217,6 +220,7 @@ test('guided BOL/POD rearms after failed processing and captures successive page
     assert.equal(button('Take photo').props.disabled,true);
     await advance(3000);
     assert.equal(attempts,2,'pending delivery is exclusive');
+    assert.equal(green().length,1,'four green corners acknowledge the exposure while it is being prepared');
     await act(async()=>releaseFirst());
     assert.equal(reviewButton().children.join(''),'Review (1)');
     await advance(2400);

@@ -69,6 +69,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   const working = useRef(false);
   const submitting = useRef(false);
   const reviewedPdf = useRef(null);
+  const lastCameraScene = useRef(null);
   const [pages, setPages] = useState([]);
   const [selected, setSelected] = useState(0);
   const [replaceIndex, setReplaceIndex] = useState(null);
@@ -130,10 +131,11 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     setView('camera');
   }
 
-  async function addPhotos(files, source, capture = null) {
+  async function addPhotos(files, source, capture = null, cameraScene = null) {
     if (!files.length || working.current) return false;
-    const continuous = liveDocument && source === 'camera' && capture?.method === 'live-page-frame' && !replacing;
-    if (!continuous) setView('pages');
+    // Keep the shutter confirmation visible until the new page is ready to review.
+    const guidedShot = liveDocument && source === 'camera' && capture?.method === 'live-page-frame';
+    if (!guidedShot) setView('pages');
     setReplaceIndex(null);
     const addedToScan = await run('Preparing page…', async () => {
       const incoming = [];
@@ -156,12 +158,12 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
       const next = pages.slice();
       const at = replacing ? replaceIndex : next.length;
       next.splice(at, replacing ? 1 : 0, ...added);
+      lastCameraScene.current = cameraScene;
       setPages(next);
       setSelected(at);
       setReplaceIndex(null);
-      if (!continuous || next.length >= pageLimit) setView('pages');
     });
-    if (!addedToScan && mounted.current) setView('pages');
+    if (guidedShot && mounted.current) setView('pages');
     return addedToScan && mounted.current;
   }
 
@@ -172,6 +174,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   }
 
   function removePage() {
+    lastCameraScene.current = null;
     setPages(pages.filter((_, i) => i !== selected));
     setSelected(Math.max(0, Math.min(selected, pages.length - 2)));
     setReplaceIndex(null);
@@ -241,11 +244,12 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     onCancel={event => { event.preventDefault(); leave(); }}>
     {view === 'camera' ? <div className={css.cameraStage} data-live-document={liveDocument || undefined}>
       <CameraAdapterV3 profile="pod" onCancel={leave}
+        previousCameraScene={liveDocument && pages.length && !replacing ? lastCameraScene.current : null}
         pageCount={liveDocument ? pages.length - (replacing ? 1 : 0) : 0}
         maxPages={pageLimit}
         contextLabel={liveDocument ? 'Scan ' + documentLabel : undefined}
         findLivePageCorners={liveDocument ? findLivePageCorners : undefined}
-        onCapture={(file, capture) => addPhotos([file], 'camera', capture)}/>
+        onCapture={(file, capture, cameraScene) => addPhotos([file], 'camera', capture, cameraScene)}/>
       <button className={css.importButton} type="button" disabled={Boolean(busy)} onClick={() => setView('import')}>Import</button>
     </div>
     : view === 'crop' && crop ? <ReviewScreenV3 session={crop} processing={Boolean(busy)} status={busy} error={error}
@@ -317,8 +321,8 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
         {error && <p className={css.error} role="alert">{error}</p>}
         {review && <footer className={css.footer}>
           <button type="button" disabled={Boolean(busy)} onClick={adjust}><ScanIcon name="frame"/>Adjust edges</button>
-          {canAdd && <button type="button" disabled={Boolean(busy)} onClick={() => openCamera()}><ScanIcon name="camera"/>Add page</button>}
-          <button type="button" disabled={Boolean(busy)} className={css.primary} onClick={upload}>{receipt ? (uploading ? 'Preparing…' : 'Use receipt') : bol ? (uploading ? 'Saving…' : 'Save BOL') : (uploading ? 'Uploading…' : 'Upload POD')}</button>
+          {canAdd && <button type="button" className={liveDocument ? css.primary : undefined} disabled={Boolean(busy)} onClick={() => openCamera()}><ScanIcon name="camera"/>{liveDocument ? 'Add more' : 'Add page'}</button>}
+          <button type="button" disabled={Boolean(busy)} className={canAdd && liveDocument ? undefined : css.primary} onClick={upload}>{receipt ? (uploading ? 'Preparing…' : 'Use receipt') : bol ? (uploading ? 'Saving…' : 'Save BOL') : (uploading ? 'Uploading…' : 'Upload POD')}</button>
         </footer>}
       </>}
     </div>}

@@ -1,6 +1,6 @@
 import {recoverPageBoundary} from './podPageBoundary.js';
 import {reviewPhotoContour} from './podCornerSuggestion.js';
-import {findPaperContour} from './fastPaperCorners.js';
+import {findPaperContour, hasMultipleSheets} from './fastPaperCorners.js';
 import {cleanPodExterior} from './podExterior.js';
 import {scannerEngineV3} from '../../source/src/modules/scan/v3/ScannerEngineV3.js';
 import {podCaptureGeometry} from '../../source/src/modules/scan/v3/captureGeometryV1104110.js';
@@ -55,7 +55,12 @@ export async function processPhoto(file, source, capture, aspectFromEdges = fals
   const image = session.workingImage;
   const initial = podCaptureGeometry(file, image, capture, session.detection);
   const recovered = recoverPageBoundary(image, session.detection, initial, capture);
-  const geometry = aspectFromEdges ? reviewPhotoContour(image, recovered, findPaperContour(image)) : recovered;
+  let geometry = recovered;
+  if (aspectFromEdges) {
+    geometry = hasMultipleSheets(image)
+      ? {review:true, reason:'multiple-sheets', corners:[{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}]}
+      : reviewPhotoContour(image, recovered, findPaperContour(image));
+  }
   const corners = preserveCornerOrderV3(geometry.corners);
   const [first, next] = corners;
   const degrees = Math.abs(Math.atan2((next.y - first.y) * image.height, (next.x - first.x) * image.width) * 180 / Math.PI);

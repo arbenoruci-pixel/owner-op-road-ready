@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {fastPaperCorners, findPaperContour} from '../../app/operator/fastPaperCorners.js';
+import {fastPaperCorners, findPaperContour, hasMultipleSheets} from '../../app/operator/fastPaperCorners.js';
 
 const width=250, height=340;
 const paper=[{x:35,y:32},{x:215,y:23},{x:224,y:284},{x:24,y:302}];
@@ -88,4 +88,24 @@ test('one slightly clipped diagonal tip offers bounded review corners and cannot
   assert.equal(fastPaperCorners(image),null);
   const missingTwo=diagonalScene([[.54,.16],[1.18,.39],[.48,.92],[-.28,.58]]);
   assert.equal(findPaperContour(missingTwo),null);
+});
+
+test('separate sheets need individual framing, while a sliver beside one close page is allowed', () => {
+  function sheets(rectangles) {
+    const image=scene({form:false});
+    for (const [left,top,right,bottom] of rectangles) {
+      for (let y=top;y<bottom;y++) for (let x=left;x<right;x++) {
+        const i=4*(y*width+x);
+        const ink=x>left+8 && x<right-8 && y>top+8 && y<bottom-8 && y%18<2 && x%13<8;
+        image.data.fill(ink?30:208,i,i+3);
+      }
+    }
+    return image;
+  }
+  const pair=sheets([[10,70,112,218],[122,69,228,216]]);
+  assert.equal(hasMultipleSheets(pair),true);
+  const close=sheets([[15,29,200,307],[213,39,250,311]]);
+  assert.equal(hasMultipleSheets(close),false);
+  assert.ok(fastPaperCorners(close));
+  assert.equal(hasMultipleSheets(scene()),false);
 });

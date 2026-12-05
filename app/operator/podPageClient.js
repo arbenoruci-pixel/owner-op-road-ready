@@ -1,7 +1,7 @@
 import {decodeImageFileV3} from '../../source/src/modules/scan/v3/imageUtilsV3.js';
 import {readCapturedBoundary, reviewedDocCorners, suggestPodCorners} from './podCornerSuggestion.js';
 import {processPhoto, renderCrop, renderLiveFrame} from './podPageRenderer.js';
-import {findPaperContour} from './fastPaperCorners.js';
+import {findPaperContour, hasMultipleSheets} from './fastPaperCorners.js';
 
 export {preparePodCrop} from './podPageRenderer.js';
 
@@ -32,6 +32,7 @@ async function runJob(job, fallback) {
 
 async function predictPageEdges(fullPhoto) {
   const input = await decodeImageFileV3(fullPhoto, {maxDimension:512});
+  if (hasMultipleSheets(input)) return null;
   const contour = findPaperContour(input);
   if (contour) return contour;
   const {predictDocCorners} = await import('./docAligner.js');
@@ -41,6 +42,7 @@ async function predictPageEdges(fullPhoto) {
 export async function findPodEdges(session) {
   // Measure the editor's upright pixels directly. Re-encoding and shrinking
   // a partly clipped sheet before fitting can shift a tip by several pixels.
+  if (hasMultipleSheets(session.workingImage)) return null;
   const candidate = findPaperContour(session.workingImage) || await predictPageEdges(session.reviewFile);
   return reviewedDocCorners(candidate, session.workingImage.width, session.workingImage.height);
 }
@@ -50,7 +52,7 @@ export async function processPodPage(file, source, capture = null, purpose = nul
     let boundary = {};
     try {
       const image = await decodeImageFileV3(file, {maxDimension:900});
-      boundary = await readCapturedBoundary(file, capture, image, findPaperContour, async pixels => {
+      if (!hasMultipleSheets(image)) boundary = await readCapturedBoundary(file, capture, image, findPaperContour, async pixels => {
         const {predictDocCorners} = await import('./docAligner.js');
         return predictDocCorners(pixels);
       });
