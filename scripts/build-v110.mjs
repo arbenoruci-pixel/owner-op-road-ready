@@ -233,6 +233,8 @@ steps.push('signed-coverage/install.mjs','signed-coverage/navigation.mjs','signe
 steps.push('terminal-zone/install.mjs','terminal-zone/ui.mjs','terminal-zone/driverZone.test.mjs',
   'verify-existing-events-not-converted-v9584.mjs','verify-hos-no-device-timezone-v9584.mjs',
   'terminal-zone/release.mjs','verify-isolation-locks-v110.mjs');
+steps.push('linked-loads/install.mjs','linked-loads/linkedLoads.test.mjs','lease-operator/legacy-folder-link.test.mjs',
+  'linked-loads/release.mjs','verify-isolation-locks-v110.mjs');
 const runAnchor="function run(command,args=[]){const result=spawnSync(command,args,{stdio:'inherit',shell:false});";
 if(original.split(runAnchor).length!==2)throw new Error('Legacy build runner anchor changed');
 const program=original.replace(runAnchor,"function run(command,args=[]){if(args[0])syncLegacyReleaseAssertions(args[0]);const result=spawnSync(command,args,{stdio:'inherit',shell:false});if(result.status!==0)console.error('Build checkpoint failed:',args[0]||command,'status',result.status,'signal',result.signal);")

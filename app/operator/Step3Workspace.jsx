@@ -8,6 +8,7 @@ import {usePortalClient} from './PortalSession.jsx';
 import {allRows,rows,loadOriginal,appointment,loadFields,driverSharedDocuments} from './portalData.js';
 import {currentWeek,moveDay,formatDay,weekStart,chicagoDay} from './financials.js';
 import DriverPay, {OwnPay} from './DriverPay.jsx';
+import LegacyHistory from './LegacyHistory.jsx';
 import StopArrivalGuide from './StopArrivalGuide.jsx';
 import BrokerCall from './BrokerCall.jsx';
 import BrokerEmail from './BrokerEmail.jsx';
@@ -637,6 +638,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    <button type="button" aria-label="Dismiss upload receipt" onClick={() => setReceipt(null)}>Close</button>
  </aside>}
  {tab==='load'&&<Loads transportFile={transportFile} onFilePicked={()=>setTransportFile(null)} operator={operator} driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={received=>{setReceipt(received);reload()}}/>}
+ {own && tab==='load' && <LegacyHistory key={session.user.id+':'+operator.id} accountId={session.user.id} operatorId={operator.id} refresh={refresh}/>}
  {tab==='pay'&&(own?<OwnPay key={session.user.id+':'+operator.id} viewerId={session.user.id} operator={operator} refresh={refresh}/>:<DriverPay key={session.user.id+':'+operator.id} viewerId={session.user.id} operator={operator} refresh={refresh} driverPreview={driverPreview}/>)}
  {tab==='docs' && (driverView || driverPreview ? <>
    <OperatorWallet operatorId={operator.id} refresh={refresh} portal/>

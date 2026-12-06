@@ -1,0 +1,42 @@
+.history.history {
+  background: var(--surface, white);
+  border-color: var(--line, #cdd9d8);
+  color: var(--fg, #182f3a);
+}
+.history > summary:focus-visible {
+  outline: 3px solid var(--accent, #086855);
+  outline-offset: -3px;
+}
+.history > div {
+  gap: 0;
+  padding-block: 0;
+  border-color: var(--line, #cdd9d8);
+}
+.history a {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  min-height: 44px;
+  font-size: .95rem;
+  font-weight: 650;
+  color: var(--accent, #086855);
+}
+.row, .pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .25rem .65rem;
+  padding-block: .65rem;
+  border-bottom: 1px solid var(--line, #d8e1e0);
+}
+.row > div {
+  flex: 1 1 11rem;
+  display: grid;
+  min-width: 0;
+  font-size: .93rem;
+}
+.row small {
+  color: var(--muted, #52666c);
+  font-size: .84rem;
+}

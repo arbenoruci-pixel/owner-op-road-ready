@@ -1,0 +1,6 @@
+.rr-linked-status{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 12px;margin:12px 0;color:#164268;background:#eef6ff;border:1px solid #cbdff4;border-radius:14px;font-size:14px;font-weight:650;overflow-wrap:anywhere}
+.rr-linked-status button,.rr-smart .rr-linked-status button{background:transparent;border:0;color:#1354a1;min-height:44px;font-weight:700;font-size:14px;padding:4px}
+.rr-smart .rr-linked-label{display:inline-flex;width:fit-content;font-size:12px;font-weight:700;border-radius:6px;padding:4px 7px;background:#e3effe;color:#174b8a}
+.rr-smart .rr-linked-open{display:block;text-align:center;color:#155198;font-weight:700;padding:12px;margin-top:14px;border:1px solid #bed3ed;border-radius:12px}
+.rr-smart .rr-linked-info{font-size:14px;color:var(--rr-muted,#49637d);margin:12px 0;overflow-wrap:anywhere}
+.rr-business-shell .rr-smart .rr-linked-open{color:var(--rr-text);border-color:var(--rr-line)}

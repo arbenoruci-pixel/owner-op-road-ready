@@ -4,6 +4,9 @@ import {readBusinessStore, BUSINESS_STORE_EVENT} from '../business/businessStore
 import {readOwnerOpsStoreV102, OWNER_OPS_STORE_EVENT_V102} from '../owneros/ownerOpsStoreV102.js';
 import {listVaultDocumentsV102, openVaultDocumentV102} from '../owneros/documentVaultV102.js';
 import {monthlyRecords} from './month.js';
+import {useMyLoad,MyLoadStatus} from '../owneros/useMyLoad.jsx';
+import {linkMonth} from '../owneros/linkedLoads.js';
+import {openSource} from '../owneros/documentActionsV110415.js';
 import QuarterlyMileage from './QuarterlyMileage.jsx';
 import TruckAuditScreen from './TruckAuditScreen.jsx';
 import './smartImport.css';
@@ -40,8 +43,15 @@ export default function MonthlyRecords({state = {}, onBack, onImport, onDocument
     events.forEach(event => window.addEventListener(event, refresh));
     return () => { live = false; events.forEach(event => window.removeEventListener(event, refresh)); };
   }, []);
-  const model = useMemo(() => monthlyRecords({month, state, owner, business, documents, driverId, today}), [month, state, owner, business, documents, driverId, today]);
+  const bridge=useMyLoad(!auditView && (!driverId || driverId==='driver_primary'));
+  const model = useMemo(() => linkMonth(monthlyRecords({month, state, owner, business, documents, driverId, today}),bridge.folders,documents), [month, state, owner, business, documents, driverId, today,bridge.folders]);
   async function original(document) {
+    if (document.myLoadOriginal) {
+      setError('');
+      try { await openSource(document); }
+      catch (err) { setError(err.message || 'Could not open this MyLoad original.'); }
+      return;
+    }
     const result = await openVaultDocumentV102(document);
     if (!result.ok) setError('The original is not available on this device yet. Open Documents to check its saved or cloud copy.');
   }
@@ -67,7 +77,11 @@ export default function MonthlyRecords({state = {}, onBack, onImport, onDocument
       <Card title="Fuel" value={money(model.totalFuel)} detail={`${model.gallons.toFixed(3)} US gal · ${model.fuel.length} transactions`}>
         {model.sourceLinksToReview ? <p>{model.sourceLinksToReview} transactions need a source link checked.</p> : null}<button type="button" onClick={onImport}>Import fuel</button>
       </Card>
-      <Card title="Loads & documents" value={`${model.loads.length} loads`} detail={`${model.files.length} source documents touch this month`}><button type="button" onClick={onDocuments}>Open documents</button></Card>
+      <Card title="Loads & documents" value={`${model.loads.length} loads`} detail={`${model.files.length} source documents touch this month`}>
+        {model.myLoadCount ? <p>{model.myLoadCount} from your MyLoad workspace this month</p> : null}
+        {bridge.source.status!=='loaded' && <MyLoadStatus bridge={bridge}/>}
+        <button type="button" onClick={onDocuments}>Open documents</button>
+      </Card>
       <Card title="Expenses & settlements" value={money(model.totalExpenses)} detail={`${model.expenses.length} expenses · ${model.tolls.length} tolls · ${model.settlements.length} settlements`}><button type="button" onClick={onDocuments}>Review source documents</button></Card>
       <Card title="Safety & IRP documents" value={`${model.expiring.length} expiry dates to review`} detail="Saved wallet documents dated through this month."><button type="button" onClick={onWallet}>Open Wallet</button></Card>
     </div>
