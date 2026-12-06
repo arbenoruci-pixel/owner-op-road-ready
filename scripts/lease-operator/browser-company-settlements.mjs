@@ -29,7 +29,7 @@ const docs=[...week(relay,101,15,21,'$1,300.00'),...week(freight,201,22,28,'$777
 const load={id:id(303),operator_id:freight,load_type:'FREIGHT',load_number:'7041',broker_name:'Fixture freight',
   status:'closed',actual_delivery_date:'2026-11-24',pickup_at:'2026-11-23T18:00:00Z',pickup_timezone:'America/Chicago',
   pickup_address:'Chicago, IL',delivery_address:'Madison, WI',gross_cents:97000,updated_at:'2026-11-24T19:00:00Z'};
-const reads=new Set(['rr_lease_open_driver_workspace','rr_company_office_operators','rr_company_my_offices',
+const reads=new Set(['rr_company_freight_week','rr_lease_open_driver_workspace','rr_company_office_operators','rr_company_my_offices',
   'rr_company_pending_admin_invites','rr_lease_pod_invoice_drafts','rr_company_billing_status','rr_driver_notices',
   'rr_lease_step3_pod_status','rr_driver_open_terminal_loads','rr_lease_pod_correction_loads','rr_driver_detention_stops',
   'rr_lease_driver_weekly_cost_rates','rr_lease_wallet_download_chunk','rr_driver_stop_mail_receipts','rr_lease_driver_route']);
@@ -53,6 +53,10 @@ async function run(browser,admin,width){
     }
     if(name==='rr_lease_open_driver_workspace'&&!admin)return reply(operators);
     if(!opened)return false;
+    if(name==='rr_company_freight_week'){
+      assert.ok(!admin);const {p_operator_id,p_week}=req.postDataJSON();assert.equal(p_operator_id,selected);
+      return reply({operator_id:selected,week_start:p_week,source_hash:'a'.repeat(64),revision:0,eligible:false,schedules:[],extras:[]});
+    }
     if(name==='rr_company_my_offices')return reply([{owner_id:owner,role:admin?'admin':'owner'}]);
     if(name==='rr_company_office_operators')return reply([...operators,{...operators[1],id:id(90),carrier_user_id:id(99),driver_name:'Foreign driver'}]);
     if(name==='rr_company_pending_admin_invites'||name==='rr_lease_pod_invoice_drafts'||name==='rr_company_billing_status')return reply([]);

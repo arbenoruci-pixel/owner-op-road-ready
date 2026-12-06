@@ -11,6 +11,7 @@ import {companyLoadDraft,dispatchChanges,loadFieldsEdit,ruleFields,stopFields} f
 import CompanyTripProgress from './CompanyTripProgress.jsx';
 import CompanyBilling from './CompanyBilling.jsx';
 import DriverPay from './DriverPay.jsx';
+import CompanyFreightWeek from './CompanyFreightWeek.jsx';
 import {billingLabel,isBilled,readCompanyBilling} from './companyBilling.js';
 import {companyTripStatus,companyTripStops} from './companyTripStatus.js';
 import css from './companyDirectory.module.css';
@@ -275,7 +276,9 @@ function DriverLoads({operator,refresh,onOpen,inbox=false,summary,viewerId}){
     <button type="button" aria-pressed={!showPay} onClick={()=>setView('loads')}>Loads</button>
     <button type="button" aria-pressed={showPay} onClick={()=>setView('settlements')}>Settlements</button>
   </div>}
-  {showPay?<DriverPay key={operator.id} operator={operator} viewerId={viewerId} refresh={refresh} driverPreview company/>:
+  {showPay?<CompanyFreightWeek operator={operator} viewerId={viewerId}>
+    <DriverPay key={operator.id} operator={operator} viewerId={viewerId} refresh={refresh} driverPreview company/>
+  </CompanyFreightWeek>:
   <ReadState state={state}>{({data,count,partial,next})=><>
     <small className={inbox?jump.count:undefined}>{count} {count===1?'load':'loads'}{partial?' on this page':''}</small>
     {inbox?<LoadInbox loads={data} refresh={refresh} onOpen={onOpen} summary={summary}/>:data.map(l=><button key={l.id} className={css.row} onClick={()=>onOpen(l.id)}><strong>#{l.load_number} · {l.broker_name}</strong>

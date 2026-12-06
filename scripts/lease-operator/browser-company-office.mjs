@@ -6,7 +6,7 @@ const {chromium}=await import(process.env.PLAYWRIGHT_MODULE||'playwright');
 const origin=new URL(process.env.TEST_OPERATOR_ORIGIN||'http://127.0.0.1:3000').origin;
 assert.ok(['127.0.0.1','localhost'].includes(new URL(origin).hostname));
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
-const reads=new Set(['rr_lease_open_driver_workspace','rr_company_my_offices','rr_company_office_operators',
+const reads=new Set(['rr_company_freight_week','rr_lease_open_driver_workspace','rr_company_my_offices','rr_company_office_operators',
   'rr_company_pending_admin_invites','rr_driver_notices','rr_driver_open_terminal_loads','rr_driver_detention_stops',
   'rr_lease_pod_correction_loads','rr_lease_driver_weekly_cost_rates','rr_lease_step3_pod_status','rr_lease_driver_route',
   'rr_driver_stop_mail_receipts','rr_lease_pod_invoice_drafts','rr_company_billing_status','rr_lease_step3_worklist',
@@ -49,6 +49,12 @@ async function run(browser,admin,width){
     }
     if(url.pathname==='/api/operator/intake/review')return reply({intake,pods:[],amazon:[]});
     if(url.pathname==='/api/operator/imports/review')return admin?reply({error:'Report temporarily unavailable'},503):reply({});
+    if(name==='rr_company_freight_week'){
+      assert.equal(admin,false);
+      const {p_operator_id,p_week}=req.postDataJSON();
+      assert.equal(p_operator_id,one);
+      return reply({operator_id:p_operator_id,week_start:p_week,revision:0,source_hash:'a'.repeat(64),schedules:[],extras:[],eligible:false});
+    }
     if(name==='rr_lease_step3_worklist')return reply({settlements});
     if(name==='rr_lease_step3_company_summary'){summary++;return reply({pendingFirstLineEvents:0});}
     if(name==='rr_lease_settlement_totals'){

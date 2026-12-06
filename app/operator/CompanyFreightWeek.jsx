@@ -1,0 +1,220 @@
+'use client';
+import React,{useEffect,useRef,useState} from 'react';
+import {usePortalClient} from './PortalSession.jsx';
+import {chicagoDay,currentWeek,formatDay,moveDay,weekStart} from './financials.js';
+import {usd} from './portalData.js';
+import {freightWeek} from './freightWeek.js';
+import CompanyDocumentViewer from './CompanyDocumentViewer.jsx';
+import s from './freightWeek.module.css';
+
+const kinds={other:'Deduction',advance:'Advance',eld:'ELD setup',drug_test:'Drug test',credit:'Credit'};
+const date=day=>new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',timeZone:'UTC'}).format(new Date(day+'T12:00:00Z'));
+const cents=value=>{
+  const m=/^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(value.trim());
+  return m?Number(m[1])*100+Number((m[2]||'').padEnd(2,'0')):null;
+};
+const cost=v=>v?'−'+usd(v):usd(0);
+const uniqueRef=value=>value.trim().replace(/\s+/g,' ').toLowerCase();
+const amountText=n=>(n/100).toFixed(2);
+function validate(data,id,week){
+  if(data?.operator_id!==id||data.week_start!==week||!Number.isSafeInteger(data.revision)||
+    !/^[0-9a-f]{64}$/.test(data.source_hash)||!Array.isArray(data.schedules)||!Array.isArray(data.extras))
+    throw Error('Refresh to check this driver and week.');
+  return data;
+}
+async function readWeek(client,id,week){
+  const {data,error}=await client.rpc('rr_company_freight_week',{p_operator_id:id,p_week:week});
+  if(error)throw Error('Could not check the settlement. Reopen it as the carrier owner.');
+  return validate(data,id,week);
+}
+
+function WithHistory({children}){
+  return children?<details className={s.history}><summary>Statement history &amp; ledger</summary>{children}</details>:null;
+}
+
+export default function CompanyFreightWeek({operator,viewerId,initialWeek,children}){
+  if(!operator||!viewerId||viewerId!==operator.carrier_user_id||operator.workspace_kind!=='leased')return children??null;
+  return <Weekly key={operator.id+':'+(initialWeek||'')} operator={operator} initialWeek={initialWeek}>{children}</Weekly>;
+}
+
+function Weekly({operator,initialWeek,children}){
+  const client=usePortalClient(),id=operator.id;
+  const [now,tick]=useState(()=>new Date()),thisWeek=currentWeek(now),lastWeek=moveDay(thisWeek,-7);
+  const [week,setWeek]=useState(()=>initialWeek||(chicagoDay(now)===moveDay(thisWeek,6)?thisWeek:lastWeek));
+  const [pending,setPending]=useState(true),[error,setError]=useState(''),[raw,setRaw]=useState(null);
+  const [retry,reload]=useState(0),[changed,change]=useState(false),[busy,setBusy]=useState(false);
+  useEffect(()=>{
+    const update=()=>tick(new Date());
+    const interval=setInterval(update,60000);
+    document.addEventListener('visibilitychange',update);
+    return ()=>{clearInterval(interval);document.removeEventListener('visibilitychange',update);};
+  },[]);
+  useEffect(()=>{
+    let live=true;
+    setPending(true);setError('');setRaw(null);
+    readWeek(client,id,week).then(v=>{if(live)setRaw(v);}).catch(e=>{if(live)setError(e.message);})
+      .finally(()=>{if(live)setPending(false);});
+    return ()=>{live=false;};
+  },[client,id,week,retry]);
+  function pick(next){
+    if(busy||next>thisWeek||next<'2000-01-03'||changed&&!window.confirm('Discard your unsaved settlement edits?'))return;
+    change(false);setPending(true);setRaw(null);setWeek(next);reload(v=>v+1);
+  }
+  if(raw&&!raw.eligible&&!initialWeek)return children??null;
+  return <>
+    <section className={s.week} aria-label="Weekly settlement" data-operator-update-pending={busy||changed||undefined}>
+      <header className={s.heading}><h3>Weekly settlement</h3>
+        <button type="button" className={s.link} disabled={busy||pending} onClick={()=>pick(week)}>Refresh</button>
+      </header>
+      <div className={s.nav}>
+        <button type="button" disabled={busy||pending} onClick={()=>pick(moveDay(week,-7))} aria-label="Previous week">‹</button>
+        <label><strong>{date(week)} – {date(moveDay(week,6))}, {moveDay(week,6).slice(0,4)}</strong>
+          <span>Mon – Sun · Chicago time</span>
+          <input aria-label="Choose a day in the settlement week" value={week} type="date" min="2000-01-03" max={chicagoDay(now)}
+            disabled={busy||pending} onChange={e=>{if(e.target.value)pick(weekStart(e.target.value));}}/>
+        </label>
+        <button type="button" disabled={busy||pending||week>=thisWeek} onClick={()=>pick(moveDay(week,7))} aria-label="Next week">›</button>
+      </div>
+      <div className={s.presets}>{[[lastWeek,'Last week'],[thisWeek,'This week']].map(([k,name])=>
+        <button type="button" key={k} disabled={busy||pending} aria-pressed={week===k} onClick={()=>week!==k&&pick(k)}>{name}</button>)}</div>
+      {pending?<p role="status">Matching deliveries and receipts…</p>:error?<p role="alert">{error}</p>:
+        raw?.eligible&&raw.status==='draft'?
+          <Review key={week+':'+retry} client={client} raw={raw} active={week===thisWeek} change={change} busy={busy} setBusy={setBusy}
+            onSave={fresh=>{change(false);setRaw(fresh);}}/>:
+          <p role="status">{raw?.eligible?'This statement is locked. See the recorded statement.':'Use the existing statement for this week.'}</p>}
+    </section>
+    {raw?.eligible&&raw.status==='draft'?<WithHistory>{children}</WithHistory>:children}
+  </>;
+}
+
+function Records({title,count,total,lines,positive=false,expanded=false}){
+  return <details className={s.records} open={expanded||undefined}>
+    <summary><b>{title} <small>{count}</small></b><strong data-credit={positive}>{total}</strong></summary>
+    {!lines.length&&<p>No items this week.</p>}
+    {lines.map((r,i)=><div className={s.row} key={i}><div><b>{r.label}</b><small>{r.date&&date(r.date)+' · '}{r.detail}</small></div>
+      <span>{r.amountCents<0?cost(-r.amountCents):usd(r.amountCents)}</span></div>)}
+  </details>;
+}
+
+function Review({client,raw,active,change,setBusy,busy,onSave}){
+  const [edits,edit]=useState({}),[modal,setModal]=useState(''),[error,fail]=useState(''),[note,notice]=useState('');
+  const [pdf,show]=useState(null),locked=useRef(false);
+  const dirty=Object.keys(edits).length>0,extras=edits.extras??raw.extras;
+  let m;
+  try{m=freightWeek(raw,edits);}catch{return <p role="alert">Check source amounts and refresh this week before continuing.</p>;}
+  const entries=(...kinds)=>m.lines.filter(r=>kinds.includes(r.kind));
+  const scheduled=raw.schedules;
+  const stale=raw.saved_hash&&raw.source_hash!==raw.saved_hash;
+  const blocked=m.blockers.length>0;
+  const hasActivity=Boolean(m.loadCount||m.fuelCount||extras.length||raw.ledger.length||raw.revision);
+  function adjust(next){
+    edit(next);change(Boolean(Object.keys(next).length));setModal('');notice('');fail('');
+  }
+  function editor(next){setModal(next);fail('');notice('');}
+  async function act(action){
+    if(locked.current)return;
+    locked.current=true;setBusy(true);fail('');notice('');
+    try{
+      if(action==='save'){
+        const {data,error}=await client.rpc('rr_company_save_freight_week',{
+          p_operator_id:raw.operator_id,p_week:raw.week_start,p_revision:raw.revision,p_source_hash:raw.source_hash,
+          p_extras:extras,p_insurance_cents:edits.insuranceCents??null,p_eld_cents:edits.eldCents??null,
+        });
+        if(error)throw Error(({40001:'The week changed. Refresh before saving.',23505:'This reference was used before. Check the original charge.'})[error.code]||
+          (error.code==='22023'?error.message:'Could not confirm the save. Refresh this week before retrying.'));
+        const v=validate(data,raw.operator_id,raw.week_start);
+        if(!v.eligible||v.saved_hash!==v.source_hash||v.revision<raw.revision)throw Error('Refresh to verify the saved draft.');
+        onSave(v);adjust({});notice('Draft saved · No payment issued');
+      }else{
+        const {buildWeeklyStatement}=await import('./weeklyStatement.js');
+        const fresh=await readWeek(client,raw.operator_id,raw.week_start);
+        if(fresh.source_hash!==raw.source_hash||fresh.revision!==raw.revision||fresh.status!=='draft'||!fresh.eligible)
+          throw Error('This week changed. Refresh before opening a new PDF.');
+        const snapshot=freightWeek(fresh);
+        if(active)snapshot.warnings.unshift('Week still open. New deliveries and fuel receipts can change the amount.');
+        const file=await buildWeeklyStatement({...snapshot,status:active||!raw.revision?'Preview':'Draft'});
+        show(file);
+      }
+    }catch(e){fail(e.message||'Could not check this week. Refresh and try again.');}
+    finally{locked.current=false;setBusy(false);}
+  }
+  return <>
+    <div className={s.net} data-hold={blocked||m.netCents<=0}>
+      <div><b>{blocked?'Partial balance':m.netCents<0?'Balance to review':'Estimated check'}</b>
+        <small>{dirty?'Unsaved':stale?'Changed':active?'Week open':raw.revision?'Draft saved':'Draft'}</small></div>
+      <strong>{usd(m.netCents)}</strong>
+      <p>{m.payee} · {date(m.statementDate)}</p>
+      <p>{active?'Closes':'Closed'} Monday at 12:00 AM CT{m.netCents<=0?' · No check due':''}</p>
+    </div>
+    {(blocked||m.warnings.length>0)&&<details className={s.alerts} open={blocked||undefined}>
+      <summary>{blocked?'Check on hold':'Review before paying'} · {m.blockers.length+m.warnings.length}</summary>
+      {[...m.blockers,...m.warnings].map((w,i)=><p key={i}>{w}</p>)}
+    </details>}
+    <div className={s.breakdown}>
+      <Records title="Completed loads" count={m.loadCount} total={usd(m.grossCents)} lines={entries('load')} positive expanded={m.loadCount<=3}/>
+      <Records title="Carrier fee" total={cost(m.feeCents)} lines={entries('fee')}/>
+      <Records title="Fuel" count={m.fuelCount} total={cost(m.fuelCents)} lines={entries('fuel')}/>
+      <div className={s.row}><b>Insurance <small>Weekly</small></b><span>{cost(m.insuranceCents)}</span></div>
+      <div className={s.row}><b>ELD <small>Weekly</small></b><span>{m.eldCents?cost(m.eldCents):scheduled.some(x=>x.kind==='eld')?'$0.00':'Not set'}</span></div>
+      <button type="button" disabled={busy} className={s.link} onClick={()=>editor('rates')}>Edit weekly costs</button>
+    </div>
+    {modal==='rates'&&<form className={s.editor} onSubmit={e=>{
+      e.preventDefault();const f=new FormData(e.currentTarget),next={...edits};
+      for(const kind of ['insurance','eld']){
+        if(!f.has(kind))continue;
+        const val=f.get(kind).trim(),key=kind+'Cents';
+        if(val==='')continue;
+        const n=cents(val);
+        if(n===null||n>100000000){fail('Enter a valid weekly amount.');return;}
+        if(n!==m[key])next[key]=n;
+      }
+      adjust(next);
+    }}>
+      <h4>Weekly costs</h4><p>Applies from {formatDay(raw.week_start)} until changed. Enter 0 to stop a charge.</p>
+      {['insurance','eld'].map(k=>{
+        const fixed=scheduled.some(x=>x.kind===k&&x.source==='contract')||raw.ledger.some(l=>l.entry_type===k.toUpperCase()&&l.status!=='VOID');
+        return <label key={k}>{k==='eld'?'ELD':'Insurance'} {fixed?'· On file':'· $ per week'}
+          <input disabled={fixed} name={k} inputMode="decimal" defaultValue={m[k+'Cents']?amountText(m[k+'Cents']):''} placeholder="0.00"/></label>;
+      })}
+      <div className={s.actions}><button type="button" onClick={()=>editor('')}>Cancel</button><button className={s.primary}>Apply costs</button></div>
+    </form>}
+    <section className={s.once}>
+      <header className={s.heading}><h4>One-time items</h4><button disabled={busy} type="button" className={s.link} onClick={()=>editor('add')}>+ Add item</button></header>
+      {!extras.length&&<p>No extra deductions or credits.</p>}
+      {extras.map((x,i)=><div className={s.row} key={x.reference}><div><b>{x.description}</b><small>{x.reference}</small></div>
+        <div><span data-credit={x.kind==='credit'}>{x.kind==='credit'?'+'+usd(x.amount_cents):cost(x.amount_cents)}</span>
+          <button type="button" className={s.link} aria-label={'Remove '+x.description} disabled={busy} onClick={()=>{
+            if(window.confirm('Remove '+x.description+' from this draft?'))adjust({...edits,extras:extras.filter((_,j)=>i!==j)});
+          }}>Remove</button></div></div>)}
+      {modal==='add'&&<form className={s.editor} onSubmit={e=>{
+        e.preventDefault();const f=new FormData(e.currentTarget);
+        const kind=f.get('kind'),description=f.get('description').trim(),reference=f.get('reference').trim(),amount_cents=cents(f.get('amount'));
+        if(!description||reference.length<3||!amount_cents||amount_cents>100000000){fail('Enter a reason, positive amount and reference of at least 3 characters.');return;}
+        if([...extras.map(x=>x.reference),...raw.ledger.map(l=>l.source_reference||'')].some(x=>uniqueRef(x)===uniqueRef(reference))){
+          fail('This reference is already on this settlement.');return;
+        }
+        adjust({...edits,extras:[...extras,{kind,description,reference,amount_cents}]});
+      }}>
+        <label>Item type<select name="kind">{Object.entries(kinds).map(([k,l])=><option key={k} value={k}>{l}</option>)}</select></label>
+        <label>Reason<input name="description" required maxLength={160} placeholder="e.g. Tire repair"/></label>
+        <label>Amount ($)<input name="amount" required inputMode="decimal" placeholder="0.00"/></label>
+        <label>Reference<input name="reference" required maxLength={120} placeholder="Receipt or unique reference"/></label>
+        <div className={s.actions}><button type="button" onClick={()=>editor('')}>Cancel</button><button className={s.primary}>Add to draft</button></div>
+      </form>}
+    </section>
+    {m.extrasCents>0&&<Records title="Extra deductions" lines={entries('deduction').filter(x=>x.label!=='ELD'||!['Weekly','Already recorded'].includes(x.detail))} total={cost(m.extrasCents)}/>}
+    {m.creditsCents>0&&<Records title="Credits" lines={entries('credit')} positive total={'+'+usd(m.creditsCents)}/>}
+    {error&&<p role="alert">{error}</p>}{note&&<p className={s.saved} role="status">{note}</p>}
+    {!modal&&<>
+      {(dirty||stale||!raw.revision&&hasActivity)&&<div className={s.actions}>
+        {dirty&&<button type="button" disabled={busy} onClick={()=>adjust({})}>Discard edits</button>}
+        <button type="button" className={s.primary} disabled={busy} onClick={()=>act('save')}>{busy?'Checking…':'Save draft'}</button>
+      </div>}
+      {!dirty&&!stale&&hasActivity&&<button type="button" disabled={busy} className={s.primary} onClick={()=>act('preview')}>
+        {busy?'Checking…':blocked||m.netCents<=0?'View statement PDF':'Preview check & statement'}</button>}
+      {!hasActivity&&!dirty&&<p>No deliveries or fuel recorded for this week.</p>}
+      <p className={s.caption}>Office draft only. Payments and issued statements stay separate.</p>
+    </>}
+    {pdf&&<CompanyDocumentViewer file={pdf} previewOnly onClose={()=>show(null)}/>}
+  </>;
+}

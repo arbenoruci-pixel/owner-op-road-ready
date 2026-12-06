@@ -86,7 +86,7 @@ function matches(filter,value){
   if(filter.startsWith('in.('))return filter.slice(4,-1).split(',').includes(String(value));
   throw new Error('Unsupported fixture filter '+filter);
 }
-const readOnly=new Set(['rr_lease_open_driver_workspace','rr_lease_driver_route','rr_lease_pod_invoice_drafts','rr_lease_step3_worklist',
+const readOnly=new Set(['rr_company_freight_week','rr_lease_open_driver_workspace','rr_lease_driver_route','rr_lease_pod_invoice_drafts','rr_lease_step3_worklist',
   'rr_company_invoice_request_status','rr_company_billing_status',
   'rr_lease_step3_firstline_proofs','rr_lease_step3_company_summary','rr_driver_notices','rr_company_my_offices',
   'rr_company_office_operators','rr_company_pending_admin_invites','rr_driver_stop_mail_receipts','rr_lease_step3_pod_status',
@@ -94,6 +94,9 @@ const readOnly=new Set(['rr_lease_open_driver_workspace','rr_lease_driver_route'
 async function run(browser,width,mode){
   let opened=false;
   const admin=mode==='admin',empty=mode==='empty',failure=mode==='failure';
+  // visit() signs in as user 11. A delegated admin works in a different owner's office.
+  const officeOwner=admin?id(91):owner;
+  const officeOperators=operators.map(o=>({...o,carrier_user_id:officeOwner}));
   const writes=[],focused=[];
   const session=await visit(browser,{width,height:width<375?680:844},{profile:'carrier',intercept:async({url,req,route})=>{
     if(req.method()==='OPTIONS')return false;
@@ -103,11 +106,11 @@ async function run(browser,width,mode){
       writes.push(req.method()+' '+name);
       await route.abort();return true;
     }
-    if(name==='rr_lease_open_driver_workspace')return reply(operators);
-    if(name==='rr_company_office_operators')return reply([...operators,
+    if(name==='rr_lease_open_driver_workspace'&&!admin)return reply(operators);
+    if(name==='rr_company_office_operators')return reply([...officeOperators,
       {...operators[1],id:id(890),carrier_user_id:id(899),driver_name:'Foreign driver'}]);
     if(name==='rr_company_pending_admin_invites')return reply([]);
-    if(name==='rr_company_my_offices')return reply([{role:admin?'admin':'owner',owner_id:owner}]);
+    if(name==='rr_company_my_offices')return reply([{role:admin?'admin':'owner',owner_id:officeOwner}]);
     if(!opened)return false;
     if(name==='rr_lease_loads'){
       if(failure&&params.get('operator_id')?.startsWith('in.')){
@@ -142,6 +145,12 @@ async function run(browser,width,mode){
       assert.ok(params.get('operator_id')&&!params.get('operator_id').includes(id(890)));
       assert.equal(params.get('status'),'eq.draft');
       return reply(empty||failure?[]:[settlement]);
+    }
+    if(name==='rr_company_freight_week'){
+      assert.equal(admin,false);
+      const {p_operator_id,p_week}=req.postDataJSON();
+      assert.equal(p_operator_id,settlement.operator_id);
+      return reply({operator_id:p_operator_id,week_start:p_week,revision:0,source_hash:'a'.repeat(64),schedules:[],extras:[],eligible:false});
     }
     if(name==='rr_lease_step3_worklist')return reply({settlements:[settlement]});
     return false;

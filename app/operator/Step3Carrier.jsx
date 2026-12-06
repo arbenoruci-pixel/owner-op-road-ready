@@ -5,6 +5,7 @@ import CompanyInbox from './CompanyInbox.jsx';
 import CompanyOriginalLink from './CompanyOriginalLink.jsx';
 import DriverNotices from './DriverNotices.jsx';
 import DriverPay from './DriverPay.jsx';
+import CompanyFreightWeek from './CompanyFreightWeek.jsx';
 import CarrierPodInvoiceInbox from './PodInvoiceDrafts.jsx';
 import {usePortalClient} from './PortalSession.jsx';
 import {allRows,rows} from './portalData.js';
@@ -257,7 +258,9 @@ function OfficeTools({operators,ownerId,viewerId=ownerId,refresh,done,podLoadId,
          {leased.map(o=><option key={o.id} value={o.id}>{o.driver_name} · {o.company_name}</option>)}
        </select>
      </label>}
-     {selected&&<DriverPay key={selected.id} operator={selected} viewerId={viewerId} refresh={refresh} driverPreview company/>}
+     {selected&&<CompanyFreightWeek operator={selected} viewerId={viewerId}>
+       <DriverPay key={selected.id} operator={selected} viewerId={viewerId} refresh={refresh} driverPreview company/>
+     </CompanyFreightWeek>}
      <ReadState state={work}>{()=><>
        <h3>Weekly settlement controls ({settlements.length})</h3>
        {settlements.map(s=><SettlementControl key={s.id} s={s} done={done} refresh={refresh}/>)}
@@ -306,7 +309,7 @@ function OfficeTools({operators,ownerId,viewerId=ownerId,refresh,done,podLoadId,
  </div>;
 }
 
-function SettlementReview({target,refresh,done}){
+function SettlementReview({target,refresh,done,operator,viewerId}){
  const client=usePortalClient();
  const state=useRead(()=>rpc(client,'rr_lease_step3_worklist'),[client,refresh,target.settlementId]);
  return <section aria-label="Settlement review" className={css.stack}>
@@ -314,7 +317,7 @@ function SettlementReview({target,refresh,done}){
    <ReadState state={state}>{work=>{
      const draft=work.settlements?.find(s=>s.id===target.settlementId&&s.operator_id===target.operatorId&&
        s.status==='draft'&&s.week_start===target.weekStart);
-     return draft?<SettlementControl s={draft} focused done={done} refresh={refresh}/>:<p role="status">This draft is no longer available for review.</p>;
+     return draft?<CompanyFreightWeek operator={operator} viewerId={viewerId} initialWeek={draft.week_start}><SettlementControl s={draft} focused done={done} refresh={refresh}/></CompanyFreightWeek>:<p role="status">This draft is no longer available for review.</p>;
    }}</ReadState>
  </section>;
 }
@@ -331,7 +334,7 @@ export default function CarrierControl(props){
      <div className={css.bar}><button type="button" onClick={showInbox}>‹ Drivers &amp; loads</button><h3>Office tools</h3></div>
      {props.tools}{team}<OfficeTools key={props.operators.map(o=>o.id).join(',')} {...props} openInvoices={office==='invoices'}/>
    </div>:<CompanyInbox key={JSON.stringify([props.ownerId,...props.operators.map(o=>o.id)])} {...props} team={team} openOffice={showOffice}
-     renderSettlement={target=><SettlementReview target={target} refresh={props.refresh} done={props.done}/>}
+     renderSettlement={target=><SettlementReview target={target} operator={props.operators.find(o=>o.id===target.operatorId)} viewerId={props.viewerId||props.ownerId} refresh={props.refresh} done={props.done}/>}
      renderInvoice={(id,operatorId)=><CarrierPodInvoiceInbox key={id} loadId={id} operatorId={operatorId} refresh={props.refresh} done={props.done} onClear={showInvoices}/>}/>}
  </>;
 }
