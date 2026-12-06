@@ -1,3 +1,4 @@
+import {withOrderBolFields,orderBolDeliveryNote} from './orderBol.js';
 import {bolCopy} from './bolCopy.js';
 import {withCopyFields} from './copyFields.js';
 import {normalizeInput,evidenceFor} from './input.js';
@@ -156,8 +157,8 @@ function extractField(pages, spec, dateContext=null) {
 export function fieldsForProfile(pages,kind,dateContext=null) {
   const profile=PROFILES.find(p=>p.id===kind);
   const fields=profile?Object.fromEntries(Object.entries(profile.fields).map(([key,spec])=>[key,extractField(pages,spec,dateContext)])):{};
-  if(kind==='bol'){fields.bolNumber=corroborateBolReference(pages,fields.bolNumber);return withCopyFields(withBolRowTotals(reconcileBolMeasurements(fields),pages),pages);}
-  return kind==='pod'?withCopyFields(withBolRowTotals(fields,pages),pages):fields;
+  if(kind==='bol'){fields.bolNumber=corroborateBolReference(pages,fields.bolNumber);return withOrderBolFields(withCopyFields(withBolRowTotals(reconcileBolMeasurements(fields),pages),pages),pages);}
+  return kind==='pod'?withOrderBolFields(withCopyFields(withBolRowTotals(fields,pages),pages),pages):fields;
 }
 
 export function describeGroups(groups,pages,identities) {
@@ -174,7 +175,7 @@ export function describeGroups(groups,pages,identities) {
     const copy=fields.shipperNumber?.value&&groupPages.length===1&&bolCopy(groupPages[0]);
     const deliveryReview=group.kind==='bol'&&groupPages.length===1&&!group.boundaryReview&&
       (copy?.receiverReview?{reason:'receiver_print',evidence:copy.evidence.receiverReview}:
-        fields.bolNumber?.status==='supported'&&shortFormDeliveryNote(groupPages[0]));
+        (fields.bolNumber?.status==='supported'&&shortFormDeliveryNote(groupPages[0]))||orderBolDeliveryNote(groupPages[0]));
     return {...group,...(deliveryReview?{deliveryReview}:{}),...sourcePageScope(groupPages),label:profile?.label||'Uncategorized document',description:describeReaderDocument(groupPages),fields,checks,requiresReview:true,canAutoFile:false};
   });
 }

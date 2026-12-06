@@ -50,6 +50,57 @@ function printedReference(page,field,label) {
   return found ? normalize(field.value) : '';
 }
 
+// A driver can resolve a disputed character on the original. Recheck the
+// labeled OCR slices here so a typed value or a copied correction cannot file.
+function printedBolChoice(documentId,page,candidate,ref) {
+  const value=candidate.value;
+  if (!value || value!==candidate.rawValue || value!==ref?.quote || ref.matchIssue ||
+      ref.pageId!==page.id || ref.pageNumber!==page.number || !Number.isInteger(ref.start) ||
+      !Number.isInteger(ref.end) || ref.start<0 || ref.end!==ref.start+value.length) return false;
+  const observation=page.observations.find(o=>o.id===ref.observationId);
+  const line=observation?.lines.find(l=>l.id===ref.lineId);
+  if (!line || ref.sourceImageId!==observation.sourceImageId || ref.source!==observation.source ||
+      ref.sourceImageId!==documentId+':'+page.id+':'+observation.id || observation.id==='original' ||
+      line.text.slice(ref.start,ref.end)!==value || line.text.slice(ref.end).trim()) return false;
+  const prefix=line.text.slice(0,ref.start).trim();
+  const label=/^(?:BOL|B\/L|BILL\s+(?:OF|PF|F)\s+LADING)\s*(?:NO\.?|NUMBER|#|:)\s*[:#]?$/i;
+  if (label.test(prefix)) return true;
+  // Some phone passes split "Bill" from "Lading No." or separate the ID.
+  // Use only the recorded label from this same observation and header row.
+  const box=line.box;
+  if (!box || box.y>=.24 || box.x<=.37 || (prefix && !/^LADING\s+(?:NO\.?|NUMBER|#)\s*:?$/i.test(prefix))) return false;
+  return candidate.labelEvidence?.some(e=>{
+    if (e.observationId!==observation.id || e.sourceImageId!==observation.sourceImageId ||
+        e.pageId!==page.id || e.pageNumber!==page.number || e.matchIssue) return false;
+    const left=observation.lines.find(l=>l.id===e.lineId);
+    return left?.box && left.text===e.quote && e.start===0 && e.end===left.text.length &&
+      left.box.x+left.box.width<=box.x && Math.abs(left.box.y+left.box.height/2-box.y-box.height/2)<.009 &&
+      (prefix ? /^Bill$/i.test(left.text) : label.test(left.text));
+  });
+}
+
+function confirmedBolReference(result,group,page,onPage) {
+  const field=group.fields.bolNumber,{correction,candidates,value}=field;
+  if (!value || field.issues?.length || group.reference!==value || correction?.origin!=='human' ||
+      correction.confirmed!==true || correction.documentId!==result.documentId || correction.groupId!==group.id ||
+      correction.field!=='bolNumber' || correction.rawValue!==value || correction.value!==value ||
+      correction.sourceQuote!==value || !onPage(correction.sourcePage) || correction.sourcePage.boxScope!=='page' ||
+      !Array.isArray(candidates) || !Array.isArray(result.corrections)) return '';
+  const last=result.corrections.filter(c=>c.groupId===group.id && c.field==='bolNumber').at(-1);
+  if (JSON.stringify(last)!==JSON.stringify(correction)) return '';
+  const choices=new Set();
+  let selected=false;
+  for (const candidate of candidates) {
+    if (!/\d/.test(candidate.value) || candidate.value.length>40) continue;
+    for (const ref of candidate.evidence || []) {
+      if (!printedBolChoice(result.documentId,page,candidate,ref)) continue;
+      choices.add(candidate.value);
+      if (candidate.value===value && JSON.stringify(ref)===JSON.stringify(correction.evidence)) selected=true;
+    }
+  }
+  return selected && choices.size>=2 && choices.size<=4 ? normalize(value) : '';
+}
+
 function reviewedPodMatches(result,folder,candidates,date,raw,folderNumbers) {
   if (result?.engine!=='owned-smart-reader' || !result.documentId || result.pageCount!==1 ||
       result.pages?.length!==1 || result.documents?.length!==1 || result.automaticReading?.ready ||
@@ -73,7 +124,8 @@ function reviewedPodMatches(result,folder,candidates,date,raw,folderNumbers) {
       !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
       new Date(date).toISOString().slice(0,10)!==date || (folder.deliveryDate && folder.deliveryDate!==date)) return false;
 
-  const bol=printedReference(page,bolNumber,/^\s*(?:BOL|B\/L|BILL OF LADING)\s*(?:NO\.?|NUMBER|#|:)\s*[:#]?\s*$/i);
+  const bol=bolNumber?.status==='confirmed' ? confirmedBolReference(result,group,page,onPage) :
+    printedReference(page,bolNumber,/^\s*(?:BOL|B\/L|BILL OF LADING)\s*(?:NO\.?|NUMBER|#|:)\s*[:#]?\s*$/i);
   if (bol.length<4 || !/\d/.test(bol) || normalize(group.reference)!==bol || folder.shipmentAmbiguous ||
       folder.brokerIdentityConflict || (raw?.bolNo && normalize(raw.bolNo)!==bol)) return false;
   const matches=candidates.filter(c=>

@@ -35,6 +35,8 @@ BASE_PROFILES.find(p=>p.id==='bol').variants.push({
   signals:[/^\s*NAME\s+OF\s+CARRIER\s*:/i,/^\s*CONSIGNED\s*TO\s*:/i,/^\s*TOTAL\s+WEIGHT\s*:/i],
 });
 const bolParties=BASE_PROFILES.find(p=>p.id==='bol').fields;
+bolParties.sealNumber={label:'Seal number',kind:'identifier',required:false,displayWhenFound:true};
+bolParties.externalDocumentNumber={label:'External document number',kind:'identifier',required:false,displayWhenFound:true};
 bolParties.shipmentNumber={label:'Shipment number',kind:'identifier',required:false,displayWhenFound:true,shortFormField:'shipmentNumber'};
 for(const key of ['bolNumber','shipper','consignee','carrier','trailerNumber','documentDate'])bolParties[key].shortFormField=key;
 // Combined BOL/delivery is an explicit BOL label; standalone delivery and

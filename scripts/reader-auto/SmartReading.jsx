@@ -5,18 +5,25 @@ import {readDocumentAutomatically} from './readerAiFallbackV110398.js';
 import {originalDigest} from '../../../../lib/reader-ai/read.js';
 import {partialShippingPage} from '../../../../packages/smart-reader-core/src/shortFormDelivery.js';
 import {deliveryChoice,confirmDeliveryChoice} from '../../../../lib/reader-ai/deliveryReview.js';
+import {bolChoices,confirmBolChoice} from '../../../../lib/reader-ai/bolChoices.js';
 import {applyAutomaticReading} from '../../../../lib/reader-ai/automatic.js';
 import {SMART_READING_VERSION} from '../../../../lib/reader-ai/smartReading.js';
 import {withAiAbort} from '../../../../lib/reader-ai/diagnostics.js';
 import styles from './CompactReadingV1104101.module.css';
 
-function DeliveryCheck({file,disabled,onChoose,allowBol}){
-  const [url,setUrl]=useState(''),[deliveryDate,setDate]=useState('');
+function useOriginal(file){
+  const [url,setUrl]=useState('');
   useEffect(()=>{
+    if(!file){setUrl('');return;}
     const objectUrl=URL.createObjectURL(file);
     setUrl(objectUrl);
     return ()=>URL.revokeObjectURL(objectUrl);
   },[file]);
+  return url;
+}
+
+function DeliveryCheck({url,disabled,onChoose,allowBol}){
+  const [deliveryDate,setDate]=useState('');
   return <div>
     <p>Check the receiver’s signature and date on the original. Pickup signatures alone belong to the BOL.</p>
     {url?<div className={styles.original}><img src={url} alt="Original page for checking the delivery signature"/></div>:null}
@@ -48,7 +55,8 @@ export default function SmartReading(props){
       const diagnostic={state,reason,httpStatus,limitScope,outputIssue,model,version};
       if(stage.state!=='completed'){
         latest.current.onConfirm({...latest.current.result,automaticReadingDiagnostic:diagnostic});
-        finish('attention',stage.message);return;
+        finish('attention',outputIssue==='invalid_schema'&&['bol','pod'].includes(group.kind)
+          ?'The AI check failed. Review the details read from this page.':stage.message);return;
       }
       const originalHash=await originalDigest(file.arrayBuffer());
       if(stage.version!==SMART_READING_VERSION||stage.pageNumber!==page.number||stage.originalHash!==originalHash)throw new Error('The original could not be verified. Read it again.');
@@ -67,11 +75,22 @@ export default function SmartReading(props){
   },[analysis,result.documentId,page?.id,retry]);
   const chooseDelivery=mode!=='reading'&&file&&deliveryChoice(result,group);
   const checkedDelivery=group.typeCorrection?.origin==='human'&&group.typeCorrection.delivery;
-  if((mode==='local'||mode==='legacy')&&!chooseDelivery&&!checkedDelivery)return <CompactReading {...props} autoRead={mode==='legacy'&&result.pageCount===1&&!analysis.automaticReadingStage&&!analysis.userSelectedTypeV11036}/>;
+  const choices=mode!=='reading'&&file?bolChoices(result,group):[];
+  const url=useOriginal(chooseDelivery||choices.length?file:null);
+  const shortDate=group.fields.documentDate?.issues?.includes('short_date_requires_review')&&
+    group.fields.documentDate.status==='needs_review'&&group.fields.documentDate.candidates[0]?.rawValue;
+  if((mode==='local'||mode==='legacy')&&!chooseDelivery&&!checkedDelivery&&!choices.length)return <CompactReading {...props} autoRead={mode==='legacy'&&result.pageCount===1&&!analysis.automaticReadingStage&&!analysis.userSelectedTypeV11036}/>;
   const shipping=['bol','pod'].includes(group.kind);
   const partial=shipping&&result.pageCount===1&&partialShippingPage(page);
   const visible=Object.entries(group.fields).filter(([,f])=>f.value&&(f.status==='confirmed'||
-    shipping&&mode!=='reading'&&f.status==='supported'&&(!result.automaticReading?.ready||f.calculation)));
+    (shipping||mode==='attention')&&mode!=='reading'&&f.status==='supported'&&(!result.automaticReading?.ready||f.calculation)));
+  function chooseNumber(value){
+    try{
+      const next=confirmBolChoice(latest.current.result,{documentId:result.documentId,groupId:group.id,pageId:page.id,
+        sourceImageId,expectedRevision:result.reviewRevision,userConfirmed:true,value});
+      onConfirm(next);setMode('done');setMessage('BOL number confirmed.');
+    }catch(error){setMode('attention');setMessage(error.message);}
+  }
   function choose(kind,deliveryDate){
     try{
       const next=confirmDeliveryChoice(latest.current.result,{documentId:result.documentId,groupId:group.id,pageId:page.id,
@@ -83,12 +102,26 @@ export default function SmartReading(props){
     <h3>{mode==='reading'?'Reading and checking…':chooseDelivery?'Possible proof of delivery (POD)':result.automaticReading?.ready?'Details ready':group.label}</h3>
     {partial?<p role="status">Page {partial.current} of {partial.total}. Only this page was scanned. Check the other pages for additional items or exceptions.</p>:null}
     {!chooseDelivery||mode==='attention'?<p role="status">{message}</p>:null}
-    {chooseDelivery?<DeliveryCheck file={file} disabled={disabled} onChoose={choose}
+    {choices.length?<div>
+      <b>Check the BOL number on the original</b>
+      {new Set(choices.map(c=>c.value.replace(/O/g,'0'))).size===1?<p>Check 0 (zero) and O (letter).</p>:null}
+      {!chooseDelivery&&url?<div className={styles.original}><img src={url} alt="Original page for checking the BOL number"/></div>:null}
+      {choices.map(c=><div className={styles.value} key={c.value}>
+        <button type="button" disabled={disabled||!url} onClick={()=>chooseNumber(c.value)}>Use {c.value}</button>
+        <span>{c.images.size===1?'Read once':'Read '+c.images.size+' times'}</span>
+      </div>)}
+      <button type="button" disabled={disabled} onClick={()=>onField('bolNumber')}>Enter another number</button>
+    </div>:null}
+    {chooseDelivery?<DeliveryCheck url={url} disabled={disabled} onChoose={choose}
       allowBol={!['deliveryDate','deliveredTo','loadNumber'].some(key=>group.fields[key]?.status==='confirmed')}/>:null}
     {checkedDelivery==='receiver_signed'&&!group.fields.deliveryDate?.value?<button type="button" disabled={disabled} onClick={()=>onField('deliveryDate')}>Enter delivery date</button>:null}
     <div className={styles.values}>{visible.map(([key,f])=><div className={styles.value} key={key}><span><b>{f.label}</b><br/>{f.value}</span><button type="button" disabled={disabled} onClick={()=>onField(key)}>Edit</button></div>)}</div>
+    {mode!=='reading'&&shortDate?<div className={styles.value}>
+      <span><b>Document date</b><br/>{shortDate}</span>
+      <button type="button" disabled={disabled} onClick={()=>onField('documentDate')}>Check date</button>
+    </div>:null}
     {mode==='reading'?<button type="button" onClick={()=>controller.current?.abort()}>Stop reading</button>:null}
-    {mode==='attention'&&!chooseDelivery?<><button type="button" disabled={disabled} onClick={()=>{setMode('reading');setMessage('Reading and checking the original…');setRetry(v=>v+1);}}>Read again</button><button type="button" disabled={disabled} onClick={()=>setMode('legacy')}>Check details</button></>:null}
-    {mode==='done'&&!chooseDelivery&&!checkedDelivery&&!result.automaticReading?.ready?<button type="button" disabled={disabled} onClick={()=>setMode('legacy')}>Check unclear details</button>:null}
+    {mode==='attention'&&!chooseDelivery&&!checkedDelivery&&!choices.length?<><button type="button" disabled={disabled} onClick={()=>{setMode('reading');setMessage('Reading and checking the original…');setRetry(v=>v+1);}}>Read again</button><button type="button" disabled={disabled} onClick={()=>setMode('legacy')}>Check details</button></>:null}
+    {mode==='done'&&!chooseDelivery&&!checkedDelivery&&!choices.length&&!result.automaticReading?.ready?<button type="button" disabled={disabled} onClick={()=>setMode('legacy')}>Check unclear details</button>:null}
   </section>;
 }

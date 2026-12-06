@@ -5,7 +5,7 @@ import {sourceRateStops} from './rateStopProjection.js';
 import {hasCarrierTender,hasRateStructure} from './rateVocabulary.js';
 import {documentReferences} from './documentReference.js';
 
-const mapping={bolNo:'bolNumber',shipmentNumber:'shipmentNumber',shipper:'shipper',consignee:'consignee',carrierName:'carrier',trailerNo:'trailerNumber',
+const mapping={bolNo:'bolNumber',sealNumber:'sealNumber',externalDocumentNumber:'externalDocumentNumber',shipmentNumber:'shipmentNumber',shipper:'shipper',consignee:'consignee',carrierName:'carrier',trailerNo:'trailerNumber',
   poNumber:'poNumber',documentDate:'documentDate',deliveryDate:'deliveryDate',weight:'weight',netWeight:'netWeight',tareWeight:'tareWeight',totalUnits:'totalUnits',temperature:'temperature'};
 const referenceKinds={bolNo:'bol_number',poNumber:'po_number',trailerNo:'trailerNo'};
 const aliases={shipper:'origin',consignee:'destination',documentDate:'date'};
@@ -63,6 +63,7 @@ export function scanWithSourceFields(analysis,review,selectedType){
   const oldReview=analysis.evidenceReviewV11036||{},evidence={...oldReview.evidence},accepted=[],proofs={},savedWarnings=[];
   for(const [key,ownedKey]of Object.entries(fieldMapping)){
     const field=doc.fields[ownedKey];if(!field)continue;
+    if(shipping&&['sealNumber','externalDocumentNumber'].includes(key)&&field.status==='missing')continue;
     const alias=rate||!shipping?null:aliases[key],replaceAlias=alias&&fields[alias]===fields[key];
     if(replaceAlias){delete fields[alias];delete fieldEvidence[alias];delete fieldConfidence[alias];delete evidence[alias];}
     delete fields[key];delete fieldEvidence[key];delete fieldConfidence[key];delete evidence[key];
@@ -85,13 +86,13 @@ export function scanWithSourceFields(analysis,review,selectedType){
     evidence[key]=fieldEvidence[key]={fieldLabel:field.label,value:field.value,source:field.status==='confirmed'?(field.correction?.origin==='machine'?'machine_confirmed':'driver_confirmed'):'document_text',
       status:field.status==='confirmed'?'confirmed':'read',excerpt:[...new Set(valid.map(ref=>ref.quote))].join('\n').slice(0,350)};
   }
-  // A shipper's shipment ID must not become the broker's load reference.
-  if(shipping&&proofs.shipmentNumber&&!doc.fields.loadNumber?.value){
-    const shipment=proofs.shipmentNumber.value;
-    if(String(fields.loadNo||'').trim()===shipment){
+  // Shipper and equipment identifiers are separate from the broker's load.
+  if(shipping&&!doc.fields.loadNumber?.value){
+    const secondary=[proofs.shipmentNumber?.value,proofs.sealNumber?.value,proofs.externalDocumentNumber?.value].filter(Boolean);
+    if(secondary.includes(String(fields.loadNo||'').trim())){
       delete fields.loadNo;delete fieldEvidence.loadNo;delete fieldConfidence.loadNo;delete evidence.loadNo;
     }
-    if(Array.isArray(fields.references))fields.references=fields.references.filter(ref=>ref.kind!=='load_number'||String(ref.value).trim()!==shipment);
+    if(Array.isArray(fields.references))fields.references=fields.references.filter(ref=>ref.kind!=='load_number'||!secondary.includes(String(ref.value).trim()));
   }
   if(rate)fields.stops=sourceRateStops(fields,proofs);
   const fieldReferenceKinds=delivery?{...referenceKinds,loadNo:'load_number'}:referenceKinds;

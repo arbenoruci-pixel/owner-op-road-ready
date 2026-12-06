@@ -241,6 +241,8 @@ steps.push('../packages/smart-reader-core/test/short-form-fields.test.mjs','../p
 steps.push('reader-auto/short-form-ocr-release.mjs','verify-isolation-locks-v110.mjs');
 steps.push('reader-auto/packet-install.mjs','../packages/smart-reader-core/test/bol-copy.test.mjs','reader-auto/pod-packet.test.mjs',
   'reader-auto/packet-release.mjs','verify-isolation-locks-v110.mjs');
+steps.push('../packages/smart-reader-core/test/order-bol.test.mjs','reader-auto/bol-choice.test.mjs','reader-auto/schema-recovery.test.mjs',
+  'reader-auto/bol-fallback-release.mjs','verify-isolation-locks-v110.mjs');
 const runAnchor="function run(command,args=[]){const result=spawnSync(command,args,{stdio:'inherit',shell:false});";
 if(original.split(runAnchor).length!==2)throw new Error('Legacy build runner anchor changed');
 const program=original.replace(runAnchor,"function run(command,args=[]){if(args[0])syncLegacyReleaseAssertions(args[0]);const result=spawnSync(command,args,{stdio:'inherit',shell:false});if(result.status!==0)console.error('Build checkpoint failed:',args[0]||command,'status',result.status,'signal',result.signal);")

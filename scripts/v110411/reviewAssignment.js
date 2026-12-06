@@ -10,9 +10,12 @@ export function reviewAssignment({analysis,review,typeId,state,businessStore,loa
   const result={...source,type:{...source.type,id:typeId}};
   const match=matchScanDocumentToLoadV11037({state,businessStore,typeId,fields:result.fields||{},analysis:{...result,text:[result.text||result.rawText||'',...Object.values(source.fields?.readerSourceFieldsV110393?.fields||{}).flatMap(field=>(field.evidence||[]).map(ref=>ref.quote))].join('\n')}});
   const manual=assignment.startsWith('driver_');
-  const attachmentReview=Boolean(result.typeEvidenceV110334?.attachmentReview?.required);
+  const bolField=review.result?.documents?.length===1&&review.result.documents[0].fields?.bolNumber;
+  const disputed=['bol','pod'].includes(typeId)&&bolField?.status==='needs_review'&&
+    new Set(bolField.candidates?.map(c=>c.value).filter(Boolean)).size>1;
+  const attachmentReview=disputed||Boolean(result.typeEvidenceV110334?.attachmentReview?.required);
   const selected=manual?loadNo:attachmentReview?'':initialScanLoadV11037(result,match);
-  const safeMatch=attachmentReview?{...match,automatic:false,requiresConfirmation:true,reason:result.typeEvidenceV110334.reason||'Check the attached pages before choosing a load folder.'}:match;
+  const safeMatch=attachmentReview?{...match,automatic:false,requiresConfirmation:true,reason:disputed?'Check the BOL number before selecting a load.':result.typeEvidenceV110334?.reason||'Check the attached pages before choosing a load folder.'}:match;
   return {match:safeMatch,loadNo:selected,assignment:manual?assignment:selected?(match.source||'document_reference'):'unassigned',
     documentDate:typeId==='pod'&&review.result?.documents?.[0]?.typeCorrection?.delivery==='receiver_signed'
       ? source.fields?.deliveryDate||'' : (typeId==='pod'&&source.fields?.deliveryDate)||source.fields?.documentDate||source.fields?.date||'',
