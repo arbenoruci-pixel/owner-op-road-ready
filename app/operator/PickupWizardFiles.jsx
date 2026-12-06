@@ -3,47 +3,17 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {flushSync} from 'react-dom';
 import {FiledOriginalPreview} from './PickupBol.jsx';
-import {Icon,savedLabel,usePickupPages} from './PickupFileUI.jsx';
-import PickupThumbnail from './PickupThumbnail.jsx';
+import {fileLabels as names, FileSources, FileGallery} from './WizardDocuments.jsx';
 import {usePortalClient} from './PortalSession.jsx';
 import {loadOriginal} from './portalData.js';
 import {filePickupAttachment, prepareWizardFiles} from './pickupBol.js';
 import ui from './pickupWizardFiles.module.css';
-
-const names = {bol:'BOL', cargo:'Cargo', seal:'Seal'};
-
-function Sources({category, disabled, choose, picker}) {
-  const camera = useRef(null);
-  const bol = category==='bol';
-  function pick(event) {
-    const files = Array.from(event.currentTarget.files || []);
-    event.currentTarget.value = '';
-    choose(files,category);
-  }
-  return <div className={bol ? ui.paperSources : ui.photoSources} data-photo-kind={bol?undefined:category}
-    role="group" aria-label={names[category]}>
-    {!bol && <strong><Icon name={category}/>{names[category]}</strong>}
-    <button type="button" disabled={disabled} aria-label={bol ? undefined : 'Add '+category+' photo'}
-      onClick={()=>camera.current.click()}>
-      <Icon name="camera"/>Take Photo
-    </button>
-    <button type="button" disabled={disabled} aria-label={bol ? undefined : 'Choose '+category+' photos'}
-      onClick={()=>picker.current.click()}>
-      <Icon name={bol?'folder':'gallery'}/>{bol ? 'Import File' : 'Import Photo'}
-    </button>
-    <input type="file" hidden ref={camera} accept="image/*" capture="environment"
-      aria-label={'Take '+names[category]+' photo'} onChange={pick}/>
-    <input type="file" hidden ref={picker} multiple accept={bol ? 'image/*,application/pdf,.pdf' : 'image/*'}
-      aria-label={'Choose pickup '+names[category]+' file'} onChange={pick}/>
-  </div>;
-}
 
 export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBusy, excluded, onToggle,
   transportFile, onFilePicked, disabled=false, demoSamples}) {
   const client = usePortalClient();
   const [progress,setProgress] = useState(null);
   const [failed,setFailed] = useState([]);
-  const {pageCounts,onPageCount}=usePickupPages();
   const recent = useRef(new Map());
   const [error,setError] = useState('');
   const [Scanner,setScanner] = useState(null);
@@ -54,11 +24,6 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
   const pending = !!(progress || failed.length || opening || Scanner || preview);
   const blocked = !!(disabled || opening || Scanner || preview);
   const relevant = (docs || []).filter(doc=>kind==='bol' ? doc.kind==='bol' : ['cargo','seal'].includes(doc.attachment_kind));
-  const ids = new Set(relevant.map(doc=>doc.id));
-  const removed = [...excluded].filter(id=>ids.has(id));
-  const saved = relevant.filter(doc=>!excluded.has(doc.id));
-  const numbers = {bol:0,cargo:0,seal:0};
-
   useEffect(()=>{
     mounted.current = true;
     return ()=>{ mounted.current = false; queue.current = []; };
@@ -160,15 +125,11 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
 
   return <div className={ui.files} data-operator-update-pending={pending}>
     {kind==='bol' ? <>
-      {process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER!=='false' &&
-        <button type="button" className={ui.smartScan} disabled={blocked || !!progress} onClick={openScanner}>
-          <Icon name="scan"/>Smart Scan
-        </button>}
-      <Sources category="bol" choose={choose} disabled={blocked} picker={bol}/>
+      <FileSources category="bol" choose={choose} disabled={blocked} picker={bol} scan={openScanner} uploading={!!progress}/>
       {transportFile && <button type="button" disabled={blocked} onClick={()=>choose([transportFile],'bol')}>Use scanned BOL</button>}
     </> : <>
-      <Sources category="cargo" choose={choose} disabled={blocked} picker={cargo}/>
-      <Sources category="seal" choose={choose} disabled={blocked} picker={seal}/>
+      <FileSources category="cargo" choose={choose} disabled={blocked} picker={cargo}/>
+      <FileSources category="seal" choose={choose} disabled={blocked} picker={seal}/>
     </>}
     {(progress || opening) && <small role="status" data-pickup-queued={progress?.category}>{progress?.label || 'Opening…'}</small>}
     {error && <small role="alert">{error}</small>}
@@ -177,32 +138,8 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
       <button type="button" disabled={blocked} aria-label={'Retry '+row.file.name} onClick={()=>resolveFailure(row,true)}>Retry</button>
       <button type="button" disabled={blocked} aria-label={'Remove '+row.file.name} onClick={()=>resolveFailure(row,false)}>Remove</button>
     </div>)}
-    {(!!relevant.length || (client?.demoPickup && demoSamples)) && <section className={ui.gallery} aria-label="Saved pickup files">
-      <div className={ui.count}>
-        {!!relevant.length && <strong role="status">✓ {savedLabel(saved,pageCounts)}</strong>}
-        {client?.demoPickup && demoSamples && <button className={ui.example} type="button" disabled={blocked || !!progress} onClick={useSample}>
-          {kind==='bol'?'Use sample BOL':'Use sample photos'}
-        </button>}
-      </div>
-      {onToggle && removed.length>0 && <div className={ui.undo}>
-        <small role="status">{removed.length} removed from email</small>
-        <button type="button" disabled={blocked} onClick={()=>onToggle(removed.at(-1))}>Undo</button>
-      </div>}
-      {!!saved.length && <div className={ui.thumbs}>{saved.map(doc=>{
-        const category = doc.attachment_kind || doc.kind;
-        const label = names[category]+' '+(++numbers[category]);
-        return <div key={doc.id} className={ui.document} data-pickup-saved={category}>
-          <button type="button" className={ui.view} aria-label={'Preview '+label} title={doc.file_name}
-            disabled={blocked || !!progress} onClick={()=>openSaved(doc)}>
-            <PickupThumbnail client={client} doc={doc} file={recent.current.get(doc.id)} onPageCount={onPageCount}/>
-            <span className={ui.fileName}>{label}{pageCounts.get(doc.id)>1 && <small>{pageCounts.get(doc.id)} pages</small>}</span>
-            <Icon name="preview"/>
-          </button>
-          {onToggle && <button type="button" className={ui.remove} disabled={blocked}
-            aria-label={'Remove '+label} title="Remove from email" onClick={()=>onToggle(doc.id)}><Icon name="remove"/></button>}
-        </div>;
-      })}</div>}
-    </section>}
+    <FileGallery kind={kind} client={client} docs={relevant} recent={recent.current} excluded={excluded} onToggle={onToggle}
+      disabled={blocked} uploading={!!progress} onPreview={openSaved} onSample={client?.demoPickup && demoSamples ? useSample : null}/>
     {preview && <FiledOriginalPreview {...preview} close={()=>setPreview(null)}/>}
     {Scanner && <Scanner purpose="bol" continuousBol loadLabel={load.load_number+' · Pickup'}
       onCancel={()=>{scan.current=null; setScanner(null);}}

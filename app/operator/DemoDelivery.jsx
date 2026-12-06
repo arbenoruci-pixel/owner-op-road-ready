@@ -2,6 +2,7 @@
 
 import {useEffect, useRef, useState} from 'react';
 import {flushSync} from 'react-dom';
+import {FileGallery, FileSources} from './WizardDocuments.jsx';
 import {FiledOriginalPreview} from './PickupBol.jsx';
 import {pickupParts} from './pickupWizard.js';
 import {bolMime,prepareWizardFiles} from './pickupBol.js';
@@ -11,6 +12,10 @@ import filesUI from './pickupWizardFiles.module.css';
 import css from './demoDelivery.module.css';
 
 const labels=['Arrival','Unload','POD','Send'];
+
+function podFile(file,sample=false) {
+  return {id:crypto.randomUUID(),kind:'pod',file_name:file.name,mime_type:file.type,file,sample};
+}
 
 async function samplePod(load,stop,office) {
   const {PDFDocument,StandardFonts,rgb}=await import('pdf-lib');
@@ -39,12 +44,14 @@ export default function DemoDelivery({load,stop,arrived,onArrive,onFiles,onCompl
   const delivery=useRef({busy:false,review:false,checkedIn:!!arrived,parts:0});
   const [step,setStep]=useState(arrived?2:1);
   const [confirm,setConfirm]=useState(false);
-  const [files,setFiles]=useState([]);
+  const [docs,setDocs]=useState([]);
+  const [excluded,setExcluded]=useState(()=>new Set());
+  const files=docs.filter(doc=>!excluded.has(doc.id));
   const [preview,setPreview]=useState(null);
   const [Scanner,setScanner]=useState(null);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
-  const screen=useRef(null),camera=useRef(null),gallery=useRef(null);
+  const screen=useRef(null),gallery=useRef(null);
   const complete=useRef(false),alive=useRef(true);
   useEffect(()=>{alive.current=true;return ()=>{alive.current=false;};},[]);
 
@@ -102,28 +109,35 @@ export default function DemoDelivery({load,stop,arrived,onArrive,onFiles,onCompl
     setError('');setConfirm(false);setStep(n);
     requestAnimationFrame(()=>screen.current?.scrollIntoView({block:'start',behavior:'instant'}));
   }
-  function update(next) {
-    if (!alive.current) return;
-    setFiles(next);onFiles?.(next.length);
+  function append(additions) {
+    if (!alive.current || locked) return;
+    setDocs(previous=>[...previous,...additions]);
+    onFiles?.(files.length+additions.length);
+  }
+  function toggle(id) {
+    if (busy || locked || step!==3) return;
+    const next=new Set(excluded);
+    if (!next.delete(id)) next.add(id);
+    setExcluded(next);
+    onFiles?.(docs.length-next.size);
   }
   async function attach(selection) {
-    if (!office) {update([...files,...selection.map(file=>({file}))]);return;}
+    if (!office) {append(selection.map(file=>podFile(file)));return;}
     setBusy(true);setError('');
     try {
       const additions=[];
       for (const original of selection) {
         const pages=await prepareWizardFiles(original);
-        for (const file of pages) additions.push({file});
+        for (const file of pages) additions.push(podFile(file));
         if (!alive.current) return;
       }
-      update([...files,...additions]);
+      append(additions);
     } catch {
       if (alive.current) setError('Could not prepare this selection. Check the photos or scan the pages again.');
     } finally {if (alive.current) setBusy(false);}
   }
-  function choose(event) {
-    const selection=Array.from(event.currentTarget.files || []);
-    event.currentTarget.value='';
+  function choose(selection) {
+    if (busy || locked) return;
     const valid=selection.filter(f=>f.size && (f.type==='application/pdf' || f.type.startsWith('image/')));
     setError(selection.length===valid.length?'':'Choose a photo or PDF for each page.');
     if (office && valid.length!==selection.length) return;
@@ -132,7 +146,7 @@ export default function DemoDelivery({load,stop,arrived,onArrive,onFiles,onCompl
   async function prepare(sample) {
     setBusy(true);setError('');
     try {
-      if (sample) update([...files,{file:await samplePod(load,stop,office),sample:true}]);
+      if (sample) append([podFile(await samplePod(load,stop,office),true)]);
       else {
         const {default:component}=await import('roadready-pod-scanner');
         if (!component) throw Error();
@@ -144,16 +158,12 @@ export default function DemoDelivery({load,stop,arrived,onArrive,onFiles,onCompl
   }
   const back=<button type="button" className={ui.back} disabled={busy||locked} onClick={()=>go(confirm?1:step-1)}>Back</button>;
   const next=(label,action,disabled=false)=><button type="button" className={ui.primary} disabled={busy||uncertain||disabled} onClick={action}>{sending||label}</button>;
-  const list=files.length>0 && <div className={filesUI.saved} aria-label="Demo proof of delivery">
-    <strong role="status">{files.length} {files.length===1?'file':'files'} attached</strong>
-    {files.map(({file},i)=><div className={filesUI.row} key={i}>
-      <button type="button" className={filesUI.preview} disabled={busy} onClick={()=>setPreview(file)}>
-        <span>{file.name}</span>
-      </button>
-      {step===3 && <button type="button" className={filesUI.toggle} aria-label={'Remove '+file.name}
-        disabled={busy} onClick={()=>update(files.filter((_,j)=>j!==i))}>Remove</button>}
-    </div>)}
-  </div>;
+  const sample=docs.find(row=>row.sample);
+  const editing=step===3 && !locked;
+  const list=<FileGallery kind="pod" docs={docs} excluded={excluded}
+    disabled={busy || !!Scanner || !!preview} onPreview={doc=>setPreview(doc.file)}
+    onToggle={editing ? toggle : null}
+    onSample={editing && !sample ? ()=>prepare(true) : null}/>;
 
   return <section ref={screen} className={ui.wizard+' '+css.delivery} data-demo-delivery={step} aria-label="Demo delivery">
     <header><strong>Delivery{office && ' '+stop.number+' of 5'}</strong><small>Step {step} of 4</small></header>
@@ -182,16 +192,9 @@ export default function DemoDelivery({load,stop,arrived,onArrive,onFiles,onCompl
     </>}
     {step===3 && <>
       <h4>Add signed POD</h4>
-      <small>{office?'Use a sample or attach test pages for this delivery. You can review them before sending.':'Try a sample or add your own pages. Files stay in this demo.'}</small>
       <div className={filesUI.files}>
-        {!files.some(row=>row.sample) && <button type="button" disabled={busy} className={filesUI.scan} onClick={()=>prepare(true)}>Use sample POD</button>}
-        <button type="button" disabled={busy} onClick={()=>prepare(false)}>Scan POD</button>
-        <div className={filesUI.bolSources}>
-          <button type="button" disabled={busy} onClick={()=>camera.current.click()}>Take photo</button>
-          <button type="button" disabled={busy} onClick={()=>gallery.current.click()}>Photos or files</button>
-        </div>
-        <input ref={camera} hidden type="file" aria-label="Take POD photo" accept="image/*" capture="environment" onChange={choose}/>
-        <input ref={gallery} hidden type="file" aria-label="Choose POD files" multiple accept="image/*,application/pdf,.pdf" onChange={choose}/>
+        <FileSources category="pod" picker={gallery} choose={choose}
+          disabled={busy || locked || !!Scanner || !!preview} scan={()=>prepare(false)}/>
         {list}
       </div>
       {busy && <small role="status">Preparing…</small>}

@@ -160,9 +160,24 @@ async function practice() {
       await dispatch('arrival',stop,button(dialog,'Unloading done'));
       await tap('Unloading done');
       await button(dialog,'Use sample POD').waitFor();
-      assert.equal(await dialog.getByRole('button',{name:/Remove Demo-POD/}).count(),0,'A new delivery starts with an empty POD list.');
+      const pod=dialog.locator('[data-demo-delivery="3"]');
+      const rows=pod.locator('[data-delivery-saved="pod"]');
+      assert.equal(await rows.count(),0,'A new delivery starts with an empty POD list.');
+      assert.equal(await button(pod,'Undo').count(),0,'Removed pages do not carry over from the previous stop.');
+      assert.ok(await button(pod,'Review delivery').isDisabled());
+      for (const name of ['Smart Scan','Take Photo','Import File']) await button(pod,name).locator('svg').waitFor();
       await tap('Use sample POD');
-      await button(dialog,'Demo-POD-Delivery-'+stop+'.pdf').waitFor();
+      await rows.locator('img[data-pickup-thumb="ready"]').waitFor({timeout:30000});
+      await pod.getByText(/1 page saved · 1 PDF\b/).waitFor();
+      if(stop===1) {
+        await tap('Remove POD 1');
+        assert.ok(await button(pod,'Review delivery').isDisabled());
+        await tap('Undo');
+      }
+      await tap('Preview POD 1');
+      const preview=page.getByRole('dialog',{name:'Demo-POD-Delivery-'+stop+'.pdf',exact:true});
+      await preview.getByRole('img',{name:'Page 1 of 1'}).waitFor({timeout:30000});
+      await button(preview,'Close').tap();
       await tap('Review delivery');
       await button(dialog,'Send test to Narta').waitFor();
       assert.ok((await dialog.innerText()).includes('Delivery '+stop+' of 5'));

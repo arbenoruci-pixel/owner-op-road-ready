@@ -13,6 +13,9 @@ const example=await PDFDocument.create();
 example.addPage().drawText('Simulation only');
 const file={name:'practice-only.pdf',mimeType:'application/pdf',buffer:Buffer.from(await example.save())};
 
+example.addPage().drawText('Practice POD / Second page',{x:80,y:400,size:30});
+const twoPages={...file,buffer:Buffer.from(await example.save())};
+
 async function journey(owner) {
   const viewport=owner ? {width:390,height:844} : {width:375,height:667};
   const blocked=[];
@@ -50,6 +53,24 @@ async function journey(owner) {
       return img.src;
     })));
     assert.equal(new Set(sources).size,pages,'Every distinct sample page needs its own preview.');
+  }
+  let pickupColors;
+  async function documentControls(panel){
+    const controls=['Smart Scan','Take Photo','Import File'];
+    const actions=await Promise.all(controls.map(async name=>{
+      const action=button(panel,name);
+      await action.locator('svg').waitFor();
+      const box=await action.boundingBox();
+      assert.ok(box.height>=44 && box.width>=44,name+' has a touch-sized target.');
+      return {box,color:await action.evaluate(el=>getComputedStyle(el).backgroundColor)};
+    }));
+    const [scan,camera,importFile]=actions.map(a=>a.box);
+    assert.ok(scan.y+scan.height<=camera.y && camera.y+camera.height<=importFile.y,'Stack scanner, camera and import in order.');
+    const colors=actions.map(a=>a.color);
+    assert.equal(new Set(colors).size,3,'Each source has a distinct color.');
+    if(pickupColors) assert.deepEqual(colors,pickupColors,'Delivery uses the same action colors as pickup.');
+    else pickupColors=colors;
+    assert.doesNotMatch(await panel.innerText(),/Each file saves automatically|Large photos optimized|Photos or files|Scan POD/i);
   }
   let sequence=0;
   async function layout() {
@@ -105,7 +126,7 @@ async function journey(owner) {
       for(let y=120;y<770;y+=50)ctx.fillRect(52,y,540,2);
       return c.toDataURL('image/jpeg',.9).split(',')[1];
     },kind);
-    await tap(kind==='BOL'?'Smart Scan':'Scan POD');
+    await tap('Smart Scan');
     const scanner=page.getByRole('dialog',{name:kind+' scanner'});
     await button(scanner,'Import').tap();
     await scanner.getByLabel(kind+' page photos').setInputFiles({
@@ -120,18 +141,60 @@ async function journey(owner) {
     await tap('Confirm check-in');
     await tap('Unloading done');
     await button(dialog,'Use sample POD').waitFor();
+    const pod=dialog.locator('[data-demo-delivery="3"]');
+    const rows=dialog.locator('[data-delivery-saved="pod"]');
+    await documentControls(pod);
+    assert.ok(await button(pod,'Review delivery').isDisabled());
     await layout();
-    if(owner) await dialog.getByLabel('Choose POD files',{exact:true}).setInputFiles(file);
-    else await tap('Use sample POD');
-    const filename=owner?file.name:'Demo-POD.pdf';
-    await tap(filename);
+    if(owner) {
+      const [picker]=await Promise.all([page.waitForEvent('filechooser'),tap('Import File')]);
+      assert.ok(picker.isMultiple());
+      assert.equal(await picker.element().getAttribute('capture'),null);
+      assert.equal(await picker.element().getAttribute('aria-label'),'Choose POD files');
+      await picker.setFiles(twoPages);
+    } else {
+      const [camera]=await Promise.all([page.waitForEvent('filechooser'),tap('Take Photo')]);
+      assert.equal(await camera.element().getAttribute('capture'),'environment');
+      assert.equal(await camera.element().getAttribute('aria-label'),'Take POD photo');
+      await camera.setFiles([]);
+      await tap('Use sample POD');
+    }
+    const filename=owner?twoPages.name:'Demo-POD.pdf';
+    const pages=owner?2:1;
+    const initialCount=owner?/2 pages saved · 1 PDF\b/:/1 page saved · 1 PDF\b/;
+    await verifyThumbnail(rows.first(),pages);
+    await pod.getByText(initialCount).waitFor();
+    assert.equal(await rows.count(),1);
+    if(process.env.QA_SCREEN_DIR) await pod.screenshot({
+      path:process.env.QA_SCREEN_DIR+(owner?'/demo-delivery-two-pages.png':'/demo-delivery-sample.png'),
+    });
+    await tap('Preview POD 1');
     const pdf=page.getByRole('dialog',{name:filename,exact:true});
-    await pdf.getByRole('img',{name:'Page 1 of 1'}).waitFor({timeout:30000});
+    await pdf.getByRole('img',{name:'Page '+pages+' of '+pages}).waitFor({timeout:30000});
     await button(pdf,'Close').tap();
+    await button(pod,'Remove POD 1').locator('svg').waitFor();
+    await tap('Remove POD 1');
+    await button(pod,'Undo').waitFor();
+    assert.equal(await rows.count(),0,'Removing the PDF deselects the entire document.');
+    assert.ok(await button(pod,'Review delivery').isDisabled());
+    await tap('Undo');
+    await verifyThumbnail(rows.first(),pages);
+    await pod.getByText(initialCount).waitFor();
     if(owner){
       await scan('POD');
-      await dialog.getByText('2 files attached',{exact:true}).waitFor();
+      await verifyThumbnail(rows.nth(1));
+      await pod.getByText(/3 pages saved · 2 PDFs\b/).waitFor();
     }
+    await tap('Review delivery');
+    await button(dialog,'Simulate send').waitFor();
+    const review=dialog.locator('[data-demo-delivery="4"]');
+    await verifyThumbnail(rows.first(),pages);
+    await review.getByText(owner?/3 pages saved · 2 PDFs\b/:initialCount).waitFor();
+    assert.equal(await button(review,'Remove POD 1').count(),0);
+    await tap('Back');
+    await pod.waitFor();
+    await verifyThumbnail(rows.first(),pages);
+    assert.equal(await rows.count(),owner?2:1,'Back retains POD selection.');
     await tap('Review delivery');
     await button(dialog,'Simulate send').waitFor();
     await layout();
@@ -163,17 +226,7 @@ async function journey(owner) {
       await tap('Confirm arrival');
       await tap('Loading done');
       await button(dialog,'Use sample BOL').waitFor();
-      const controls=['Smart Scan','Take Photo','Import File'];
-      const [scanBox,cameraBox,fileBox]=await Promise.all(controls.map(async name=>{
-        const action=button(dialog,name);
-        await action.waitFor();
-        const box=await action.boundingBox();
-        assert.ok(box.height>=44 && box.width>=44,name+' has a touch-sized target.');
-        return box;
-      }));
-      assert.ok(scanBox.y<cameraBox.y && scanBox.y<fileBox.y,'Smart Scan is above both secondary actions.');
-      assert.ok(cameraBox.y<fileBox.y,'Take Photo precedes Import File.');
-      assert.doesNotMatch(await dialog.innerText(),/Each file saves automatically|Large photos optimized|Photos or files/i);
+      await documentControls(dialog.locator('[data-pickup-wizard="2"]'));
       await layout();
       await tap('Use sample BOL');
       await verifyThumbnail(saved('bol').first(),2);
