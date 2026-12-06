@@ -11,7 +11,7 @@ import ui from './pickupWizard.module.css';
 
 const steps=['Loading','BOL','Photos','Send'];
 const waiting=state=>['preparing','sending','review','unknown'].includes(state);
-const sentLabel=source=>({manual:'Marked sent by driver',outlook:'Sent from Outlook',legacy:'BOL sent to broker'})[source] || 'Sent to broker';
+const sentLabel=source=>({manual:'Marked sent by driver',outlook:'Sent from Outlook',legacy:'BOL sent to broker','demo-office':'Test sent to Narta'})[source] || 'Sent to broker';
 
 function Receipt({mail,zone}) {
   return <div role="status" className={ui.receipt}>
@@ -23,9 +23,15 @@ function Receipt({mail,zone}) {
   </div>;
 }
 
-function Routing({mail,parts,demo}) {
+function Routing({mail,parts,demo,testMail}) {
   const part=(mail.sentParts||0)+1;
   const msg=pickupPacketMessage(mail.loadNumber,mail.awaitBrokerOk,part,parts);
+  if (testMail) return <>
+    <dl className={ui.routing}><dt>To</dt><dd>{pickupOffice}</dd></dl>
+    <details className={ui.message}><summary>Preview email{parts>1 && ' '+part+' of '+parts} · Narta only</summary>
+      <strong>[TEST] {msg.subject}</strong><p>MyLoad practice only. This is a test of Pickup 1. No action is required. Any attachments are for practice only.{'\n\n'}{msg.body}</p>
+    </details>
+  </>;
   return <>
     <dl className={ui.routing}>
       <dt>From</dt><dd>{demo?'Demo office':'Narta Express'}<small>{demo?'demo@example.test':pickupOffice}</small></dd>
@@ -40,6 +46,7 @@ function Routing({mail,parts,demo}) {
 
 export default function PickupWizard({client,load,stop,label,office=false,onChanged,onReceipt,transportFile,onFilePicked,detentionCheckIn,demoSamples}) {
   const demo=client?.demoPickup===true;
+  const testMail=demo && client.testMail===true;
   const progress=stop.terminalProgress || {};
   const key='rr:pickup:'+load.id+':'+stop.key+':'+(office?'office':'driver');
   const [initial]=useState(()=>demo?{step:2,exclude:[]}:pickupDraft(key));
@@ -178,7 +185,8 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   const back=(n=step-1)=><button type="button" className={ui.back} disabled={blocked} onClick={()=>confirm?setConfirm(''):go(n)}>Back</button>;
   const retry=<button type="button" disabled={blocked} onClick={reload}>Check send status</button>;
   const warning=<div className={ui.warn} role="status">
-    {mail.status==='review' || mail.status==='unknown' ? 'Check Sent in Outlook or check with dispatch before trying again.' :
+    {mail.status==='review' || mail.status==='unknown' ? (testMail ? 'Check Narta’s inbox. This test email may have been sent.' :
+      'Check Sent in Outlook or check with dispatch before trying again.') :
       mail.status==='unavailable' ? mail.reason || 'Ask dispatch to verify the broker and driver.' : 'Checking email submission…'}
     {retry}
   </div>;
@@ -258,7 +266,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
           <div className={ui.actions}>{back()}{primary(approval?'Continue':'Finish pickup',()=>act('Saving…',()=>nextOrFinish()))}</div>
         </> : <>
           <h4>Review &amp; send</h4>
-          {checking ? <small role="status">Checking addresses…</small> : canSend ? <Routing mail={mail} parts={packet.parts} demo={demo}/> : warning}
+          {checking ? <small role="status">Checking addresses…</small> : canSend ? <Routing mail={mail} parts={packet.parts} demo={demo} testMail={testMail}/> : warning}
           {fileState==='error' ? <button type="button" onClick={reload}>Retry loading files</button> :
             fileState==='loading' ? <small>Checking files…</small> :
             <section className={ui.review} aria-label="Email attachments">
@@ -274,8 +282,8 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
               {packet.issue && <small className={ui.hint}>{packet.issue}</small>}
             </section>}
           {mail.status==='retry' && <small role="alert">{mail.reason || (partial?'Ready to resume.':'Email was not sent. Review the files and retry.')}</small>}
-          {demo && <small className={ui.hint}>Practice only. No email will be sent.</small>}
-          <div className={ui.actions}>{back()}{canSend && primary(partial?'Send remaining':'Send to broker',send,!!packet.issue || fileState!=='ready')}</div>
+          {demo && <small className={ui.hint}>{testMail?'[TEST] Only Narta receives this email and the selected files.':'Practice only. No email will be sent.'}</small>}
+          <div className={ui.actions}>{back()}{canSend && primary(partial?'Send remaining':testMail?'Send test to Narta':'Send to broker',send,!!packet.issue || fileState!=='ready')}</div>
           {canFinish && !partial && !required && !stale && !checking && (!done || reopened) &&
             <button type="button" className={ui.link} disabled={blocked} onClick={()=>setConfirm('skip')}>Finish without email</button>}
           {!demo && !done && !office && !partial && !stale && !checking && packet.hasBol && <details className={ui.message}>

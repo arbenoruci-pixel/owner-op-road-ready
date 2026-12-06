@@ -696,6 +696,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  {tab==='company'&&company&&<CarrierControl embedded={personalLayout} ownerId={session.user.id} canManageTeam operators={operators.filter(o=>o.carrier_user_id===session.user.id)} refresh={refresh} done={reload} podLoadId={podLoadId} onClearPodLoad={clearPodLoad}
    openNotice={carrierFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>}
  </div>
- {DemoDriver && <DemoDriver key={operator.id} onExit={exitDemo}/>}
+ {DemoDriver && <DemoDriver key={operator.id} onExit={exitDemo}
+   officeClient={company && !driverView && session.user.email?.toLowerCase()==='nartaexpress@hotmail.com' ? arrivalClient : null}/>}
  </section></PendingArrivalProvider>;
 }

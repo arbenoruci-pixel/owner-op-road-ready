@@ -68,7 +68,7 @@ export async function visit(browser, viewport, options = {}) {
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const office = options.profile === 'carrier';
-  const sessionUser = {id:office ? carrierUserId : uid, email:office ? 'office@example.test' : 'driver@example.test',
+  const sessionUser = {id:office ? carrierUserId : uid, email:office ? (options.officeEmail || 'office@example.test') : 'driver@example.test',
     aud:'authenticated', role:'authenticated', app_metadata:{}, user_metadata:{}};
   await context.addInitScript(({sessionUser, arrivalPod}) => {
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.fixtureClipboard=text;}}});

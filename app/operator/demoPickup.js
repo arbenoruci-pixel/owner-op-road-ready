@@ -1,4 +1,5 @@
 import {pickupParts} from './pickupWizard.js';
+import {pickupOffice} from '../../supabase/functions/rr-pickup-packet/message.js';
 
 const success = data => ({data,error:null});
 const denied = (code='DEMO_ONLY') => ({data:null,error:{code,message:'Unavailable in this demo pickup.'}});
@@ -7,12 +8,19 @@ const now = () => new Date().toISOString();
 // and checked by the same preview reader used by the real pickup wizard.
 const segment = 65536;
 
-// This intentionally has no Supabase dependency, login or fallback transport.
-// A new run owns all its own bytes, progress and simulated mail receipts.
-export function createDemoPickup({loadId,stopKey,loadNumber,onComplete,onLoaded,onFiles}) {
+// A new run owns its own bytes, progress and receipts. Only an explicitly
+// supplied office transport can send, and it never takes a recipient argument.
+export function createDemoPickup({loadId,stopKey,loadNumber,onComplete,onLoaded,onFiles,sendPart,onBusy}) {
   const docs = new Map(), contents = new Map(), hashes = new Map(), requests = new Map();
-  const address = {recipient:'broker@example.test',cc:'driver@example.test',loadNumber,awaitBrokerOk:false,source:'demo'};
-  let handledAt=null, doneAt=null, receipt=null;
+  const testMail=typeof sendPart==='function';
+  // The shared wizard checks both address fields. A test has one destination.
+  const address = testMail ? {recipient:pickupOffice,cc:pickupOffice,loadNumber,awaitBrokerOk:false,source:'demo-office'} :
+    {recipient:'broker@example.test',cc:'driver@example.test',loadNumber,awaitBrokerOk:false,source:'demo'};
+  let handledAt=null, doneAt=null, receipt=null, busy=false;
+  function sending(value) {
+    if (testMail && value!==busy) {busy=value;onBusy?.(value);}
+  }
+  const changeable=()=>!receipt || (receipt.status==='retry' && receipt.sentParts===0);
   function status() {
     return receipt ? {...receipt,documentIds:[...receipt.documentIds]} : {
       ...address,status:handledAt?'ready':'unavailable',documentIds:[],sentParts:0,count:0,
@@ -21,7 +29,7 @@ export function createDemoPickup({loadId,stopKey,loadNumber,onComplete,onLoaded,
 
   function save(args) {
     const {p_request_id:request,p_kind:kind,p_base64:bytes,p_file_name:name,p_sha256:hash,p_mime:mime}=args;
-    if (!handledAt || receipt || !request || !name || !['bol','cargo','seal'].includes(kind) ||
+    if (!handledAt || !changeable() || !request || !name || !['bol','cargo','seal'].includes(kind) ||
         !['application/pdf','image/jpeg','image/png','image/webp'].includes(mime) ||
         !/^[a-f0-9]{64}$/.test(hash) || typeof bytes!=='string' || !bytes || bytes.length%4) return denied();
     const existing=docs.get(requests.get(request) || hashes.get(hash));
@@ -75,15 +83,34 @@ export function createDemoPickup({loadId,stopKey,loadNumber,onComplete,onLoaded,
     const ids=body.documentIds;
     if (!Array.isArray(ids) || new Set(ids).size!==ids.length || !ids.every(id=>docs.has(id)) ||
         !ids.some(id=>docs.get(id).kind==='bol')) return denied();
-    if (receipt && (receipt.documentIds.length!==ids.length || ids.some((id,i)=>receipt.documentIds[i]!==id))) return denied();
-    if (receipt?.status==='accepted') return success(status());
-    const parts=pickupParts(ids.map(id=>docs.get(id))).length;
+    if (!changeable() && (receipt.documentIds.length!==ids.length || ids.some((id,i)=>receipt.documentIds[i]!==id))) return denied();
+    if (receipt && receipt.status!=='retry') return success(status());
+    const groups=pickupParts(ids.map(id=>docs.get(id)));
+    const parts=groups.length;
     const part=(receipt?.sentParts||0)+1;
     const final=part===parts;
-    receipt={...address,documentIds:[...ids],count:ids.length,parts,part,sentParts:part,
+    // Acquire before awaiting the office callback. A second tap observes
+    // the pending part and cannot create another delivery of the same files.
+    receipt={...address,documentIds:[...ids],count:ids.length,parts,part,sentParts:part-1,status:'sending',sentAt:null};
+    if (testMail) {
+      sending(true);
+      const files=groups[part-1].map(doc=>({kind:doc.attachment_kind,mime:doc.mime_type,base64:contents.get(doc.id)}));
+      let response;
+      try { response=await sendPart({event:'pickup',stop:0,part,parts,files}); }
+      catch { /* A transport error may follow provider acceptance. Never replay it. */ }
+      if (response?.status!=='accepted') {
+        const failed=response?.status==='failed';
+        receipt={...receipt,status:failed?'retry':'review',reason:failed ?
+          'This test email was not sent. Try again.' : 'Check Narta’s inbox. This test email may have been sent.'};
+        sending(false);
+        return success(status());
+      }
+    }
+    receipt={...receipt,sentParts:part,
       status:final?'accepted':'retry',sentAt:final?now():null};
+    if (final) sending(false);
     return success({...status(),status:final?'accepted':'continue'});
   }
 
-  return Object.freeze({demoPickup:true,rpc,functions:Object.freeze({invoke})});
+  return Object.freeze({demoPickup:true,testMail,rpc,functions:Object.freeze({invoke})});
 }

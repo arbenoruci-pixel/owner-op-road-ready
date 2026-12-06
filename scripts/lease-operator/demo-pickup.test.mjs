@@ -101,3 +101,95 @@ test('Large demo packets report numbered progress and freeze the reviewed select
   assert.equal(receipt.source,'demo');
   assert.ok((await step(c,'complete')).data.doneAt);
 });
+
+test('Office test sends only reviewed bytes in bounded numbered parts and holds busy across all parts',async()=>{
+  const calls=[],busy=[];
+  const c=createDemoPickup({...config,onBusy:value=>busy.push(value),sendPart:async payload=>{
+    calls.push(payload);
+    return {status:'accepted'};
+  }});
+  await step(c,'handled');
+  const a=Buffer.alloc(2_899_999,97), b=Buffer.from('b'), d=Buffer.from('seal');
+  const bol=await save(c,'bol',a);
+  const seal=await save(c,'seal',d);
+  const cargo=await save(c,'cargo',b);
+  const excluded=await save(c,'cargo','not selected');
+  const review=await mail(c);
+  assert.equal(c.testMail,true);
+  assert.equal(review.recipient,'nartaexpress@hotmail.com');
+  assert.equal(review.cc,review.recipient);
+  const files=selectedPacket(await list(c),new Set([excluded.id])).files;
+  const draft={...config,...review,documentIds:files.map(f=>f.id)};
+  for(const change of [{recipient:'broker@example.test'},{cc:'driver@example.test'},{documentIds:[seal.id]}]) {
+    assert.ok((await c.functions.invoke('rr-pickup-packet',{body:{...draft,...change}})).error);
+  }
+  assert.deepEqual(calls,[]);
+  const result=await submitPickup(c,loadId,stopKey,review,files);
+  assert.deepEqual(result.documentIds,[bol.id,cargo.id,seal.id]);
+  assert.equal(result.source,'demo-office');
+  assert.equal(result.status,'accepted');
+  assert.deepEqual(busy,[true,false]);
+  assert.deepEqual(calls,[
+    {event:'pickup',stop:0,part:1,parts:2,files:[
+      {kind:'bol',mime:'application/pdf',base64:a.toString('base64')},
+      {kind:'cargo',mime:'image/jpeg',base64:b.toString('base64')}]},
+    {event:'pickup',stop:0,part:2,parts:2,files:[{kind:'seal',mime:'image/jpeg',base64:d.toString('base64')}]},
+  ]);
+  assert.deepEqual(await submitPickup(c,loadId,stopKey,review,files),result);
+  assert.equal(calls.length,2);
+});
+
+test('A known rejection resumes only the remaining office test files and cannot complete early',async()=>{
+  const calls=[],busy=[];
+  const c=createDemoPickup({...config,onBusy:value=>busy.push(value),sendPart:async ({part,files})=>{
+    calls.push([part,files.length]);
+    return {status:calls.length===2?'failed':'accepted'};
+  }});
+  await step(c,'handled');
+  for(let i=0;i<54;i++) await save(c,i?'cargo':'bol','file-'+i);
+  const files=await list(c);
+  const failed=await submitPickup(c,loadId,stopKey,await mail(c),files);
+  assert.equal(failed.status,'retry');
+  assert.equal(failed.sentParts,1);
+  assert.ok((await step(c,'complete')).error);
+  assert.deepEqual(busy,[true,false]);
+  assert.equal((await submitPickup(c,loadId,stopKey,failed,files.slice(0,-1))).status,'unavailable');
+  const sent=await submitPickup(c,loadId,stopKey,await mail(c),files);
+  assert.equal(sent.status,'accepted');
+  assert.equal(sent.sentParts,3);
+  assert.deepEqual(calls,[[1,25],[2,25],[2,25],[3,4]]);
+  assert.deepEqual(busy,[true,false,true,false]);
+  assert.ok((await step(c,'complete')).data.doneAt);
+});
+
+test('Office test holds ambiguous outcomes for review and suppresses duplicate taps while in flight',async()=>{
+  for (const response of ['review','throw','invalid']) {
+    const busy=[];
+    let release, calls=0;
+    const gate=new Promise(resolve=>{release=resolve;});
+    const c=createDemoPickup({...config,onBusy:value=>busy.push(value),sendPart:async ({part})=>{
+      calls++;
+      if (part===1) return {status:'accepted'};
+      await gate;
+      if(response==='throw') throw Error('Connection lost');
+      return {status:response};
+    }});
+    await step(c,'handled');
+    for(let i=0;i<26;i++) await save(c,i?'cargo':'bol','demo-'+i);
+    const files=await list(c);
+    const review=await mail(c);
+    const first=submitPickup(c,loadId,stopKey,review,files);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal((await mail(c)).status,'sending');
+    assert.equal((await submitPickup(c,loadId,stopKey,review,files)).status,'sending');
+    assert.deepEqual(busy,[true]);
+    release();
+    const result=await first;
+    assert.equal(result.status,'review');
+    assert.equal(result.sentParts,1);
+    assert.ok((await step(c,'complete')).error);
+    assert.equal((await submitPickup(c,loadId,stopKey,review,files)).status,'review');
+    assert.deepEqual(busy,[true,false]);
+    assert.equal(calls,2);
+  }
+});

@@ -5,6 +5,7 @@ import {PortalSession} from './PortalSession.jsx';
 import PickupWizard from './PickupWizard.jsx';
 import {createDemoPickup} from './demoPickup.js';
 import DemoDelivery from './DemoDelivery.jsx';
+import DemoOfficeTrip from './DemoOfficeTrip.jsx';
 import css from './demoDriver.module.css';
 
 const load={id:'demo-load-001',load_number:'DEMO-001',broker_name:'Demo Logistics'};
@@ -14,7 +15,8 @@ const delivery={key:'demo-delivery-1',kind:'delivery',number:1,place:'Demo Marke
 
 // These fixtures are generated on this device. They are clearly labelled even
 // if previewed outside the simulated trip.
-async function samples(kind) {
+async function samples(kind,route) {
+  const ref=route ? '[TEST] '+route.number : 'DEMO-001';
   if (kind==='bol') {
     const {PDFDocument,StandardFonts,rgb}=await import('pdf-lib');
     const pdf=await PDFDocument.create();
@@ -22,12 +24,14 @@ async function samples(kind) {
     const blue=rgb(.1,.28,.55);
     for (const n of [1,2]) {
       const page=pdf.addPage([510,560]);
-      page.drawText('PRACTICE ONLY    /    DEMO-001',{x:35,y:503,size:13,font:bold,color:blue});
+      page.drawText('PRACTICE ONLY    /    '+ref,{x:35,y:503,size:13,font:bold,color:blue});
       page.drawText(n===1?'Bill of lading':'Packing list',{x:35,y:451,size:28,font:bold});
-      const fields=n===1?['BOL number     DEMO-BOL-001','Pickup              Demo Cold Storage, Chicago, IL',
+      const fields=route ? n===1 ? ['BOL number     '+route.bol,'Pickup     '+route.stops[0].place,
+        'Load     '+route.commodity+'   /   '+route.weight+' lb','Delivery stops     5','Seal     SAMPLE-827'] :
+        route.stops.slice(1).map((stop,i)=>(i+1)+'     '+stop.place) : n===1?['BOL number     DEMO-BOL-001','Pickup              Demo Cold Storage, Chicago, IL',
         'Delivery            Demo Market, Milwaukee, WI','Pickup ref.         PU-3105','Seal                  SAMPLE-827']:
         ['Demo shipment     8 pallets','Product                  Sample cartons','Seal                        SAMPLE-827'];
-      fields.forEach((line,i)=>page.drawText(line,{x:35,y:380-44*i,size:15}));
+      fields.forEach((line,i)=>page.drawText(line.replace(/[^ -~]/g,' ').slice(0,50),{x:35,y:380-44*i,size:15}));
       page.drawText('Training document only     /     Page '+n+' of 2',{x:35,y:43,size:12,color:blue});
     }
     return [{category:'bol',file:new File([await pdf.save()],'Demo-BOL.pdf',{type:'application/pdf'})}];
@@ -38,7 +42,7 @@ async function samples(kind) {
     const ctx=canvas.getContext('2d');
     ctx.fillStyle='#132133';ctx.fillRect(0,0,768,500);
     ctx.fillStyle='#e1edff';ctx.font='bold 24px system-ui';
-    ctx.fillText('DEMO-001     /     PRACTICE ONLY',40,52);
+    ctx.fillText(ref+'     /     PRACTICE ONLY',40,52);
     if (category==='cargo') {
       for(let i=0;i<8;i++) {
         const x=82+i%4*155,y=115+Math.floor(i/4)*126;
@@ -73,7 +77,7 @@ function Route({stage}) {
   </ol>;
 }
 
-function Trip({reset,dialog}) {
+function Trip({reset,dialog,openOffice}) {
   const [stage,setStage]=useState('intro');
   const [confirm,setConfirm]=useState(false);
   const [checkedInAt,setArrival]=useState(null);
@@ -98,6 +102,9 @@ function Trip({reset,dialog}) {
         </section>
         <button type="button" className={css.start} onClick={()=>setStage('pickup')}>Start demo load</button>
         <button type="button" className={css.alt} onClick={()=>setStage('delivery')}>Start at delivery</button>
+        {openOffice && <button type="button" aria-label="Test Narta email" className={css.officeEntry} onClick={openOffice}>
+          <span>Test Narta email</span><small>My rate con · 1 pickup · 5 deliveries</small>
+        </button>}
         <small className={css.note}>Exiting or refreshing clears this practice load and its files.</small>
       </> : stage==='done' ? <>
         <section className={css.intro}>
@@ -136,20 +143,25 @@ function Trip({reset,dialog}) {
   </PortalSession.Provider>;
 }
 
-export default function DemoDriver({onExit}) {
+export default function DemoDriver({onExit,officeClient}) {
   const dialog=useRef(null);
   const [run,setRun]=useState(0);
+  const [office,setOffice]=useState(false);
+  const [sending,setSending]=useState(false);
+  function reset(){setOffice(false);setRun(n=>n+1);}
   useEffect(()=>{
     const panel=dialog.current;
     panel.showModal();
     return ()=>panel.close();
   },[]);
   return <dialog data-demo-driver="" data-operator-update-pending="true" className={css.demo} aria-label="Demo driver" ref={dialog}
-    onCancel={event=>{if (event.target===dialog.current){event.preventDefault();onExit();}}}>
+    onCancel={event=>{if (event.target===dialog.current){event.preventDefault();if (!sending) onExit();}}}>
     <header className={css.top}>
-      <div><strong>Demo driver</strong><small>Practice only · No live emails</small></div>
-      <button type="button" onClick={onExit}>Exit demo</button>
+      <div><strong>Demo driver</strong><small>{office?"[TEST] · Narta email only":"Practice only · No live emails"}</small></div>
+      <button type="button" disabled={sending} onClick={onExit}>Exit demo</button>
     </header>
-    <Trip key={run} reset={()=>setRun(n=>n+1)} dialog={dialog}/>
+    {office && officeClient ?
+      <DemoOfficeTrip api={officeClient} dialog={dialog} samples={samples} reset={reset} sending={sending} onBusy={setSending}/> :
+      <Trip key={run} reset={reset} dialog={dialog} openOffice={officeClient ? ()=>setOffice(true) : null}/>}
   </dialog>;
 }
