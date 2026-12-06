@@ -19,6 +19,11 @@ const table = {
 const minutes = value => Math.floor(value/60)+'h '+value%60+'m';
 const minuteLabel = value => String(Math.floor(value/60)).padStart(2,'0')+':'+String(value%60).padStart(2,'0');
 
+export function signedGapDetail(gaps,zone) {
+  const intervals=gaps.map(({startMin,endMin})=>minuteLabel(startMin)+'–'+minuteLabel(endMin)+' ('+(endMin-startMin)+' min)');
+  return intervals.join(', ')+' · '+zone+'. HOS checks stop at each gap.';
+}
+
 // This is the saved certification v1 serializer. Its fingerprint is checked
 // against the frozen payload itself; display timelines and edits are never filled in.
 function stable(value) {
@@ -34,23 +39,26 @@ function digest(value) {
 export function officerSignedFingerprint(content) {
   return 'rods-110.1.0-'+digest(stable(content));
 }
-function ordinaryLocalDay(day,zone,formats) {
-  if (!zone) return false;
+function localDayReview(day,zone,formats) {
+  const missingZone='Verify the home-terminal timezone against the signed record.';
+  if (!zone) return missingZone;
   try {
     if (!formats.has(zone)) formats.set(zone,new Intl.DateTimeFormat('en-US',{timeZone:zone,timeZoneName:'longOffset'}));
     const f=formats.get(zone);
     const offsetAt = hour => f.formatToParts(new Date(day*dayMs+hour*3_600_000)).find(p=>p.type==='timeZoneName')?.value;
     // Covers the local day's US clock change. Do not interpolate the repeated
     // or missing hour from a map of 0..1440 wall-clock minutes.
-    return offsetAt(0)===offsetAt(24);
-  } catch { return false; }
+    const start=offsetAt(0), end=offsetAt(24);
+    if (!start || !end) return missingZone;
+    return start===end ? '' : 'Clock change in '+zone+' ('+start+' → '+end+'). Check elapsed time against the original timestamps.';
+  } catch { return missingZone; }
 }
-function inspectDay(book,date,name,formats) {
+function inspectDay(book,date,name,formats,previous) {
   const sig=book.signatureByDay?.[date], content=sig?.certifiedContent;
   const form=content?.form || {};
   const units=new Set([form.truck,content?.dayForm?.truck,sig?.certificationContext?.form?.truck,book.formByDay?.[date]?.truck].map(auditTruckKey).filter(Boolean));
   const day={date,unit:units.size===1 ? [...units][0] : '',units,zone:content?.homeTimezone || '',sig:sig?.certifiedFingerprint || '',
-    events:[],reason:'',signed:false,exception:false};
+    events:[],gaps:[],reason:'',signed:false,exception:false};
   const invalid=reason=>({...day,signed:false,events:[],reason});
   if (!sig?.signed || book.certifyStatus?.[date]!=='Certified' || sig.needsRecertification || sig.changedAfterSignAt) {
     return invalid('A current driver certification is needed for this saved day.');
@@ -61,20 +69,36 @@ function inspectDay(book,date,name,formats) {
   // A mutable day form alone cannot attach saved duty to a vehicle.
   const signedUnit=auditTruckKey(form.truck || content.dayForm?.truck);
   if (!signedUnit || !day.unit || day.unit!==signedUnit) return invalid('The signed truck is missing or the truck references disagree.');
-  if (!ordinaryLocalDay(indexOf(date),day.zone,formats)) return invalid('Check the home-terminal timezone and elapsed time on this date against timestamped records.');
+  const timeReview=localDayReview(indexOf(date),day.zone,formats);
+  if (timeReview) return invalid(timeReview);
+  const gaps=[];
   let cursor=0;
   day.signed=true;
   for (const row of [...content.events].sort((a,b)=>(a?.startMin??0)-(b?.startMin??0))) {
     if (!row || !statuses.has(row.status) || !Number.isInteger(row.startMin) || !Number.isInteger(row.endMin) ||
         row.startMin<0 || row.endMin>1440 || row.endMin<=row.startMin || row.startMin<cursor ||
-        row.specialMode && row.specialMode!=='NONE' || row.syntheticCoverage || row.displayOnly) {
-      return invalid('The signed day contains overlapping, invalid or special-duty intervals; review the original event times.');
+        row.syntheticCoverage || row.displayOnly ||
+        row.carriedFromPreviousDay || row.synthetic || row.continuityGenerated || row.voided || row.deleted || row.deletedAt) {
+      return invalid('Review the original event times for overlapping or invalid duty intervals.');
     }
-    if (row.startMin!==cursor) day.reason='The signed day has uncovered minutes; clocks restart at each gap.';
+    if (row.specialMode && row.specialMode!=='NONE') {
+      const mode=['PC','PERSONAL_CONVEYANCE'].includes(row.specialMode) ? 'Personal conveyance' : 'Special duty';
+      return invalid(mode+' · '+minuteLabel(row.startMin)+'–'+minuteLabel(row.endMin)+' · '+day.zone+'. Review this interval separately from standard duty time.');
+    }
+    if (row.startMin>cursor) gaps.push({startMin:cursor,endMin:row.startMin});
     day.exception ||= exceptionText.test([row.note,row.description].join(' '));
     day.events.push(row);cursor=row.endMin;
   }
-  if (cursor!==1440) day.reason='The signed day has uncovered minutes; clocks restart at each gap.';
+  if (cursor<1440) gaps.push({startMin:cursor,endMin:1440});
+  // The inspection view accepts this one midnight continuation for coverage.
+  // Only the frozen events below can establish elapsed duty or a split rest.
+  const last=previous?.events.at(-1);
+  if (gaps[0]?.startMin===0 && previous?.signed && previous.zone===day.zone && previous.unit===day.unit &&
+      last?.endMin===1440 && ['OFF','SB','ON'].includes(last.status)) gaps.shift();
+  if (gaps.length) {
+    day.gaps=gaps;
+    day.reason=signedGapDetail(gaps,day.zone);
+  }
   return day;
 }
 function signedDutyBlocks(days) {
@@ -135,7 +159,7 @@ export function runOfficerSimulation({state={},driverId='',truck='',quarter,toda
     if (!hasRecord(date)) { if(i>=start) coverage.missingDates.push(date); continue; }
     const historicZone=book.signatureByDay?.[date]?.certifiedContent?.homeTimezone;
     if (historicZone && localDate(historicZone) && date>=localDate(historicZone)) continue;
-    const day=inspectDay(book,date,name,formats);days.set(i,day);
+    const day=inspectDay(book,date,name,formats,days.get(i-1));days.set(i,day);
     if (i<start) {if (day.signed && !day.reason) coverage.lookbackDays++; continue;}
     if (!day.units.size) coverage.missingDates.push(date);
     if (!day.units.has(selected)) continue;
@@ -147,20 +171,26 @@ export function runOfficerSimulation({state={},driverId='',truck='',quarter,toda
   // the quarter boundary. Findings remain strictly inside the selected quarter.
   const nextDate=dateOf(finish+1), nextZone=book.signatureByDay?.[nextDate]?.certifiedContent?.homeTimezone;
   if (finish+1<indexOf(current) && hasRecord(nextDate) && (!nextZone || nextDate<localDate(nextZone))) {
-    days.set(finish+1,inspectDay(book,nextDate,name,formats));
+    days.set(finish+1,inspectDay(book,nextDate,name,formats,days.get(finish)));
   }
   const signedBlocks=signedDutyBlocks(days);
   function finding(day,code,title,detail,severity,startMin=null,endMin=null,source=[]) {
     const [,rule]=scopeRule(code), id=[driverId,selected,day.date,code,startMin??''].join('|');
-    findings.push({id,code,date:day.date,severity,title,detail,rule,sourceUrl:table[code]?section:logsRule,
+    const item={id,code,date:day.date,severity,title,detail,rule,sourceUrl:table[code]?section:logsRule,
       eventId:'',startMin,endMin,fingerprint:digest(JSON.stringify([id,source,day.sig,detail,severity,cycle,standardRulesConfirmed])),
-      actionLabel:'Review saved day'});
+      actionLabel:'Review saved day'};
+    if (code==='records') {
+      item.zone=day.zone;
+      item.gaps=day.gaps;
+      if (day.gaps.length===1) Object.assign(item,day.gaps[0]);
+    }
+    findings.push(item);
   }
   let clocks=null, lastEnd=null,lastZone='', unknownShift=false, unknownCycle=false;
   for (const [i,day] of days) {
     if (i>finish) break;
     const inScope=i>=start && day.units.has(selected) && (!focusDay || day.date===focusDay);
-    if (inScope && day.reason) finding(day,'records','Review duty record',day.reason,'review',null,null);
+    if (inScope && day.reason) finding(day,'records',day.gaps.length?'Unrecorded time in signed log':'Review duty record',day.reason,'review');
     // Explicitly discarded or unsigned days form a gap and cannot carry a clock.
     if (!day.signed || !day.events.length) {clocks=null;continue;}
     const adjacent=[days.get(i-1),day,days.get(i+1)];
@@ -238,20 +268,25 @@ export function runOfficerSimulation({state={},driverId='',truck='',quarter,toda
 // The daily review can see more events than the signed audit, including an
 // unsigned rest on the following day. Keep unresolved signed evidence visible
 // even when the current timeline already shows a qualifying or provisional pair.
-export function signedDayWindowFindings(state,day,asOf=new Date()) {
+export function signedDayAuditFindings(state,day,asOf=new Date()) {
   const signature=state.signatureByDay?.[day];
-  if (!signature?.signed || state.certifyStatus?.[day]!=='Certified' || !signature.certifiedContent ||
-      signature.needsRecertification || signature.changedAfterSignAt || !day || importDate(day)!==day) return [];
-  const truck=signature.certifiedContent.form?.truck || signature.certifiedContent.dayForm?.truck;
+  if (!signature?.signed || !day || importDate(day)!==day) return [];
+  const truck=signature.certifiedContent?.form?.truck || signature.certifiedContent?.dayForm?.truck ||
+    signature.certificationContext?.form?.truck || state.formByDay?.[day]?.truck;
   if (!truck) return [];
   const driverId=state.activeDriverId || state.teamDrivers?.[0]?.id || 'driver_primary';
   const quarter=day.slice(0,4)+'-Q'+Math.ceil(Number(day.slice(5,7))/3);
   const audit=runOfficerSimulation({state,driverId,truck,quarter,asOf,focusDay:day});
-  return audit.findings.filter(f=>f.code==='window' || f.code==='drive');
+  return audit.findings.filter(f=>f.code==='window' || f.code==='drive' || f.code==='records');
+}
+
+export function signedDayWindowFindings(state,day,asOf=new Date()) {
+  return signedDayAuditFindings(state,day,asOf).filter(f=>f.code!=='records');
 }
 
 export function additionalSignedWindowRanges(findings,localRanges,events) {
   return findings.flatMap(finding=>{
+    if (finding.code!=='window' && finding.code!=='drive') return [];
     const type=finding.code==='window'?'window14':'drive11';
     const shown=localRanges.filter(range=>range.type===type).map(range=>[range.startMin,range.endMin]);
     return uncovered(finding.startMin,finding.endMin,shown).map(([startMin,endMin])=>{

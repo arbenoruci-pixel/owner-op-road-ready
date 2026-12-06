@@ -24,12 +24,12 @@ function savedRules(key,account) {
   return {standard:false,cycle:''};
 }
 
-function DaySource({state, driverId, truck, date, today, onOpenExistingDay}) {
+function DaySource({state, driverId, truck, date, today, onOpenExistingDay, signedFindingId}) {
   const active = state.activeDriverId || state.teamDrivers?.[0]?.id || 'driver_primary';
   const book = active === driverId ? state : state.teamLogbooksByDriverId?.[driverId];
   const signature = book?.signatureByDay?.[date];
   const snapshot = signature?.signed === true ? signature.certifiedContent : null;
-  const unit = auditTruckKey(snapshot?.form?.truck || signature?.certificationContext?.form?.truck);
+  const unit = auditTruckKey(snapshot?.form?.truck || snapshot?.dayForm?.truck || signature?.certificationContext?.form?.truck);
   const events = unit === truck && Array.isArray(snapshot?.events) ? snapshot.events.filter(row=>row && typeof row==='object') : [];
   const currentUnit = auditTruckKey(book?.formByDay?.[date]?.truck);
   const savedDay = book?.eventsByDay?.[date];
@@ -40,17 +40,24 @@ function DaySource({state, driverId, truck, date, today, onOpenExistingDay}) {
       <p>{dateLabel(date)} · Truck {truck}{snapshot.homeTimezone ? ' · '+snapshot.homeTimezone : ''}</p>
       <ul>{events.map((event,index)=><li key={index}><b>{minute(event.startMin)}–{minute(event.endMin)}</b> · {statusName[event.status] || event.status || 'No duty status'}</li>)}</ul>
     </details> : <p>A duty timeline tied to this truck and date is unavailable here.</p>}
-    {canOpen ? <button type="button" onClick={()=>onOpenExistingDay(date,driverId)}>Open existing logbook day</button> : null}
+    {canOpen ? <button type="button" onClick={()=>onOpenExistingDay(date,driverId,signedFindingId)}>Open existing logbook day</button> : null}
   </div>;
 }
 
 function HosFinding({finding, scope, onReviewRecord}) {
+  const recordReview = finding.code === 'records';
+  const gaps = finding.gaps || [];
   return <details className={'rr-officer-finding is-'+finding.severity}>
-    <summary><span><small>{dateLabel(finding.date) || 'Quarter coverage'}</small><strong>{finding.title}</strong></span></summary>
+    <summary><span>
+      <small>{dateLabel(finding.date) || 'Quarter coverage'}</small>
+      <strong>{finding.title}</strong>
+      {gaps.length > 0 && <small>{minute(gaps[0].startMin)}–{minute(gaps[0].endMin)}
+        {gaps.length > 1 && ' + ' + (gaps.length - 1) + ' more'}</small>}
+    </span></summary>
     <p>{finding.detail}</p>
-    {Number.isInteger(finding.startMin) && <p>Duty time {minute(finding.startMin)}{Number.isInteger(finding.endMin) ? '–'+minute(finding.endMin) : ''}</p>}
+    {!recordReview && Number.isInteger(finding.startMin) && <p>Duty time {minute(finding.startMin)}{Number.isInteger(finding.endMin) ? '–'+minute(finding.endMin) : ''}</p>}
     {finding.sourceUrl && <a href={finding.sourceUrl} target="_blank" rel="noopener noreferrer">{finding.rule || 'Open regulation'} ↗</a>}
-    {finding.date && <DaySource {...scope} date={finding.date}/>}
+    {finding.date && <DaySource {...scope} date={finding.date} signedFindingId={recordReview ? finding.id : undefined}/>}
     <button type="button" onClick={onReviewRecord}>Review duty-record evidence</button>
   </details>;
 }

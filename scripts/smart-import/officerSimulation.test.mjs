@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {runOfficerSimulation,signedDayWindowFindings,additionalSignedWindowRanges} from './officerSimulation.js';
+import {runOfficerSimulation,signedDayAuditFindings,signedDayWindowFindings,additionalSignedWindowRanges,officerSignedFingerprint} from './officerSimulation.js';
 import {createCertificationRecord} from '../../source/src/modules/logbook/certificationV110.js';
 
 const first='2026-07-01', previous='2026-06-30';
@@ -46,6 +46,98 @@ test('an unexplained gap does not invent a reset or a continuous shift; recorded
   const r=checks(s);assert.equal(codes(r,'records').length,1);assert.equal(codes(r,'interruption').length,0);
   assert.equal(r.coverage.reviewDays,1);assert.ok(r.limits.some(t=>t.includes('shift starts')));
 });
+test('a verified midnight continuation covers only the prefix and never supplies signed HOS rest',()=>{
+  for(const status of ['SB','OFF','ON']) {
+    const state=fixture([[previous,[event(status,1140,1440)]],[first,[event('ON',300,1150),event('D',1150,1170),event('OFF',1170,1440)]]]);
+    const before=structuredClone(state),audit=checks(state);
+    assert.deepEqual(audit.findings,[]);
+    assert.equal(audit.checkedDays,1);
+    assert.equal(audit.coverage.reviewDays,0);
+    assert.ok(audit.limits.some(text=>text.includes('shift starts')));
+    assert.deepEqual(signedDayAuditFindings(state,first,settings.asOf),[]);
+    assert.deepEqual(state,before);
+  }
+});
+test('October 6 starts with the signed October 5 OFF continuation before nine saved transitions at 11:25–24:00',()=>{
+  const date='2026-10-06',prior='2026-10-05';
+  const rows=[event('ON',685,700),event('D',700,900),event('ON',900,915),event('D',915,1115),
+    event('OFF',1115,1215),event('ON',1215,1236),event('D',1236,1353),event('ON',1353,1368),event('D',1368,1440)];
+  const state=fixture([[prior,[event('OFF',0,1440)]],[date,rows]]),before=structuredClone(state);
+  const audit=checks(state,{quarter:'2026-Q4',today:'2026-10-07'});
+  assert.equal(audit.coverage.signedDays,2);
+  assert.equal(audit.checkedDays,2);
+  assert.deepEqual(audit.findings,[]);
+  assert.deepEqual(signedDayAuditFindings(state,date,settings.asOf),[]);
+  assert.deepEqual(state,before);
+  delete state.signatureByDay[prior];
+  assert.deepEqual(signedDayAuditFindings(state,date,settings.asOf)[0].gaps,[{startMin:0,endMin:685}]);
+});
+test('an empty signed day can continue verified midnight coverage once without forwarding it to another day',()=>{
+  const next='2026-07-02';
+  const state=fixture([[previous,rest],[first,[]],[next,[]]]);
+  const audit=checks(state);
+  assert.equal(audit.checkedDays,1);
+  const [record]=codes(audit,'records');
+  assert.equal(record.date,next);
+  assert.deepEqual(record.gaps,[{startMin:0,endMin:1440}]);
+  assert.deepEqual(state.signatureByDay[first].certifiedContent.events,[]);
+});
+test('a missing or incompatible prior signature cannot hide a one-minute leading gap',()=>{
+  for (const mode of ['missing','unsigned','stale','tampered','driver','truck','timezone','driving','short','display','overlap']) {
+    const state=fixture([[previous,rest,mode==='truck'?'333':'228'],[first,[event('ON',1,1440)]]]);
+    const prior=state.signatureByDay[previous],content=prior.certifiedContent;
+    if(mode==='missing') delete state.signatureByDay[previous];
+    if(mode==='unsigned') state.certifyStatus[previous]='Needs signature';
+    if(mode==='stale') prior.needsRecertification=true;
+    if(mode==='driver') content.form.driver='Driver B';
+    if(mode==='timezone') content.homeTimezone='America/Chicago';
+    if(mode==='driving') content.events[0].status='D';
+    if(mode==='short') content.events[0].endMin=1439;
+    if(mode==='display') content.events[0].displayOnly=true;
+    if(mode==='overlap') content.events.push(event('ON',100,1440));
+    prior.certifiedFingerprint=officerSignedFingerprint(content);
+    if(mode==='tampered') content.events[0].note='edited';
+    const [record]=codes(checks(state),'records');
+    assert.deepEqual(record.gaps,[{startMin:0,endMin:1}],mode);
+    assert.deepEqual([record.startMin,record.endMin],[0,1],mode);
+    assert.equal(record.id,'a|228|2026-07-01|records|',mode);
+    assert.match(record.detail,/00:00–00:01 \(1 min\)/,mode);
+    assert.equal(signedDayAuditFindings(state,first,settings.asOf)[0].detail,record.detail,mode);
+  }
+});
+test('daily and quarter preserve exact internal and trailing gaps in the signed snapshot even when the live day is complete',()=>{
+  const state=fixture([[previous,rest],[first,[event('ON',25,90),event('D',115,1439)]]]);
+  state.eventsByDay[first]=[event('OFF',0,1440)];
+  const before=structuredClone(state),audit=checks(state),records=codes(audit,'records');
+  assert.equal(records.length,1);
+  assert.equal(audit.coverage.reviewDays,1);
+  assert.equal(audit.checkedDays,0);
+  const [record]=records;
+  assert.deepEqual(record.gaps,[{startMin:90,endMin:115},{startMin:1439,endMin:1440}]);
+  assert.deepEqual([record.startMin,record.endMin],[null,null]);
+  assert.equal(record.severity,'review');
+  assert.equal(record.title,'Unrecorded time in signed log');
+  assert.match(record.detail,/01:30–01:55 \(25 min\), 23:59–24:00 \(1 min\) · America\/New_York/);
+  const daily=signedDayAuditFindings(state,first,settings.asOf);
+  assert.equal(daily.length,1);
+  assert.equal(daily[0].detail,record.detail);
+  assert.deepEqual(daily[0].gaps,record.gaps);
+  assert.deepEqual(signedDayWindowFindings(state,first,settings.asOf),[]);
+  assert.deepEqual(additionalSignedWindowRanges(daily,[],[]),[]);
+  assert.deepEqual(state,before);
+});
+test('daily signed review distinguishes unverifiable evidence from gaps and skips unsigned and unfinished days',()=>{
+  const state=fixture([[first,[event('SB',0,1439)]]]);
+  assert.deepEqual(signedDayAuditFindings(state,first,new Date('2026-07-01T15:00Z')),[]);
+  const signature=state.signatureByDay[first];
+  signature.certifiedContent.events[0].note='tampered';
+  const [review]=signedDayAuditFindings(state,first,settings.asOf);
+  assert.deepEqual(review.gaps,[]);
+  assert.match(review.detail,/could not be verified/);
+  assert.deepEqual([review.startMin,review.endMin],[null,null]);
+  signature.signed=false;
+  assert.deepEqual(signedDayAuditFindings(state,first,settings.asOf),[]);
+});
 test('exclude changed signatures, forged contents, other drivers and unverified unit mappings',()=>{
   const s=fixture([[previous,rest],[first,[event('D',0,721),event('OFF',721,1440)]]]);
   s.signatureByDay[first].certifiedContent.events[0].note='tampered';assert.equal(checks(s).findings.filter(f=>f.severity==='violation').length,0);
@@ -72,8 +164,14 @@ test('split sleeper, annotated exceptions, special modes and DST wall-clock tran
   assert.ok(checks(adverse).findings.every(f=>f.severity==='review'));
   const special=fixture([[previous,rest],[first,[event('D',0,721,{specialMode:'PC'}),event('OFF',721,1440)]]]);
   assert.equal(codes(checks(special),'records').length,1);assert.equal(checks(special).findings.filter(f=>f.severity==='violation').length,0);
+  assert.match(codes(checks(special),'records')[0].detail,/Personal conveyance · 00:00–12:01/);
+  const evening=fixture([[first,[event('ON',512,1281),event('OFF',1281,1440,{specialMode:'PERSONAL_CONVEYANCE'})]]]);
+  const [review]=signedDayAuditFindings(evening,first,settings.asOf);
+  assert.match(review.detail,/Personal conveyance · 21:21–24:00/);
+  assert.deepEqual(review.gaps,[]);
   const autumn=fixture([['2026-10-31',rest],['2026-11-01',[event('D',0,721),event('OFF',721,1440)]]]);
   assert.equal(codes(checks(autumn,{quarter:'2026-Q4',today:'2026-11-03'}),'records').length,1);
+  assert.match(signedDayAuditFindings(autumn,'2026-11-01',settings.asOf)[0].detail,/Clock change in America\/New_York/);
 });
 test('unfinished dates, unsigned days and days on a different truck cannot create findings for this truck',()=>{
   const s=fixture([[previous,rest],[first,[event('D',0,721),event('OFF',721,1440)],'333']]);

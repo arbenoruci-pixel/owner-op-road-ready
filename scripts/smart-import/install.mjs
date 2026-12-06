@@ -66,9 +66,9 @@ export function installSmartImport(root = process.cwd()) {
   // Opening a day in the logbook can initialize it. Audit links are limited to
   // existing historical days in the active driver's timeline.
   const oldMonthEntry = 'onLog={()=>onOpenDay?.(today)} onWallet={onOpenWallet}/>;';
-  const monthEntry = `onLog={()=>onOpenDay?.(today)} onOpenExistingDay={(date, driverId)=>{
+  const monthEntry = `onLog={()=>onOpenDay?.(today)} onOpenExistingDay={(date, driverId, signedFindingId)=>{
     const activeDriver = state.activeDriverId || state.teamDrivers?.[0]?.id || 'driver_primary';
-    if (driverId === activeDriver && typeof date === 'string' && date < today && Array.isArray(state.eventsByDay?.[date]) && state.eventsByDay[date].length) onOpenDay?.(date);
+    if (driverId === activeDriver && typeof date === 'string' && date < today && Array.isArray(state.eventsByDay?.[date]) && state.eventsByDay[date].length) onOpenDay?.(date, {signedFindingId});
   }} onWallet={onOpenWallet}/>;`;
   if (read(home).includes(oldMonthEntry)) patch(home, oldMonthEntry, monthEntry);
   patch(home, "  if(businessSection==='import_documents')return <ImportDocumentsScreen onBack={()=>setBusinessSection('')} onBackup={onOpenBackup}/>;", `  if(businessSection==='my_month')return <MonthlyRecords state={state} onBack={()=>setBusinessSection('')} onImport={()=>setBusinessSection('import_documents')} onDocuments={()=>setBusinessSection('documents')} ${monthEntry}\n  if(businessSection==='import_documents')return <ImportDocumentsScreen state={state} onBack={()=>setBusinessSection('')} onBackup={onOpenBackup} onMonth={()=>setBusinessSection('my_month')} onScan={type=>{setBusinessSection('');setScanPreferredType(type||'auto');setScanOpen(true);}}/>;`);
