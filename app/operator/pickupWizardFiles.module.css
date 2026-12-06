@@ -19,7 +19,7 @@
   border-radius:11px;
 }
 .files button svg { width:20px; height:20px; flex:none; }
-.files button.scan, .files .photoSources button:first-child {
+.files button.scan {
   background:var(--btn);
   border-color:var(--accent);
   color:var(--accent);
@@ -27,8 +27,36 @@
 }
 .files button.scan { font-size:1rem; }
 .bolSources, .failed { grid-template-columns:repeat(2,minmax(0,1fr)); }
-.photoSources { grid-template-columns:minmax(0,1fr) minmax(84px,32%); }
-.files .photoSources button:last-of-type { font-size:.86rem; }
+.photoSources { grid-template-columns:repeat(2,minmax(0,1fr)); }
+.photoSources + .photoSources { margin-top:6px; }
+.photoSources strong {
+  grid-column:1/-1;
+  display:flex;
+  align-items:center;
+  gap:8px;
+  font-size:1rem;
+  font-weight:760;
+  color:#ffcc79;
+}
+.photoSources[data-photo-kind="seal"] strong { color:#67e4bf; }
+.photoSources strong svg { width:25px; height:25px; }
+.files .photoSources button {
+  min-height:52px;
+  height:100%;
+  padding:9px 4px;
+  border:1px solid #487dde;
+  background:#154fc9;
+  color:#fff;
+  font-size:clamp(.84rem,4.4cqi,.99rem);
+  font-weight:730;
+  gap:6px;
+  overflow-wrap:normal;
+}
+.files .photoSources button:last-of-type { background:#632cab; border-color:#9559df; }
+.files .photoSources button:active { filter:brightness(.85); }
+@container (max-width:300px) {
+  .files .photoSources button { flex-direction:column; gap:4px; }
+}
 .failed, .saved { padding-top:8px; border-top:1px solid var(--line); }
 .failed small, .row > small { grid-column:1/-1; }
 .saved { gap:0;max-height:clamp(138px,26dvh,288px);overflow-y:auto;scrollbar-color:#57769b #1b2a40; }
@@ -109,6 +137,12 @@
   text-align:left;
 }
 .files .view > svg { margin-left:auto; color:#adbed2; width:23px; height:23px; }
+.fileName { flex:none; }
+.files .fileName small { display:block; color:#b9c8dc; font-size:.8rem; }
+@container (max-width:300px) {
+  .files .document button.view { gap:7px; padding-inline:6px; font-size:.9rem; }
+  .files .view > svg { width:20px; height:20px; }
+}
 .files .document button.remove { width:46px; flex:none; padding:0; }
 .files button.remove svg {
   width:28px;

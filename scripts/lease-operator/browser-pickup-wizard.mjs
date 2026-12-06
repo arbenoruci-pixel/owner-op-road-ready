@@ -120,6 +120,7 @@ async function journey({office=false,external=false,uncertain=false}={}) {
       await button(panel,'View pickup files').tap();
       await step(2);
       await panel.locator('[data-pickup-saved="bol"]').nth(3).waitFor();
+      await panel.getByText(/4 PDFs saved · Page count unavailable/).waitFor();
       assert.equal(await send.count(),0);
       assert.deepEqual(submitted,[]);
     } else {

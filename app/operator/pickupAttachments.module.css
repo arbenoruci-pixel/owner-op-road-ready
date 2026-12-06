@@ -1,12 +1,22 @@
 .uploader, .group { min-width:0; grid-template-columns:minmax(0,1fr); overflow-wrap:anywhere; }
 .kinds { display:grid; gap:6px; grid-template-columns:repeat(3,minmax(0,1fr)); }
-.uploader .kinds button { padding-inline:4px; }
+.uploader .kinds button, .uploader .sources button { display:flex; align-items:center; justify-content:center; gap:6px; min-width:0; min-height:48px; padding-inline:4px; }
+.kinds svg, .sources svg { width:21px; height:21px; flex:none; }
+.kinds svg[data-photo-icon="cargo"] { color:#ffcc79; }
+.kinds svg[data-photo-icon="seal"] { color:#67e4bf; }
+.sources { display:grid; gap:8px; grid-template-columns:repeat(2,minmax(0,1fr)); }
+.uploader .sources button { background:#154fc9; color:white; border-color:#487dde; font-size:.92rem; overflow-wrap:normal; }
+.uploader .sources button:last-child { background:#632cab; border-color:#9559df; }
+.uploader .sources button.scan { grid-column:1/-1; background:#087859; border-color:#48ad92; font-size:1rem; }
+@media (max-width:380px) {
+  .uploader .kinds button, .uploader .sources button:not(.scan) { flex-direction:column; gap:4px; }
+}
 .group { display:grid; gap:8px; padding-top:10px; border-top:1px solid var(--line); }
 .row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px; align-items:center; }
 .row > small { grid-column:1/-1; }
 .uploader .row button { min-width:0; padding:8px; font-size:.88rem; }
-.uploader .row .file { display:grid; gap:3px; text-align:left; overflow-wrap:anywhere; font-weight:500; }
-.file span { color:var(--accent); font-weight:700; }
+.uploader .row .file { display:grid; grid-template-columns:minmax(0,1fr); gap:3px; text-align:left; overflow-wrap:anywhere; font-weight:500; }
+.file > span { color:var(--accent); font-weight:700; }
 .uploader button.upload { background:#2456c5; color:white; border-color:#5483e8; }
 .uploader small.status { color:var(--valid,var(--accent)); font-weight:650; }
 .uploader .kinds button[aria-pressed="true"] { color:#f5f9ff; background:#1c4989; border-color:#71adff; }

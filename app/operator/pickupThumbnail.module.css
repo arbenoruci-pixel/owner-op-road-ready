@@ -1,7 +1,35 @@
+.strip {
+  display:block;
+  min-width:44px;
+  max-width:240px;
+  flex:0 1 auto;
+  overflow-x:auto;
+  overflow-y:hidden;
+  overscroll-behavior-x:contain;
+  scrollbar-width:none;
+}
+.strip::-webkit-scrollbar { display:none; }
+.track {
+  display:block;
+  position:relative;
+  height:54px;
+}
+.number {
+  position:absolute;
+  bottom:0;
+  right:0;
+  color:white;
+  background:#14263bea;
+  border-radius:5px 0 0 0;
+  font-size:11px;
+  line-height:16px;
+  padding:0 4px;
+}
 .thumb {
   display:grid;
   place-items:center;
-  flex:0 0 44px;
+  position:absolute;
+  top:0;
   width:44px;
   height:54px;
   border-radius:5px;

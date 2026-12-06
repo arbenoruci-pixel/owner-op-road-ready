@@ -5,6 +5,8 @@ import {flushSync} from 'react-dom';
 import {PdfDialog} from './PilotRateconReview.jsx';
 import {usePortalClient} from './PortalSession.jsx';
 import {loadOriginal} from './portalData.js';
+import {Icon,savedLabel,usePickupPages} from './PickupFileUI.jsx';
+import PickupThumbnail from './PickupThumbnail.jsx';
 import {bolMime, filePickupAttachment, preparePickupFiles} from './pickupBol.js';
 import BolReviewEmail from './BolReviewEmail.jsx';
 import {prepareBolReview} from './bolReviewEmail.js';
@@ -30,7 +32,7 @@ export function FiledOriginalPreview({blob, name, close}) {
   </dialog>;
 }
 
-const types = {bol:'BOL',seal:'Seal',cargo:'Cargo'};
+const types = {bol:'BOL',cargo:'Cargo',seal:'Seal'};
 const addDocs = (previous, added) => [...new Map([...(previous || []),...added].map(doc=>[doc.id,doc])).values()];
 
 export default function PickupBol({load,stop,label,transportFile,onFilePicked,requestApi,onSaved,office=false,autoOpen=false}) {
@@ -38,6 +40,8 @@ export default function PickupBol({load,stop,label,transportFile,onFilePicked,re
   const [open,setOpen] = useState(false);
   const [openedOnce,setOpenedOnce] = useState(false);
   const [docs,setDocs] = useState(null);
+  const {pageCounts,onPageCount}=usePickupPages();
+  const recent=useRef(new Map());
   const [kind,setKind] = useState('bol');
   const [queue,setQueue] = useState([]);
   const [Scanner,setScanner] = useState(null);
@@ -110,6 +114,8 @@ export default function PickupBol({load,stop,label,transportFile,onFilePicked,re
     const result = await filePickupAttachment(client,load.id,stop.key,row.file,row.id,row.kind);
     if (mounted.current) {
       dirty.current = true;
+      recent.current.set(result.id,row.file);
+      if (recent.current.size>8) recent.current.delete(recent.current.keys().next().value);
       setDocs(previous=>addDocs(previous,[result]));
     }
   }
@@ -203,13 +209,13 @@ export default function PickupBol({load,stop,label,transportFile,onFilePicked,re
       </div>}
       <div className={ui.kinds} role="group" aria-label="Document type">
         {Object.entries(types).map(([key,title])=><button type="button" key={key} aria-pressed={kind===key}
-          disabled={disabled} onClick={()=>setKind(key)}>{title}</button>)}
+          disabled={disabled} onClick={()=>setKind(key)}><Icon name={key==='bol'?'scan':key}/>{title}</button>)}
       </div>
-      <div className={css.podSources}>
+      <div className={ui.sources}>
         {kind==='bol' && process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER !== 'false' &&
-          <button type="button" className={css.primary} disabled={disabled} onClick={openScanner}>Scan BOL</button>}
-        <button type="button" disabled={disabled} onClick={()=>camera.current.click()}>Take photo</button>
-        <button type="button" disabled={disabled} onClick={()=>input.current.click()}>Photos or files</button>
+          <button type="button" className={ui.scan} disabled={disabled} onClick={openScanner}><Icon name="scan"/>Smart Scan</button>}
+        <button type="button" disabled={disabled} onClick={()=>camera.current.click()}><Icon name="camera"/>Take Photo</button>
+        <button type="button" disabled={disabled} onClick={()=>input.current.click()}><Icon name="folder"/>Import File</button>
       </div>
       <input ref={input} type="file" hidden multiple accept="image/*,application/pdf,.pdf" aria-label={'Choose pickup '+types[kind]+' file'} onChange={pick}/>
       <input ref={camera} type="file" hidden accept="image/*" capture="environment" aria-label={'Take '+types[kind]+' photo'} onChange={pick}/>
@@ -234,10 +240,11 @@ export default function PickupBol({load,stop,label,transportFile,onFilePicked,re
       {docs===null && !listError && <small role="status">Loading saved files…</small>}
       {listError && <div role="alert">Could not load all saved files. <button type="button" onClick={reload}>Retry</button></div>}
       {!!docs?.length && <section className={ui.group} aria-label="Saved pickup files">
-        <strong>Saved · {docs.length}</strong>
+        <strong role="status">✓ {savedLabel(docs,pageCounts)}</strong>
         {docs.map(doc=><div key={doc.id} className={ui.row} data-pickup-saved={doc.attachment_kind || doc.kind}>
-          <button type="button" disabled={disabled} className={ui.file} onClick={()=>showPreview({doc})}>
-            <span>{types[doc.attachment_kind || doc.kind]} · Preview</span>{doc.file_name}
+          <button type="button" disabled={disabled} className={ui.file} title={doc.file_name} onClick={()=>showPreview({doc})}>
+            <PickupThumbnail client={client} doc={doc} file={recent.current.get(doc.id)} onPageCount={onPageCount}/>
+            <span>{types[doc.attachment_kind || doc.kind]} · Preview{pageCounts.get(doc.id)>1 && ' · '+pageCounts.get(doc.id)+' pages'}</span>{doc.file_name}
           </button>
           {!office && doc.kind==='bol' && requestApi && <button type="button" disabled={disabled}
             aria-label={'Share BOL by secure link'+(bols.length>1 ? ' · '+doc.file_name : '')} onClick={()=>openReview(doc)}>Share link</button>}

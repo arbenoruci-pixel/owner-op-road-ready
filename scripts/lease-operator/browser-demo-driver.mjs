@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
 import {PDFDocument} from 'pdf-lib';
 import {visit} from './browser-arrival-email.mjs';
+import {verifyPhotoControls} from './browser-pickup-photo-controls.mjs';
 
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright');
 const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
@@ -39,11 +40,16 @@ async function journey(owner) {
   const profile=page.locator('summary[aria-label="Profile"]');
   const tap=async name=>button(dialog,name).tap();
   const saved=kind=>dialog.locator('[data-pickup-saved="'+kind+'"]');
-  async function verifyThumbnail(row){
+  async function verifyThumbnail(row,pages=1){
     await row.scrollIntoViewIfNeeded();
-    const image=row.locator('img[data-pickup-thumb="ready"]');
-    await image.waitFor({timeout:30000});
-    await image.evaluate(img=>img.decode());
+    const images=row.locator('img[data-pickup-thumb="ready"]');
+    await images.nth(pages-1).waitFor({timeout:30000});
+    assert.equal(await images.count(),pages);
+    const sources=await images.evaluateAll(list=>Promise.all(list.map(async img=>{
+      await img.decode();
+      return img.src;
+    })));
+    assert.equal(new Set(sources).size,pages,'Every distinct sample page needs its own preview.');
   }
   let sequence=0;
   async function layout() {
@@ -56,10 +62,13 @@ async function journey(owner) {
   }
   async function enter(){
     await profile.tap();
-    const launch=button(page,'Demo driver');
+    const launch=button(page,'Training Demo');
     await launch.waitFor();
     inDemo=true;
     await launch.tap();
+    await page.getByRole('dialog',{name:'Training Demo',exact:true}).waitFor();
+    assert.equal(await button(dialog,'Test Narta email').count(),0);
+    await dialog.getByText('Practice only · No live emails',{exact:true}).waitFor();
     await button(dialog,'Start demo load').waitFor();
     await button(dialog,'Start at delivery').waitFor();
     await layout();
@@ -167,7 +176,12 @@ async function journey(owner) {
       assert.doesNotMatch(await dialog.innerText(),/Each file saves automatically|Large photos optimized|Photos or files/i);
       await layout();
       await tap('Use sample BOL');
-      await verifyThumbnail(saved('bol').first());
+      await verifyThumbnail(saved('bol').first(),2);
+      assert.equal(await saved('bol').count(),1,'A two-page scan is one attachment.');
+      await dialog.getByText(/2 pages saved · 1 PDF\b/).waitFor();
+      if(process.env.QA_SCREEN_DIR) await dialog.locator('[data-pickup-wizard="2"]').screenshot({
+        path:process.env.QA_SCREEN_DIR+'/demo-pickup-two-pages.png',
+      });
       await tap('Preview BOL 1');
       const sample=page.getByRole('dialog',{name:'Demo-BOL.pdf',exact:true});
       await sample.getByRole('img',{name:'Page 2 of 2'}).waitFor({timeout:30000});
@@ -178,8 +192,8 @@ async function journey(owner) {
       assert.equal(await saved('bol').count(),0);
       assert.equal(await button(dialog,'Continue to photos').isDisabled(),true,'A required BOL must remain in the packet.');
       await tap('Undo');
-      await verifyThumbnail(saved('bol').first());
-      await dialog.getByText(/\b1 saved\b/).waitFor();
+      await verifyThumbnail(saved('bol').first(),2);
+      await dialog.getByText(/2 pages saved · 1 PDF\b/).waitFor();
       const [picker]=await Promise.all([page.waitForEvent('filechooser'),tap('Import File')]);
       assert.ok(picker.isMultiple());
       assert.equal(await picker.element().getAttribute('capture'),null);
@@ -191,26 +205,34 @@ async function journey(owner) {
       await saved('bol').nth(1).waitFor();
       assert.equal(await button(dialog,'Undo').count(),0,'Re-adding the same original restores it without a duplicate.');
       await verifyThumbnail(saved('bol').nth(1));
+      await dialog.getByText(/3 pages saved · 2 PDFs\b/).waitFor();
       if(process.env.QA_SCREEN_DIR) {
         await dialog.locator('[data-pickup-wizard="2"]').evaluate(node=>node.scrollIntoView({block:'start',behavior:'instant'}));
         await page.screenshot({path:process.env.QA_SCREEN_DIR+'/demo-pickup-pair.png'});
       }
       await scan('BOL');
-      for(let i=0;i<3;i++) await verifyThumbnail(saved('bol').nth(i));
+      for(let i=0;i<3;i++) await verifyThumbnail(saved('bol').nth(i),i===0?2:1);
+      await dialog.getByText(/4 pages saved · 3 PDFs\b/).waitFor();
       await layout();
       if(process.env.QA_SCREEN_DIR) await dialog.locator('[data-pickup-wizard="2"]').screenshot({
         path:process.env.QA_SCREEN_DIR+'/demo-pickup-bol.png',
       });
       await tap('Remove BOL 3');
       await button(dialog,'Undo').waitFor();
-      await dialog.getByText(/\b2 saved\b/).waitFor();
+      await dialog.getByText(/3 pages saved · 2 PDFs\b/).waitFor();
       assert.equal(await saved('bol').count(),2);
       await tap('Continue to photos');
+      await verifyPhotoControls(dialog);
+      await layout();
+      if(process.env.QA_SCREEN_DIR) await dialog.locator('[data-pickup-wizard="3"]').screenshot({
+        path:process.env.QA_SCREEN_DIR+'/demo-pickup-photos.png',
+      });
       await tap('Use sample photos');
       await verifyThumbnail(saved('cargo').first());
       await verifyThumbnail(saved('seal').first());
       await tap('Back');
       await saved('bol').nth(1).waitFor();
+      await dialog.getByText(/3 pages saved · 2 PDFs\b/).waitFor();
       assert.equal(await saved('bol').count(),2,'Back preserves the driver’s selection.');
       await tap('Continue to photos');
       await tap('Review & send');
@@ -243,4 +265,23 @@ async function journey(owner) {
     throw error;
   } finally {await context.close();}
 }
-try {await journey(false);await journey(true);} finally {await browser.close();}
+async function practiceWithoutAssignment(){
+  const fixture=await visit(browser,{width:320,height:640},{emptyLoads:true});
+  const {page,context}=fixture;
+  try {
+    await page.locator('summary[aria-label="Profile"]').tap();
+    await button(page,'Training Demo').tap();
+    const dialog=page.getByRole('dialog',{name:'Training Demo',exact:true});
+    await button(dialog,'Start demo load').waitFor();
+    assert.equal(await button(dialog,'Test Narta email').count(),0);
+    await button(dialog,'Start demo load').tap();
+    await button(dialog,'Arrive at shipper').waitFor();
+    await button(dialog,'Exit demo').tap();
+    await dialog.waitFor({state:'hidden'});
+    await page.getByText('No assigned loads.',{exact:true}).first().waitFor();
+    assert.equal(fixture.arrivals(),0);
+    assert.deepEqual(await page.evaluate(()=>window.fixtureHandoffs||[]),[]);
+    fixture.check();
+  } finally {await context.close();}
+}
+try {await journey(false);await journey(true);await practiceWithoutAssignment();} finally {await browser.close();}

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {visit} from './browser-arrival-email.mjs';
+import {verifyPhotoControls} from './browser-pickup-photo-controls.mjs';
 
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright');
 const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
@@ -120,7 +121,10 @@ async function journey({office=false,reopened=false}={}) {
       assert.ok((await firstStop.innerText()).includes(stop.place),'Reopened pickup is first in the guide.');
       await button(panel,'Continue to photos').tap();
       await panel.locator('[data-pickup-saved="seal"]').waitFor();
-      await choose('Cargo').setInputFiles(await photo(page,'cargo.png','#552277'));
+      await verifyPhotoControls(panel);
+      const [cargoCamera]=await Promise.all([page.waitForEvent('filechooser'),button(panel,'Add cargo photo').tap()]);
+      assert.equal(await cargoCamera.element().getAttribute('capture'),'environment');
+      await cargoCamera.setFiles(await photo(page,'cargo.png','#552277'));
       await panel.locator('[data-pickup-queued="cargo"]').waitFor();
       assert.equal(await button(panel,'Review & send').isDisabled(),true,'Wait for all uploads before reviewing.');
       releasePhoto();
@@ -184,10 +188,16 @@ async function journey({office=false,reopened=false}={}) {
       assert.equal(uploads.length,1);
       await button(panel,'Retry page-2.png').tap();
       await rows.nth(1).waitFor();
+      await panel.getByText(/2 photos saved/).waitFor();
       await button(panel,'Continue to photos').tap();
       await button(panel,'Add seal photo').waitFor();
-      await choose('Seal').setInputFiles(await photo(page,'seal.png','#b13344'));
+      await verifyPhotoControls(panel);
+      const [sealPicker]=await Promise.all([page.waitForEvent('filechooser'),button(panel,'Choose seal photos').tap()]);
+      assert.ok(sealPicker.isMultiple());
+      assert.equal(await sealPicker.element().getAttribute('capture'),null);
+      await sealPicker.setFiles(await photo(page,'seal.png','#b13344'));
       await panel.locator('[data-pickup-saved="seal"]').waitFor();
+      await panel.getByText(/1 photo saved/).waitFor();
       await queued.first().waitFor({state:'detached'});
       assert.deepEqual(uploads.map(u=>[u.p_file_name,u.p_kind]),[['page-1.png','bol'],['page-2.png','bol'],['seal.png','seal']]);
       assert.equal(stop.doneAt,null,'Adding documents cannot silently complete the pickup.');

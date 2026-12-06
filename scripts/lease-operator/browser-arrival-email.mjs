@@ -196,6 +196,7 @@ export async function visit(browser, viewport, options = {}) {
         data = office ? [carrierSpace,{...operator,carrier_user_id:carrierUserId}] : [options.owner ? {...operator,workspace_kind:'carrier',driver_user_id:null,carrier_user_id:uid} : operator];
         break;
       case 'rr_lease_loads':
+        if (options.emptyLoads) {data=[];break;}
         if (options.profile) {
           data = url.searchParams.get('operator_id') !== 'eq.'+operator.id ? [] : [load,
             {...load, id:deliveredLoadId, load_number:'Delivered fixture', pickup_address:'101 Main St, Dallas, TX 75201', delivery_address:'202 Main St, Austin, TX 78701'}];
@@ -343,7 +344,7 @@ export async function visit(browser, viewport, options = {}) {
     return route.fulfill({json:data});
   });
   await page.goto(origin + '/operator',{waitUntil:'domcontentloaded',timeout:30000});
-  const ready = options.podDates || office ? 'No assigned loads.' : options.arrivalPod ? stops[2].place : pickup.place;
+  const ready = options.emptyLoads || options.podDates || office ? 'No assigned loads.' : options.arrivalPod ? stops[2].place : pickup.place;
   await page.getByText(ready,{exact:true}).first().waitFor({timeout:15000}).catch(async error => {
     console.error(await page.locator('body').innerText(), unexpected, errors); throw error;
   });

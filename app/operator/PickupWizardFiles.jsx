@@ -3,6 +3,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {flushSync} from 'react-dom';
 import {FiledOriginalPreview} from './PickupBol.jsx';
+import {Icon,savedLabel,usePickupPages} from './PickupFileUI.jsx';
 import PickupThumbnail from './PickupThumbnail.jsx';
 import {usePortalClient} from './PortalSession.jsx';
 import {loadOriginal} from './portalData.js';
@@ -10,18 +11,6 @@ import {filePickupAttachment, prepareWizardFiles} from './pickupBol.js';
 import ui from './pickupWizardFiles.module.css';
 
 const names = {bol:'BOL', cargo:'Cargo', seal:'Seal'};
-
-function Icon({name}) {
-  return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-    {name==='camera' && <><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="3.5"/></>}
-    {name==='gallery' && <><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.3"/><path d="m4 18 5-5 3 3 4-5 5 6"/></>}
-    {name==='scan' && <path d="M4 8V4h4m8 0h4v4M4 16v4h4m8 0h4v-4M7 12h10M9 8h6m-6 8h6"/>}
-    {name==='folder' && <path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v1M3 19l3-9h16l-3 9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z"/>}
-    {name==='preview' && <><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></>}
-    {name==='remove' && <path d="m6 6 12 12M6 18 18 6"/>}
-  </svg>;
-}
 
 function Sources({category, disabled, choose, picker}) {
   const camera = useRef(null);
@@ -31,13 +20,16 @@ function Sources({category, disabled, choose, picker}) {
     event.currentTarget.value = '';
     choose(files,category);
   }
-  return <div className={bol ? ui.paperSources : ui.photoSources}>
-    <button type="button" disabled={disabled} onClick={()=>camera.current.click()}>
-      <Icon name="camera"/>{bol ? 'Take Photo' : 'Add '+category+' photo'}
+  return <div className={bol ? ui.paperSources : ui.photoSources} data-photo-kind={bol?undefined:category}
+    role="group" aria-label={names[category]}>
+    {!bol && <strong><Icon name={category}/>{names[category]}</strong>}
+    <button type="button" disabled={disabled} aria-label={bol ? undefined : 'Add '+category+' photo'}
+      onClick={()=>camera.current.click()}>
+      <Icon name="camera"/>Take Photo
     </button>
     <button type="button" disabled={disabled} aria-label={bol ? undefined : 'Choose '+category+' photos'}
       onClick={()=>picker.current.click()}>
-      <Icon name={bol?'folder':'gallery'}/>{bol ? 'Import File' : 'Photos'}
+      <Icon name={bol?'folder':'gallery'}/>{bol ? 'Import File' : 'Import Photo'}
     </button>
     <input type="file" hidden ref={camera} accept="image/*" capture="environment"
       aria-label={'Take '+names[category]+' photo'} onChange={pick}/>
@@ -51,6 +43,7 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
   const client = usePortalClient();
   const [progress,setProgress] = useState(null);
   const [failed,setFailed] = useState([]);
+  const {pageCounts,onPageCount}=usePickupPages();
   const recent = useRef(new Map());
   const [error,setError] = useState('');
   const [Scanner,setScanner] = useState(null);
@@ -186,7 +179,7 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
     </div>)}
     {(!!relevant.length || (client?.demoPickup && demoSamples)) && <section className={ui.gallery} aria-label="Saved pickup files">
       <div className={ui.count}>
-        {!!relevant.length && <strong role="status">✓ {saved.length} saved</strong>}
+        {!!relevant.length && <strong role="status">✓ {savedLabel(saved,pageCounts)}</strong>}
         {client?.demoPickup && demoSamples && <button className={ui.example} type="button" disabled={blocked || !!progress} onClick={useSample}>
           {kind==='bol'?'Use sample BOL':'Use sample photos'}
         </button>}
@@ -201,8 +194,9 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
         return <div key={doc.id} className={ui.document} data-pickup-saved={category}>
           <button type="button" className={ui.view} aria-label={'Preview '+label} title={doc.file_name}
             disabled={blocked || !!progress} onClick={()=>openSaved(doc)}>
-            <PickupThumbnail client={client} doc={doc} file={recent.current.get(doc.id)}/>
-            <span>{label}</span><Icon name="preview"/>
+            <PickupThumbnail client={client} doc={doc} file={recent.current.get(doc.id)} onPageCount={onPageCount}/>
+            <span className={ui.fileName}>{label}{pageCounts.get(doc.id)>1 && <small>{pageCounts.get(doc.id)} pages</small>}</span>
+            <Icon name="preview"/>
           </button>
           {onToggle && <button type="button" className={ui.remove} disabled={blocked}
             aria-label={'Remove '+label} title="Remove from email" onClick={()=>onToggle(doc.id)}><Icon name="remove"/></button>}

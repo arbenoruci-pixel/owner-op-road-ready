@@ -154,10 +154,10 @@ export default function DemoDriver({onExit,officeClient}) {
     panel.showModal();
     return ()=>panel.close();
   },[]);
-  return <dialog data-demo-driver="" data-operator-update-pending="true" className={css.demo} aria-label="Demo driver" ref={dialog}
+  return <dialog data-demo-driver="" data-operator-update-pending="true" className={css.demo} aria-label="Training Demo" ref={dialog}
     onCancel={event=>{if (event.target===dialog.current){event.preventDefault();if (!sending) onExit();}}}>
     <header className={css.top}>
-      <div><strong>Demo driver</strong><small>{office?"[TEST] · Narta email only":"Practice only · No live emails"}</small></div>
+      <div><strong>Training Demo</strong><small>{office?"[TEST] · Narta email only":"Practice only · No live emails"}</small></div>
       <button type="button" disabled={sending} onClick={onExit}>Exit demo</button>
     </header>
     {office && officeClient ?

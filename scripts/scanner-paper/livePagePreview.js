@@ -141,7 +141,13 @@ export function guidedPageIsSharp(assessDocumentQuality, image, corners) {
     metrics.textSharpness >= 95 && metrics.edgeRatio >= .003;
 }
 
-export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture, previousCameraScene} = {}) {
+const cornerDrift = (a,b) => Math.max(...a.map((p,i) => Math.hypot(p.x-b[i].x,p.y-b[i].y)));
+const pageArea = corners => Math.abs(corners.reduce((area,p,i) => {
+  const q = corners[(i+1)%4];
+  return area + p.x*q.y - q.x*p.y;
+}, 0))/2;
+
+export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture, previousCameraScene, assistCapture = false} = {}) {
   const small = document.createElement('canvas'), probe = document.createElement('canvas');
   probe.width = probeWidth; probe.height = probeHeight;
   const probeContext = probe.getContext('2d', {alpha:false, willReadFrequently:true});
@@ -149,6 +155,9 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
   let stopped = false, timer, displayed = null, pending = null;
   let steady = null, triggered = false;
   let previousPage = previousCameraScene, awaySince = null;
+  let firstVideoAt, lastExposure;
+  const holdMs = previousCameraScene ? 700 : 900;
+  const warmupMs = previousCameraScene ? 650 : 1600;
   let presented = 0, frameCallback;
   if (video.requestVideoFrameCallback) {
     const advanceFrame = () => {
@@ -187,11 +196,37 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
 
   function invalidate() {
     if (pending) pending.invalid = true;
+    firstVideoAt = lastExposure = undefined;
     clear();
   }
 
   function matches(frame, width, height, sig) {
     return frame.width === width && frame.height === height && !sceneChanged(frame.signature, sig);
+  }
+
+  // The driver's first steady hold overlaps camera startup. Compare both
+  // recent corners and the initial shape so a slow zoom restarts the hold.
+  function assistedShutter(frame, corners, sharp) {
+    const exposure = frame.serial ?? frame.time;
+    if (!sharp || !Number.isFinite(exposure)) { steady = null; return false; }
+    if (lastExposure === exposure) {
+      if (steady && frame.at-steady.last > maxAge+cadence) steady = null;
+      return false;
+    }
+    lastExposure = exposure;
+    const size = pageArea(corners);
+    if (!steady || frame.at-steady.last > maxAge+cadence ||
+        sceneChanged(steady.signature,frame.signature) || cornerDrift(steady.corners,corners) > .024 ||
+        cornerDrift(steady.prev,corners) > .017 || Math.abs(size/steady.size-1) > .05) {
+      steady = {corners, prev:corners, size, signature:frame.signature, start:frame.at, last:frame.at, count:1};
+    } else {
+      steady.prev = corners;
+      steady.last = frame.at;
+      steady.count++;
+    }
+    const elapsed = Math.min(frame.at-steady.start, frame.at-firstVideoAt-warmupMs+holdMs);
+    steady.progress = Math.max(0, Math.min(1, elapsed/holdMs, (steady.count-1)/2));
+    return steady.progress === 1;
   }
 
   function readyForShutter(frame, corners, sharp) {
@@ -229,13 +264,14 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
         return;
       }
       if (!result?.corners) {
-        steady = null;
-        if (previousPage && sceneChanged(previousPage.scene || previousPage, sig)) {
+        if (!assistCapture || !steady || frame.at-steady.last > 245 || sceneChanged(steady.signature,sig)) steady = null;
+        if (previousPage && !(assistCapture && previousPage.print) && sceneChanged(previousPage.scene || previousPage, sig)) {
           if (awaySince === null) awaySince = frame.at;
           else if (frame.at-awaySince >= 180) previousPage = null;
         } else awaySince = null;
         // One missed reading on an unchanged page should not flash the line
         // off. A miss never extends the lifetime of the last actual detection.
+        if (assistCapture && !steady) clear();
         if (!displayed) onOutline(null);
         else if (performance.now() - displayed.at > briefMissMs ||
             !matches(displayed, video.videoWidth, video.videoHeight, sig)) clear();
@@ -244,7 +280,7 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
       const corners = smooth(result.corners, displayed?.corners);
       awaySince = null;
       displayed = {...frame, corners, sample, clipped:!!result.clipped};
-      if (result.clipped) {
+      if (result.clipped || (assistCapture && result.corners.some(p => p.x<=.018 || p.x>=.982 || p.y<=.018 || p.y>=.982))) {
         steady = null;
         onOutline(corners, false, false, true);
         return;
@@ -259,11 +295,23 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
       }
       let sharp = false;
       try { sharp = isSharp?.(sample, corners); } catch { /* Keep the outline and manual shutter available. */ }
-      onOutline(corners, sharp);
+      let ready = false;
+      if (!triggered && onAutoCapture) {
+        ready = assistCapture ? assistedShutter(frame,result.corners,sharp) : readyForShutter(frame,result.corners,sharp);
+        if (assistCapture && ready) {
+          // A slow prediction can finish after focus was lost. Verify the
+          // current video pixels once more just before freezing the shutter.
+          smallContext.drawImage(video,0,0,small.width,small.height);
+          sharp = isSharp(smallContext.getImageData(0,0,small.width,small.height),corners);
+          if (!sharp) { steady = null; ready = false; }
+        }
+      }
+      if (assistCapture) onOutline(corners,sharp,false,false,false,steady?.progress ?? 0);
+      else onOutline(corners, sharp);
       // Confirm a sharp candidate on fresh exposures during the settle window.
       // Resample sooner in this state; blank and unfocused scenes keep the
       // lower polling rate so the phone does not burn CPU between pages.
-      if (!triggered && onAutoCapture && !readyForShutter(frame, result.corners, sharp)) {
+      if (!triggered && onAutoCapture && !ready) {
         if (sharp) {
           clearTimeout(timer);
           timer = setTimeout(tick, Math.max(0,frame.at + confirmationCadence - performance.now()));
@@ -286,6 +334,7 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
       const width = video.videoWidth, height = video.videoHeight;
       if (document.hidden || !width || !height || video.readyState < 2 || video.paused) { invalidate(); return; }
       const at = performance.now(), sig = signature(video);
+      firstVideoAt ??= at;
       if (displayed && !matches(displayed, width, height, sig)) clear();
       // The old outline can expire while a slow inference is processing. A
       // matching fresh observation still belongs to the same stability window.

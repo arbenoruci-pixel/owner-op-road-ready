@@ -630,9 +630,11 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    {inCompany&&<InboxRefresh onRefresh={reload}/>}
    <details className={css.profile} ref={profile} onToggle={checkAdminOffice} style={{'--driver-initials':JSON.stringify(initials)}}><summary aria-label="Profile">Profile</summary>
      <div className={css.profileMenu}><strong>{operator.driver_name}</strong><small>{operator.company_name}</small>
-       <button type="button" aria-label="Demo driver" className={css.demoEntry} onClick={openDemo} disabled={demoState==='opening'}>
-         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="12" cy="12" r="9"/><path d="M10 8.5 15.5 12 10 15.5Z" fill="currentColor" strokeLinejoin="round"/></svg>
-         <span>Demo driver<small>{demoState==='opening'?'Opening…':'Practice pickup and delivery'}</small></span>
+       <button type="button" aria-label="Training Demo" aria-haspopup="dialog" className={css.demoEntry} onClick={openDemo} disabled={demoState==='opening'}>
+         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round">
+           <path d="m2 9 10-5 10 5-10 5zM6 11v5c3 3 9 3 12 0v-5M22 9v7"/>
+         </svg>
+         <span>Training Demo<small>{demoState==='opening'?'Opening…':'Practice pickup and delivery'}</small></span>
        </button>
        {demoState==='error' && <small role="alert">Could not open the demo. Check your connection and try again.</small>}
        {workspacePicker}

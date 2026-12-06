@@ -307,7 +307,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   return <dialog ref={dialog} className={css.dialog} aria-label={scanLabel}
     onCancel={event => { event.preventDefault(); leave(); }}>
     {view === 'camera' ? <div className={css.cameraStage} data-live-document>
-      <CameraAdapterV3 profile="pod" onCancel={leave}
+      <CameraAdapterV3 profile="pod" onCancel={leave} assistCapture={!receipt}
         previousCameraScene={pages.length && !replacing ? lastCameraScene.current : null}
         pageCount={pages.length - (replacing ? 1 : 0)}
         maxPages={pageLimit}

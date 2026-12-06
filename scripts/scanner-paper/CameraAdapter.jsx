@@ -38,9 +38,12 @@ function frameCanvas(video,maxSide=4096){const s=Math.min(1,maxSide/Math.max(vid
 function timeout(promise,ms){let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Camera took too long')),ms);})]).finally(()=>clearTimeout(timer));}
 async function nextFrame(video){await new Promise(resolve=>{let id;const finish=()=>{clearTimeout(timer);if(id!=null)video.cancelVideoFrameCallback?.(id);resolve();};const timer=setTimeout(finish,120);if(video.requestVideoFrameCallback)id=video.requestVideoFrameCallback(finish);});}
 
-export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,previousCameraScene,pageCount=0,maxPages=20,lastPage=null,profile}){
+export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,previousCameraScene,assistCapture=false,pageCount=0,maxPages=20,lastPage=null,profile}){
   const podMode=profile==='pod';
   const guided=typeof findLivePageCorners==='function';
+  const assisted=guided && assistCapture;
+  const [holdProgress,setHoldProgress]=useState(0);
+  const initialHint=assisted?'Align document':guided?'Fit the whole page in view':'Point the camera at your document';
   const livePreview=useRef(null);
   const cameraEpoch=useRef(0);
   const [lastAcceptedScene,setLastAcceptedScene]=useState(null);
@@ -61,7 +64,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
   }
   function resetObservations(){
     observation.current=null;tracking.current=null;captureWindow.current=null;
-    setCorners(null);setReady(false);
+    setCorners(null);setReady(false);setHoldProgress(0);
   }
   function startLiveScanner(){
     autoRef.current=true;setAuto(true);setLiveMode(true);setRetryKey(n=>n+1);setError('');
@@ -102,7 +105,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
       if(guided)prepareDocumentCamera(track);
       try{caps=track?.getCapabilities?.()||{}}catch{}
       setHasTorch(caps.torch===true);
-      setOpened(true);setGuidance(guided?'Fit the whole page in view':'Point the camera at your document');
+      setOpened(true);setGuidance(initialHint);
       setFrame(fitRect(containerRef.current,video.videoWidth,video.videoHeight));
     }catch(cause){
       if(!cancelled){setError(guided ? (cause?.name==='NotAllowedError'?'Allow camera access, then tap Retry.':'Could not open the camera. Tap Retry.') : cameraMessage(cause));setGuidance('Choose phone camera or try live scanner again.');setOpened(false);stop();}
@@ -118,7 +121,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
         recovering=false;return;
       }
       void refreshCameraPreview(video,stream,{isCancelled:()=>cancelled})
-        .then(()=>{if(!cancelled){setOpened(true);setError('');setGuidance(guided?'Fit the whole page in view':'Point the camera at your document');}})
+        .then(()=>{if(!cancelled){setOpened(true);setError('');setGuidance(initialHint);}})
         .catch(cause=>{if(!cancelled){setOpened(false);setError(guided?'Camera paused. Tap Retry.':cameraMessage(cause));}})
         .finally(()=>{recovering=false;});
     }
@@ -130,7 +133,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
       window.removeEventListener('pageshow',resume);
       analyzer.current?.dispose();analyzer.current=null;stop();
     };
-  },[liveMode,retryKey,podMode,guided]);
+  },[liveMode,retryKey,podMode,guided,initialHint]);
   useEffect(()=>{
     const update=()=>setFrame(fitRect(containerRef.current,videoRef.current?.videoWidth,videoRef.current?.videoHeight));const observer=typeof ResizeObserver!=='undefined'?new ResizeObserver(update):null;if(containerRef.current)observer?.observe(containerRef.current);window.addEventListener('resize',update);return()=>{observer?.disconnect();window.removeEventListener('resize',update);};
   },[]);
@@ -140,13 +143,19 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
     const reposition=()=>setFrame(fitRect(containerRef.current,video.videoWidth,video.videoHeight));
     reposition();
     video.addEventListener('resize',reposition);
-    const preview=watchLivePage(video,findLivePageCorners,(points,sharp,samePage,clipped,multipleSheets)=>{
+    const preview=watchLivePage(video,findLivePageCorners,(points,sharp,samePage,clipped,multipleSheets,progress=0)=>{
       if(busy.current||finishRequested.current)return;
+      if(assisted){
+        setCorners(points);
+        setHoldProgress(progress);
+      }
       if(multipleSheets)setGuidance('Move closer to one page');
       else if(clipped)setGuidance('Move back to show all four corners');
       else if(samePage)setGuidance('Show the next page or tap Take photo');
+      else if(assisted)setGuidance(!points?'Align document':progress>0?'Hold steady':'Focusing…');
       else setGuidance(points ? (sharp ? 'Hold steady' : 'Hold steady to focus') : 'Fit the whole page in view');
     }, {
+      assistCapture:assisted,
       previousCameraScene:lastAcceptedScene || previousCameraScene,
       isSharp:(image,corners)=>guidedPageIsSharp(assessDocumentQuality,image,corners),
       onAutoCapture:()=>captureRef.current?.({automatic:true}) ?? false,
@@ -156,7 +165,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
       preview.stop();livePreview.current=null;
       video.removeEventListener('resize',reposition);
     };
-  },[guided,opened,capturing,findLivePageCorners,lastAcceptedScene,previousCameraScene,retryKey]);
+  },[guided,assisted,opened,capturing,findLivePageCorners,lastAcceptedScene,previousCameraScene,retryKey]);
   useEffect(()=>{
     if(!liveMode||guided)return undefined;
     let cancelled=false,timer;const sample=document.createElement('canvas');
@@ -196,7 +205,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
   },[liveMode,retryKey,podMode,sampleInterval,guided]);
   async function deliver(file,capture=null,acceptedScene=null){
     if(!guided)setCorners(null);
-    setReady(false);setGuidance('Preparing page…');
+    setReady(false);setGuidance(assisted?'Captured':'Preparing page…');
     const accepted=guided ? await onCapture?.(file,capture,acceptedScene) : await onCapture?.(file,capture);
     if(accepted===false)return false;
     if(alive.current){
@@ -314,6 +323,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
     if(!busy.current)finishClose();
   }
   const points=corners?.map(p=>`${frame.x+p.x*frame.width},${frame.y+p.y*frame.height}`).join(' ');
+  const hint=assisted && opened && !error ? (capturing?'capture':guidance==='Hold steady'?'hold':guidance==='Focusing…'?'focus':'align') : undefined;
   return <section data-smart-camera="110329" className="scan-camera-v333" aria-label="Document camera">
     <header>
       {guided&&pageCount>0
@@ -324,12 +334,18 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
     </header>
     <div ref={containerRef} className="scan-camera-view-v333">
       <video ref={videoRef} autoPlay playsInline muted/>
+      {assisted&&points&&frame.width>0&&opened&&!capturing&&!capturePreview&&
+        <svg data-alignment-outline={hint} viewBox={`0 0 ${frame.width+frame.x*2} ${frame.height+frame.y*2}`} preserveAspectRatio="none" aria-hidden="true">
+          <polygon points={points} fill="none" stroke="currentColor" strokeWidth="2.5" vectorEffect="non-scaling-stroke"/>
+        </svg>}
       {points&&frame.width>0&&opened&&(guided?capturing:!capturing)&&!capturePreview&&<svg viewBox={`0 0 ${frame.width+frame.x*2} ${frame.height+frame.y*2}`} preserveAspectRatio="none" className="scan-camera-outline-v333" data-live-page-outline={guided?'true':undefined} aria-hidden="true">{guided ? <>
         <polygon points={points} fill="rgba(22,190,102,.06)" stroke="#44ef86" strokeWidth="3" vectorEffect="non-scaling-stroke"/>
         {corners.map((point,i)=><circle key={i} cx={frame.x+point.x*frame.width} cy={frame.y+point.y*frame.height} r="4" fill="#44ef86" stroke="#133523" strokeWidth="1"/>)}
       </> : <polygon points={points} fill={ready?'rgba(38,190,125,.18)':'rgba(56,163,255,.08)'} stroke={ready?'#26be7d':'#38a3ff'} strokeWidth="2" vectorEffect="non-scaling-stroke"/>}</svg>}
       {capturePreview&&<div className="scan-capture-preview-v334" aria-label="Captured page preview" key={capturePreview}><img src={capturePreview} alt="Captured document"/><span><Icon name="check"/>Page added</span></div>}
-      <div className="scan-camera-guidance-v333" role="status">{error||guidance}</div>
+      <div className="scan-camera-guidance-v333" data-capture-hint={hint} role="status">{error||guidance}
+        {hint==='hold'&&<span aria-hidden="true" style={{transform:`scaleX(${holdProgress})`}}/>}
+      </div>
       {guided && error && <div className="scan-camera-recovery-v1104117"><button type="button" className="scan-camera-retry-v1104117" onClick={startLiveScanner}>Retry</button></div>}
       {!guided&&(!opened||!liveMode||error)&&<div className="scan-camera-recovery-v1104117">
          <button type="button" className="scan-camera-fallback-v333" disabled={capturing} onClick={()=>{setLiveMode(false);nativeInput.current?.click();}}>{podMode?'Take phone photo':'Take photo with phone camera'}</button>

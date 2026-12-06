@@ -22,7 +22,7 @@ const browser=await chromium.launch({headless:true,executablePath:process.env.TE
 const viewport={width:375,height:667};
 const enter=async page=>{
   await page.locator('summary[aria-label="Profile"]').tap();
-  await button(page,'Demo driver').tap();
+  await button(page,'Training Demo').tap();
   const dialog=page.locator('[data-demo-driver]');
   await button(dialog,'Start demo load').waitFor();
   return dialog;

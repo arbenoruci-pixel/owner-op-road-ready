@@ -187,3 +187,108 @@ test('live corners follow the current sheet, clear on motion and bind only to ma
     }
   }
 });
+
+test('MyLoad waits for visible, focused, steady camera frames without delaying manual review', async t => {
+  let now = 0, sharp = true, nearShutterBlur = false, reading;
+  const points = [{x:.1,y:.1},{x:.9,y:.1},{x:.9,y:.9},{x:.1,y:.9}];
+  const doc = Object.assign(new EventTarget(), {hidden:false,createElement:() => ({
+    getContext:() => ({
+      drawImage() {},
+      getImageData:(x,y,width,height) => ({width,height,data:new Uint8ClampedArray(width*height*4).fill(185)}),
+    }),
+  })});
+  const video = Object.assign(new EventTarget(), {videoWidth:120,videoHeight:160,readyState:3,paused:false,currentTime:0});
+  const saved = ['document','performance'].map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]);
+  Object.defineProperty(globalThis,'document',{value:doc,configurable:true});
+  Object.defineProperty(globalThis,'performance',{value:{now:()=>now},configurable:true});
+  t.mock.timers.enable({apis:['setTimeout']});
+  const shots = [];
+  let preview, report;
+  const start = async previousCameraScene => {
+    preview?.stop();
+    reading = {corners:points};
+    sharp = true;
+    nearShutterBlur = false;
+    preview = watchLivePage(video, async sample => { measured = sample; return reading; }, (...event) => { report = event; }, {
+      assistCapture:true, previousCameraScene,
+      isSharp:sample => sharp && (!nearShutterBlur || sample === measured),
+      onAutoCapture:() => shots.push(now),
+    });
+    await Promise.resolve();
+  };
+  let measured;
+  const step = async (ms=130, fresh=true) => {
+    now += ms;
+    if (fresh) video.currentTime += ms/1000;
+    t.mock.timers.tick(ms);
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+  const hold = async n => { for(let i=0;i<n;i++) await step(); };
+  try {
+    video.paused = true;
+    await start();
+    await hold(15);
+    video.paused = false;
+    await step();
+    const openedAt = now;
+    await hold(12);
+    assert.ok(report[5] > .9 && report[5] < 1, 'hold bar advances during warmup');
+    assert.deepEqual(shots, []);
+    assert.equal(preview.cornersFor({width:120,height:160})?.length,4,'manual shutter still has corners');
+    await step();
+    assert.deepEqual(shots, [openedAt+1690], 'warmup and hold run together after video starts');
+    await hold(12);
+    assert.equal(shots.length,1,'one shot per session');
+
+    await start(new Uint8Array(24*32).fill(185));
+    await hold(12);
+    assert.equal(report[2],true,'the previous scene is locked');
+    await start(new Uint8Array(24*32).fill(20));
+    await hold(5);
+    assert.equal(shots.length,1);
+    await step();
+    assert.equal(shots.length,2,'next page needs just 700ms of continuous stability');
+
+    await start();
+    for(let i=0;i<18;i++) await step(130,false);
+    assert.equal(shots.length,2,'a frozen exposure cannot complete a hold');
+    await step(600);
+    await step(600);
+    assert.equal(shots.length,2,'two fresh frames are insufficient');
+    await step(600);
+    assert.equal(shots.length,3,'slow inference can still provide three distinct fresh samples');
+    await start();
+    for(let i=1;i<=20;i++){
+      reading = {corners:points.map(p=>({x:.5+(p.x-.5)*(1-i*.006),y:.5+(p.y-.5)*(1-i*.006)}))};
+      await step();
+    }
+    assert.equal(shots.length,3,'gradual zoom resets the hold before it can fire');
+    reading = {corners:points.map(p=>({...p,x:p.x-.09}))};
+    await hold(9);
+    assert.equal(report[3],true,'a page too close to the edge needs adjustment');
+    reading = {corners:points};
+    await hold(6);
+    sharp = false;
+    await step();
+    sharp = true;
+    await hold(7);
+    assert.equal(shots.length,3,'blur resets an otherwise steady hold');
+    await step();
+    assert.equal(shots.length,4,'after the blur, a full 900ms hold is required');
+    await start();
+    nearShutterBlur = true;
+    await hold(14);
+    assert.equal(shots.length,4,'loss of focus during prediction blocks the final shutter');
+    nearShutterBlur = false;
+    await hold(7);
+    assert.equal(shots.length,5,'focus recovery permits a fresh hold');
+  } finally {
+    preview?.stop();
+    t.mock.timers.reset();
+    for(const [key,descriptor] of saved){
+      if(descriptor) Object.defineProperty(globalThis,key,descriptor);
+      else delete globalThis[key];
+    }
+  }
+});
