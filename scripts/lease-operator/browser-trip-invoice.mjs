@@ -51,7 +51,7 @@ function fleet(admin,invoiced){
     id:key,load_id,kind,file_name:kind+'.pdf',is_current:true,is_ready:true,operator_visible:true,mime_type:'application/pdf',
   }));
   const draft={load_id:completed,load_number:'7314',driver_name:driver.driver_name,broker_name:loads[2].broker_name,gross_cents:loads[2].gross_cents,
-    draft_id:'D-7314',status:invoiced?'factoring_recorded':'ready',invoice_number:invoiced?'INV-7314':null,
+    blocking_reasons:[],draft_id:'D-7314',status:invoiced?'factoring_recorded':'ready',invoice_number:invoiced?'INV-7314':null,
     deliveries:{total:1,covered:[{delivery:1,document_id:proof}]},
     notifications:[{document_id:proof,file_name:'signed.pdf',status:'accepted',review_status:'APPROVED',verified_for_billing:true}]};
   return {owner,carrier,driver,other,loads,routes,documents,draft};
@@ -112,7 +112,10 @@ async function scenario(browser,mode,width){
         {'access-control-expose-headers':'Content-Range','content-range':rows.length?'0-'+(rows.length-1)+'/'+rows.length:'*/0'});
     }
     if(name==='rr_lease_settlements')return reply([]);
-    if(name==='rr_company_billing_status')return reply([]);
+    if(name==='rr_company_billing_status'){
+      const ids=req.postDataJSON().p_load_ids;
+      return reply(!invoiced&&ids.includes(completed)?[{load_id:completed,status:'none',revision:0,can_edit:true}]:[]);
+    }
     if(name==='rr_company_invoice_request_status'){
       const {p_load_id:key}=req.postDataJSON();
       assert.deepEqual(req.postDataJSON(),{p_load_id:key});
@@ -203,6 +206,14 @@ async function scenario(browser,mode,width){
     }
     else{
       await request.waitFor();
+      await progress.getByRole('link',{name:'Download draft PDF'}).waitFor();
+      assert.match(await progress.innerText(),/1\/1 deliveries verified/);
+      if(mode==='owner'){
+        await button(/^View draft invoice$/).tap();
+        const pdf=page.getByRole('dialog',{name:'Freight invoice draft'});
+        await pdf.getByRole('img',{name:'Page 1 of 1'}).waitFor();
+        await pdf.getByRole('button',{name:'Close',exact:true}).tap();
+      }
       assert.equal(await request.isEnabled(),true);
       assert.deepEqual(submitted,[]);
       assert.ok(checked.includes(completed),'Check eligibility before sending.');

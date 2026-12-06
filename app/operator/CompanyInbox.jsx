@@ -91,21 +91,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     const value=await readCompanyToday(client,operators);
     const time=Date.now();
     return {value,time};
-  },[client,scope,refresh,retry]);
-  useEffect(()=>{
-    const minute=()=>setClock(Date.now());
-    const interval=setInterval(minute,60000);
-    function foreground(){
-      if(document.visibilityState!=='visible')return;
-      minute();
-      if(!target&&Date.now()-lastTime.current>60000){
-        lastTime.current=Date.now();
-        setRetry(n=>n+1);
-      }
-    }
-    document.addEventListener('visibilitychange',foreground);
-    return ()=>{clearInterval(interval);document.removeEventListener('visibilitychange',foreground);};
-  },[target]);
+  },[client,scope,refresh,retry],{keepWhileRefreshing:true});
   const now=Math.max(clock,snapshot.value?.time||0);
   // Reflect confirmed edits while navigating within one driver's inbox.
   // A new server snapshot supersedes the local edits on refresh or re-entry.
@@ -123,6 +109,24 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     if(!data)return null;
     return companyToday(edits?.base===snapshot.value?{...data,billing:edits.rows}:data,now);
   },[snapshot.value,edits,now]);
+  // Re-check outstanding paperwork while this inbox is on screen. Leave
+  // driver details and in-progress office reviews alone.
+  const watchPaperwork=today?.issues.some(item=>['missing-bol','missing-pod'].includes(item.kind));
+  useEffect(()=>{
+    function tick(resuming){
+      if(document.visibilityState!=='visible')return;
+      const time=Date.now();
+      setClock(time);
+      if(!target&&(resuming||watchPaperwork)&&time-lastTime.current>=60000){
+        lastTime.current=time;
+        setRetry(n=>n+1);
+      }
+    }
+    const interval=setInterval(()=>tick(false),60000);
+    const foreground=()=>tick(true);
+    document.addEventListener('visibilitychange',foreground);
+    return ()=>{clearInterval(interval);document.removeEventListener('visibilitychange',foreground);};
+  },[target,watchPaperwork]);
   const waiting=!today&&!snapshot.error;
   const [linkNotice,setLinkNotice]=useState('');
   useEffect(()=>{

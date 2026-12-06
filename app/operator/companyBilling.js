@@ -5,6 +5,9 @@ export const billingLabel=row=>row?.status==='paid'?'Paid':row?.status==='invoic
 export async function readCompanyBilling(client,loads){
   const ids=[...new Set(loads.filter(l=>l.id&&l.load_type==='FREIGHT'&&l.billing_channel==='FIRSTLINE_FACTORED'&&
     !l.cancelled_at&&['assigned','picked_up','delivered','closed'].includes(l.status)).map(l=>l.id))];
+  return readBillingIds(client,ids);
+}
+export async function readBillingIds(client,ids){
   if(!ids.length)return [];
   if(ids.length>200)throw Error('Too many loads for one billing check.');
   const {data,error}=await client.rpc('rr_company_billing_status',{p_load_ids:ids});

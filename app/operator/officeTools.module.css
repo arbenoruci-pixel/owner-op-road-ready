@@ -1,0 +1,53 @@
+.groups, .body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+}
+
+.group {
+  min-width: 0;
+  border: 1px solid var(--card-edge, var(--line));
+  border-radius: 15px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.group > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px;
+  min-height: 48px;
+  cursor: pointer;
+  list-style: none;
+}
+.group > summary::-webkit-details-marker { display: none; }
+.group > summary > span { display: grid; gap: 5px; min-width: 0; }
+.group > summary strong { font-size: 1.02rem; font-weight: 700; line-height: 1.25; }
+.group > summary small { color: var(--muted); font-size: .84rem; line-height: 1.4; }
+.group > summary::after {
+  content: '';
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-inline-end: 4px;
+  border-block-end: 2px solid var(--muted);
+  border-inline-end: 2px solid var(--muted);
+  transform: rotate(45deg);
+}
+.group[open] > summary::after { transform: rotate(225deg); }
+.group[open] > summary strong { color: var(--accent); }
+.group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.body {
+  padding: 12px;
+  border-top: 1px solid var(--line);
+}
+.body > * { min-width: 0; }
+.body :is(h2,h3) { margin: 4px 0; font-size: 1rem; }
+.body :is(label, form, select, input, details) { min-width: 0; }
+.body :is(input, select, textarea):not([type=checkbox]) { width: 100%; }
+@media (max-width:360px) {
+  .body { padding-inline: 8px; }
+  .group > summary { padding-inline: 10px; }
+}

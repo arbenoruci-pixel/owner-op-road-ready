@@ -101,6 +101,37 @@ test('BOLs checked on completed pickups only, unassigned originals and incomplet
   assert.equal(view([{...first,doneAt:null},drop(1)],{loads:[{...load,status:'assigned'}]}).issues.length,0);
 });
 
+test('Missing BOL clears when the trip completes even if dispatch still says assigned or picked up',()=>{
+  const first={...pickup,bolFiles:[],terminalRules:{sendDocument:true}};
+  for(const status of ['assigned','picked_up']){
+    const loads=[{...load,status}];
+    const partial=view([first,delivered(1),drop(2)],{loads});
+    assert.equal(partial.drivers[0].tripStates[load.id].completed,false);
+    assert.deepEqual(partial.issues.map(i=>i.kind),['missing-bol']);
+    const complete=view([first,delivered(1),{...drop(2),pods:[{id:'signed'}]}],{loads});
+    assert.equal(complete.drivers[0].tripStates[load.id].completed,true);
+    assert.deepEqual(complete.issues,[]);
+    const legacy=view([first,drop(1)],{loads,documents:[
+      {load_id:load.id,id:'original',kind:'pod',is_ready:true,is_current:true},
+    ]});
+    assert.equal(legacy.drivers[0].tripStates[load.id].completed,true);
+    assert.deepEqual(legacy.issues.map(i=>i.title),['Check POD assignment']);
+  }
+});
+
+test('retiring the pickup BOL reminder preserves open terminals, POD gaps and invoice review',()=>{
+  const first={...pickup,bolFiles:[]};
+  const terminal={...drop(1),terminalWorkflow:true,pods:[{id:'receipt'}]};
+  assert.deepEqual(view([first,terminal]).issues.map(i=>i.kind),['missing-bol']);
+  const completed=[first,{...terminal,doneAt}];
+  const pending={load_id:load.id,status:'pending_review',notifications:[{document_id:'receipt',review_status:'PENDING'}]};
+  assert.deepEqual(view(completed,{drafts:[pending]}).issues.map(i=>i.kind),['review-pod']);
+  assert.deepEqual(view(completed,{drafts:[{load_id:load.id,status:'ready'}]}).issues.map(i=>i.kind),['invoice']);
+  assert.deepEqual(view([first,{...drop(1),doneAt}]).issues.map(i=>i.kind),['missing-pod']);
+  const bad={...drop(1),doneAt,pods:[{id:'rejected',rejected:true}]};
+  assert.deepEqual(view([first,bad]).issues.map(i=>i.title),['POD correction needed']);
+});
+
 test('appointment reminders respect stop-local display, absolute offsets and the current stop only',()=>{
   const due={...drop(1),at:'2026-12-04T10:45:00-05:00'};
   const near=view([pickup,due,{...drop(2),at:'2026-12-04T15:05:00Z'}]);

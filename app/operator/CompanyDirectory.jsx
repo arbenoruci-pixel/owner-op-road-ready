@@ -175,7 +175,7 @@ function LoadDetail({operator,id,refresh,target,summary,onBillingChange}){
         <p>{lane(load)}</p>
         <div><Status status={trip.key} label={trip.label}/><small>{channelName(load.billing_channel)}</small>{edit}</div>
       </header>:<div className={css.title}><div><small>{operator.driver_name} · {stateName(load.status)}</small><h3>Load #{load.load_number}</h3><b>{load.broker_name}</b></div>{edit}</div>}
-      {target&&<CompanyTripProgress load={load} route={progressRoute} trip={trip} draft={draft} onInvoice={target.onInvoice} billed={isBilled(billing)} tracking={Boolean(billing)}/>}
+      {target&&<CompanyTripProgress load={load} route={progressRoute} trip={trip} draft={draft} onInvoice={target.onInvoice} billed={isBilled(billing)} tracking={Boolean(billing)} billing={billing}/>}
       {trip?.completed&&load.billing_channel==='FIRSTLINE_FACTORED'&&
         <CompanyBilling load={load} billing={billing} onSaved={updateBilling}/>}
       {notice&&<p role="status">{notice}</p>}
@@ -196,7 +196,7 @@ function LoadDetail({operator,id,refresh,target,summary,onBillingChange}){
             <b>{stop.pods?.length?'POD correction needed':'Missing POD'}</b>
             {target.onCoverage&&<button type="button" onClick={target.onCoverage}>Review delivery coverage</button>}
           </div>}
-        {stopKey===stop.key&&target?.issue==='missing-bol'&&!stop.bolFiles?.length&&<b className={jump.gap}>Missing BOL</b>}
+        {stopKey===stop.key&&target?.issue==='missing-bol'&&!trip?.completed&&!stop.bolFiles?.length&&<b className={jump.gap}>Missing BOL</b>}
         {stop.place&&stop.address&&<p>{stop.address}</p>}
         {(stop.schedule||stop.at)&&<p>{stop.schedule||appointment(stop.at,stop.zone)}</p>}
         {stop.reference&&<p>Reference <b>{stop.reference}</b></p>}{stop.note&&<p>{stop.note}</p>}

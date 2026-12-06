@@ -3,6 +3,7 @@ import React,{useState,useRef} from 'react';
 import TeamAccess from './TeamAccess.jsx';
 import CompanyInbox from './CompanyInbox.jsx';
 import DriverNotices from './DriverNotices.jsx';
+import DriverPay from './DriverPay.jsx';
 import CarrierPodInvoiceInbox from './PodInvoiceDrafts.jsx';
 import {usePortalClient} from './PortalSession.jsx';
 import {allRows,rows} from './portalData.js';
@@ -10,6 +11,7 @@ import {currentWeek,weekStart} from './financials.js';
 import {parseUSDCents,settlementDisplay} from '../../lib/rr-lease/intake-contract.js';
 import {api,rpc,useRead,ReadState,Action,OriginalLink,CompanyNumbers,money,docFields} from './Step3Workspace.jsx';
 import css from './step3.module.css';
+import office from './officeTools.module.css';
 import {reviewedDriverSteps,submitTonu} from './step3Actions.js';
 const val=(f,k)=>String(f.get(k)||'').trim();
 const flags=f=>Object.fromEntries(['detention','layover','lumper'].map(k=>[k,f.has(k)]));
@@ -17,18 +19,94 @@ const reasonField=<label>Review reason / evidence reference<textarea name="reaso
 function Submit({label,run,done,children}){const [busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');const lock=useRef(false);
  return <form className={css.form} onSubmit={async e=>{e.preventDefault();if(lock.current)return;const f=new FormData(e.currentTarget);lock.current=true;setBusy(true);setError('');setMessage('');try{await run(f);setMessage('Saved');done?.()}catch(e){setError(e.message||'Review required')}finally{lock.current=false;setBusy(false)}}}>{children}<button className={css.primary} type="submit" disabled={busy}>{busy?'Working…':label}</button>{error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}</form>
 }
-function Panel({title,subtitle,children,focused}){return <details className={css.panel} open={focused||undefined}><summary><span><strong>{title}</strong>{subtitle&&<small>{subtitle}</small>}</span><span>Open</span></summary><div className={css.detail}>{children}</div></details>}
-function OperatorSelect({operators,name='operatorId'}){return <label>Operator<select name={name} required defaultValue=""><option value="" disabled>Select verified operator</option>{operators.map(o=><option value={o.id} key={o.id}>{o.company_name} · {o.driver_name}</option>)}</select></label>}
-function LoadSelect({loads,required=false,name='loadId'}){return <label>Matched load<select name={name} required={required} defaultValue=""><option value="">{required?'Select exact load':'No existing load'}</option>{loads.map(l=><option key={l.id} value={l.id}>{l.broker_name} · {l.load_number} ({l.status})</option>)}</select></label>}
-function SettlementSelect({settlements,required=false}){return <label>Draft settlement<select name="settlementId" required={required} defaultValue=""><option value="">Select exact settlement</option>{settlements.map(s=><option key={s.id} value={s.id}>{s.driver_name} · {s.week_start}</option>)}</select></label>}
+// Mount on the first expansion so a closed list never starts a request per
+// record. Keep opened forms mounted when collapsed to preserve work in progress.
+function Disclosure({className,summary,focusKey,children}){
+ const ref=useRef(null),initial=useRef(Boolean(focusKey));
+ const [visited,setVisited]=useState(Boolean(focusKey));
+ React.useEffect(()=>{
+   if(focusKey&&ref.current){setVisited(true);ref.current.open=true;}
+ },[focusKey]);
+ return <details className={className} ref={ref} open={initial.current||undefined}
+   onToggle={e=>{if(e.target===e.currentTarget&&e.currentTarget.open)setVisited(true);}}>
+   <summary>{summary}</summary>{(visited||focusKey)&&children}
+ </details>;
+}
+function Panel({title,subtitle,children,focused}){
+ return <Disclosure className={css.panel} focusKey={focused}
+   summary={<span><strong>{title}</strong>{subtitle&&<small>{subtitle}</small>}</span>}>
+   <div className={css.detail}>{children}</div>
+ </Disclosure>;
+}
+function OfficeGroup({title,description,focusKey,children}){
+ return <Disclosure className={office.group} focusKey={focusKey}
+   summary={<span><strong>{title}</strong><small>{description}</small></span>}>
+   <div className={office.body}>{children}</div>
+ </Disclosure>;
+}
+function OperatorSelect({operators,name='operatorId',onChange}){
+ return <label>Operator<select name={name} required defaultValue="" onChange={onChange}>
+   <option value="" disabled>Select verified operator</option>
+   {operators.map(o=><option value={o.id} key={o.id}>{o.company_name} · {o.driver_name}</option>)}
+ </select></label>;
+}
+function LoadSelect({loads,required=false,name='loadId',disabled=false,fromUpload=false}){
+ return <label>Matched load<select name={name} required={required} disabled={disabled} defaultValue="">
+   <option value="">{disabled?'Select an operator first':required?'Select exact load':fromUpload?'Use original upload’s load':'No existing load'}</option>
+   {loads.map(l=><option key={l.id} value={l.id}>{l.broker_name} · {l.load_number} ({l.status})</option>)}
+ </select></label>;
+}
+function SettlementSelect({settlements,disabled}){
+ return <label>Draft settlement<select name="settlementId" required disabled={disabled} defaultValue="">
+   <option value="">{disabled?'Select an operator first':settlements.length?'Select exact settlement':'No draft settlement for this operator'}</option>
+   {settlements.map(s=><option key={s.id} value={s.id}>{s.driver_name} · {s.week_start}</option>)}
+ </select></label>;
+}
 function Accessorials(){return <div className={css.stack}><p>Mark all accessorial clauses present in the original:</p>{['detention','layover','lumper'].map(k=><label className={css.checkbox} key={k}><input name={k} type="checkbox"/>{k}</label>)}</div>}
 function ArchivePreview({item}){const c=usePortalClient(),[blob,setBlob]=useState(null);React.useEffect(()=>()=>{if(blob)URL.revokeObjectURL(blob.url)},[blob]);return blob?<div className={css.stack}><a href={blob.url} download={blob.name}>Save original</a>{blob.type==='application/pdf'&&<a href={blob.url} target="_blank" rel="noreferrer">View PDF</a>}{blob.type.startsWith('image/')&&<img style={{maxWidth:'100%'}} src={blob.url} alt={blob.name}/>}<button type="button" onClick={()=>setBlob(null)}>Close original</button></div>:<Action run={async()=>{const p=await rpc(c,'rr_lease_step3_intake_original',{p_source_ref:item.source_ref,p_attachment_ref:item.attachment_ref});const b=Uint8Array.from(atob(p.bytes),x=>x.charCodeAt(0));const h=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',b)),x=>x.toString(16).padStart(2,'0')).join('');if(h!==p.sha256)throw Error('Archive checksum mismatch');const mime=['application/pdf','image/jpeg','image/png','image/webp'].includes(p.mime)?p.mime:'application/octet-stream';setBlob({url:URL.createObjectURL(new Blob([b],{type:mime})),name:p.name,type:mime})}}>Inspect archived original</Action>}
-function IntakeAssignment({item,operators,loads,settlements,done}){const c=usePortalClient(),[kind,setKind]=useState(['ratecon','pod','bol','supporting','fuel','expense'].includes(item.proposal?.kind)?item.proposal.kind:'supporting');
- return <Panel title={item.file_name||'Unidentified original'} subtitle={item.reason}><p>Proposal: {item.proposal?.kind||'unknown'} · {money(item.proposal?.amountCents)} · DRAFT</p>{item.original_archived&&<ArchivePreview item={item}/>}
- <Submit label="File original as DRAFT" done={done} run={f=>{const expense=['fuel','expense'].includes(kind),loadId=val(f,'loadId')||null;return api(c,'intake/assign',{sourceRef:item.source_ref,attachmentRef:item.attachment_ref,operatorId:val(f,'operatorId'),loadId:expense?null:loadId,kind,reason:val(f,'reason'),execute:true,...(kind==='ratecon'?{accessorials:flags(f),...(!loadId?{broker:val(f,'broker'),loadNumber:val(f,'loadNumber')}:{})}:{}),...(expense?{settlementId:val(f,'settlementId'),amountCents:parseUSDCents(val(f,'amount')),paidBy:val(f,'paidBy'),transactionRef:val(f,'transactionRef')}:{})})}}>
- <label>Document type<select value={kind} onChange={e=>setKind(e.target.value)}>{['ratecon','pod','bol','supporting','fuel','expense'].map(k=><option key={k}>{k}</option>)}</select></label><OperatorSelect operators={operators}/>{!['fuel','expense'].includes(kind)&&<LoadSelect loads={loads}/>}
- {kind==='ratecon'&&<><p>For a new load, leave the load selector blank and confirm broker + number.</p><label>Broker (new load)<input name="broker" maxLength={200}/></label><label>Load number (new load)<input name="loadNumber" maxLength={120}/></label><Accessorials/></>}
- {['fuel','expense'].includes(kind)&&<><SettlementSelect settlements={settlements} required/><label>Exact amount USD<input name="amount" inputMode="decimal" required/></label><label>Paid by<select name="paidBy"><option value="carrier">Carrier</option><option value="operator">Operator</option></select></label><label>Provider transaction reference<input name="transactionRef" required placeholder={kind==='fuel'?'mudflap:transaction-id':'expense:transaction-id'}/></label></>}{reasonField}</Submit></Panel>;
+const documentKinds=['ratecon','pod','bol','supporting','fuel','expense'];
+function IntakeAssignment({item,operators,loads,settlements,done}){
+ const c=usePortalClient();
+ const [kind,setKind]=useState(documentKinds.includes(item.proposal?.kind)?item.proposal.kind:'supporting');
+ const [operatorId,setOperatorId]=useState('');
+ const expense=kind==='fuel'||kind==='expense';
+ const candidates=expense?operators.filter(o=>o.workspace_kind==='leased'):operators;
+ const fromUpload=kind==='pod'&&item.source_ref?.startsWith('driver_upload:');
+ const needsLoad=kind!=='ratecon'&&!fromUpload;
+ const matches=operatorId?loads.filter(l=>l.operator_id===operatorId&&!['closed','cancelled'].includes(l.status)):[];
+ const drafts=operatorId?settlements.filter(s=>s.operator_id===operatorId&&s.status==='draft'):[];
+ function assign(f){
+   if(!operatorId||val(f,'operatorId')!==operatorId||!candidates.some(o=>o.id===operatorId))
+     throw Error('Choose an operator from this company.');
+   const loadId=val(f,'loadId')||null,settlementId=val(f,'settlementId');
+   if(expense){
+     if(loadId||!drafts.some(s=>s.id===settlementId))throw Error('Choose a draft settlement for this operator.');
+   }else if(settlementId||(loadId?!matches.some(l=>l.id===loadId):needsLoad)){
+     throw Error('Choose a load for this operator.');
+   }
+   return api(c,'intake/assign',{sourceRef:item.source_ref,attachmentRef:item.attachment_ref,operatorId,loadId,
+     kind,reason:val(f,'reason'),execute:true,
+     ...(kind==='ratecon'?{accessorials:flags(f),...(!loadId?{broker:val(f,'broker'),loadNumber:val(f,'loadNumber')}:{})}:{}),
+     ...(expense?{settlementId,amountCents:parseUSDCents(val(f,'amount')),paidBy:val(f,'paidBy'),transactionRef:val(f,'transactionRef')}:{})});
+ }
+ return <Panel title={item.file_name||'Unidentified original'} subtitle={item.reason}>
+   <p>Proposal: {item.proposal?.kind||'unknown'} · {money(item.proposal?.amountCents)} · DRAFT</p>
+   {item.original_archived&&<ArchivePreview item={item}/>}
+   <Submit label="File original as DRAFT" done={done} run={assign}>
+     <label>Document type<select value={kind} onChange={e=>{setKind(e.target.value);setOperatorId('');}}>
+       {documentKinds.map(k=><option key={k}>{k}</option>)}</select></label>
+     <OperatorSelect key={kind} operators={candidates} onChange={e=>setOperatorId(e.target.value)}/>
+     {!expense&&<LoadSelect key={kind+operatorId} loads={matches} required={needsLoad} fromUpload={fromUpload} disabled={!operatorId}/>}
+     {kind==='ratecon'&&<><p>For a new load, leave the load selector blank and confirm broker + number.</p>
+       <label>Broker (new load)<input name="broker" maxLength={200}/></label>
+       <label>Load number (new load)<input name="loadNumber" maxLength={120}/></label><Accessorials/></>}
+     {expense&&<><SettlementSelect key={kind+operatorId} settlements={drafts} disabled={!operatorId}/>
+       <label>Exact amount USD<input name="amount" inputMode="decimal" required/></label>
+       <label>Paid by<select name="paidBy"><option value="carrier">Carrier</option><option value="operator">Operator</option></select></label>
+       <label>Provider transaction reference<input name="transactionRef" required placeholder={kind==='fuel'?'mudflap:transaction-id':'expense:transaction-id'}/></label></>}
+     {reasonField}
+   </Submit>
+ </Panel>;
 }
 function RateReview({r,done}){const c=usePortalClient();return <Panel title={r.broker_name+' · '+r.load_number} subtitle="Rate confirmation · independent review">
  <OriginalLink id={r.id} label="Inspect original rate confirmation"/>
@@ -60,8 +138,15 @@ function FirstLineReview({e,loads,proofs,done}){const c=usePortalClient(),[proof
  return <Panel title={e.event_type+' · '+(e.invoice_reference||'Unknown invoice')} subtitle={money(e.amount_cents)+' · '+e.review_status}><p>Reference: {e.external_reference}</p>{e.reverses_external_reference&&<p>Reverses {e.reverses_external_reference}</p>}
  {e.review_status==='PENDING_PROOF'&&!e.load_id?<Submit label="Match exact FirstLine invoice" done={done} run={f=>rpc(c,'rr_lease_step3_match_firstline',{p_event_id:e.id,p_load_id:val(f,'loadId'),p_reason:val(f,'reason')})}><LoadSelect loads={loads.filter(l=>l.billing_channel==='FIRSTLINE_FACTORED')} required/>{reasonField}</Submit>:e.review_status==='PENDING_PROOF'?<Submit label="Record private proof decision" done={done} run={f=>rpc(c,'rr_lease_step3_review_firstline',{p_event_id:e.id,p_status:val(f,'status'),p_proof_archive_id:proof,p_reason:val(f,'reason')})}><label>Independent proof<select required value={proof} onChange={x=>setProof(x.target.value)}><option value="">Select archived evidence</option>{proofs.map(p=><option key={p.archive_id+':'+p.attachment_ref} value={p.archive_id}>{p.file_name}</option>)}</select></label>{selected&&<ArchivePreview key={selected.archive_id} item={selected}/>}<label>Decision<select name="status"><option value="VERIFIED">Verified</option><option value="CANCELLED_BY_FACTOR">Cancelled by factor</option></select></label>{reasonField}<p>Private decision only. Does not create driver deduction.</p></Submit>:null}</Panel>}
 const categories=['FREIGHT','FSC','DETENTION','LAYOVER','TONU','LUMPER_REIMBURSEMENT'];
-function ComponentReview({l,done}){const c=usePortalClient(),docs=useRead(()=>rows(c.from('rr_lease_documents').select(docFields).eq('load_id',l.id).eq('is_current',true).eq('is_ready',true).in('kind',['ratecon','supporting']).order('id')),[c,l.id]);
- return <Panel title={l.broker_name+' · '+l.load_number} subtitle={'ITEMIZED · invoice '+money(l.gross_cents)}><p>Enter each verified component and select its matching source. The database must reconcile every cent. Do not add a blank or guessed item.</p><ReadState state={docs}>{ds=><><div className={css.stack}>{ds.map(d=><OriginalLink key={d.id} id={d.id} label={d.file_name}/>)}</div><Submit label="Post verified itemized batch" done={done} run={f=>rpc(c,'rr_lease_step3_post_components',{p_load_id:l.id,p_items:categories.filter(k=>val(f,k)!=='').map(k=>({type:k,amountCents:parseUSDCents(val(f,k)),documentId:val(f,'doc_'+k),paidBy:k==='LUMPER_REIMBURSEMENT'?val(f,'payer'):'operator'})),p_reason:val(f,'reason')})}>{categories.map(k=><div className={css.grid} key={k}><label>{k} USD<input name={k} inputMode="decimal"/></label><label>Original proof<select name={'doc_'+k}><option value="">Select original</option>{ds.map(d=><option key={d.id} value={d.id}>{d.file_name}</option>)}</select></label></div>)}<label>Lumper payer<select name="payer"><option value="operator">Driver paid</option><option value="carrier">Carrier advanced</option></select></label>{reasonField}</Submit></>}</ReadState></Panel>}
+function ComponentReview({l,done}){
+ return <Panel title={l.broker_name+' · '+l.load_number} subtitle={'ITEMIZED · invoice '+money(l.gross_cents)}><p>Enter each verified component and select its matching source. The database must reconcile every cent. Do not add a blank or guessed item.</p>
+   <ComponentForm l={l} done={done}/>
+ </Panel>;
+}
+function ComponentForm({l,done}){
+ const c=usePortalClient(),docs=useRead(()=>rows(c.from('rr_lease_documents').select(docFields).eq('load_id',l.id).eq('is_current',true).eq('is_ready',true).in('kind',['ratecon','supporting']).order('id')),[c,l.id]);
+ return <><ReadState state={docs}>{ds=><><div className={css.stack}>{ds.map(d=><OriginalLink key={d.id} id={d.id} label={d.file_name}/>)}</div><Submit label="Post verified itemized batch" done={done} run={f=>rpc(c,'rr_lease_step3_post_components',{p_load_id:l.id,p_items:categories.filter(k=>val(f,k)!=='').map(k=>({type:k,amountCents:parseUSDCents(val(f,k)),documentId:val(f,'doc_'+k),paidBy:k==='LUMPER_REIMBURSEMENT'?val(f,'payer'):'operator'})),p_reason:val(f,'reason')})}>{categories.map(k=><div className={css.grid} key={k}><label>{k} USD<input name={k} inputMode="decimal"/></label><label>Original proof<select name={'doc_'+k}><option value="">Select original</option>{ds.map(d=><option key={d.id} value={d.id}>{d.file_name}</option>)}</select></label></div>)}<label>Lumper payer<select name="payer"><option value="operator">Driver paid</option><option value="carrier">Carrier advanced</option></select></label>{reasonField}</Submit></>}</ReadState></>;
+}
 export function TonuApprovalForm({load,documents,done}){
  const c=usePortalClient();
  return <Submit label="Approve confirmed OTR TONU · POSTED" done={done} run={f=>submitTonu(c,load.id,f)}>
@@ -73,27 +158,152 @@ export function TonuApprovalForm({load,documents,done}){
  </Submit>;
 }
 function TonuReview({l,done,refresh}){
+ return <Panel title={l.broker_name+' · '+l.load_number} subtitle="OTR cancellation / TONU">
+   <TonuForm l={l} done={done} refresh={refresh}/>
+ </Panel>;
+}
+function TonuForm({l,done,refresh}){
  const c=usePortalClient(),docs=useRead(()=>rows(c.from('rr_lease_documents').select(docFields).eq('load_id',l.id).eq('is_ready',true).eq('kind','supporting').order('id')),[c,l.id,refresh]);
- return <Panel title={l.broker_name+' · '+l.load_number} subtitle="OTR cancellation / TONU"><ReadState state={docs}>{ds=>ds.length?<><p>Inspect the independent cancellation original first.</p>{ds.map(d=><OriginalLink key={d.id} id={d.id} label={d.file_name}/>)}<TonuApprovalForm load={l} documents={ds} done={done}/></>:<p>File the cancellation attachment as a supporting document through Intake first.</p>}</ReadState></Panel>;
+ return <><ReadState state={docs}>{ds=>ds.length?<><p>Inspect the independent cancellation original first.</p>{ds.map(d=><OriginalLink key={d.id} id={d.id} label={d.file_name}/>)}<TonuApprovalForm load={l} documents={ds} done={done}/></>:<p>File the cancellation attachment as a supporting document through Intake first.</p>}</ReadState></>;
 }
 
 function Finalize({l,done}){const c=usePortalClient();return <Panel title={l.broker_name+' · '+l.load_number} subtitle="Confirm actual delivery"><OriginalLink id={l.final_pod_id}/><Submit label="Finalize all stops and allocate settlement" done={done} run={f=>{if(!f.has('complete'))throw Error('Confirm every required stop');return rpc(c,'rr_lease_step3_finalize',{p_load_id:l.id,p_delivery_date:val(f,'date'),p_reason:val(f,'reason')})}}><label>Actual delivery date<input type="date" name="date" required/></label><label className={css.checkbox}><input type="checkbox" name="complete" required/>All required stops completed</label>{reasonField}</Submit></Panel>}
-function SettlementControl({s,done,refresh,focused}){const c=usePortalClient(),state=useRead(()=>rows(c.from('rr_lease_settlement_totals').select('*').eq('settlement_id',s.id)),[c,s.id,refresh]);
- return <Panel title={s.driver_name+' · '+s.week_start} subtitle="Draft weekly statement" focused={focused}><ReadState state={state}>{rs=>{if(!rs[0])return <p>Totals unavailable</p>;try{const t=settlementDisplay(rs[0]);return <div className={css.stack}><p>Estimated {money(t.estimatedNetCents)} · verified {money(t.verifiedNetCents)}</p><p>Confirmed payable: {t.isConfirmed?money(t.netCents):'Pending'}</p></div>}catch{return <p role="alert">Reconciliation required</p>}}}</ReadState>
+function SettlementControl({s,done,refresh,focused}){
+ return <Panel title={s.driver_name+' · '+s.week_start} subtitle="Draft weekly statement" focused={focused}>
+   <SettlementForm s={s} done={done} refresh={refresh}/>
+ </Panel>;
+}
+function SettlementForm({s,done,refresh}){
+ const c=usePortalClient(),state=useRead(()=>rows(c.from('rr_lease_settlement_totals').select('*').eq('settlement_id',s.id)),[c,s.id,refresh]);
+ return <><ReadState state={state}>{rs=>{if(!rs[0])return <p>Totals unavailable</p>;try{const t=settlementDisplay(rs[0]);return <div className={css.stack}><p>Estimated {money(t.estimatedNetCents)} · verified {money(t.verifiedNetCents)}</p><p>Confirmed payable: {t.isConfirmed?money(t.netCents):'Pending'}</p></div>}catch{return <p role="alert">Reconciliation required</p>}}}</ReadState>
  {['insurance','fuel','eld'].map(k=><div key={k} className={css.panel}><div className={css.detail}><h3>{k.toUpperCase()}</h3>{k!=='fuel'&&<Submit label={'Apply authorized weekly '+k} done={done} run={f=>rpc(c,'rr_lease_step3_apply_weekly_cost',{p_settlement_id:s.id,p_kind:k,p_reason:val(f,'reason')})}>{reasonField}</Submit>}<Submit label={'Save '+k+' review'} done={done} run={f=>rpc(c,'rr_lease_step3_cost_review',{p_settlement_id:s.id,p_kind:k,p_outcome:val(f,'outcome'),p_reason:val(f,'reason')})}><label>Outcome<select name="outcome"><option value="complete">Complete</option><option value="none">Confirmed none</option><option value="deferred">Documented defer</option></select></label>{reasonField}</Submit></div></div>)}
- <Submit label="Issue settlement · LOCKED snapshot" done={done} run={f=>{if(!f.has('confirm'))throw Error('Confirm issue');return rpc(c,'rr_lease_step3_issue',{p_settlement_id:s.id,p_reason:val(f,'reason')})}}><label className={css.checkbox}><input name="confirm" type="checkbox" required/>I reviewed the statement and understand issuance is immutable.</label>{reasonField}</Submit></Panel>}
+ <Submit label="Issue settlement · LOCKED snapshot" done={done} run={f=>{if(!f.has('confirm'))throw Error('Confirm issue');return rpc(c,'rr_lease_step3_issue',{p_settlement_id:s.id,p_reason:val(f,'reason')})}}><label className={css.checkbox}><input name="confirm" type="checkbox" required/>I reviewed the statement and understand issuance is immutable.</label>{reasonField}</Submit></>;
+}
 function ReportUpload({kind,done,workspaceId}){const c=usePortalClient(),[file,setFile]=useState(null),[result,setResult]=useState(null);return <Panel title={kind==='amazon'?'Import Amazon Relay CSV/XLSX':'Import FirstLine CSV'}><label>Original report<input type="file" accept={kind==='amazon'?'.csv,.xlsx':'.csv'} onChange={e=>setFile(e.target.files?.[0]||null)}/></label><Action run={async()=>{if(!file)throw Error('Select original report');const ext=file.name.toLowerCase().split('.').at(-1);if(ext!=='csv'&&(ext!=='xlsx'||kind!=='amazon'))throw Error('Unsupported format');const result=await api(c,'imports/'+kind,file,{...(workspaceId?{'X-Company-Workspace':workspaceId}:{}),'Content-Type':ext==='csv'?'text/csv':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});setResult(result);done?.()}}>Archive and import for review</Action>{result&&<p>Original archived · {JSON.stringify(result.results||{})} · no automatic payout</p>}</Panel>}
-function OfficeTools({operators,refresh,done,podLoadId,onClearPodLoad,openNotice,onNoticeOpened}){const c=usePortalClient(),[week,setWeek]=useState(()=>currentWeek());
- const state=useRead(async()=>{const ids=operators.map(o=>o.id);const [inbox,reports,work,proofs,loads]=await Promise.all([api(c,'intake/review'),api(c,'imports/review'),rpc(c,'rr_lease_step3_worklist'),rpc(c,'rr_lease_step3_firstline_proofs'),allRows(()=>c.from('rr_lease_loads').select('id,operator_id,broker_name,load_number,status,billing_channel,ledger_mode,final_pod_id,gross_cents,settlement_id,actual_delivery_date,load_type').in('operator_id',ids).order('id'))]);return {inbox,reports,work,proofs,loads}},[c,refresh,operators.map(o=>o.id).join(',')]);
- return <div className={css.stack}>
- {operators.filter(o=>o.workspace_kind==='carrier').map(o=><DriverNotices key={o.id} operatorId={o.id} publish openNotice={openNotice?.operatorId===o.id ? openNotice : null} onNoticeOpened={onNoticeOpened}/>)}
- <CarrierPodInvoiceInbox key={podLoadId || 'all'} refresh={refresh} done={done} loadId={podLoadId} onClear={onClearPodLoad}
-   renderReview={p=><PhonePodDecision p={p} done={done}/>}/>
- <label>Monday week start<input type="date" value={week} onChange={e=>{if(e.target.value)setWeek(weekStart(e.target.value))}}/></label><CompanyNumbers week={week} refresh={refresh}/><h2>Import reports</h2><ReportUpload workspaceId={operators.find(o=>o.workspace_kind==='carrier')?.id} kind="amazon" done={done}/><ReportUpload workspaceId={operators.find(o=>o.workspace_kind==='carrier')?.id} kind="firstline" done={done}/>
- <ReadState state={state}>{({inbox,reports,work,proofs,loads})=><><h2>Unified review inbox</h2><h3>Intake ({inbox.intake?.length||0})</h3>{inbox.intake?.map(i=><IntakeAssignment key={i.source_ref+':'+i.attachment_ref} item={i} operators={operators} loads={loads} settlements={work.settlements||[]} done={done}/>)}<h3>Phone POD ({inbox.pods?.length||0})</h3>{inbox.pods?.map(p=><PhoneReview key={p.document_id} p={p} done={done}/>)}<h3>Amazon unassigned ({inbox.amazon?.length||0})</h3>{inbox.amazon?.map(a=><AmazonReview key={a.id} a={a} operators={operators} done={done}/>)}<h3>Report conflicts</h3>{reports.conflicts?.map(x=><article className={css.panel} key={x.archive_id+':'+x.canonical_key}><div className={css.detail}><strong>{x.kind} · {x.canonical_key}</strong><p>{x.reason}</p><small>Held for evidence review; no automatic allocation.</small></div></article>)}<h3>FirstLine private events</h3>{reports.firstline?.map(e=><FirstLineReview key={e.id} e={e} loads={loads} proofs={proofs||[]} done={done}/>)}
- <h2>Verified financial decisions</h2>{work.rates?.map(r=><RateReview key={r.id} r={r} done={done}/>)}{work.attachments?.map(d=><AttachmentReview key={d.id} d={d} done={done}/>)}{work.expenses?.map(a=><ExpenseReview key={a.id} a={a} done={done}/>)}{loads.filter(l=>l.final_pod_id&&!l.actual_delivery_date&&['assigned','picked_up','delivered'].includes(l.status)).map(l=><Finalize key={l.id} l={l} done={done}/>)}{loads.filter(l=>l.ledger_mode==='ITEMIZED'&&l.settlement_id&&l.gross_cents!=null).map(l=><ComponentReview key={l.id} l={l} done={done}/>)}
- {loads.filter(l=>l.billing_channel==='FIRSTLINE_FACTORED'&&l.load_type==='FREIGHT'&&['assigned','picked_up'].includes(l.status)&&!l.settlement_id&&!l.final_pod_id&&!l.actual_delivery_date&&l.gross_cents!=null).map(l=><TonuReview key={'tonu:'+l.id} l={l} done={done} refresh={refresh}/>)}
- <h2>Weekly settlement controls</h2>{work.settlements?.map(s=><SettlementControl key={s.id} s={s} done={done} refresh={refresh}/>)}</>}</ReadState></div>;
+const loadColumns='id,operator_id,broker_name,load_number,status,billing_channel,ledger_mode,final_pod_id,gross_cents,settlement_id,actual_delivery_date,load_type';
+function queueSummary(states,describe){
+ if(states.some(s=>s.error))return 'Some records unavailable · Open to review';
+ if(states.some(s=>s.value===null))return 'Checking records…';
+ return describe();
+}
+
+function FirstLineEvents({events,loads,refresh,done}){
+ const c=usePortalClient();
+ const needsProof=events.some(e=>e.review_status==='PENDING_PROOF'&&e.load_id);
+ const proofs=useRead(()=>needsProof?rpc(c,'rr_lease_step3_firstline_proofs'):[],[c,needsProof,refresh]);
+ return <>
+   {proofs.error&&<p role="alert">FirstLine proof unavailable. Refresh before verifying payments.</p>}
+   {events.map(e=><FirstLineReview key={e.id} e={e} loads={loads} proofs={proofs.value||[]} done={done}/>)}
+ </>;
+}
+
+function OfficeTools({operators,ownerId,viewerId=ownerId,refresh,done,podLoadId,onClearPodLoad,openNotice,onNoticeOpened,openInvoices}){
+ const [historyDriver,setHistoryDriver]=useState('');
+ const leased=operators.filter(o=>o.workspace_kind==='leased');
+ const selected=leased.find(o=>o.id===historyDriver);
+ const c=usePortalClient(),[week,setWeek]=useState(()=>currentWeek());
+ const ids=operators.map(o=>o.id),scope=ids.join(',');
+ const carrier=operators.find(o=>o.workspace_kind==='carrier');
+ // A delayed report or proof lookup must not hide the other office queues.
+ const inbox=useRead(()=>api(c,'intake/review'),[c,refresh,scope]);
+ const reports=useRead(()=>api(c,'imports/review'),[c,refresh,scope]);
+ const work=useRead(()=>rpc(c,'rr_lease_step3_worklist'),[c,refresh,scope]);
+ const history=useRead(()=>ids.length?allRows(()=>c.from('rr_lease_loads').select(loadColumns)
+   .in('operator_id',ids).order('id')):[],[c,refresh,scope]);
+ const loads=(history.value||[]).filter(l=>ids.includes(l.operator_id));
+ const finals=loads.filter(l=>l.final_pod_id&&!l.actual_delivery_date&&['assigned','picked_up','delivered'].includes(l.status));
+ const itemized=loads.filter(l=>l.ledger_mode==='ITEMIZED'&&l.settlement_id&&l.gross_cents!=null);
+ const cancellations=loads.filter(l=>l.billing_channel==='FIRSTLINE_FACTORED'&&l.load_type==='FREIGHT'
+   &&['assigned','picked_up'].includes(l.status)&&!l.settlement_id&&!l.final_pod_id&&!l.actual_delivery_date&&l.gross_cents!=null);
+ const {intake=[],pods=[],amazon=[]}=inbox.value||{};
+ const {rates=[],attachments=[],expenses=[],settlements=[]}=work.value||{};
+ const {conflicts=[],firstline=[]}=reports.value||{};
+ const pending=firstline.filter(e=>e.review_status==='PENDING_PROOF').length;
+ return <div className={office.groups}>
+   {[inbox,reports,work,history].some(s=>s.error)&&<button type="button" onClick={done}>Retry office checks</button>}
+   <OfficeGroup title="Invoices & PODs" focusKey={podLoadId||openInvoices}
+     description={queueSummary([inbox,history],()=>pods.length+' phone PODs · '+finals.length+' deliveries to confirm')}>
+     <CarrierPodInvoiceInbox key={podLoadId || 'all'} refresh={refresh} done={done} loadId={podLoadId} onClear={onClearPodLoad}
+       renderReview={p=><PhonePodDecision p={p} done={done}/>}/>
+     <ReadState state={inbox}>{()=>pods.length>0&&<>
+       <h3>Phone PODs ({pods.length})</h3>
+       {pods.map(p=><PhoneReview key={p.document_id} p={p} done={done}/>)}
+     </>}</ReadState>
+     <ReadState state={history}>{()=>finals.length>0&&<>
+       <h3>Confirm delivery ({finals.length})</h3>
+       {finals.map(l=><Finalize key={l.id} l={l} done={done}/>)}
+     </>}</ReadState>
+   </OfficeGroup>
+   <OfficeGroup title="Documents & dispatch"
+     description={queueSummary([inbox,work],()=>intake.length+' in intake · '+rates.length+' rates · '+attachments.length+' attachments')}>
+     <ReadState state={inbox}>{()=><>
+       <h3>Intake ({intake.length})</h3>
+       {intake.length>0&&<ReadState state={history}>{()=>intake.map(i=>
+         <IntakeAssignment key={i.source_ref+':'+i.attachment_ref} item={i} operators={operators}
+           loads={loads} settlements={settlements} done={done}/>)}</ReadState>}
+     </>}</ReadState>
+     <ReadState state={work}>{()=><>
+       <h3>Rate confirmations ({rates.length})</h3>
+       {rates.map(r=><RateReview key={r.id} r={r} done={done}/>)}
+       <h3>Supporting documents ({attachments.length})</h3>
+       {attachments.map(d=><AttachmentReview key={d.id} d={d} done={done}/>)}
+     </>}</ReadState>
+   </OfficeGroup>
+   <OfficeGroup title="Driver settlements & expenses"
+     description={queueSummary([work,history],()=>settlements.length+' drafts to review · '+expenses.length+' expenses · '+itemized.length+' itemized loads')}>
+     {leased.length>0&&<label>Settlement history
+       <select value={historyDriver} onChange={e=>setHistoryDriver(e.target.value)}>
+         <option value="">Choose a driver for statements &amp; PDFs</option>
+         {leased.map(o=><option key={o.id} value={o.id}>{o.driver_name} · {o.company_name}</option>)}
+       </select>
+     </label>}
+     {selected&&<DriverPay key={selected.id} operator={selected} viewerId={viewerId} refresh={refresh} driverPreview company/>}
+     <ReadState state={work}>{()=><>
+       <h3>Weekly settlement controls ({settlements.length})</h3>
+       {settlements.map(s=><SettlementControl key={s.id} s={s} done={done} refresh={refresh}/>)}
+       <h3>Expense receipts ({expenses.length})</h3>
+       {expenses.map(a=><ExpenseReview key={a.id} a={a} done={done}/>)}
+     </>}</ReadState>
+     <ReadState state={history}>{()=><>
+       <h3>Itemized loads ({itemized.length})</h3>
+       {itemized.map(l=><ComponentReview key={l.id} l={l} done={done}/>)}
+     </>}</ReadState>
+   </OfficeGroup>
+   <OfficeGroup title="Reports & payments"
+     description={queueSummary([inbox,reports],()=>pending+' FirstLine reviews · '+amazon.length+' Amazon rows · '+conflicts.length+' conflicts')}>
+     <h3>Company summary</h3>
+     <label>Summary week starting Monday<input type="date" value={week}
+       onChange={e=>{if(e.target.value)setWeek(weekStart(e.target.value))}}/></label>
+     <CompanyNumbers week={week} refresh={refresh}/>
+     <h3>Import reports</h3>
+     <ReportUpload workspaceId={carrier?.id} kind="amazon" done={done}/>
+     <ReportUpload workspaceId={carrier?.id} kind="firstline" done={done}/>
+     <ReadState state={inbox}>{()=><>
+       <h3>Amazon unassigned ({amazon.length})</h3>
+       {amazon.map(a=><AmazonReview key={a.id} a={a} operators={operators} done={done}/>)}
+     </>}</ReadState>
+     <ReadState state={reports}>{()=><>
+       <h3>Report conflicts ({conflicts.length})</h3>
+       {conflicts.map(x=><article className={css.panel} key={x.archive_id+':'+x.canonical_key}>
+         <div className={css.detail}><strong>{x.kind} · {x.canonical_key}</strong><p>{x.reason}</p>
+           <small>Held for evidence review. No automatic allocation.</small></div>
+       </article>)}
+       <h3>FirstLine private events ({firstline.length})</h3>
+       {firstline.length>0&&<ReadState state={history}>{()=>
+         <FirstLineEvents events={firstline} loads={loads} refresh={refresh} done={done}/>}</ReadState>}
+     </>}</ReadState>
+   </OfficeGroup>
+   <OfficeGroup title="Other actions" description="Driver notices · Cancellations and TONU" focusKey={openNotice?.noticeId||openNotice?.operatorId}>
+     {operators.filter(o=>o.workspace_kind==='carrier').map(o=>
+       <DriverNotices key={o.id} operatorId={o.id} publish openNotice={openNotice?.operatorId===o.id ? openNotice : null} onNoticeOpened={onNoticeOpened}/>)}
+     <ReadState state={history}>{()=><>
+       <h3>Cancellation compensation</h3>
+       <p>Open a load here only if it was cancelled before delivery and the broker confirmed TONU.</p>
+       {cancellations.map(l=><TonuReview key={l.id} l={l} done={done} refresh={refresh}/>)}
+       {!cancellations.length&&<p>No eligible loads.</p>}
+     </>}</ReadState>
+   </OfficeGroup>
+ </div>;
 }
 
 function SettlementReview({target,refresh,done}){
@@ -113,15 +323,16 @@ export default function CarrierControl(props){
  React.useEffect(()=>{if(props.podLoadId||props.openNotice)setOffice(true);},[props.podLoadId,props.openNotice]);
  const team=props.canManageTeam&&<TeamAccess ownerId={props.ownerId}/>;
  const showOffice=()=>{setOffice(true);window.scrollTo(0,0);};
+ const showInvoices=()=>{setOffice('invoices');window.scrollTo(0,0);};
  const showInbox=()=>{props.onClearPodLoad?.();setOffice(false);window.scrollTo(0,0);};
  return <>
    <h2 className={css.screenReaderOnly}>Company control · private</h2>
    {office?<div className={css.stack}>
      <div className={css.bar}><button type="button" onClick={showInbox}>‹ Drivers &amp; loads</button><h3>Office tools</h3></div>
-     {props.tools}{team}<OfficeTools {...props}/>
+     {props.tools}{team}<OfficeTools key={props.operators.map(o=>o.id).join(',')} {...props} openInvoices={office==='invoices'}/>
    </div>:<CompanyInbox key={JSON.stringify([props.ownerId,...props.operators.map(o=>o.id)])} {...props} team={team} openOffice={showOffice}
      renderSettlement={target=><SettlementReview target={target} refresh={props.refresh} done={props.done}/>}
-     renderInvoice={id=><CarrierPodInvoiceInbox key={id} loadId={id} refresh={props.refresh} done={props.done} onClear={showOffice}
+     renderInvoice={id=><CarrierPodInvoiceInbox key={id} loadId={id} refresh={props.refresh} done={props.done} onClear={showInvoices}
        renderReview={p=><PhonePodDecision p={p} done={props.done}/>}/>}/>}
  </>;
 }

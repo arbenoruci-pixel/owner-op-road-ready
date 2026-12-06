@@ -161,7 +161,7 @@ function appointment(stop,now){
   return {title:label,detail:[stop.place||stop.address,time].filter(Boolean).join(' · '),tone:delta<0?'urgent':'warning'};
 }
 
-function loadIssues(load,name,stops,draft,coverage,nextStop,now){
+function loadIssues(load,name,stops,draft,coverage,nextStop,completed,now){
   if(load.status==='staging')return [];
   const out=[];
   function add(kind,title,detail,tone,target='load',stop=null){
@@ -202,7 +202,8 @@ function loadIssues(load,name,stops,draft,coverage,nextStop,now){
     }else if(needs&&coverage.unplaced&&!load.final_pod_id){
       add('review-pod','Check POD assignment',fileLabel+' · Confirm delivery','warning');
     }
-    if(missingPickup&&active.includes(load.status)&&(!billed||missingPickup.terminalRules?.sendDocument))add('missing-bol','Missing BOL',
+    // A signed delivery can complete the trip before dispatch updates its raw status.
+    if(!completed&&missingPickup&&active.includes(load.status)&&(!billed||missingPickup.terminalRules?.sendDocument))add('missing-bol','Missing BOL',
       'Pickup '+missingPickup.number+' · '+(missingPickup.place||missingPickup.address||'Check documents'),'warning','load',missingPickup);
   }
   return out;
@@ -233,7 +234,7 @@ export function companyToday(data,nowMs=Date.now()){
         (active.includes(load.status)||s.terminalWorkflow))||null;
       reports[load.id]={revision:load.updated_at||load,finished:completed,activity:stopActivity(stops),openTerminal};
       trips.set(load.id,{stops,coverage,nextStop,draft,docs:files});
-      issues.push(...loadIssues(load,name,stops,draft,coverage,nextStop,nowMs));
+      issues.push(...loadIssues(load,name,stops,draft,coverage,nextStop,completed,nowMs));
     }
     const {current,upcoming,planned}=driverItinerary(own,reports,{now:nowMs});
     // A second picked-up trip needs review. Keep the next assignment visible.

@@ -11,6 +11,7 @@ register(new URL('./step3.css-loader.mjs',import.meta.url));
 globalThis.React = React;
 const {PodInvoiceDrafts} = await import('../../app/operator/PodInvoiceDrafts.jsx');
 const base = {
+  officeBilling:{load_id:'test-load',status:'none',revision:0,can_edit:true},
   draft_id:'test-reference',load_id:'test-load',load_number:'RR-POD-TEST-042',broker_name:'Demo Freight',
   driver_name:'Test Driver',pickup_address:'Rockford, IL',delivery_address:'Elkhart, IN',gross_cents:320000,
   status:'pending_review',deliveries:{total:2,covered:[],missing:[1,2]},notifications:[{
@@ -78,4 +79,17 @@ test('ambiguous notice resolution requires provider or mailbox proof and only ap
   for (const part of ['Resolve Hotmail notification','RR-POD-original','Receipt confirmed in Hotmail','Provider confirmed non-acceptance',
     'Mailbox or provider evidence reference','minLength="5"']) assert.ok(uncertain.toLowerCase().includes(part.toLowerCase()),part);
   assert.doesNotMatch(html(base,controls),/Resolve Hotmail notification/);
+});
+
+test('a stale POD draft cannot re-offer an invoiced or paid load',()=>{
+  for(const status of ['invoiced','paid']){
+    const body=html({...base,officeBilling:{load_id:base.load_id,status,invoice_number:'INV-MANUAL'}});
+    assert.match(body,/Invoice already recorded/);
+    assert.match(body,/INV-MANUAL/);
+    assert.match(body,/View POD original/);
+    assert.doesNotMatch(body,/View draft invoice|Record office decision|Missing POD for delivery/);
+  }
+  const unknown=html({...base,officeBilling:null});
+  assert.match(unknown,/Refresh to verify billing/);
+  assert.doesNotMatch(unknown,/View draft invoice/);
 });

@@ -2,6 +2,8 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
 import {stopStillOpen} from './stopGuide.js';
+import {DraftDocument} from './PodInvoiceDrafts.jsx';
+import {canPrepareDraft} from './officeInvoices.js';
 import css from './companyTarget.module.css';
 
 const messages={
@@ -18,7 +20,7 @@ const messages={
   eligible:'Email the office to review this load and prepare the invoice for FirstLine.',
 };
 const valid=status=>Object.hasOwn(messages,status)&&!['checking','uncertain','unavailable'].includes(status);
-function InvoiceRequest({load,trip,draft,onInvoice,tracking}){
+function InvoiceRequest({load,trip,draft,onInvoice,tracking,billing}){
   const client=usePortalClient(),lock=useRef(false);
   const [status,setStatus]=useState('checking'),[attempt,recheck]=useState(0);
   useEffect(()=>{
@@ -44,6 +46,9 @@ function InvoiceRequest({load,trip,draft,onInvoice,tracking}){
     }catch{setStatus('uncertain');}
     finally{lock.current=false;}
   }
+  const showDraft=trip.completed&&['eligible','retry','accepted'].includes(status)&&
+    draft?.load_id===load.id&&Number(draft.gross_cents)===Number(load.gross_cents)&&
+    draft.load_number===load.load_number&&draft.broker_name===load.broker_name&&canPrepareDraft(draft,billing);
   const canCheck=['sending','unavailable','uncertain','review'].includes(status);
   return <div className={css.request} data-operator-update-pending={status==='submitting'||undefined}>
     <div role="status" aria-live="polite">
@@ -51,6 +56,10 @@ function InvoiceRequest({load,trip,draft,onInvoice,tracking}){
       {status==='invoiced'&&<strong>{tracking?'Invoice on file':'Invoiced'}{draft?.invoice_number?' · #'+draft.invoice_number.replace(/^#/,''):''}</strong>}
       <p>{status==='submitting'?'Sending request…':messages[status]}</p>
     </div>
+    {showDraft&&<>
+      <strong>Invoice draft · {draft.deliveries.total}/{draft.deliveries.total} deliveries verified</strong>
+      <DraftDocument draft={draft} prepare/>
+    </>}
     {(ready||status==='submitting')&&<button className={css.send} type="button" disabled={!ready} onClick={send}>
       <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
         <rect x="2.5" y="4.5" width="19" height="15" rx="3"/><path d="m3 6 9 7 9-7"/>
@@ -60,7 +69,7 @@ function InvoiceRequest({load,trip,draft,onInvoice,tracking}){
   </div>;
 }
 
-export default function CompanyTripProgress({load,route,trip,draft,onInvoice,billed=false,tracking=false}){
+export default function CompanyTripProgress({load,route,trip,draft,onInvoice,billed=false,tracking=false,billing}){
   const drops=route.filter(s=>s.kind==='delivery');
   const steps=route.map(s=>{
     const receipt=s.kind==='delivery'&&s.pods?.length>0;
@@ -81,6 +90,6 @@ export default function CompanyTripProgress({load,route,trip,draft,onInvoice,bil
       <small>{i===current&&step.note==='Upcoming'?'Next stop':step.note}</small>
     </li>)}</ol>:<p>Stop details unavailable.</p>}
     {!billed&&load.billing_channel==='FIRSTLINE_FACTORED'&&trip.completed&&
-      <InvoiceRequest load={load} tracking={tracking} trip={trip} draft={draft} onInvoice={onInvoice}/>}
+      <InvoiceRequest load={load} tracking={tracking} trip={trip} draft={draft} onInvoice={onInvoice} billing={billing}/>}
   </section>;
 }

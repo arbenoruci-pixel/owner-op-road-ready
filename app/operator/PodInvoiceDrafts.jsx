@@ -6,6 +6,7 @@ import {loadOriginal,appointment} from './portalData.js';
 import {rpc, useRead, ReadState, money} from './Step3Workspace.jsx';
 import {PdfDialog} from './PilotRateconReview.jsx';
 import CompanyDocumentViewer,{namedOriginal} from './CompanyDocumentViewer.jsx';
+import {invoiceReview,withOfficeBilling} from './officeInvoices.js';
 import styles from './step3.module.css';
 
 const invoiceStatuses = {
@@ -32,7 +33,11 @@ export async function readPod(client, id) {
   return namedOriginal(blob,first.file_name);
 }
 
-function DraftDocument({draft,preview}) {
+export function DraftDocument({draft,preview=false,prepare=false}) {
+  // Revoke and rebuild if the current source or a verified stop changes.
+  return <DraftPdf key={JSON.stringify([draft,preview])} draft={draft} preview={preview} prepare={prepare}/>;
+}
+function DraftPdf({draft,preview,prepare}) {
   const [file,setFile] = useState(null);
   const [url,setUrl] = useState('');
   const [open,setOpen] = useState(false);
@@ -45,18 +50,24 @@ function DraftDocument({draft,preview}) {
     setUrl(src);
     return () => URL.revokeObjectURL(src);
   }, [file]);
-  async function openDraft(){
-    if (file) {setOpen(true); return;}
+  const [requested,setRequested] = useState(false);
+  const [attempt,retry] = useState(0);
+  const shouldBuild=prepare||requested;
+  useEffect(()=>{
+    if (!shouldBuild||file) return;
+    let live=true;
     setBusy(true);
     setError('');
-    try {
-      const {buildPodInvoiceDraft} = await import('./podInvoicePdf.js');
-      const bytes = await buildPodInvoiceDraft(draft, {preview});
-      setFile(new Blob([bytes], {type:'application/pdf'}));
-      setOpen(true);
-    } catch {
-      setError('Could not open the invoice draft. Try again.');
-    } finally {setBusy(false);}
+    import('./podInvoicePdf.js').then(({buildPodInvoiceDraft})=>buildPodInvoiceDraft(draft,{preview}))
+      .then(bytes=>{if(live)setFile(new Blob([bytes],{type:'application/pdf'}));})
+      .catch(()=>{if(live){setOpen(false);setError('Could not prepare this draft. Try again.');}})
+      .finally(()=>{if(live)setBusy(false);});
+    return ()=>{live=false;};
+  },[shouldBuild,attempt]);
+  function openDraft(){
+    if(error)retry(n=>n+1);
+    setRequested(true);
+    setOpen(true);
   }
   return <div className={styles.row}>
     <button type="button" aria-haspopup="dialog" ref={opener} disabled={busy} onClick={openDraft}>
@@ -141,7 +152,10 @@ function DraftCard({draft,preview,focused,onOpenOriginal,onRecordCoverage,render
   const [loading,setLoading] = useState(null);
   const [error,setError] = useState('');
   const opener = useRef(null);
-  const working = ['ready','pending_review'].includes(draft.status);
+  const {phase,label,number}=invoiceReview(draft,draft.officeBilling);
+  const [expanded,setExpanded]=useState(Boolean(focused));
+  const working = ['ready','pending_review'].includes(draft.status)&&phase!=='recorded';
+  const canPreview=working&&(preview||phase!=='unknown');
   const reasons = draft.blocking_reasons || [];
   const docs = draft.notifications || [];
   async function openOriginal(id, button) {
@@ -154,19 +168,21 @@ function DraftCard({draft,preview,focused,onOpenOriginal,onRecordCoverage,render
     } catch {setError('Could not open the POD original. Try again.');}
     finally {setLoading(null);}
   }
-  return <details className={styles.panel} open={focused || undefined}><summary>
+  return <details className={styles.panel} open={focused || undefined}
+    onToggle={e=>{if(e.target===e.currentTarget)setExpanded(e.currentTarget.open);}}><summary>
     <span><strong>{draft.broker_name} · {draft.load_number}</strong>
-      <small>{invoiceStatuses[draft.status] || 'Office review'} · {draft.gross_cents == null ? 'Rate pending' : money(draft.gross_cents)}</small></span>
+      <small>{preview?invoiceStatuses[draft.status]||'Office review':label} · {draft.gross_cents == null ? 'Rate pending' : money(draft.gross_cents)}</small></span>
   </summary><div className={styles.detail}>
     <dl className={styles.pairs}><div><dt>Bill to</dt><dd>{draft.broker_name}</dd></div>
       <div><dt>Driver</dt><dd>{draft.driver_name}</dd></div>
       <div><dt>Approved broker gross</dt><dd>{draft.gross_cents == null ? 'Pending rate verification' : money(draft.gross_cents)}</dd></div>
-      {draft.invoice_number && <div><dt>Invoice on file</dt><dd>{draft.invoice_number}</dd></div>}
+      {number && <div><dt>Invoice on file</dt><dd>{number}</dd></div>}
       {draft.deliveries?.total && <div><dt>Deliveries with verified POD</dt><dd>{draft.deliveries.covered.length} of {draft.deliveries.total}</dd></div>}
     </dl>
-    {reasons.length > 0 && <ul>{reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>}
-    {working && <DraftDocument key={JSON.stringify([draft.draft_id,draft.invoice_number,draft.status,draft.gross_cents,
-      draft.broker_name,draft.load_number,draft.pickup_address,draft.delivery_address,preview])} draft={draft} preview={preview}/>}
+    {!preview&&phase==='unknown'&&<p role="alert">Refresh to verify billing before preparing a draft.</p>}
+    {phase==='recorded'&&<p>Invoice already recorded. The original delivery documents are below.</p>}
+    {phase!=='recorded'&&reasons.length > 0 && <ul>{reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>}
+    {canPreview&&<DraftDocument draft={draft} preview={preview} prepare={expanded&&phase==='ready'}/>}
     {docs.length > 0 && <section className={styles.stack}><h3>POD originals</h3>
       {docs.map(doc => <div className={styles.stack} key={doc.document_id}>
         <div><strong>{doc.file_name || 'Signed POD'}</strong>
@@ -208,7 +224,7 @@ export default function CarrierPodInvoiceInbox({refresh,done,loadId,onClear,rend
   const after = cursors.at(-1);
   const state = useRead(() => rpc(client,'rr_lease_pod_invoice_drafts', {
     p_after_load_id:after, p_limit:50, p_load_id:loadId || null,
-  }), [client,refresh,after,loadId]);
+  }).then(drafts=>withOfficeBilling(client,drafts)), [client,refresh,after,loadId]);
   const loadDocs = id => readPod(client,id);
   const resolveMail = async (documentId,hasReceipt,reference) => {
     const changed = await rpc(client,'rr_lease_pod_mail_reconcile',{
