@@ -67,6 +67,7 @@ test('blocks incomplete, unapproved, mismatched and previously billed loads befo
   for(const change of [
     i=>i.draft.status='pending_review',i=>i.billing.status='invoiced',i=>i.billing.status='paid',
     i=>i.billing.invoice_number='MANUAL-1',i=>i.draft.deliveries.covered.pop(),
+    i=>i.documents.push({kind:'invoice',load_id:i.load.id,is_current:true,is_ready:true}),
     i=>i.draft.deliveries.covered[1].delivery=3,i=>i.draft.blocking_reasons.push('Review the rate'),
     i=>i.draft.notifications[1].verified_for_billing=false,i=>i.draft.notifications[1].addendum=true,
     i=>i.draft.notifications[2].sha256='a'.repeat(64),i=>i.draft.notifications[2].review_status='PENDING',

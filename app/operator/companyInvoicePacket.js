@@ -70,6 +70,8 @@ function selectEvidence({draft,load,billing,ratecon,documents,date,charges}){
     ratecon.verified_for_billing===false||ratecon.rejected_at)
     throw Error('Check the current rate confirmation and signed PODs.');
 
+  if(documents.some(d=>d.load_id===load.id&&d.kind==='invoice'&&d.is_current))
+    throw Error('An invoice is already on file. Check the original before billing.');
   const ordered=[...draft.deliveries.covered].sort((a,b)=>a.delivery-b.delivery);
   if(ordered.at(-1).document_id!==load.final_pod_id)
     throw Error('Check the signed POD for the last delivery.');

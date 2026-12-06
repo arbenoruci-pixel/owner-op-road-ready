@@ -46,3 +46,8 @@
 .body .more p{margin-block:5px}
 .list .index{background:none;border:0;padding:0 4px;justify-self:start;font-size:14px;color:var(--ir-blue)}
 @media(max-width:360px){.body{padding-inline:10px}.body .rate,.body .line{gap:6px}.body .line strong{padding-inline:6px}.hero strong{font-size:23px}}
+.body .upload{display:grid;gap:9px;min-width:0}
+.body .upload>button:not(.primary){border:1px solid var(--ir-line);border-radius:11px;background:var(--ir-low);color:var(--ir-blue);font-size:15px;font-weight:650;min-height:44px}
+.body .upload input[hidden]{display:none}
+.body .upload .check input{flex:0 0 22px}
+.body .upload b{overflow-wrap:anywhere}

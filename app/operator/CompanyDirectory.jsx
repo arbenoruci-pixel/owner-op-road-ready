@@ -168,6 +168,7 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
     setSavedBilling({snapshot:state.value,row});
     onBillingChange?.(row);
   };
+  const invoiceFiles=(state.value?.docs||[]).filter(d=>d.load_id===id&&d.kind==='invoice'&&d.is_current&&d.is_ready);
   const trip=state.value&&companyTripStatus(state.value.load,state.value.route,{driver:summary,docs:state.value.docs,draft});
   const progressRoute=target&&state.value&&companyTripStops(state.value.load,state.value.route,{docs:state.value.docs,draft});
   const edit=<button type="button" onClick={()=>{setNotice('');setEditing(true);}}>Edit load</button>;
@@ -179,9 +180,11 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
         <p>{lane(load)}</p>
         <div><Status status={trip.key} label={trip.label}/><small>{channelName(load.billing_channel)}</small>{edit}</div>
       </header>:<div className={css.title}><div><small>{operator.driver_name} · {stateName(load.status)}</small><h3>Load #{load.load_number}</h3><b>{load.broker_name}</b></div>{edit}</div>}
-      {target&&<CompanyTripProgress load={load} route={progressRoute} trip={trip} draft={draft} onInvoice={target.onInvoice} billed={isBilled(billing)} tracking={Boolean(billing)} billing={billing}/>}
+      {target&&<CompanyTripProgress load={load} route={progressRoute} trip={trip} draft={draft} onInvoice={target.onInvoice} billed={isBilled(billing)||invoiceFiles.length>0} tracking={Boolean(billing)} billing={billing}/>}
+      {target&&invoiceFiles.map(doc=><DocumentButton key={doc.id} doc={doc}
+        caption={invoiceFiles.length===1?'View existing invoice':'View '+doc.file_name}/>)}
       {trip?.completed&&load.billing_channel==='FIRSTLINE_FACTORED'&&
-        <CompanyBilling load={load} billing={billing} onSaved={updateBilling}/>}
+        <CompanyBilling load={load} billing={billing} invoiceFiled={invoiceFiles.length>0} onSaved={updateBilling}/>}
       {notice&&<p role="status">{notice}</p>}
       {target?<><h4 {...(focus==='documents'?anchor:{})}>Load documents</h4>
         {docs.length?<div className={jump.attachments}>{docs.map(d=><DocumentButton key={d.id} doc={d} tile/>)}</div>:<p>No documents filed.</p>}</>:

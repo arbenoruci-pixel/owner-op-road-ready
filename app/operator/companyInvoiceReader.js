@@ -47,12 +47,12 @@ function identity(lines,freight,loadNumber) {
   const loadMismatch=freight && (references.size>1 ||
     Boolean(loadNumber&&references.size&&!references.has(String(loadNumber).trim().toUpperCase())));
   const receiptReference=!freight&&!uncertain&&references.size===1?[...references][0]:null;
-  return {loadMismatch,receiptReference,check:uncertain||references.size>1||loadMismatch};
+  return {identityMatched:freight&&!!loadNumber&&references.size===1&&!loadMismatch&&!uncertain,loadMismatch,receiptReference,check:uncertain||references.size>1||loadMismatch};
 }
 
 // Every amount must follow a complete label. Do not select the biggest
 // number, add line items, assign a payer, or use the booked rate as proof.
-export function invoiceReading(pages,kind,{loadNumber,embedded=false}={}) {
+export function invoiceReading(pages,kind,{loadNumber,embedded=false,requireIdentity=false}={}) {
   const freight=kind==='ratecon';
   if (!freight&&embedded) {
     // An approved POD may include one receipt. Never borrow a total from a
@@ -66,7 +66,7 @@ export function invoiceReading(pages,kind,{loadNumber,embedded=false}={}) {
     text:clean(line.text),confidence:line.confidence,page:number??i+1,source,
   }))).filter(line=>line.text);
   const lumperIncluded=freight&&includesLumper(lines);
-  const {loadMismatch,receiptReference,check}=identity(lines,freight,loadNumber);
+  const {loadMismatch,receiptReference,identityMatched,check}=identity(lines,freight,loadNumber);
   const review=reason=>({...unresolved(reason,lumperIncluded),loadMismatch,receiptReference});
   if (check) return review(freight?'Check the load number on the rate confirmation.':'Check the receipt numbers. Use one receipt at a time.');
   if (lines.some(l=>foreign.test(l.text))) return review('Check the currency on the original. Enter USD only.');
@@ -100,7 +100,7 @@ export function invoiceReading(pages,kind,{loadNumber,embedded=false}={}) {
   const best=finals.find(r=>!r.uncertain);
   if (!best || !(best.cents>0)) return review(freight?'Check the carrier total on the signed rate con.':'Check the amount paid on the receipt.');
   const {cents,label,page,source}=best;
-  return {cents,label,page,source,reason:'',lumperIncluded,loadMismatch,receiptReference};
+  return {cents,label,page,source,...(requireIdentity?{identityMatched}:{}),reason:'',lumperIncluded,loadMismatch,receiptReference};
 }
 
 function textRows(content,viewport) {
@@ -164,7 +164,7 @@ async function scanPage(page,viewport,signal) {
   }
 }
 
-export async function readInvoiceDocument(file,kind,{signal,loadNumber,embedded=false}={}) {
+export async function readInvoiceDocument(file,kind,{signal,loadNumber,embedded=false,requireIdentity=false}={}) {
   const pages=[];
   let task;
   const cancel=()=>task?.destroy().catch(()=>{});
@@ -200,11 +200,11 @@ export async function readInvoiceDocument(file,kind,{signal,loadNumber,embedded=
       }
     } else throw Error();
     signal?.throwIfAborted();
-    return invoiceReading(pages,kind,{loadNumber,embedded});
+    return invoiceReading(pages,kind,{loadNumber,embedded,requireIdentity});
   } catch {
     signal?.throwIfAborted();
     // A failed scan later in the file must not erase an earlier mismatch.
-    const partial=invoiceReading(pages,kind,{loadNumber,embedded});
+    const partial=invoiceReading(pages,kind,{loadNumber,embedded,requireIdentity});
     if (partial.loadMismatch) return partial;
     return {...unresolved('Could not read the whole document. Check the original.',partial.lumperIncluded),
       receiptReference:partial.receiptReference};

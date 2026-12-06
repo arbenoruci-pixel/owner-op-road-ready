@@ -5,6 +5,7 @@ import {usePortalClient} from './PortalSession.jsx';
 import {loadOriginal,rows,usd,appointment} from './portalData.js';
 import {rpc,api,docFields,useRead} from './Step3Workspace.jsx';
 import CompanyDocumentViewer,{namedOriginal,companyDocument} from './CompanyDocumentViewer.jsx';
+import InvoiceRateUpload from './InvoiceRateUpload.jsx';
 import InvoiceWizard,{RateEvidence} from './InvoiceWizard.jsx';
 import {invoiceReview} from './officeInvoices.js';
 import {invoiceSteps,invoiceDay} from './invoiceSteps.js';
@@ -81,8 +82,18 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
   const blocked=phase==='unknown'||draft.officeBilling?.source==='factoring'||draft.officeBilling?.can_edit===false;
   const safe=Boolean(load&&load.load_number===draft.load_number&&load.broker_name===draft.broker_name&&
     load.billing_channel==='FIRSTLINE_FACTORED'&&!load.cancelled_at&&model.validRoute&&!model.conflict);
-  const work=safe&&!recorded&&!preview&&!blocked&&Boolean(onRefresh);
+  const invoices=documents.filter(doc=>doc.kind==='invoice');
+  const filed=invoices.length>0;
+  const duplicateRates=documents.filter(doc=>doc.kind==='ratecon').length>1;
+  const work=!filed&&safe&&!recorded&&!preview&&!blocked&&Boolean(onRefresh);
   const ready=work&&phase==='ready'&&ratecon;
+  async function viewInvoice(e,doc){
+    if(lock.current)return;
+    opener.current=e.currentTarget;lock.current=true;setBusy(true);setError('');
+    try{setFile({file:namedOriginal(await loadOriginal(client,doc),doc.file_name),shownId:doc.id});}
+    catch{setError('Could not open this invoice. Refresh and check the original.');}
+    finally{lock.current=false;setBusy(false);}
+  }
   const [dirty,setDirty]=useState(false);
   async function show(e,doc,isRate=false,originalOnly=false){
     if(lock.current)return;
@@ -119,7 +130,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     {!ready&&<>
     <div className={css.hero}>
       <div><small>{recorded?'Invoice':'Freight total'}</small><strong>{amount>0?usd(draft.officeBilling?.invoice_total_cents??amount):'Check rate'}</strong></div>
-      <span data-tone={recorded?'blue':ready?'green':'amber'}>{recorded?label:ready?'Ready':blocked?'Check billing':'In review'}</span>
+      <span data-tone={recorded?'blue':ready?'green':'amber'}>{recorded?label:filed?'PDF on file':blocked?'Check billing':'In review'}</span>
     </div>
     <p className={css.driver}>{draft.driver_name}{number&&' · '+number}</p>
     {recorded&&<p className={css.note}>Invoice already recorded.{phase==='correction'?' Review the new file separately.':''}</p>}
@@ -127,15 +138,24 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     {source.error&&<p role="alert">{source.error}</p>}
     {error&&<p role="alert">{error}</p>}
     {blocked&&!recorded&&!preview&&<p className={css.notice}>Refresh to verify billing. Check Sent Items before preparing this invoice.</p>}
+    {filed&&<>
+      {!recorded&&<p className={css.notice}>An invoice PDF is already on this load. Check Hotmail Sent Items before updating Billing.</p>}
+      {invoices.map(doc=><button className={css.primary} type="button" key={doc.id} disabled={busy}
+        onClick={e=>viewInvoice(e,doc)}>{invoices.length===1?'View existing invoice':'View '+doc.file_name}</button>)}
+    </>}
     {ready&&<InvoiceWizard key={version} onView={show} client={client} draft={draft} load={load} documents={documents} ratecon={ratecon} onRefresh={onRefresh}/>}
     {!ready&&<>
     {work&&ratecon&&<RateEvidence key={version} client={client} ratecon={ratecon} load={load}/>}
-    {!recorded&&!blocked&&model.hint&&<div className={css.notice}>{model.hint}</div>}
+    {!recorded&&!filed&&!blocked&&load&&<div className={css.notice}>{!safe?'Check the broker, load and delivery count before continuing.':
+      duplicateRates?'Multiple rate confirmations. Check the latest signed copy in Intake.':
+      !ratecon?'Missing rate confirmation. Add the signed PDF for #'+load.load_number+'.':model.hint||'Review the load documents.'}</div>}
     {load&&<div className={css.rate}>
       <Marker checked={rate||recorded}>$</Marker>
       <div><b>Rate confirmation</b><small>{recorded?'On file':rate?'Rate verified':amount>0?'Match '+usd(amount)+' to the signed rate':'Check the broker amount'}</small></div>
-      {ratecon?<button type="button" disabled={busy} onClick={e=>show(e,ratecon,true)}>{!recorded&&!rate?'Check':'View'}</button>:<small>Check files</small>}
+      {ratecon?<button type="button" disabled={busy} onClick={e=>show(e,ratecon,true)}>{!recorded&&!rate?'Check':'View'}</button>:<small>{duplicateRates?'Multiple files':'Missing PDF'}</small>}
     </div>}
+    {work&&!ratecon&&!duplicateRates&&<InvoiceRateUpload key={load.id} client={client} load={load} total={total}
+      onAttached={()=>{bump(v=>v+1);onRefresh();}}/>}
     {work&&ratecon&&!rate&&selected===ratecon.id&&
       (seen.has(ratecon.id)?<button className={css.primary} type="button" disabled={busy||!amount} onClick={()=>save(async c=>{
         if(await rpc(c,'rr_company_confirm_rate',{p_load_id:load.id,p_document_id:ratecon.id,p_sha256:ratecon.sha256,p_gross_cents:load.gross_cents,p_total:total})!==true)throw Error('Check the saved rate.');
@@ -144,6 +164,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     <div className={css.proofs}><b>{recorded?'Delivery files':'Signed PODs'}</b><small>{recorded?(draft.notifications||[]).length+((draft.notifications||[]).length===1?' file':' files'):
         total?verifiedCount+' of '+total+' verified':'Check delivery count'}</small></div>
     {!recorded&&total>0&&<div className={css.track} aria-hidden="true">{groups.filter(g=>g.delivery).map(g=><i key={g.delivery} data-ok={g.verified}/>)}</div>}
+    {!recorded&&!filed&&model.pending>0&&<small data-tone="amber">{model.pending} {model.pending===1?'file needs':'files need'} review. Open each pending POD to approve it or reject a duplicate.</small>}
     {groups.map(g=><div key={g.delivery||'unfiled'} className={css.group}>
       <div className={css.line}><Marker checked={g.verified&&!recorded}>{g.delivery||'?'}</Marker>
         <div><b>{g.delivery?'Delivery '+g.delivery:'Unassigned files'}{g.final&&total>1?' · Final':''}</b>
@@ -158,6 +179,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
           {onOpenOriginal&&<button type="button" disabled={busy} aria-label={'Open POD file '+(i+1)+' for '+(g.delivery?'delivery '+g.delivery:'review')}
             onClick={e=>show(e,doc)}>
             <span>{g.files.length>1?'File '+(i+1):'View POD'}{dateText&&<small>{dateText}</small>}</span>
+            {pending&&<small data-tone="amber">Needs review</small>}
             <span>{doc.addendum?'Correction':doc.review_status==='REJECTED'?'Rejected':open?'Reopen':'Open'} ›</span>
           </button>}
           {open&&<small className={css.filename}>{doc.file_name}</small>}
@@ -177,8 +199,8 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
       <small>Confirming all stops adds this load to the driver’s settlement.</small>
       <button className={css.primary} type="submit" disabled={!date||busy}>Confirm delivery &amp; allocate settlement</button>
     </form>}
-    {!recorded&&Boolean(children)&&<details className={css.more}><summary>Draft &amp; review details</summary>
-      {children}{(draft.blocking_reasons||[]).map(r=><p key={r}>{r}</p>)}</details>}
+    {!recorded&&!filed&&Boolean(children)&&<details className={css.more}><summary>Draft &amp; review details</summary>
+      {(rate||preview)?children:<small>Confirm the rate to preview the invoice amount.</small>}{(draft.blocking_reasons||[]).map(r=><p key={r}>{r}</p>)}</details>}
     </>}
     {file&&<CompanyDocumentViewer {...file} onChange={()=>setDirty(true)} onClose={()=>{
       setFile(null);if(dirty){bump(v=>v+1);setDirty(false);}

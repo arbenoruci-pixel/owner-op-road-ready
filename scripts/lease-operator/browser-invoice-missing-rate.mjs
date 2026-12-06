@@ -1,0 +1,186 @@
+// Isolated mobile regression. visit() restricts navigation to loopback and intercepts account traffic.
+// Delivery is complete in the field. Office review still needs a rate, a second POD decision and a date.
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {PDFDocument} from 'pdf-lib';
+import {visit} from './browser-arrival-email.mjs';
+
+const {chromium}=await import(process.env.PLAYWRIGHT_MODULE||'playwright');
+const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
+const stamp=new Date(Date.now()-86400000).toISOString();
+const load={id:id(300),operator_id:id(2),gross_cents:125000,load_number:'007314',broker_name:'Lakeview Freight',
+  steps:[],broker_rules:{},status:'assigned',load_type:'FREIGHT',billing_channel:'FIRSTLINE_FACTORED',updated_at:stamp,
+  final_pod_id:id(501),actual_delivery_date:null,pod_received_at:stamp,cancelled_at:null,
+  pickup_address:'100 Fixture Way, Chicago, IL 60601',delivery_address:'200 Fixture Way, Madison, WI 53703'};
+
+async function fixtureFile(n,kind,lines){
+  const pdf=await PDFDocument.create(),sheet=pdf.addPage([480,720]);
+  lines.forEach((text,i)=>sheet.drawText(text,{x:36,y:650-i*32,size:15}));
+  const bytes=Buffer.from(await pdf.save());
+  const doc={id:id(n),load_id:load.id,kind,file_name:kind+'-'+n+'.pdf',mime_type:'application/pdf',
+    is_current:true,is_ready:true,operator_visible:true,storage_backend:'database',chunk_count:1,revision:1,
+    byte_size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
+  return {doc,bytes};
+}
+const approved=await fixtureFile(501,'pod',['Signed delivery receipt','Load #007314']);
+const pending=await fixtureFile(502,'pod',['Earlier delivery copy','Load #007314']);
+const rate=await fixtureFile(503,'ratecon',['Rate confirmation','Lakeview Freight','Load #007314','Total Carrier Pay $1,250.00']);
+const wrong=await fixtureFile(504,'ratecon',['Rate confirmation','Lakeview Freight','Load #007315','Total Carrier Pay $1,250.00']);
+const invoice=await fixtureFile(505,'invoice',['Invoice NEX-007314','Load #007314','Total $1,250.00']);
+const readOnly=new Set(['rr_company_my_offices','rr_lease_open_driver_workspace','rr_driver_notices',
+  'rr_driver_open_terminal_loads','rr_driver_stop_mail_receipts','rr_lease_step3_pod_status','rr_lease_step3_worklist',
+  'rr_lease_step3_company_summary','rr_lease_step3_firstline_proofs','rr_lease_pod_correction_loads','rr_driver_detention_stops',
+  'rr_pickup_bol_list','rr_pickup_attachments','rr_driver_bol_mail_status','rr_company_scan_read']);
+
+async function scenario(browser,width,existing=false){
+  const office=await visit(browser,{width,height:width===320?680:812},{profile:'carrier'});
+  const {page,stops}=office;
+  page.setDefaultTimeout(15000);
+  const docs=[approved,pending],writes=[],unexpected=[];
+  const coverage=[{delivery:1,document_id:approved.doc.id}];
+  const draft={load_id:load.id,load_number:load.load_number,broker_name:load.broker_name,driver_name:'Fixture driver',
+    draft_id:id(620),status:'pending_review',updated_at:stamp,gross_cents:null,invoice_number:null,
+    blocking_reasons:['Verify the current rate confirmation','Review the pending driver POD','Confirm all delivery stops and the actual delivery date'],
+    deliveries:{total:1,covered:coverage,assignments:coverage,missing:[]},
+    notifications:docs.map(({doc},i)=>({document_id:doc.id,file_name:doc.file_name,status:'accepted',addendum:false,
+      review_status:i?'PENDING':'APPROVED',verified_for_billing:!i,sha256:doc.sha256,received_at:stamp}))};
+  // A previously filed invoice can exist before the office marks the billing row.
+  if(existing==='filed')docs.push(invoice);
+  const button=name=>page.getByRole('button',{name,exact:true});
+  const tap=name=>button(name).tap();
+  async function choose({doc,bytes}){
+    const [picker]=await Promise.all([page.waitForEvent('filechooser'),tap('Add rate con')]);
+    assert.equal(await picker.element().getAttribute('aria-label'),'Rate confirmation PDF');
+    await picker.setFiles({name:doc.file_name,mimeType:doc.mime_type,buffer:bytes});
+  }
+  async function fits(){
+    const [client,scroll]=await page.evaluate(()=>[document.documentElement.clientWidth,document.documentElement.scrollWidth]);
+    assert.ok(scroll<=client+1,'Unexpected horizontal scroll at '+width+'px');
+  }
+  await page.route('**/functions/v1/**',route=>{
+    unexpected.push(route.request().url());return route.abort();
+  });
+  await page.route('**/rest/v1/**',async route=>{
+    const req=route.request(),url=new URL(req.url()),name=url.pathname.split('/').pop();
+    if(req.method()==='OPTIONS')return route.fallback();
+    const reply=json=>route.fulfill({json});
+    if(req.method()==='GET'&&name==='rr_lease_loads'){
+      const status=url.searchParams.get('status');
+      if(status&&!status.includes(load.status))return reply([]);
+      return route.fulfill({json:url.searchParams.has('id')?load:[load],headers:{'content-range':'0-0/1'}});
+    }
+    if(req.method()==='GET'&&name==='rr_lease_documents'){
+      assert.ok(url.searchParams.get('load_id')?.includes(load.id));
+      const kinds=url.searchParams.get('kind');
+      return reply(docs.map(f=>f.doc).filter(d=>!kinds||kinds.includes(d.kind)));
+    }
+    if(name==='rr_lease_driver_route')return reply([{...stops[0],doneAt:stamp},{...stops[1],doneAt:stamp,
+      pods:[approved,pending].map(({doc})=>({id:doc.id,name:doc.file_name,attachedAt:stamp,original:true}))}]);
+    if(name==='rr_company_billing_status')return reply([{load_id:load.id,status:'none',revision:0,invoice_number:null,
+      source:'none',can_edit:true,invoiced_at:null,paid_at:null}]);
+    if(name==='rr_lease_pod_invoice_drafts')return reply([draft]);
+    if(name==='rr_company_invoice_request_status')return reply('eligible');
+    if(name==='rr_company_packet_status')return reply({owner:true,status:'none'});
+    if(name==='rr_company_attach_ratecon'){
+      assert.equal(req.method(),'POST');
+      assert.match(req.headers().authorization||'',/^Bearer /);
+      assert.deepEqual(req.postDataJSON(),{p_load_id:load.id,p_load_number:load.load_number,p_gross_cents:load.gross_cents,
+        p_total:1,p_file_name:rate.doc.file_name,p_sha256:rate.doc.sha256,p_base64:rate.bytes.toString('base64')});
+      assert.equal(docs.length,2,'Never replace an existing document.');
+      writes.push(name);
+      docs.push(rate);
+      return reply(rate.doc.id);
+    }
+    if(name==='rr_lease_download_chunk'||name==='rr_lease_pod_workflow_original'){
+      const body=req.postDataJSON(),f=docs.find(f=>f.doc.id===body.p_document_id);
+      assert.ok(f,'Only filed sources for this load can be opened.');
+      assert.equal(body.p_index,0);
+      const base64=f.bytes.toString('base64');
+      return reply(name==='rr_lease_download_chunk'?base64:{...f.doc,base64});
+    }
+    if(name==='rr_company_confirm_rate'){
+      assert.deepEqual(req.postDataJSON(),{p_load_id:load.id,p_document_id:rate.doc.id,p_sha256:rate.doc.sha256,
+        p_gross_cents:load.gross_cents,p_total:1});
+      writes.push(name);
+      draft.gross_cents=load.gross_cents;
+      draft.blocking_reasons.shift();
+      return reply(true);
+    }
+    if(!['GET','HEAD'].includes(req.method())&&!readOnly.has(name)){
+      unexpected.push(name);return route.abort();
+    }
+    return route.fallback();
+  });
+  try{
+    await page.getByLabel('Profile',{exact:true}).tap();
+    await tap('Company control');
+    await page.getByTestId('today-driver').filter({hasText:'Fixture driver'}).tap();
+    await tap(/Load #007314/);
+    await page.getByText('Load documents',{exact:true}).waitFor();
+    if(existing==='filed'){
+      assert.equal(await button('Generate invoice').count(),0);
+      await page.getByText('Check submission',{exact:true}).waitFor();
+    }else{
+      if(existing==='late')docs.push(invoice);
+      await tap('Generate invoice');
+    }
+    if(existing){
+      await button('View existing invoice').waitFor();
+      for(const action of ['Add rate con','Build invoice','Send invoice'])assert.equal(await button(action).count(),0);
+      await tap('View existing invoice');
+      await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).tap();
+      assert.deepEqual(writes,[]);
+      assert.deepEqual(unexpected,[]);
+      office.check();
+      console.log('PASS existing invoice opens without new billing or submission controls.');
+      return;
+    }
+    await page.getByText('1 of 1 verified',{exact:true}).waitFor();
+    assert.equal(await button(/^Open POD file /).count(),2);
+    await button('Open POD file 2 for delivery 1').getByText('Needs review',{exact:true}).waitFor();
+    assert.equal(await button('Continue to lumper').count(),0);
+    assert.deepEqual(writes,[]);
+    await fits();
+    await choose(wrong);
+    await page.getByText('Load number mismatch. Choose the rate confirmation for #'+load.load_number+'.',{exact:true}).waitFor();
+    assert.equal(await page.getByRole('button',{name:'Attach rate con',exact:true,disabled:false}).count(),0);
+    assert.deepEqual(writes,[],'A mismatched file must never be uploaded.');
+    await choose(rate);
+    await button('Attach rate con').waitFor();
+    await fits();
+    assert.deepEqual(writes,[],'Picking the correct file does not confirm attachment.');
+    await tap('Attach rate con');
+    await button('Check').waitFor();
+    assert.deepEqual(writes,['rr_company_attach_ratecon'],'Attaching a file must not approve it.');
+    assert.equal(await button('Add rate con').count(),0);
+    await tap('Check');
+    const viewer=page.getByRole('dialog');
+    await viewer.getByRole('link',{name:'Download',exact:true}).waitFor();
+    await viewer.getByRole('button',{name:'Close',exact:true}).tap();
+    await viewer.waitFor({state:'hidden'});
+    await tap('Confirm $1,250.00 · 1 delivery');
+    await page.getByText('Rate verified',{exact:true}).waitFor();
+    await tap('Open POD file 2 for delivery 1');
+    await viewer.getByRole('button',{name:'Close',exact:true}).tap();
+    await viewer.waitFor({state:'hidden'});
+    await button('Reject').waitFor();
+    assert.equal(await button('Continue to lumper').count(),0);
+    assert.equal(await button('Send invoice').count(),0);
+    assert.deepEqual(writes,['rr_company_attach_ratecon','rr_company_confirm_rate']);
+    assert.deepEqual(unexpected,[]);
+    await fits();
+    office.check();
+    console.log('PASS missing rate con, one covered delivery and a pending POD, '+width+'px');
+  }catch(error){
+    console.error(await page.locator('body').innerText(),{width,writes,unexpected});
+    throw error;
+  }finally{await office.context.close();}
+}
+
+const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
+try{
+  for(const width of [375,320])await scenario(browser,width);
+  await scenario(browser,375,'filed');
+  await scenario(browser,375,'late');
+}
+finally{await browser.close();}

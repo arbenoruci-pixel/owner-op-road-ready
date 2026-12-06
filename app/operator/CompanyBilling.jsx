@@ -11,17 +11,17 @@ function day(value){
   return value&&Number.isFinite(Date.parse(value))?dateFormat.format(new Date(value)):'';
 }
 
-export default function CompanyBilling({load,billing,onSaved}){
+export default function CompanyBilling({load,billing,onSaved,invoiceFiled=false}){
   if(!billing||billing.load_id!==load.id||!Object.hasOwn(labels,billing.status)||
     !Number.isSafeInteger(billing.revision)||billing.revision<0){
     return <p className={css.unavailable}>Billing status unavailable. Refresh to check again.</p>;
   }
   // A refreshed record invalidates any unfinished confirmation.
   return <BillingCard key={[load.id,billing.revision,billing.status,billing.source,billing.can_edit].join(':')}
-    load={load} billing={billing} onSaved={onSaved}/>;
+    load={load} billing={billing} onSaved={onSaved} invoiceFiled={invoiceFiled}/>;
 }
 
-function BillingCard({load,billing,onSaved}){
+function BillingCard({load,billing,onSaved,invoiceFiled}){
   const client=usePortalClient(),lock=useRef(false);
   const {status,invoice_number:number,revision}=billing;
   const suggested=number||(load.load_number?'NEX-'+load.load_number:'');
@@ -60,13 +60,14 @@ function BillingCard({load,billing,onSaved}){
   return <section className={css.card} aria-label="Billing" data-operator-update-pending={(mode&&!error)||busy?'true':undefined}>
     <div className={css.heading}>
       <h4>Billing</h4>
-      <span className={css.badge} data-status={status} role="status">{labels[status]}</span>
+      <span className={css.badge} data-status={status} role="status">{invoiceFiled&&status==='none'?'Check submission':labels[status]}</span>
     </div>
     <div className={css.summary}>
       <strong>{usd(billing.invoice_total_cents??load.gross_cents)}</strong>
       {number&&<span>#{number.replace(/^#/,'')}</span>}
       {date&&<span>{date}</span>}
     </div>
+    {invoiceFiled&&status==='none'&&!mode&&<small>Invoice PDF on file. Check Hotmail Sent Items before marking it invoiced.</small>}
     {error?<p role="alert">{error}</p>:!mode?<div className={css.actions}>
       {editable&&status!=='paid'&&<button className={css.main} type="button" onClick={()=>setMode('advance')}>{action}</button>}
       {canCorrect&&<button type="button" onClick={()=>setMode('correct')}>Correct status</button>}
