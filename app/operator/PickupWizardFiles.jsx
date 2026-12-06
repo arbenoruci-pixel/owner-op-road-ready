@@ -3,6 +3,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {flushSync} from 'react-dom';
 import {FiledOriginalPreview} from './PickupBol.jsx';
+import PickupThumbnail from './PickupThumbnail.jsx';
 import {usePortalClient} from './PortalSession.jsx';
 import {loadOriginal} from './portalData.js';
 import {filePickupAttachment, prepareWizardFiles} from './pickupBol.js';
@@ -16,7 +17,9 @@ function Icon({name}) {
     {name==='camera' && <><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="3.5"/></>}
     {name==='gallery' && <><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.3"/><path d="m4 18 5-5 3 3 4-5 5 6"/></>}
     {name==='scan' && <path d="M4 8V4h4m8 0h4v4M4 16v4h4m8 0h4v-4M7 12h10M9 8h6m-6 8h6"/>}
-    {name==='preview' && <><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></>}
+    {name==='folder' && <path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v1M3 19l3-9h16l-3 9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1Z"/>}
+    {name==='preview' && <><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></>}
+    {name==='remove' && <path d="m6 6 12 12M6 18 18 6"/>}
   </svg>;
 }
 
@@ -28,13 +31,13 @@ function Sources({category, disabled, choose, picker}) {
     event.currentTarget.value = '';
     choose(files,category);
   }
-  return <div className={bol ? ui.bolSources : ui.photoSources}>
+  return <div className={bol ? ui.paperSources : ui.photoSources}>
     <button type="button" disabled={disabled} onClick={()=>camera.current.click()}>
-      <Icon name="camera"/>{bol ? 'Take photo' : 'Add '+category+' photo'}
+      <Icon name="camera"/>{bol ? 'Take Photo' : 'Add '+category+' photo'}
     </button>
     <button type="button" disabled={disabled} aria-label={bol ? undefined : 'Choose '+category+' photos'}
       onClick={()=>picker.current.click()}>
-      <Icon name="gallery"/>{bol ? 'Photos or files' : 'Photos'}
+      <Icon name={bol?'folder':'gallery'}/>{bol ? 'Import File' : 'Photos'}
     </button>
     <input type="file" hidden ref={camera} accept="image/*" capture="environment"
       aria-label={'Take '+names[category]+' photo'} onChange={pick}/>
@@ -48,7 +51,7 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
   const client = usePortalClient();
   const [progress,setProgress] = useState(null);
   const [failed,setFailed] = useState([]);
-  const [optimized,setOptimized] = useState(false);
+  const recent = useRef(new Map());
   const [error,setError] = useState('');
   const [Scanner,setScanner] = useState(null);
   const [preview,setPreview] = useState(null);
@@ -57,7 +60,11 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
   const bol = useRef(null), cargo = useRef(null), seal = useRef(null);
   const pending = !!(progress || failed.length || opening || Scanner || preview);
   const blocked = !!(disabled || opening || Scanner || preview);
-  const saved = (docs || []).filter(doc=>kind==='bol' ? doc.kind==='bol' : ['cargo','seal'].includes(doc.attachment_kind));
+  const relevant = (docs || []).filter(doc=>kind==='bol' ? doc.kind==='bol' : ['cargo','seal'].includes(doc.attachment_kind));
+  const ids = new Set(relevant.map(doc=>doc.id));
+  const removed = [...excluded].filter(id=>ids.has(id));
+  const saved = relevant.filter(doc=>!excluded.has(doc.id));
+  const numbers = {bol:0,cargo:0,seal:0};
 
   useEffect(()=>{
     mounted.current = true;
@@ -67,7 +74,11 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
 
   async function upload(row) {
     const doc = await filePickupAttachment(client,load.id,stop.key,row.file,row.id,row.category);
-    if (mounted.current) onSaved(doc);
+    if (!mounted.current) return;
+    // Reuse freshly uploaded bytes for thumbnails. Older files remain available on the load.
+    recent.current.set(doc.id,row.file);
+    if (recent.current.size>8) recent.current.delete(recent.current.keys().next().value);
+    onSaved(doc);
   }
 
   // Taking another photo can resume immediately. Only one file at a time
@@ -89,13 +100,11 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
             // the successful pages when the connection fails halfway through.
             queue.current.unshift(...parts.map((file,i)=>({
               file,category:row.category,id:i ? crypto.randomUUID() : row.id,ready:true,
-              optimized:file!==row.file && file.type==='image/jpeg',
             })));
             continue;
           }
           setProgress({category:row.category,label:'Saving '+names[row.category]+' · '+count+'…'});
           await upload(row);
-          if (mounted.current && row.optimized) setOptimized(true);
         } catch (cause) {
           if (mounted.current) setFailed(previous=>[...previous,{...row,error:cause.message || 'Check your connection and retry.'}]);
         }
@@ -157,44 +166,48 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
   }
 
   return <div className={ui.files} data-operator-update-pending={pending}>
-    {client?.demoPickup && demoSamples && <button className={ui.sample} type="button" disabled={blocked || !!progress} onClick={useSample}>
-      {kind==='bol'?'Use sample BOL':'Use sample photos'}
-    </button>}
     {kind==='bol' ? <>
       {process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER!=='false' &&
-        <button type="button" className={ui.scan} disabled={blocked || !!progress} onClick={openScanner}>
-          <Icon name="scan"/>Scan BOL
+        <button type="button" className={ui.smartScan} disabled={blocked || !!progress} onClick={openScanner}>
+          <Icon name="scan"/>Smart Scan
         </button>}
       <Sources category="bol" choose={choose} disabled={blocked} picker={bol}/>
       {transportFile && <button type="button" disabled={blocked} onClick={()=>choose([transportFile],'bol')}>Use scanned BOL</button>}
-      <small>Each file saves automatically. Add as many pages as you need.</small>
     </> : <>
       <Sources category="cargo" choose={choose} disabled={blocked} picker={cargo}/>
       <Sources category="seal" choose={choose} disabled={blocked} picker={seal}/>
     </>}
     {(progress || opening) && <small role="status" data-pickup-queued={progress?.category}>{progress?.label || 'Opening…'}</small>}
-    {optimized && <small>Large photos optimized for email. Full frame kept.</small>}
     {error && <small role="alert">{error}</small>}
     {failed.map(row=><div className={ui.failed} key={row.id} data-pickup-queued={row.category}>
       <small role="alert">{names[row.category]} · {row.file.name} · {row.error}</small>
       <button type="button" disabled={blocked} aria-label={'Retry '+row.file.name} onClick={()=>resolveFailure(row,true)}>Retry</button>
       <button type="button" disabled={blocked} aria-label={'Remove '+row.file.name} onClick={()=>resolveFailure(row,false)}>Remove</button>
     </div>)}
-    {!!saved.length && <section className={ui.saved} aria-label="Saved pickup files">
-      <strong role="status">✓ Saved · {saved.length}</strong>
-      {saved.map(doc=>{
+    {(!!relevant.length || (client?.demoPickup && demoSamples)) && <section className={ui.gallery} aria-label="Saved pickup files">
+      <div className={ui.count}>
+        {!!relevant.length && <strong role="status">✓ {saved.length} saved</strong>}
+        {client?.demoPickup && demoSamples && <button className={ui.example} type="button" disabled={blocked || !!progress} onClick={useSample}>
+          {kind==='bol'?'Use sample BOL':'Use sample photos'}
+        </button>}
+      </div>
+      {onToggle && removed.length>0 && <div className={ui.undo}>
+        <small role="status">{removed.length} removed from email</small>
+        <button type="button" disabled={blocked} onClick={()=>onToggle(removed.at(-1))}>Undo</button>
+      </div>}
+      {!!saved.length && <div className={ui.thumbs}>{saved.map(doc=>{
         const category = doc.attachment_kind || doc.kind;
-        const skip = excluded.has(doc.id);
-        const action = skip ? 'Include' : 'Exclude';
-        return <div key={doc.id} className={ui.row} data-pickup-saved={category}>
-          <button type="button" className={ui.preview} disabled={blocked || !!progress} onClick={()=>openSaved(doc)}>
-            <Icon name="preview"/><span>{names[category]} · Preview<small>{doc.file_name}</small></span>
+        const label = names[category]+' '+(++numbers[category]);
+        return <div key={doc.id} className={ui.document} data-pickup-saved={category}>
+          <button type="button" className={ui.view} aria-label={'Preview '+label} title={doc.file_name}
+            disabled={blocked || !!progress} onClick={()=>openSaved(doc)}>
+            <PickupThumbnail client={client} doc={doc} file={recent.current.get(doc.id)}/>
+            <span>{label}</span><Icon name="preview"/>
           </button>
-          {onToggle && <button type="button" className={ui.toggle} disabled={blocked}
-            aria-label={action+' '+doc.file_name} onClick={()=>onToggle(doc.id)}>{action}<small>{skip ? 'in email' : 'from email'}</small></button>}
-          {skip && <small>Saved on load · Excluded from email</small>}
+          {onToggle && <button type="button" className={ui.remove} disabled={blocked}
+            aria-label={'Remove '+label} title="Remove from email" onClick={()=>onToggle(doc.id)}><Icon name="remove"/></button>}
         </div>;
-      })}
+      })}</div>}
     </section>}
     {preview && <FiledOriginalPreview {...preview} close={()=>setPreview(null)}/>}
     {Scanner && <Scanner purpose="bol" continuousBol loadLabel={load.load_number+' · Pickup'}

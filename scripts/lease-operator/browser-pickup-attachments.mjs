@@ -158,19 +158,23 @@ async function journey({office=false,reopened=false}={}) {
       if (process.env.QA_SCREEN_DIR) await panel.screenshot({path:process.env.QA_SCREEN_DIR+'/pickup-wizard-1.png'});
       await button(pickup,'Loading done').tap();
       // A successful load confirmation must expose the uploader immediately, even without a broker email.
-      await button(panel,'Scan BOL').waitFor();
+      await button(panel,'Smart Scan').waitFor();
       await button(panel,'Back').tap();
       await button(panel,'Continue to BOL').tap();
-      await button(panel,'Scan BOL').waitFor();
+      await button(panel,'Smart Scan').waitFor();
       assert.deepEqual(actions,['handled'],'Returning to step 1 must not retime loading.');
       assert.equal(await choose('BOL').evaluate(el=>el.multiple),true);
       const first=await photo(page,'page-1.png','#f5e663');
       assert.equal(await camera.getAttribute('capture'),'environment');
-      await camera.setInputFiles(first);
+      const [capture]=await Promise.all([page.waitForEvent('filechooser'),button(panel,'Take Photo').tap()]);
+      assert.equal(await capture.element().getAttribute('capture'),'environment');
+      await capture.setFiles(first);
       await rows.first().waitFor();
       assert.equal(await page.getByRole('dialog').count(),0,'Saving a photo must leave the uploader available.');
       assert.equal(uploads[0].p_base64,first.buffer.toString('base64'));
-      await rows.first().getByRole('button',{name:/Preview/}).tap();
+      await rows.first().scrollIntoViewIfNeeded();
+      await rows.first().locator('[data-pickup-thumb="ready"]').waitFor();
+      await button(panel,'Preview BOL 1').tap();
       const preview=page.getByRole('dialog',{name:'page-1.png'});
       await preview.getByRole('img',{name:'page-1.png'}).waitFor();
       await button(preview,'Close').tap();
@@ -192,6 +196,8 @@ async function journey({office=false,reopened=false}={}) {
       if (await panel.getAttribute('data-pickup-wizard')==='3') await button(panel,'Back').tap();
       await rows.nth(1).waitFor();
       assert.equal(await rows.count(),2);
+      await rows.nth(1).scrollIntoViewIfNeeded();
+      await rows.nth(1).locator('[data-pickup-thumb="ready"]').waitFor();
       await button(panel,'Continue to photos').tap();
       await panel.locator('[data-pickup-saved="seal"]').waitFor();
       assert.deepEqual(stop.bolFiles.map(b=>b.name),['page-1.png','page-2.png']);

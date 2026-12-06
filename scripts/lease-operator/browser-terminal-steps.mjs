@@ -1,6 +1,7 @@
 // Local synthetic iPhone-width journey; browser API, uploads, and mail delivery are intercepted.
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
+import {PDFDocument} from 'pdf-lib';
 import {visit,podUploadBytes} from './browser-arrival-email.mjs';
 
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright');
@@ -91,7 +92,9 @@ try {
   await page.locator('[data-pickup-wizard="2"]').waitFor();
   await page.reload();await page.locator('[data-pickup-wizard="2"]').waitFor();
   assert.equal(await wizard.getByRole('button',{name:'Continue to photos',exact:true}).isEnabled(),false);
-  await wizard.getByLabel('Choose pickup BOL file').setInputFiles({name:'fixture-bol.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4 Fixture BOL')});
+  const bol=await PDFDocument.create();
+  bol.addPage().drawText('Fixture BOL');
+  await wizard.getByLabel('Choose pickup BOL file').setInputFiles({name:'fixture-bol.pdf',mimeType:'application/pdf',buffer:Buffer.from(await bol.save())});
   await wizard.locator('[data-pickup-saved="bol"]').waitFor();
   assert.equal(await page.getByRole('dialog').count(),0);
   await btn('Continue to photos');await btn('Review & send');

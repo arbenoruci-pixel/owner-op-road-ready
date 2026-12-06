@@ -51,3 +51,75 @@
 .files .row > small { color:var(--warn); }
 
 .files button.sample{background:#14352e;color:#85efcf;border-color:#377969;min-height:48px}
+
+.paperSources, .gallery, .thumbs {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  min-width:0;
+  gap:8px;
+}
+.files button.smartScan, .files .paperSources button {
+  min-height:54px;
+  gap:10px;
+  font-size:1.04rem;
+  font-weight:760;
+  border:1px solid #ffffff24;
+  border-radius:13px;
+  color:white;
+  background:#154fc9; border-color:#487dde;
+}
+.files .paperSources button:last-of-type { background:#632cab; border-color:#9559df; }
+.files button.smartScan { background:#087859; min-height:58px; font-size:1.12rem; }
+.files button.smartScan svg, .files .paperSources button svg { width:28px; height:28px; stroke-width:2; }
+.files button.smartScan:active, .files .paperSources button:active { filter:brightness(.85); }
+.gallery { border-top:1px solid var(--line); margin-top:4px; gap:0; }
+.count, .undo, .document { display:flex; align-items:center; justify-content:space-between; gap:4px; }
+.count { min-height:40px; flex-wrap:wrap; }
+.count strong { color:var(--valid); font-size:.94rem; }
+.files .count button.example, .files .undo button {
+  background:transparent;
+  color:var(--accent);
+  min-height:44px;
+  padding:4px 6px;
+  font-weight:680;
+  border:0;
+  font-size:.85rem;
+}
+.undo { padding:0 5px 0 10px; margin-bottom:6px; border-radius:10px; background:#1c2b3e; }
+.undo small { color:#d4e0ee; }
+.thumbs {
+  max-height:148px;
+  overflow-y:auto;
+  scroll-snap-type:y proximity;
+  scrollbar-color:#57769b #1b2a40;
+}
+@media (min-height:785px) { .thumbs { max-height:226px; } }
+@media (min-height:940px) { .thumbs { max-height:304px; } }
+.document { scroll-snap-align:start; background:#0b1421; border:1px solid #415774; border-radius:12px; padding-right:4px; }
+.files .document button { background:transparent; border:0; }
+.files .document button:focus-visible { outline-offset:-3px; }
+.files .document button.view {
+  flex:1;
+  justify-content:flex-start;
+  color:var(--fg);
+  gap:12px;
+  padding:7px 9px;
+  font-size:1rem;
+  font-weight:750;
+  text-align:left;
+}
+.files .view > svg { margin-left:auto; color:#adbed2; width:23px; height:23px; }
+.files .document button.remove { width:46px; flex:none; padding:0; }
+.files button.remove svg {
+  width:28px;
+  height:28px;
+  border-radius:50%;
+  background:#d2384b;
+  color:#fff;
+  padding:4px;
+  stroke-width:2.6;
+}
+@media (max-height:740px) {
+  .files button.smartScan { min-height:54px; }
+  .files .paperSources button { min-height:50px; }
+}

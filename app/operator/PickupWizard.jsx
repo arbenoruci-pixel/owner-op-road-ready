@@ -117,8 +117,8 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   useEffect(()=>{
     if (demo) return;
     if (summary) rememberPickup(key,null,excluded);
-    else if (handled && step>1) rememberPickup(key,step,excluded);
-  },[handled,key,step,summary,excluded,demo]);
+    else if (step>1) rememberPickup(key,step,excluded);
+  },[key,step,summary,excluded,demo]);
   function go(n) {
     if (blocked) return;
     interacting.current=true;setError('');setConfirm('');setSkip(false);setSummary(false);setStep(n);
@@ -130,6 +130,17 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   }
   function toggle(id) {
     setExcluded(prev=>{const next=new Set(prev); if (next.has(id)) next.delete(id);else next.add(id);return next;});
+  }
+  function savedFile(doc) {
+    setDocs(prev=>pickupFiles(load.id,[...prev,doc]));
+    // Re-adding a removed file can return the existing document ID.
+    if (sent || partial || stale) return;
+    setExcluded(prev=>{
+      if (!prev.has(doc.id)) return prev;
+      const next=new Set(prev);
+      next.delete(doc.id);
+      return next;
+    });
   }
   async function act(name,run) {
     if (lock.current || blocked) return;
@@ -234,9 +245,9 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
         {reopened && <small>Adding paperwork · Original pickup times saved</small>}
         {fileState==='error' && <div role="alert" className={ui.warn}>Could not load saved files.<button type="button" onClick={reload}>Retry</button></div>}
         <PickupWizardFiles key={step} demoSamples={demo?demoSamples:undefined} kind={step===2?'bol':'photos'} load={load} stop={stop} office={office} docs={docs}
-          onSaved={doc=>setDocs(prev=>pickupFiles(load.id,[...prev,doc]))} onBusy={setUploading}
+          onSaved={savedFile} onBusy={setUploading}
           transportFile={transportFile} onFilePicked={onFilePicked} disabled={!!busy}
-          excluded={sent?new Set():excluded} onToggle={sent||partial?null:toggle}/>
+          excluded={sent?new Set():excluded} onToggle={sent||partial||stale||(checking && !!handled)?null:toggle}/>
         {partial && <small>Sending has started. Only the files from your original review will go out.</small>}
         <div className={ui.actions}>{back()}
           {step===2 ? primary('Continue to photos',()=>go(3),fileState!=='ready' || (required && !packet.hasBol && !sent)) :

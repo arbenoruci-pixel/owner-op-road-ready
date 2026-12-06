@@ -23,6 +23,16 @@ const selected=files.filter(f=>f.file_name!=='wrong.pdf').map(f=>f.id).sort();
 // A repeated original must remain on file but go out only once.
 files.push({...files[0],id:'00000000-0000-4000-8000-000000000109',file_name:'duplicate-page-1.pdf'});
 
+// These packet fixtures model metadata, including large originals at exact
+// email boundaries. Missing thumbnail bytes must not block file selection.
+async function unavailableThumbnail(req,route,docs) {
+  const {p_document_id,p_index}=req.postDataJSON();
+  assert.ok(docs.some(doc=>doc.id===p_document_id));
+  assert.equal(p_index,0);
+  await route.fulfill({json:''});
+  return true;
+}
+
 function pickupPanel(page,stops) {
   const pickup=page.locator('li[data-progress] > details').filter({has:page.locator('summary').filter({hasText:stops[0].place})}).first();
   const panel=pickup.locator('[data-pickup-wizard]');
@@ -51,6 +61,7 @@ async function journey({office=false,external=false,uncertain=false}={}) {
     },
     async intercept({req,url,route,stops}) {
       const name=url.pathname.split('/').at(-1);
+      if (req.method()==='POST' && name==='rr_lease_download_chunk') return unavailableThumbnail(req,route,files);
       if (req.method()!=='POST'||!['rr_driver_terminal_step','rr_pickup_attachments','rr_pickup_mail_status','rr-pickup-packet'].includes(name)) return false;
       const body=req.postDataJSON();
       const actor=JSON.parse(Buffer.from(req.headers().authorization.split('.')[1],'base64url')).sub;
@@ -125,8 +136,9 @@ async function journey({office=false,external=false,uncertain=false}={}) {
       await step(3);
       await button(panel,'Back').tap();
       await step(2);
-      await button(panel,'Exclude wrong.pdf').tap();
-      await button(panel,'Include wrong.pdf').waitFor();
+      await button(panel,'Remove BOL 2').tap();
+      await button(panel,'Undo').waitFor();
+      assert.equal(await panel.locator('[data-pickup-saved="bol"]').count(),3);
       await button(panel,'Continue to photos').tap();
       await button(panel,'Review & send').tap();
       await step(4);
@@ -219,6 +231,7 @@ async function multipart(interrupt) {
     },
     async intercept({req,url,route,stops}) {
       const name=url.pathname.split('/').at(-1);
+      if (req.method()==='POST' && name==='rr_lease_download_chunk') return unavailableThumbnail(req,route,docs);
       if (req.method()!=='POST'||!['rr_driver_terminal_step','rr_pickup_attachments','rr_pickup_mail_status','rr-pickup-packet'].includes(name)) return false;
       const body=req.postDataJSON();
       let data;
@@ -269,7 +282,8 @@ async function multipart(interrupt) {
   };
   try {
     await showPickup();
-    await button(panel,'Exclude wrong.pdf').tap();
+    await button(panel,'Remove BOL 2').tap();
+    await button(panel,'Undo').waitFor();
     await button(panel,'Continue to photos').tap();
     await button(panel,'Review & send').tap();
     await panel.getByText(new RegExp('^'+documentIds.length+' selected')).waitFor();

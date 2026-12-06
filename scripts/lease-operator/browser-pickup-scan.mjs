@@ -51,7 +51,7 @@ async function run(wizard) {
   const {page,context}=fixture;
   const tap=(root,name)=>root.getByRole('button',{name,exact:true}).first().click();
   if (!wizard) await tap(page,'Add BOL');
-  await tap(wizard?page.locator('[data-pickup-wizard="2"]'):page,'Scan BOL');
+  await tap(wizard?page.locator('[data-pickup-wizard="2"]'):page,wizard?'Smart Scan':'Scan BOL');
   const scanner=page.getByRole('dialog',{name:'BOL scanner'});
   const sources=await page.evaluate(n=>Array.from({length:n},(_,i)=>{
     const c=document.createElement('canvas');
@@ -81,7 +81,7 @@ async function run(wizard) {
   assert.equal(new Set(files.map(d=>d.id)).size,2);
   if (wizard) {
     const panel=page.locator('[data-pickup-wizard]');
-    await tap(panel,'Scan BOL');
+    await tap(panel,'Smart Scan');
     await tap(scanner,'Import');
     const batch=sources.slice(9,26).map(photo);
     batch.splice(10,0,{name:'broken.jpg',mimeType:'image/jpeg',buffer:Buffer.from('oops')});

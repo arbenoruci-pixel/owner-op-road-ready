@@ -10,7 +10,7 @@
 .wizard button {min-width:0}
 .wizard .steps {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;isolation:isolate}
 .wizard .steps button {position:relative;display:flex;flex-direction:column;gap:5px;align-items:center;justify-content:flex-start;padding:0;background:none;color:#9baac0;opacity:1;border:0;font-size:.79rem;font-weight:680;min-height:55px;line-height:1.25}
-.wizard .steps button:disabled {cursor:default}
+.wizard .steps button:disabled {cursor:default;opacity:1}
 .wizard .steps button:after {content:'';position:absolute;left:50%;width:100%;height:2px;background:#37485d;top:15px;z-index:-1}
 .wizard .steps button:last-child:after {display:none}
 .wizard .steps button span {display:grid;place-items:center;border-radius:50%;height:32px;width:32px;background:#223046;color:#a9bace;border:1px solid #445572;font-weight:800;font-size:.94rem}
@@ -67,3 +67,24 @@
 }
 
 .wizard .multipart {color:#a5d0ff;font-weight:650;margin-block:2px 5px}
+
+.wizard[data-pickup-wizard="2"] h4 {font-size:1.45rem;letter-spacing:-.025em}
+.wizard[data-pickup-wizard="2"] .steps button[aria-current] {color:#ffc258}
+@container (min-width:306px) {
+  .wizard[data-pickup-wizard="2"] .actions .primary::after,
+  .wizard[data-pickup-wizard="2"] .actions .back::before {
+    content:'';
+    display:inline-block;
+    height:7px;
+    width:7px;
+    flex:none;
+    border-top:2px solid currentColor;
+    border-right:2px solid currentColor;
+    transform:rotate(45deg);
+  }
+  .wizard[data-pickup-wizard="2"] .actions .back::before {transform:rotate(-135deg);margin-right:6px}
+}
+
+/* The demo dialog already reserves its own header when scrolling to a step. */
+:global([data-demo-driver]) .wizard:is([data-pickup-wizard="2"],[data-pickup-wizard="3"]) {scroll-margin-top:0}
+.wizard:is([data-pickup-wizard="2"],[data-pickup-wizard="3"]) .actions {position:static}

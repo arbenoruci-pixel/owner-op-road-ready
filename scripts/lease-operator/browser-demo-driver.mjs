@@ -39,6 +39,12 @@ async function journey(owner) {
   const profile=page.locator('summary[aria-label="Profile"]');
   const tap=async name=>button(dialog,name).tap();
   const saved=kind=>dialog.locator('[data-pickup-saved="'+kind+'"]');
+  async function verifyThumbnail(row){
+    await row.scrollIntoViewIfNeeded();
+    const image=row.locator('img[data-pickup-thumb="ready"]');
+    await image.waitFor({timeout:30000});
+    await image.evaluate(img=>img.decode());
+  }
   let sequence=0;
   async function layout() {
     assert.equal(await dialog.evaluate(node=>node.scrollWidth>node.clientWidth+1),false,'No sideways scrolling on a phone');
@@ -90,7 +96,7 @@ async function journey(owner) {
       for(let y=120;y<770;y+=50)ctx.fillRect(52,y,540,2);
       return c.toDataURL('image/jpeg',.9).split(',')[1];
     },kind);
-    await tap('Scan '+kind);
+    await tap(kind==='BOL'?'Smart Scan':'Scan POD');
     const scanner=page.getByRole('dialog',{name:kind+' scanner'});
     await button(scanner,'Import').tap();
     await scanner.getByLabel(kind+' page photos').setInputFiles({
@@ -148,23 +154,64 @@ async function journey(owner) {
       await tap('Confirm arrival');
       await tap('Loading done');
       await button(dialog,'Use sample BOL').waitFor();
+      const controls=['Smart Scan','Take Photo','Import File'];
+      const [scanBox,cameraBox,fileBox]=await Promise.all(controls.map(async name=>{
+        const action=button(dialog,name);
+        await action.waitFor();
+        const box=await action.boundingBox();
+        assert.ok(box.height>=44 && box.width>=44,name+' has a touch-sized target.');
+        return box;
+      }));
+      assert.ok(scanBox.y<cameraBox.y && scanBox.y<fileBox.y,'Smart Scan is above both secondary actions.');
+      assert.ok(cameraBox.y<fileBox.y,'Take Photo precedes Import File.');
+      assert.doesNotMatch(await dialog.innerText(),/Each file saves automatically|Large photos optimized|Photos or files/i);
       await layout();
       await tap('Use sample BOL');
-      await saved('bol').first().waitFor();
-      await saved('bol').first().getByRole('button',{name:/Preview/}).tap();
+      await verifyThumbnail(saved('bol').first());
+      await tap('Preview BOL 1');
       const sample=page.getByRole('dialog',{name:'Demo-BOL.pdf',exact:true});
       await sample.getByRole('img',{name:'Page 2 of 2'}).waitFor({timeout:30000});
       await button(sample,'Close').tap();
+      await tap('Remove BOL 1');
+      await button(dialog,'Undo').waitFor();
+      await dialog.getByText(/\b0 saved\b/).waitFor();
+      assert.equal(await saved('bol').count(),0);
+      assert.equal(await button(dialog,'Continue to photos').isDisabled(),true,'A required BOL must remain in the packet.');
+      await tap('Undo');
+      await verifyThumbnail(saved('bol').first());
+      await dialog.getByText(/\b1 saved\b/).waitFor();
+      const [picker]=await Promise.all([page.waitForEvent('filechooser'),tap('Import File')]);
+      assert.ok(picker.isMultiple());
+      assert.equal(await picker.element().getAttribute('capture'),null);
+      await picker.setFiles(file);
+      await saved('bol').nth(1).waitFor();
+      await tap('Remove BOL 2');
+      await button(dialog,'Undo').waitFor();
       await dialog.getByLabel('Choose pickup BOL file',{exact:true}).setInputFiles(file);
       await saved('bol').nth(1).waitFor();
+      assert.equal(await button(dialog,'Undo').count(),0,'Re-adding the same original restores it without a duplicate.');
+      await verifyThumbnail(saved('bol').nth(1));
+      if(process.env.QA_SCREEN_DIR) {
+        await dialog.locator('[data-pickup-wizard="2"]').evaluate(node=>node.scrollIntoView({block:'start',behavior:'instant'}));
+        await page.screenshot({path:process.env.QA_SCREEN_DIR+'/demo-pickup-pair.png'});
+      }
       await scan('BOL');
-      await saved('bol').nth(2).waitFor();
+      for(let i=0;i<3;i++) await verifyThumbnail(saved('bol').nth(i));
+      await layout();
+      if(process.env.QA_SCREEN_DIR) await dialog.locator('[data-pickup-wizard="2"]').screenshot({
+        path:process.env.QA_SCREEN_DIR+'/demo-pickup-bol.png',
+      });
+      await tap('Remove BOL 3');
+      await button(dialog,'Undo').waitFor();
+      await dialog.getByText(/\b2 saved\b/).waitFor();
+      assert.equal(await saved('bol').count(),2);
       await tap('Continue to photos');
       await tap('Use sample photos');
-      await saved('cargo').first().waitFor();
-      await saved('seal').first().waitFor();
+      await verifyThumbnail(saved('cargo').first());
+      await verifyThumbnail(saved('seal').first());
       await tap('Back');
       await saved('bol').nth(1).waitFor();
+      assert.equal(await saved('bol').count(),2,'Back preserves the driver’s selection.');
       await tap('Continue to photos');
       await tap('Review & send');
       await button(dialog,'Send to broker').waitFor();
@@ -172,7 +219,11 @@ async function journey(owner) {
       for (const label of ['demo@example.test','broker@example.test','driver@example.test','No email will be sent.']) {
         assert.ok((await dialog.innerText()).includes(label),'Missing simulated pickup detail '+label);
       }
-      assert.ok(await dialog.getByRole('checkbox',{name:'Include practice-only.pdf'}).isChecked());
+      await dialog.getByText(/^4 selected/).waitFor();
+      assert.equal(await dialog.getByRole('checkbox',{checked:false}).count(),1,'Only the removed scan is skipped.');
+      for(const name of ['Demo-BOL.pdf',file.name,'Demo-cargo.jpg','Demo-seal.jpg']){
+        assert.ok(await dialog.getByRole('checkbox',{name:'Include '+name,exact:true}).isChecked());
+      }
       await tap('Send to broker');
     }
     await delivery();
