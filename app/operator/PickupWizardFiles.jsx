@@ -44,7 +44,7 @@ function Sources({category, disabled, choose, picker}) {
 }
 
 export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBusy, excluded, onToggle,
-  transportFile, onFilePicked, disabled=false}) {
+  transportFile, onFilePicked, disabled=false, demoSamples}) {
   const client = usePortalClient();
   const [progress,setProgress] = useState(null);
   const [failed,setFailed] = useState([]);
@@ -115,6 +115,16 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
     if (transportFile && files.includes(transportFile)) onFilePicked?.();
   }
 
+  async function useSample() {
+    if (!client?.demoPickup || !demoSamples || blocked || progress) return;
+    setOpening(true);setError('');
+    try {
+      const examples=await demoSamples(kind);
+      if (mounted.current) for (const {category,file} of examples) choose([file],category);
+    } catch { if (mounted.current) setError('Try the sample again, or choose a local file.'); }
+    finally { if (mounted.current) setOpening(false); }
+  }
+
   function resolveFailure(row,retry) {
     setFailed(previous=>previous.filter(item=>item.id!==row.id));
     if (retry) { queue.current.push(row); void drain(); }
@@ -147,6 +157,9 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
   }
 
   return <div className={ui.files} data-operator-update-pending={pending}>
+    {client?.demoPickup && demoSamples && <button className={ui.sample} type="button" disabled={blocked || !!progress} onClick={useSample}>
+      {kind==='bol'?'Use sample BOL':'Use sample photos'}
+    </button>}
     {kind==='bol' ? <>
       {process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER!=='false' &&
         <button type="button" className={ui.scan} disabled={blocked || !!progress} onClick={openScanner}>

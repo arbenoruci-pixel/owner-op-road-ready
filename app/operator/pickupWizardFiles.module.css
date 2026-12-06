@@ -49,3 +49,5 @@
 .files .row button.toggle { display:grid; gap:0; font-size:.86rem; color:var(--fg); min-height:44px; padding:6px 8px; }
 .files .toggle small { font-size:.75rem; font-weight:500; }
 .files .row > small { color:var(--warn); }
+
+.files button.sample{background:#14352e;color:#85efcf;border-color:#377969;min-height:48px}

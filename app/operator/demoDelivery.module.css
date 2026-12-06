@@ -1,0 +1,2 @@
+.delivery[data-demo-delivery] { --nav-height:0px; }
+.delivery[data-demo-delivery] .send > button:last-child { background:#326be5;color:white; }

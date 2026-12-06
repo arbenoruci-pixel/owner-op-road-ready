@@ -23,25 +23,26 @@ function Receipt({mail,zone}) {
   </div>;
 }
 
-function Routing({mail,parts}) {
+function Routing({mail,parts,demo}) {
   const part=(mail.sentParts||0)+1;
   const msg=pickupPacketMessage(mail.loadNumber,mail.awaitBrokerOk,part,parts);
   return <>
     <dl className={ui.routing}>
-      <dt>From</dt><dd>Narta Express<small>{pickupOffice}</small></dd>
+      <dt>From</dt><dd>{demo?'Demo office':'Narta Express'}<small>{demo?'demo@example.test':pickupOffice}</small></dd>
       <dt>To</dt><dd>{mail.recipient}</dd>
       <dt>CC</dt><dd>{mail.cc}</dd>
     </dl>
-    <details className={ui.message}><summary>Preview email{parts>1 && ' '+part+' of '+parts} · Office copy included</summary>
+    <details className={ui.message}><summary>Preview email{parts>1 && ' '+part+' of '+parts} · {demo?'Simulation only':'Office copy included'}</summary>
       <strong>{msg.subject}</strong><p>{msg.body}</p>
     </details>
   </>;
 }
 
-export default function PickupWizard({client,load,stop,label,office=false,onChanged,onReceipt,transportFile,onFilePicked,detentionCheckIn}) {
+export default function PickupWizard({client,load,stop,label,office=false,onChanged,onReceipt,transportFile,onFilePicked,detentionCheckIn,demoSamples}) {
+  const demo=client?.demoPickup===true;
   const progress=stop.terminalProgress || {};
   const key='rr:pickup:'+load.id+':'+stop.key+':'+(office?'office':'driver');
-  const [initial]=useState(()=>pickupDraft(key));
+  const [initial]=useState(()=>demo?{step:2,exclude:[]}:pickupDraft(key));
   const [immediate,setImmediate]=useState({});
   const handled=progress.handledAt || immediate.terminalProgress?.handledAt;
   const cleared=progress.brokerOkAt || immediate.terminalProgress?.brokerOkAt;
@@ -107,9 +108,10 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     return ()=>{++check.current;};
   },[client,load.id,stop.key,handled,done,refresh]);
   useEffect(()=>{
+    if (demo) return;
     if (summary) rememberPickup(key,null,excluded);
     else if (handled && step>1) rememberPickup(key,step,excluded);
-  },[handled,key,step,summary,excluded]);
+  },[handled,key,step,summary,excluded,demo]);
   function go(n) {
     if (blocked) return;
     interacting.current=true;setError('');setConfirm('');setSkip(false);setSummary(false);setStep(n);
@@ -145,7 +147,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     } else if (!done && !office) await record('complete');
     if (!mounted.current) return;
     setConfirm('');setSummary(true);setStep(4);
-    rememberPickup(key,null,excluded);
+    if (!demo) rememberPickup(key,null,excluded);
     if (receipt?.status==='accepted') onReceipt?.(sentLabel(receipt.source));
     onChanged?.();
   }
@@ -223,7 +225,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
         <h4>{step===2?'Add BOL':'Cargo & seal'}{step===3 && <small>Optional</small>}</h4>
         {reopened && <small>Adding paperwork · Original pickup times saved</small>}
         {fileState==='error' && <div role="alert" className={ui.warn}>Could not load saved files.<button type="button" onClick={reload}>Retry</button></div>}
-        <PickupWizardFiles key={step} kind={step===2?'bol':'photos'} load={load} stop={stop} office={office} docs={docs}
+        <PickupWizardFiles key={step} demoSamples={demo?demoSamples:undefined} kind={step===2?'bol':'photos'} load={load} stop={stop} office={office} docs={docs}
           onSaved={doc=>setDocs(prev=>pickupFiles(load.id,[...prev,doc]))} onBusy={setUploading}
           transportFile={transportFile} onFilePicked={onFilePicked} disabled={!!busy}
           excluded={sent?new Set():excluded} onToggle={sent||partial?null:toggle}/>
@@ -256,7 +258,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
           <div className={ui.actions}>{back()}{primary(approval?'Continue':'Finish pickup',()=>act('Saving…',()=>nextOrFinish()))}</div>
         </> : <>
           <h4>Review &amp; send</h4>
-          {checking ? <small role="status">Checking addresses…</small> : canSend ? <Routing mail={mail} parts={packet.parts}/> : warning}
+          {checking ? <small role="status">Checking addresses…</small> : canSend ? <Routing mail={mail} parts={packet.parts} demo={demo}/> : warning}
           {fileState==='error' ? <button type="button" onClick={reload}>Retry loading files</button> :
             fileState==='loading' ? <small>Checking files…</small> :
             <section className={ui.review} aria-label="Email attachments">
@@ -272,10 +274,11 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
               {packet.issue && <small className={ui.hint}>{packet.issue}</small>}
             </section>}
           {mail.status==='retry' && <small role="alert">{mail.reason || (partial?'Ready to resume.':'Email was not sent. Review the files and retry.')}</small>}
+          {demo && <small className={ui.hint}>Practice only. No email will be sent.</small>}
           <div className={ui.actions}>{back()}{canSend && primary(partial?'Send remaining':'Send to broker',send,!!packet.issue || fileState!=='ready')}</div>
           {canFinish && !partial && !required && !stale && !checking && (!done || reopened) &&
             <button type="button" className={ui.link} disabled={blocked} onClick={()=>setConfirm('skip')}>Finish without email</button>}
-          {!done && !office && !partial && !stale && !checking && packet.hasBol && <details className={ui.message}>
+          {!demo && !done && !office && !partial && !stale && !checking && packet.hasBol && <details className={ui.message}>
             <summary>Already emailed outside MyLoad?</summary>
             <label>Which BOL did you send?
               <select value={manualId} onChange={e=>setManualId(e.target.value)} disabled={blocked}>

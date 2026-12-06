@@ -571,6 +571,23 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    window.history.replaceState(window.history.state,'',url);
  }
  const profile=useRef(null);
+ const [DemoDriver,setDemoDriver]=useState(null);
+ const [demoState,setDemoState]=useState('');
+ async function openDemo(){
+   if(demoState==='opening')return;
+   setDemoState('opening');
+   try{
+     const {default:Demo}=await import('./DemoDriver.jsx');
+     if(!profile.current?.open){setDemoState('');return;}
+     profile.current.open=false;
+     setDemoDriver(()=>Demo);
+     setDemoState('');
+   }catch{setDemoState('error');}
+ }
+ function exitDemo(){
+   setDemoDriver(null);
+   requestAnimationFrame(()=>profile.current?.querySelector('summary')?.focus({preventScroll:true}));
+ }
  const [adminOffice,setAdminOffice]=useState(false);
  async function checkAdminOffice(event){
    if(!event.currentTarget.open || !driverView || company)return;
@@ -613,6 +630,11 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    {inCompany&&<InboxRefresh onRefresh={reload}/>}
    <details className={css.profile} ref={profile} onToggle={checkAdminOffice} style={{'--driver-initials':JSON.stringify(initials)}}><summary aria-label="Profile">Profile</summary>
      <div className={css.profileMenu}><strong>{operator.driver_name}</strong><small>{operator.company_name}</small>
+       <button type="button" aria-label="Demo driver" className={css.demoEntry} onClick={openDemo} disabled={demoState==='opening'}>
+         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="12" cy="12" r="9"/><path d="M10 8.5 15.5 12 10 15.5Z" fill="currentColor" strokeLinejoin="round"/></svg>
+         <span>Demo driver<small>{demoState==='opening'?'Opening…':'Practice pickup and delivery'}</small></span>
+       </button>
+       {demoState==='error' && <small role="alert">Could not open the demo. Check your connection and try again.</small>}
        {workspacePicker}
        {own && <DriverPhoneAlertSettings operatorId={operator.id} detentionOnly/>}
        <button type="button" onClick={()=>setDark(v=>!v)}>{dark?'Light mode':'Dark mode'}</button>
@@ -673,5 +695,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    onChooseLoad={file=>{setTransportFile(file);selectTab('load')}}/></div>}
  {tab==='company'&&company&&<CarrierControl embedded={personalLayout} ownerId={session.user.id} canManageTeam operators={operators.filter(o=>o.carrier_user_id===session.user.id)} refresh={refresh} done={reload} podLoadId={podLoadId} onClearPodLoad={clearPodLoad}
    openNotice={carrierFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>}
- </div></section></PendingArrivalProvider>;
+ </div>
+ {DemoDriver && <DemoDriver key={operator.id} onExit={exitDemo}/>}
+ </section></PendingArrivalProvider>;
 }

@@ -281,3 +281,8 @@
 .tripReceipt > small {color:var(--warn);}
 
 .receiptDocument {color:var(--fg);font-size:.9rem;}
+
+.shell .profileMenu button.demoEntry{display:flex;align-items:center;gap:11px;padding:11px 12px;text-align:left;background:var(--surface-inset);border-color:var(--card-edge);line-height:1.3}
+.demoEntry svg{width:24px;height:24px;flex:none;color:var(--trip-signal)}
+.demoEntry span{min-width:0;font-weight:750}
+.demoEntry span small{font-size:.83rem;font-weight:500;margin-top:2px}

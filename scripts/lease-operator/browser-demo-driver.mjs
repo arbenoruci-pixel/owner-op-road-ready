@@ -1,0 +1,195 @@
+// Run on localhost only. visit() provides a synthetic signed-in workspace,
+// blocks external traffic and treats unexpected service calls as failures.
+import assert from 'node:assert/strict';
+import {pathToFileURL} from 'node:url';
+import {PDFDocument} from 'pdf-lib';
+import {visit} from './browser-arrival-email.mjs';
+
+const {chromium}=await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright');
+const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
+const button=(root,name)=>root.getByRole('button',{name,exact:true});
+const example=await PDFDocument.create();
+example.addPage().drawText('Simulation only');
+const file={name:'practice-only.pdf',mimeType:'application/pdf',buffer:Buffer.from(await example.save())};
+
+async function journey(owner) {
+  const viewport=owner ? {width:390,height:844} : {width:375,height:667};
+  const blocked=[];
+  let inDemo=false;
+  const fixture=await visit(browser,viewport,{
+    profile:owner?'carrier':undefined,
+    async intercept({req,url,route}) {
+      // Never allow demo data, even on a screen with a live assignment. The
+      // covered page may still poll its notices or refresh its existing session.
+      const api=url.pathname.startsWith('/api/') || url.hostname.endsWith('.supabase.co');
+      if (!api || req.method()==='OPTIONS') return false;
+      const endpoint=url.pathname.split('/').pop();
+      const demo=/demo-load-001|practice-only\.pdf|demo-pod\.pdf/i.test(url.href+' '+(req.postData()||''));
+      const background=['rr_company_my_offices','rr_driver_notices','rr_driver_detention_stops'];
+      if (!demo && (!inDemo || req.method()==='GET'||background.includes(endpoint))) return false;
+      blocked.push(req.method()+' '+url.pathname);
+      await route.abort();
+      return true;
+    },
+  });
+  const {page,context,stops}=fixture;
+  const initialStops=structuredClone(stops);
+  const dialog=page.locator('[data-demo-driver]');
+  const live=page.getByText(owner?'No assigned loads.':'Fixture Cold Storage',{exact:true}).first();
+  const profile=page.locator('summary[aria-label="Profile"]');
+  const tap=async name=>button(dialog,name).tap();
+  const saved=kind=>dialog.locator('[data-pickup-saved="'+kind+'"]');
+  let sequence=0;
+  async function layout() {
+    assert.equal(await dialog.evaluate(node=>node.scrollWidth>node.clientWidth+1),false,'No sideways scrolling on a phone');
+    assert.equal(await dialog.locator('a[href^="tel:"],a[href^="mailto:"],a[href^="https:"]').count(),0);
+    assert.doesNotMatch(await dialog.innerText(),/FIX-100|Fixture Cold Storage|assigned@example\.test|hotmail\.com/i);
+    if(process.env.QA_SCREEN_DIR) await page.screenshot({
+      path:process.env.QA_SCREEN_DIR+'/demo-'+(owner?'owner':'driver')+'-'+(++sequence)+'.png',
+    });
+  }
+  async function enter(){
+    await profile.tap();
+    const launch=button(page,'Demo driver');
+    await launch.waitFor();
+    inDemo=true;
+    await launch.tap();
+    await button(dialog,'Start demo load').waitFor();
+    await button(dialog,'Start at delivery').waitFor();
+    await layout();
+  }
+  async function leave(){
+    await tap('Exit demo');
+    await dialog.waitFor({state:'hidden'});
+    inDemo=false;
+    await live.waitFor();
+    assert.equal(await page.getByRole('button',{name:'LOAD',exact:true}).getAttribute('aria-pressed'),'true');
+    assert.deepEqual(stops,initialStops);
+    assert.deepEqual(blocked,[]);
+    assert.deepEqual(await page.evaluate(()=>window.fixtureHandoffs || []),[]);
+    assert.deepEqual(await page.evaluate(()=>window.demoEffects),[]);
+    assert.equal(await page.evaluate(()=>[sessionStorage,localStorage].some(s=>
+      Object.entries(s).some(([key,value])=>/demo-load-001|practice-only\.pdf|demo-pod\.pdf/i.test(key+' '+value)))),false);
+    assert.equal(fixture.arrivals(),0);
+    assert.deepEqual(fixture.completions,[]);
+    assert.deepEqual(fixture.bolRequests,[]);
+    assert.deepEqual(fixture.podMailRequests,[]);
+    assert.deepEqual(fixture.attachmentRequests,[]);
+    assert.deepEqual(fixture.reviewRequests,[]);
+    assert.equal(context.pages().length,1);
+    fixture.check();
+  }
+  async function scan(kind){
+    const data=await page.evaluate(label=>{
+      const c=document.createElement('canvas');
+      c.width=650;c.height=830;
+      const ctx=c.getContext('2d');
+      ctx.fillStyle='white';ctx.fillRect(0,0,650,830);
+      ctx.fillStyle='black';ctx.font='25px sans-serif';
+      ctx.fillText('Practice '+label+'   DEMO-001',65,60);
+      for(let y=120;y<770;y+=50)ctx.fillRect(52,y,540,2);
+      return c.toDataURL('image/jpeg',.9).split(',')[1];
+    },kind);
+    await tap('Scan '+kind);
+    const scanner=page.getByRole('dialog',{name:kind+' scanner'});
+    await button(scanner,'Import').tap();
+    await scanner.getByLabel(kind+' page photos').setInputFiles({
+      name:'test-'+kind+'.jpg',mimeType:'image/jpeg',buffer:Buffer.from(data,'base64'),
+    });
+    await scanner.getByText('Page 1 of 1',{exact:true}).waitFor({timeout:60000});
+    await button(scanner,kind==='BOL'?'Save BOL':'Upload POD').tap();
+    await scanner.waitFor({state:'hidden'});
+  }
+  async function delivery(){
+    await tap('Arrive at receiver');
+    await tap('Confirm check-in');
+    await tap('Unloading done');
+    await button(dialog,'Use sample POD').waitFor();
+    await layout();
+    if(owner) await dialog.getByLabel('Choose POD files',{exact:true}).setInputFiles(file);
+    else await tap('Use sample POD');
+    const filename=owner?file.name:'Demo-POD.pdf';
+    await tap(filename);
+    const pdf=page.getByRole('dialog',{name:filename,exact:true});
+    await pdf.getByRole('img',{name:'Page 1 of 1'}).waitFor({timeout:30000});
+    await button(pdf,'Close').tap();
+    if(owner){
+      await scan('POD');
+      await dialog.getByText('2 files attached',{exact:true}).waitFor();
+    }
+    await tap('Review delivery');
+    await button(dialog,'Simulate send').waitFor();
+    await layout();
+    await tap('Simulate send');
+    await dialog.getByRole('heading',{name:'Demo complete',exact:true}).waitFor();
+    assert.equal(await dialog.locator('li[data-past]').count(),owner?1:2);
+    await layout();
+  }
+  try {
+    await page.evaluate(()=>{
+      window.demoEffects=[];
+      window.open=()=>{window.demoEffects.push('open');return null;};
+      Object.defineProperty(navigator,'share',{configurable:true,value:async()=>{window.demoEffects.push('share');}});
+      for(const [proto,methods] of [[Storage.prototype,['setItem']],[IDBObjectStore.prototype,['put','add']]]){
+        for(const method of methods){
+          const original=proto[method];
+          proto[method]=function(...args){
+            if(/demo-load-001|practice-only\.pdf|demo-pod\.pdf/i.test(JSON.stringify(args))) window.demoEffects.push(method);
+            return original.apply(this,args);
+          };
+        }
+      }
+    });
+    await enter();
+    if(owner) await tap('Start at delivery');
+    else {
+      await tap('Start demo load');
+      await tap('Arrive at shipper');
+      await tap('Confirm arrival');
+      await tap('Loading done');
+      await button(dialog,'Use sample BOL').waitFor();
+      await layout();
+      await tap('Use sample BOL');
+      await saved('bol').first().waitFor();
+      await saved('bol').first().getByRole('button',{name:/Preview/}).tap();
+      const sample=page.getByRole('dialog',{name:'Demo-BOL.pdf',exact:true});
+      await sample.getByRole('img',{name:'Page 2 of 2'}).waitFor({timeout:30000});
+      await button(sample,'Close').tap();
+      await dialog.getByLabel('Choose pickup BOL file',{exact:true}).setInputFiles(file);
+      await saved('bol').nth(1).waitFor();
+      await scan('BOL');
+      await saved('bol').nth(2).waitFor();
+      await tap('Continue to photos');
+      await tap('Use sample photos');
+      await saved('cargo').first().waitFor();
+      await saved('seal').first().waitFor();
+      await tap('Back');
+      await saved('bol').nth(1).waitFor();
+      await tap('Continue to photos');
+      await tap('Review & send');
+      await button(dialog,'Send to broker').waitFor();
+      await layout();
+      for (const label of ['demo@example.test','broker@example.test','driver@example.test','No email will be sent.']) {
+        assert.ok((await dialog.innerText()).includes(label),'Missing simulated pickup detail '+label);
+      }
+      assert.ok(await dialog.getByRole('checkbox',{name:'Include practice-only.pdf'}).isChecked());
+      await tap('Send to broker');
+    }
+    await delivery();
+    await tap('Reset demo');
+    await tap('Start demo load');
+    await button(dialog,'Arrive at shipper').waitFor();
+    assert.equal(await dialog.getByText(/practice-only\.pdf|Demo-POD\.pdf/).count(),0);
+    await leave();
+    await enter();
+    await tap('Start at delivery');
+    await button(dialog,'Arrive at receiver').waitFor();
+    assert.equal(await dialog.getByText(/practice-only\.pdf|Demo-POD\.pdf/).count(),0);
+    await leave();
+    console.log('Demo driver passed',owner?'owner delivery shortcut':'driver pickup and delivery',viewport);
+  } catch (error) {
+    console.error({owner,blocked},(await page.locator('body').innerText()).slice(0,3000));
+    throw error;
+  } finally {await context.close();}
+}
+try {await journey(false);await journey(true);} finally {await browser.close();}
