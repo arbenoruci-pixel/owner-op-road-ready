@@ -45,7 +45,8 @@ async function scenario(browser,width,existing=false){
     notifications:docs.map(({doc},i)=>({document_id:doc.id,file_name:doc.file_name,status:'accepted',addendum:false,
       review_status:i?'PENDING':'APPROVED',verified_for_billing:!i,sha256:doc.sha256,received_at:stamp}))};
   // A previously filed invoice can exist before the office marks the billing row.
-  if(existing==='filed')docs.push(invoice);
+  const filed=existing==='filed'||existing==='no-draft';
+  if(filed)docs.push(invoice);
   const button=name=>page.getByRole('button',{name,exact:true});
   const tap=name=>button(name).tap();
   async function choose({doc,bytes}){
@@ -78,7 +79,11 @@ async function scenario(browser,width,existing=false){
       pods:[approved,pending].map(({doc})=>({id:doc.id,name:doc.file_name,attachedAt:stamp,original:true}))}]);
     if(name==='rr_company_billing_status')return reply([{load_id:load.id,status:'none',revision:0,invoice_number:null,
       source:'none',can_edit:true,invoiced_at:null,paid_at:null}]);
-    if(name==='rr_lease_pod_invoice_drafts')return reply([draft]);
+    if(name==='rr_lease_pod_invoice_drafts'){
+      if(existing==='no-draft')return reply([]);
+      if(existing==='unlisted'&&req.postDataJSON().p_load_id!==load.id)return reply([]);
+      return reply([draft]);
+    }
     if(name==='rr_company_invoice_request_status')return reply('eligible');
     if(name==='rr_company_packet_status')return reply({owner:true,status:'none'});
     if(name==='rr_company_attach_ratecon'){
@@ -117,22 +122,35 @@ async function scenario(browser,width,existing=false){
     await page.getByTestId('today-driver').filter({hasText:'Fixture driver'}).tap();
     await tap(/Load #007314/);
     await page.getByText('Load documents',{exact:true}).waitFor();
-    if(existing==='filed'){
-      assert.equal(await button('Generate invoice').count(),0);
+    const progress=page.getByRole('region',{name:'Trip progress',exact:true});
+    const generate=progress.getByRole('button',{name:'Generate invoice',exact:true});
+    await generate.waitFor();
+    await generate.locator('svg[aria-hidden="true"] path').first().waitFor({state:'attached'});
+    const [r,g,b]=await generate.evaluate(el=>getComputedStyle(el).backgroundColor.match(/[\d.]+/g).map(Number));
+    assert.ok(b>r&&b>g,'Generate invoice must remain the blue primary action.');
+    if(filed){
       await page.getByText('Check submission',{exact:true}).waitFor();
-    }else{
-      if(existing==='late')docs.push(invoice);
-      await tap('Generate invoice');
+      await progress.getByText(/Opens the existing invoice PDF/i).waitFor();
+      assert.equal(await progress.getByText('Email the office',{exact:true}).count(),0);
+      assert.equal(await progress.locator('button').filter({hasText:'Request invoice'}).count(),0);
+      await fits();
     }
-    if(existing){
-      await button('View existing invoice').waitFor();
-      for(const action of ['Add rate con','Build invoice','Send invoice'])assert.equal(await button(action).count(),0);
-      await tap('View existing invoice');
-      await page.getByRole('dialog').getByRole('button',{name:'Close',exact:true}).tap();
+    if(existing==='late')docs.push(invoice);
+    await generate.tap();
+    if(filed||existing==='late'){
+      if(!filed)await tap('View existing invoice');
+      const viewer=page.getByRole('dialog');
+      const download=viewer.getByRole('link',{name:'Download',exact:true});
+      await download.waitFor();
+      assert.equal(await download.getAttribute('download'),invoice.doc.file_name);
+      await viewer.getByRole('button',{name:'Close',exact:true}).tap();
+      await viewer.waitFor({state:'hidden'});
+      if(filed)await generate.waitFor();
+      for(const action of ['Add rate con','Build invoice','Send invoice','Request invoice'])assert.equal(await button(action).count(),0);
       assert.deepEqual(writes,[]);
       assert.deepEqual(unexpected,[]);
       office.check();
-      console.log('PASS existing invoice opens without new billing or submission controls.');
+      console.log('PASS Generate invoice opens the saved PDF safely, '+existing+', '+width+'px.');
       return;
     }
     await page.getByText('1 of 1 verified',{exact:true}).waitFor();
@@ -170,7 +188,7 @@ async function scenario(browser,width,existing=false){
     assert.deepEqual(unexpected,[]);
     await fits();
     office.check();
-    console.log('PASS missing rate con, one covered delivery and a pending POD, '+width+'px');
+    console.log('PASS missing rate con, one covered delivery and a pending POD, '+width+'px',existing||'listed');
   }catch(error){
     console.error(await page.locator('body').innerText(),{width,writes,unexpected});
     throw error;
@@ -180,7 +198,9 @@ async function scenario(browser,width,existing=false){
 const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
 try{
   for(const width of [375,320])await scenario(browser,width);
+  await scenario(browser,375,'unlisted');
   await scenario(browser,375,'filed');
+  await scenario(browser,320,'no-draft');
   await scenario(browser,375,'late');
 }
 finally{await browser.close();}

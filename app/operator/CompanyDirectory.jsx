@@ -8,7 +8,7 @@ import {readPod} from './PodInvoiceDrafts.jsx';
 import {stopStillOpen} from './stopGuide.js';
 import {sourceKind} from './stopPresentation.js';
 import {companyLoadDraft,dispatchChanges,loadFieldsEdit,ruleFields,stopFields} from './companyLoadEdit.js';
-import CompanyTripProgress from './CompanyTripProgress.jsx';
+import CompanyTripProgress,{InvoiceButtonLabel} from './CompanyTripProgress.jsx';
 import CompanyBilling from './CompanyBilling.jsx';
 import PickupBol from './PickupBol.jsx';
 import PickupWizard from './PickupWizard.jsx';
@@ -94,7 +94,7 @@ function EditLoad({load,route,onSaved,onCancel}) {
       <div className={css.actions}><button type="submit" className={css.save}>{busy?'Saving…':'Save changes'}</button><button type="button" onClick={onCancel}>Cancel</button></div>
     </fieldset></form>;
 }
-function DocumentButton({doc,caption,officePod=false,tile=false}){
+function DocumentButton({doc,caption,officePod=false,tile=false,invoiceAction=false}){
   const c=usePortalClient(),[file,setFile]=useState(null),[busy,setBusy]=useState(''),[error,setError]=useState('');
   const lock=useRef(false),opener=useRef(null);
   async function open(action){
@@ -114,18 +114,29 @@ function DocumentButton({doc,caption,officePod=false,tile=false}){
     setFile(null);
     requestAnimationFrame(()=>opener.current?.focus({preventScroll:true}));
   }
-  return <div className={tile?jump.tile:undefined}><button ref={opener} type="button" aria-haspopup="dialog"
-    className={tile?jump.attachment:css.file} disabled={!!busy||!doc.is_ready} onClick={()=>open('preview')}>
+  return <div className={tile?jump.tile:invoiceAction?jump.request:undefined}><button ref={opener} type="button" aria-haspopup="dialog"
+    className={tile?jump.attachment:invoiceAction?jump.send:css.file} disabled={!!busy||!doc.is_ready} onClick={()=>open('preview')}>
     {tile?<><span data-kind={doc.kind}><PaperIcon/>{kindLabel(doc.kind)}</span>
       <span>{busy==='preview'?'Opening…':doc.file_name}</span>
       {(doc.is_current===false||!doc.is_ready)&&<small>{[doc.is_current===false&&'Prior version',!doc.is_ready&&'Pending'].filter(Boolean).join(' · ')}</small>}</>:
       busy?'Opening…':caption||doc.file_name}
   </button>
+    {invoiceAction&&<p>Opens the existing invoice PDF without creating a duplicate.</p>}
     {tile&&doc.is_ready&&<button type="button" className={jump.download} disabled={!!busy}
       aria-label={'Download '+doc.file_name} onClick={()=>open('download')}>
       <DownloadIcon/>{busy==='download'?'Preparing…':'Download'}</button>}
     {error&&<p role="alert">{error}</p>}
     {file&&<CompanyDocumentViewer {...file} onClose={close}/>}</div>;
+}
+function FiledInvoice({files,generate}){
+  if(files.length===1)return <DocumentButton key={files[0].id} doc={files[0]} invoiceAction
+    caption={<InvoiceButtonLabel>{generate?'Generate invoice':'View existing invoice'}</InvoiceButtonLabel>}/>;
+  return <div className={jump.request}>
+    <details><summary className={jump.send}><InvoiceButtonLabel>{generate?'Generate invoice':'View invoices'}</InvoiceButtonLabel></summary>
+      {files.map(doc=><DocumentButton key={doc.id} doc={doc} caption={'View '+doc.file_name}/>)}
+    </details>
+    <p>Choose an existing invoice PDF to open.</p>
+  </div>;
 }
 function MovePod({pod,stop,route,load,onSaved}){
   const c=usePortalClient(),[to,setTo]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false),lock=useRef(false);
@@ -180,9 +191,10 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
         <p>{lane(load)}</p>
         <div><Status status={trip.key} label={trip.label}/><small>{channelName(load.billing_channel)}</small>{edit}</div>
       </header>:<div className={css.title}><div><small>{operator.driver_name} · {stateName(load.status)}</small><h3>Load #{load.load_number}</h3><b>{load.broker_name}</b></div>{edit}</div>}
-      {target&&<CompanyTripProgress load={load} route={progressRoute} trip={trip} draft={draft} onInvoice={target.onInvoice} billed={isBilled(billing)||invoiceFiles.length>0} tracking={Boolean(billing)} billing={billing}/>}
-      {target&&invoiceFiles.map(doc=><DocumentButton key={doc.id} doc={doc}
-        caption={invoiceFiles.length===1?'View existing invoice':'View '+doc.file_name}/>)}
+      {target&&<CompanyTripProgress load={load} route={progressRoute} trip={trip} draft={draft} onInvoice={target.onInvoice}
+        billed={isBilled(billing)} tracking={Boolean(billing)} billing={billing}
+        filedInvoice={invoiceFiles.length>0&&<FiledInvoice files={invoiceFiles}
+          generate={trip.completed&&load.billing_channel==='FIRSTLINE_FACTORED'&&!isBilled(billing)}/>}/>}
       {trip?.completed&&load.billing_channel==='FIRSTLINE_FACTORED'&&
         <CompanyBilling load={load} billing={billing} invoiceFiled={invoiceFiles.length>0} onSaved={updateBilling}/>}
       {notice&&<p role="status">{notice}</p>}

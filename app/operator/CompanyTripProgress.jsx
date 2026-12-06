@@ -20,6 +20,11 @@ const messages={
   eligible:'Email the office to review this load and prepare the invoice for FirstLine.',
 };
 const valid=status=>Object.hasOwn(messages,status)&&!['checking','uncertain','unavailable'].includes(status);
+export function InvoiceButtonLabel({children='Generate invoice'}){
+  return <><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+    <path d="M5 3h14v18l-3-2-4 2-4-2-3 2zM8 8h8M8 12h8M8 16h5"/>
+  </svg>{children}</>;
+}
 function InvoiceRequest({load,trip,draft,onInvoice,tracking,billing}){
   const client=usePortalClient(),lock=useRef(false);
   const [status,setStatus]=useState('checking'),[attempt,recheck]=useState(0);
@@ -35,7 +40,8 @@ function InvoiceRequest({load,trip,draft,onInvoice,tracking,billing}){
     check();
     return ()=>{live=false;};
   },[client,load.id,attempt]);
-  const mainAction=draft&&onInvoice&&status!=='invoiced';
+  // The inbox only preloads recent drafts. The invoice screen reads this load by ID.
+  const mainAction=onInvoice&&status!=='invoiced';
   const ready=['eligible','retry'].includes(status)&&trip.completed;
   async function send(){
     if(!ready||lock.current)return;
@@ -53,9 +59,7 @@ function InvoiceRequest({load,trip,draft,onInvoice,tracking,billing}){
   const canCheck=['sending','unavailable','uncertain','review'].includes(status);
   return <div className={css.request} data-operator-update-pending={status==='submitting'||undefined}>
     {mainAction&&<button className={css.send} type="button" onClick={()=>onInvoice(load.id)}>
-      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-        <path d="M5 3h14v18l-3-2-4 2-4-2-3 2zM8 8h8M8 12h8M8 16h5"/>
-      </svg>Generate invoice
+      <InvoiceButtonLabel/>
     </button>}
     {showDraft&&<small>{draft.deliveries.total}/{draft.deliveries.total} deliveries verified · Ready to review</small>}
     <details className={css.moreInvoice} open={(!mainAction||!['eligible','retry'].includes(status))||undefined}>
@@ -76,7 +80,7 @@ function InvoiceRequest({load,trip,draft,onInvoice,tracking,billing}){
   </div>;
 }
 
-export default function CompanyTripProgress({load,route,trip,draft,onInvoice,billed=false,tracking=false,billing}){
+export default function CompanyTripProgress({load,route,trip,draft,onInvoice,billed=false,tracking=false,billing,filedInvoice}){
   const drops=route.filter(s=>s.kind==='delivery');
   const steps=route.map(s=>{
     const receipt=s.kind==='delivery'&&s.pods?.length>0;
@@ -96,7 +100,7 @@ export default function CompanyTripProgress({load,route,trip,draft,onInvoice,bil
       <span aria-hidden="true">{step.done?'✓':i+1}</span><b>{step.label}</b>
       <small>{i===current&&step.note==='Upcoming'?'Next stop':step.note}</small>
     </li>)}</ol>:<p>Stop details unavailable.</p>}
-    {!billed&&load.billing_channel==='FIRSTLINE_FACTORED'&&trip.completed&&
-      <InvoiceRequest load={load} tracking={tracking} trip={trip} draft={draft} onInvoice={onInvoice} billing={billing}/>}
+    {filedInvoice||(!billed&&load.billing_channel==='FIRSTLINE_FACTORED'&&trip.completed&&
+      <InvoiceRequest load={load} tracking={tracking} trip={trip} draft={draft} onInvoice={onInvoice} billing={billing}/>)}
   </section>;
 }
