@@ -128,3 +128,18 @@ async function splitPickupPdf(file) {
   await addRange(source.getPageIndices());
   return parts;
 }
+
+// Split a dense reviewed batch by page before sacrificing legibility. Preserve
+// page order and surface all errors unrelated to the per-file transport size.
+export async function buildPickupScanParts(pages, label, build) {
+  try {
+    const file = await build(pages,label,'bol');
+    return [{file,count:pages.length}];
+  } catch (error) {
+    if (pages.length < 2 || !error.message?.includes('The complete BOL exceeds')) throw error;
+    const mid = Math.ceil(pages.length/2);
+    const left = await buildPickupScanParts(pages.slice(0,mid),label,build);
+    const right = await buildPickupScanParts(pages.slice(mid),label,build);
+    return [...left,...right];
+  }
+}

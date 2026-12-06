@@ -106,7 +106,7 @@ test('maximum raw size fits a single Graph write and excess bytes never trigger 
   assert.equal((await f.run()).status,'accepted');
   assert.ok(Buffer.byteLength(JSON.stringify(f.sent[0]))<4_000_000);
   const tooBig = fixture({files:[bol,file('cargo',Buffer.alloc(2))]});
-  assert.match((await tooBig.run()).reason,/2.9 MB/);
+  assert.match((await tooBig.run()).reason,/size limit/);
   assert.deepEqual(tooBig.phases,['retry']);
   assert.equal(tooBig.sent.length,0);
 });
@@ -123,7 +123,7 @@ test('reject tampered actor, contact, selection, checksum, storage path and stal
   }
   const f = fixture();
   for (const diff of [{loadNumber:undefined},{awaitBrokerOk:undefined},{cc:f.input.recipient},{cc:'x@example.test\nbcc:x@example.test'},{recipient:pickupOffice},
-    {documentIds:[]},{documentIds:[page.id,page.id]},{documentIds:Array.from({length:26},()=>crypto.randomUUID())}]) {
+    {documentIds:[]},{documentIds:[page.id,page.id]},{documentIds:[page.id,'invalid ID']}]) {
     assert.equal((await f.run(diff)).http,400);
   }
   assert.equal((await f.run({},'https://other.example.test')).http,403);
@@ -146,4 +146,93 @@ test('an existing acceptance or unresolved attempt never causes a second provide
   assert.equal((await lostReceipt.run()).status,'review');
   assert.deepEqual(lostReceipt.phases,['sending','accepted']);
   assert.equal(lostReceipt.sent.length,1);
+});
+
+function multipart(files,start,end,part,parts,opts={}) {
+  return fixture({...opts,files,job:{part,parts,sentParts:part-1,offset:start,count:files.length,
+    files:files.slice(start,end),...opts.job}});
+}
+
+test('one action can continue through more than 25 files, with a resumed photo-only second part and no repeated BOL',async()=>{
+  const files = Array.from({length:28},(_,i)=>file(i<25?'bol':i<27?'cargo':'seal',Buffer.from('file-' + i)));
+  const first = multipart(files,0,25,1,2,{awaitBrokerOk:true});
+  const next = await first.run();
+  assert.equal(next.status,'continue');
+  assert.deepEqual([next.sentParts,next.part,next.parts,next.count],[1,1,2,28]);
+  assert.deepEqual(next.documentIds,first.input.documentIds);
+  assert.equal(first.sent.length,1);
+  assert.deepEqual(first.phases,['sending','accepted']);
+  assert.equal(first.sent[0].message.attachments.length,25);
+  assert.match(first.sent[0].message.subject,/1 of 2/);
+  assert.doesNotMatch(first.sent[0].message.body.content,/cleared to leave/);
+  const second = multipart(files,25,28,2,2,{awaitBrokerOk:true});
+  const done = await second.run(first.input);
+  assert.equal(done.status,'accepted');
+  assert.deepEqual([done.sentParts,done.part,done.parts,done.count],[2,2,2,28]);
+  assert.deepEqual(second.claims[0].p_document_ids,first.input.documentIds);
+  assert.equal(second.sent.length,1);
+  assert.deepEqual(second.phases,['sending','accepted']);
+  assert.match(second.sent[0].message.subject,/2 of 2/);
+  assert.match(second.sent[0].message.body.content,/cleared to leave/);
+  assert.deepEqual(second.sent[0].message.attachments.map(a=>a.name),['Part-2-Cargo-1.jpg','Part-2-Cargo-2.jpg','Part-2-Seal-1.jpg']);
+  const all = [...first.sent,...second.sent].flatMap(m=>m.message.attachments.map(a=>a.contentBytes));
+  assert.deepEqual(all,files.map(f=>f.bytes));
+});
+
+test('the full ID list may exceed 4 KiB, and multi-megabyte packets are bounded per Outlook request',async()=>{
+  const pages = Array.from({length:160},(_,i)=>file('bol',Buffer.from('scan-'+i)));
+  const many = multipart(pages,0,25,1,7);
+  assert.ok(JSON.stringify(many.input).length>4096);
+  assert.equal((await many.run()).status,'continue');
+  assert.equal(many.sent[0].message.attachments.length,25);
+  const files = [file('bol',Buffer.alloc(2_000_000,65)),file('cargo',Buffer.alloc(2_000_000,66))];
+  for (const part of [1,2]) {
+    const f = multipart(files,part-1,part,part,2);
+    assert.equal((await f.run()).status,part===1?'continue':'accepted');
+    assert.equal(f.sent.length,1);
+    assert.equal(f.sent[0].message.attachments[0].contentBytes,files[part-1].bytes);
+    assert.ok(Buffer.byteLength(JSON.stringify(f.sent[0]))<4_000_000);
+  }
+});
+
+test('never continue after ambiguous acceptance, a lost receipt, stale documents, invalid part boundaries or missing BOL',async()=>{
+  const files = [file('bol',Buffer.from('test BOL')),file('cargo',Buffer.from('cargo')),file('seal',Buffer.from('seal'))];
+  for (const opts of [{lost:true},{graph:503},{refuse:'accepted'}]) {
+    const f = multipart(files,0,1,1,2,opts);
+    assert.equal((await f.run()).status,'review');
+    assert.equal(f.sent.length,1);
+  }
+  for (const job of [{part:3},{sentParts:0},{parts:4},{count:2},{offset:0},{offset:2},{files:[files[0],files[2]]},
+    {documentIds:files.map(f=>f.id).reverse()},{documentIds:[files[1].id,files[2].id]}]) {
+    const f = multipart(files,1,3,2,2,{job});
+    assert.equal((await f.run()).status,'retry');
+    assert.equal(f.sent.length,0);
+  }
+  const bad = multipart([files[1],files[0],files[2]],0,1,1,2);
+  assert.equal((await bad.run()).status,'retry');
+  assert.equal(bad.sent.length,0);
+  const rejected = multipart(files,1,3,2,2,{graph:429});
+  const retry = await rejected.run();
+  assert.equal(retry.status,'retry');
+  assert.equal(retry.sentParts,1);
+  assert.deepEqual(retry.documentIds,files.map(f=>f.id));
+});
+
+test('a cached one-email review may interleave photos, without accepting substituted IDs or reordered multipart claims',async()=>{
+  const bol = file('bol',Buffer.from('page'));
+  const cargo = file('cargo',Buffer.from('truck'));
+  const seal = file('seal',Buffer.from('lock'));
+  const docs = [bol,seal,cargo];
+  const canonical = [bol.id,cargo.id,seal.id];
+  const old = multipart(docs,0,3,1,1,{job:{documentIds:canonical,files:[bol,cargo,seal]}});
+  assert.equal((await old.run()).status,'accepted');
+  assert.deepEqual(old.sent[0].message.attachments.map(a=>a.name),['BOL-1.pdf','Cargo-1.jpg','Seal-1.jpg']);
+  for (const documentIds of [[bol.id,cargo.id,cargo.id],[bol.id,cargo.id,crypto.randomUUID()]]) {
+    const changed = multipart(docs,0,3,1,1,{job:{documentIds}});
+    assert.equal((await changed.run()).status,'retry');
+    assert.equal(changed.sent.length,0);
+  }
+  const multi = multipart(docs,0,1,1,2,{job:{documentIds:canonical}});
+  assert.equal((await multi.run()).status,'retry');
+  assert.equal(multi.sent.length,0);
 });

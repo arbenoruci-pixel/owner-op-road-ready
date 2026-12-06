@@ -13,11 +13,30 @@ export function pickupFiles(loadId,rows) {
   return [...unique.values()];
 }
 
-export function selectedPacket(docs,excluded) {
-  const selected=docs.filter(d=>!excluded.has(d.id));
+// The server groups in this same stable order. Only the current group's
+// original bytes are loaded for each send, regardless of the pickup size.
+export function pickupParts(files) {
+  const groups=[];
+  let bytes=0;
+  for (const file of files) {
+    const size=Number(file.byte_size || 0);
+    if (!groups.length || groups.at(-1).length>=pickupMailMaxFiles || bytes+size>pickupMailMaxBytes) {
+      groups.push([]);
+      bytes=0;
+    }
+    groups.at(-1).push(file);
+    bytes+=size;
+  }
+  return groups;
+}
+
+export function selectedPacket(docs,excluded,lockedIds=null) {
+  const byId=lockedIds && new Map(docs.map(d=>[d.id,d]));
+  const selected=lockedIds ? lockedIds.map(id=>byId.get(id)).filter(Boolean) : docs.filter(d=>!excluded.has(d.id));
   const seen=new Set();
-  // Prefer a BOL over an identical photo filed under a second category.
-  const files=[...selected.filter(d=>d.kind==='bol'),...selected.filter(d=>d.kind!=='bol')].filter(d=>{
+  const ordered=lockedIds ? selected : ['bol','cargo','seal'].flatMap(kind=>
+    selected.filter(d=>(d.attachment_kind || d.kind)===kind));
+  const files=ordered.filter(d=>{
     const key=d.sha256 || d.id;
     if (seen.has(key)) return false;
     seen.add(key);
@@ -25,10 +44,9 @@ export function selectedPacket(docs,excluded) {
   });
   const bytes=files.reduce((n,d)=>n+Number(d.byte_size||0),0);
   const hasBol=files.some(d=>d.kind==='bol');
-  const issue=!hasBol ? 'Select a BOL to email the broker.' :
-    files.length>pickupMailMaxFiles || bytes>pickupMailMaxBytes ?
-      'Select fewer files or rescan large pages. Email holds up to '+pickupMailMaxFiles+' files and '+(pickupMailMaxBytes/1000000)+' MB total.' : '';
-  return {files,hasBol,bytes,issue,duplicates:selected.length-files.length};
+  const issue=lockedIds && files.length!==lockedIds.length ? 'Original pickup files changed. Check with dispatch.' :
+    !hasBol ? 'Select a BOL to email the broker.' : '';
+  return {files,hasBol,bytes,issue,parts:pickupParts(files).length,duplicates:selected.length-files.length};
 }
 
 export function pickupDraft(key) {
@@ -54,19 +72,39 @@ export async function pickupMailStatus(client,loadId,stopKey) {
   return {status:'unknown'};
 }
 
-export async function submitPickup(client,loadId,stopKey,review,files) {
-  if (!['ready','retry'].includes(review?.status) || !review.recipient || !review.cc || !files.some(d=>d.kind==='bol')) {
-    return {status:'unavailable'};
+function sameSelection(ids,reviewed) {
+  return Array.isArray(ids) && ids.length===reviewed.length && ids.every((id,i)=>id===reviewed[i]);
+}
+
+export async function submitPickup(client,loadId,stopKey,review,files,progress=()=>{}) {
+  const documentIds=files.map(d=>d.id);
+  const parts=pickupParts(files).length;
+  const sent=review?.sentParts||0;
+  if (!['ready','retry'].includes(review?.status) || !review.recipient || !review.cc || !files.some(d=>d.kind==='bol') ||
+      (sent>0 && (!sameSelection(review.documentIds,documentIds) || review.parts!==parts || sent>=parts))) {
+    return {status:'unavailable',reason:'Check the original pickup documents with dispatch.'};
   }
-  try {
-    const {data,error}=await client.functions.invoke('rr-pickup-packet',{
-      body:{loadId,stopKey,loadNumber:review.loadNumber,awaitBrokerOk:review.awaitBrokerOk,recipient:review.recipient,cc:review.cc,documentIds:files.map(d=>d.id)},
-      timeout:65000,
-    });
-    if (!error && data?.status && (data.status!=='accepted' ||
-      (data.recipient===review.recipient && data.cc===review.cc))) return data;
-  } catch {}
-  // The provider may already have accepted the email. Only read the receipt here.
+  const body={loadId,stopKey,loadNumber:review.loadNumber,awaitBrokerOk:review.awaitBrokerOk,
+    recipient:review.recipient,cc:review.cc,documentIds};
+  // One tap, one immutable selection. A fresh server claim advances exactly
+  // one part. Never blindly retry a request after a timeout or a lost receipt.
+  for (let part=sent+1;part<=parts;part++) {
+    progress(part,parts);
+    try {
+      const {data,error}=await client.functions.invoke('rr-pickup-packet',{body,timeout:65000});
+      if (error || !data?.status) break;
+      if (['continue','accepted','retry'].includes(data.status) &&
+          (data.recipient!==review.recipient || data.cc!==review.cc)) break;
+      if (data.status==='continue') {
+        if (part>=parts || data.sentParts!==part || data.parts!==parts || !sameSelection(data.documentIds,documentIds)) break;
+        continue;
+      }
+      if (data.status==='accepted' && parts>1 && (data.sentParts!==parts || data.parts!==parts ||
+          !sameSelection(data.documentIds,documentIds))) break;
+      if (data.status==='retry' && part>1 && data.sentParts!==part-1) break;
+      return data;
+    } catch {break;}
+  }
   const current=await pickupMailStatus(client,loadId,stopKey);
   return current.status==='ready' ? {status:'unknown'} : current;
 }

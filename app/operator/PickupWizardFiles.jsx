@@ -110,7 +110,7 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
   function choose(files,category) {
     if (!files.length || disabled) return;
     setError('');
-    queue.current.push(...files.map(file=>({file,category,id:crypto.randomUUID()})));
+    for (const file of files) queue.current.push({file,category,id:crypto.randomUUID()});
     void drain();
     if (transportFile && files.includes(transportFile)) onFilePicked?.();
   }
@@ -184,7 +184,7 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
       })}
     </section>}
     {preview && <FiledOriginalPreview {...preview} close={()=>setPreview(null)}/>}
-    {Scanner && <Scanner purpose="bol" loadLabel={load.load_number+' · Pickup'}
+    {Scanner && <Scanner purpose="bol" continuousBol loadLabel={load.load_number+' · Pickup'}
       onCancel={()=>{scan.current=null; setScanner(null);}}
       onChooseFile={()=>{scan.current=null; flushSync(()=>setScanner(null)); bol.current?.click();}} onUpload={saveScan}/>}
   </div>;

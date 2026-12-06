@@ -65,3 +65,5 @@
   .wizard .message summary {padding-block:6px}
   .wizard .reviewRows {max-height:125px}
 }
+
+.wizard .multipart {color:#a5d0ff;font-weight:650;margin-block:2px 5px}

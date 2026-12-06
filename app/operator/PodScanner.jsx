@@ -8,6 +8,7 @@ import {finalizePodCrop, findPodEdges, preparePodCrop, processPodPage} from './p
 import {findLiveDocumentCorners, findLivePageCorners, warmLivePageCorners} from './liveDocCorners.js';
 import {MAX_PHOTO_PAGES, MAX_POD_PHOTO_PAGES, MAX_POD_SOURCE_BYTES, PHOTO_ACCEPT, normalizeScanFile, validateSelection} from '../../scripts/v110328/scanIntake.js';
 import {buildPodScanPdf} from './podScanPdf.js';
+import {buildPickupScanParts, preparePickupFiles} from './pickupBol.js';
 import {rememberReceiptPhotos,rememberReceiptPhotoSource} from './maintenanceReceiptPhotos.js';
 import {uploadReviewedPod} from './podUpload.js';
 import css from './podScanner.module.css';
@@ -58,9 +59,10 @@ function scannedPage(original, result, corners, rotation, smallPrintReview) {
   };
 }
 
-export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel, purpose = 'pod'}) {
+export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel, purpose = 'pod', continuousBol = false}) {
   const receipt = purpose === 'maintenance';
   const bol = purpose === 'bol';
+  const continuous = bol && continuousBol;
   const pageLimit = receipt || bol ? MAX_PHOTO_PAGES : MAX_POD_PHOTO_PAGES;
   const selectionLimits = receipt ? undefined : {maxPages: pageLimit, maxBytes: MAX_POD_SOURCE_BYTES};
   const documentLabel = receipt ? 'receipt' : bol ? 'BOL' : 'POD';
@@ -76,6 +78,11 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   const lastCameraScene = useRef(null);
   const [pages, setPages] = useState([]);
   const [selected, setSelected] = useState(0);
+  // Keep the remaining File handles, never all decoded pages, on the phone.
+  const [waiting, setWaiting] = useState([]);
+  const [failedIndex, setFailedIndex] = useState(null);
+  const hasWaiting = waiting.length > 0;
+  const failedPhoto = waiting[failedIndex];
   const [replaceIndex, setReplaceIndex] = useState(null);
   const [view, setView] = useState('camera');
   const [crop, setCrop] = useState(null);
@@ -124,7 +131,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
       setError('');
       return setView('pages');
     }
-    if (pages.length) setView('discard');
+    if (pages.length || hasWaiting) setView('discard');
     else onCancel();
   }
 
@@ -134,22 +141,29 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     setView('camera');
   }
 
-  async function addPhotos(files, source, capture = null, cameraScene = null) {
+  async function addPhotos(files, source, capture = null, cameraScene = null, base = pages) {
     if (!files.length || working.current) return false;
+    const importing = continuous && source === 'photo-intake' && !replacing;
+    const batch = importing ? files.slice(0, pageLimit - base.length) : files;
+    let index = 0;
     // Keep the shutter confirmation visible until the new page is ready to review.
     const guidedShot = source === 'camera' && capture?.method === 'live-page-frame';
     if (!guidedShot) setView('pages');
     setReplaceIndex(null);
     const addedToScan = await run('Preparing page…', async () => {
       const incoming = [];
-      for (const file of files) {
-        const photo = await normalizeScanFile(file);
+      for (const [i,file] of batch.entries()) {
+        index = i;
+        // Bound decoded work for each review without rejecting the entire selection.
+        const large = continuous && file.size > MAX_POD_SOURCE_BYTES / pageLimit && file.type.startsWith('image/');
+        const photo = await normalizeScanFile(large ? (await preparePickupFiles(file))[0] : file);
         if (!photo.type.startsWith('image/')) throw new Error('Choose a photo here. To attach an existing PDF, close the scanner and choose a file.');
         incoming.push(photo);
       }
-      validateSelection(pages.filter((_, i) => i !== replaceIndex).map(page => page.original), incoming, selectionLimits);
+      validateSelection(base.filter((_, i) => i !== replaceIndex).map(page => page.original), incoming, selectionLimits);
       const added = [];
-      for (const photo of incoming) {
+      for (const [i,photo] of incoming.entries()) {
+        index = i;
         if (!mounted.current) return;
         setBusy(incoming.length > 1 ? 'Preparing photo ' + (added.length + 1) + ' of ' + incoming.length + '…' : 'Preparing page…');
         let processed;
@@ -158,7 +172,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
         added.push(scannedPage(photo, processed.result, processed.corners, processed.rotation, capture?.smallPrintReview));
       }
       if (!mounted.current) return;
-      const next = pages.slice();
+      const next = base.slice();
       const at = replacing ? replaceIndex : next.length;
       next.splice(at, replacing ? 1 : 0, ...added);
       lastCameraScene.current = cameraScene;
@@ -166,6 +180,10 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
       setSelected(at);
       setReplaceIndex(null);
     });
+    if (importing && mounted.current) {
+      setWaiting(addedToScan ? files.slice(batch.length) : files);
+      setFailedIndex(addedToScan ? null : index);
+    }
     if (guidedShot && mounted.current) setView('pages');
     return addedToScan && mounted.current;
   }
@@ -176,7 +194,20 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     void addPhotos(files, source);
   }
 
+  function skipFailed() {
+    const remaining = waiting.filter((_,i)=>i!==failedIndex);
+    setFailedIndex(null);
+    setError('');
+    setWaiting(remaining);
+    if (remaining.length) void addPhotos(remaining, 'photo-intake');
+  }
+
   function removePage() {
+    if (pages.length===1 && hasWaiting) {
+      setPages([]); setSelected(0);
+      void addPhotos(waiting, 'photo-intake', null, null, []);
+      return;
+    }
     lastCameraScene.current = null;
     setPages(pages.filter((_, i) => i !== selected));
     setSelected(Math.max(0, Math.min(selected, pages.length - 2)));
@@ -213,11 +244,28 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     });
   }
 
+  async function savePickupBatch(keepScanning) {
+    if (reviewedPdf.current?.pages !== pages) {
+      reviewedPdf.current = {pages, parts:await buildPickupScanParts(pages,loadLabel,buildPodScanPdf)};
+    }
+    const batch = reviewedPdf.current;
+    while (mounted.current && batch.parts.length) {
+      const part = batch.parts[0];
+      await onUpload(part.file,keepScanning || batch.parts.length > 1);
+      batch.parts.shift();
+      // Preserve exact bytes for retry and remove only acknowledged pages.
+      if (mounted.current && batch.parts.length) {
+        batch.pages = batch.pages.slice(part.count);
+        setPages(batch.pages); setSelected(0);
+      }
+    }
+  }
+
   async function upload(continueScanning = false) {
     if (working.current) return;
     submitting.current = true;
     try {
-      const saved = await run(submitStatus, () => uploadReviewedPod(
+      const saved = await run(submitStatus, () => continuous ? savePickupBatch(continueScanning) : uploadReviewedPod(
         reviewedPdf, pages, () => buildPodScanPdf(pages, loadLabel, purpose),
         file => {
           if (!mounted.current) return;
@@ -234,7 +282,8 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
         lastCameraScene.current = null;
         setPages([]);
         setSelected(0);
-        openCamera();
+        if (hasWaiting) await addPhotos(waiting, 'photo-intake', null, null, []);
+        else openCamera();
       }
     } finally {
       submitting.current = false;
@@ -246,7 +295,8 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   const flagged = purpose === 'pod' && pages.length > 1
     ? pages.flatMap((page, i) => checkPage(page) ? [i] : []) : [];
   const nextFlag = flagged.find(i=>i>selected) ?? flagged[0];
-  const canAdd = pages.length < pageLimit;
+  const canAdd = !hasWaiting && pages.length < pageLimit;
+  const unsaved = pages.length + waiting.length;
   const reviewNote = [
     current?.partialPage ? 'Part of the page is outside the photo. Retake to include it, or adjust the visible edges.' :
     current?.hasSuggestedCrop ? (receipt ? 'Check that all items and the total fit inside the outline.' : 'Check the outline and signature. The full photo is kept until you use these edges.') :
@@ -281,7 +331,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
       <header className={css.header}>
         <div><small>{receipt ? 'Maintenance receipt' : loadLabel ? 'Load ' + loadLabel : bol ? 'Bill of lading' : 'Proof of delivery'}</small>
           <h2>{review ? 'Page ' + (selected + 1) + ' of ' + pages.length : view === 'import' ? (receipt ? 'Import receipt' : 'Import ' + documentLabel) : scanLabel}</h2></div>
-        {review && !uploading && <details ref={pageOptions} className={css.reviewMenu}>
+        {review && !uploading && !failedPhoto && <details ref={pageOptions} className={css.reviewMenu}>
           <summary>More</summary>
           <div className={css.menuItems} onClick={() => { if (pageOptions.current) pageOptions.current.open = false; }}>
             <button type="button" disabled={Boolean(busy)} onClick={() => setView('zoom')}>Zoom page</button>
@@ -297,7 +347,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
         <button type="button" disabled={uploading} onClick={leave}>{view === 'zoom' || view === 'import' ? 'Back' : 'Close'}</button>
       </header>
       {view === 'discard' ? <section className={css.body}>
-        <h3>Discard this scan?</h3><p>Your {pages.length === 1 ? 'page has' : 'pages have'} not been attached.</p>
+        <h3>Discard this scan?</h3><p>Your {unsaved === 1 ? 'page has' : 'pages have'} not been attached.</p>
         <div className={css.actions}>
           <button type="button" className={css.primary} onClick={() => setView('pages')}>Keep editing</button>
           <button type="button" onClick={onCancel}>Discard scan</button>
@@ -331,7 +381,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
                 <PagePhoto file={page.preview}/><span>{i + 1}</span>
               </button>)}
             </div>}
-          </section> : !busy && <div className={css.actions}>
+          </section> : !busy && !hasWaiting && <div className={css.actions}>
             {view !== 'import' && <button type="button" className={css.primary} onClick={() => openCamera()}><ScanIcon name="camera"/>Take photo</button>}
             <button type="button" onClick={() => photos.current.click()}><ScanIcon name="gallery"/>{replacing ? 'Choose a replacement photo' : 'Choose photos'}</button>
             {!pages.length && onChooseFile && <button type="button" onClick={onChooseFile}>Choose an existing file</button>}
@@ -339,11 +389,20 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
           {busy && <p className={css.status} role="status">{busy}</p>}
         </main>
         {error && <p className={css.error} role="alert">{error}</p>}
-        {review && <footer className={css.footer}>
+        {failedPhoto && !busy && <>
+          <p className={css.note}>{failedPhoto.name} · {waiting.length} waiting</p>
+          <footer className={css.footer}>
+            <button type="button" onClick={skipFailed}>Skip this photo</button>
+            <button type="button" className={css.primary} onClick={()=>addPhotos(waiting, 'photo-intake')}>Retry import</button>
+          </footer>
+        </>}
+        {!failedPhoto && hasWaiting && !busy && <p className={css.note}>{waiting.length} more {waiting.length===1?'page':'pages'} waiting for review.</p>}
+        {review && !failedPhoto && <footer className={css.footer}>
           <button type="button" disabled={Boolean(busy)} onClick={adjust}><ScanIcon name="frame"/>Adjust edges</button>
           {canAdd && <button type="button" className={css.primary} disabled={Boolean(busy)} onClick={() => openCamera()}><ScanIcon name="camera"/>Add more</button>}
-          {bol && !canAdd && <button type="button" disabled={Boolean(busy)} onClick={() => upload(true)}>Save &amp; scan more</button>}
-          <button type="button" disabled={Boolean(busy)} className={canAdd ? undefined : css.primary} onClick={() => upload()}>{receipt ? (uploading ? 'Preparing…' : 'Use receipt') : bol ? (uploading ? 'Saving…' : 'Save BOL') : (uploading ? 'Uploading…' : 'Upload POD')}</button>
+          {hasWaiting && <button type="button" className={css.primary} disabled={Boolean(busy)} onClick={()=>upload(true)}>Save &amp; review next</button>}
+          {bol && !canAdd && !hasWaiting && <button type="button" disabled={Boolean(busy)} onClick={() => upload(true)}>Save &amp; scan more</button>}
+          {!hasWaiting && <button type="button" disabled={Boolean(busy)} className={canAdd ? undefined : css.primary} onClick={() => upload()}>{receipt ? (uploading ? 'Preparing…' : 'Use receipt') : bol ? (uploading ? 'Saving…' : 'Save BOL') : (uploading ? 'Uploading…' : 'Upload POD')}</button>}
         </footer>}
       </>}
     </div>}

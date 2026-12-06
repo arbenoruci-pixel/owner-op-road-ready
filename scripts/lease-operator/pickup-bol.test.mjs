@@ -149,3 +149,19 @@ test('large pickup PDFs split into ordered parts without losing or duplicating p
   pdf.catalog.set(PDFName.of('AcroForm'),pdf.context.obj({Fields:[]}));
   await assert.rejects(preparePickupFiles(new File([await pdf.save()],'form.pdf')),/Keep this form intact/);
 });
+
+test('dense BOL scans split only at page boundaries and retain every original in order', async () => {
+  const {buildPickupScanParts}=await import('../../app/operator/pickupBol.js');
+  const pages=Array.from({length:8},(_,i)=>i+1);
+  const dense=async(input,label,purpose)=>{
+    assert.equal(label,'Fixture');
+    assert.equal(purpose,'bol');
+    if (input.length > 2) throw Error('The complete BOL exceeds 2.9 MB.');
+    return new File([input.join(',')],'sample.pdf',{type:'application/pdf'});
+  };
+  const parts=await buildPickupScanParts(pages,'Fixture',dense);
+  assert.deepEqual(parts.map(p=>p.count),[2,2,2,2]);
+  assert.deepEqual(await Promise.all(parts.map(p=>p.file.text())),['1,2','3,4','5,6','7,8']);
+  await assert.rejects(buildPickupScanParts(pages,'Fixture',async()=>{throw Error('A scan is missing its image.');}),/missing its image/);
+  await assert.rejects(buildPickupScanParts([1],'Fixture',async()=>{throw Error('The complete BOL exceeds 2.9 MB.');}),/exceeds/);
+});

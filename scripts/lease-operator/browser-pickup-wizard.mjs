@@ -23,6 +23,17 @@ const selected=files.filter(f=>f.file_name!=='wrong.pdf').map(f=>f.id).sort();
 // A repeated original must remain on file but go out only once.
 files.push({...files[0],id:'00000000-0000-4000-8000-000000000109',file_name:'duplicate-page-1.pdf'});
 
+function pickupPanel(page,stops) {
+  const pickup=page.locator('li[data-progress] > details').filter({has:page.locator('summary').filter({hasText:stops[0].place})}).first();
+  const panel=pickup.locator('[data-pickup-wizard]');
+  const showPickup=async()=>{
+    await pickup.locator('summary').first().waitFor();
+    if (!await pickup.evaluate(el=>el.open)) await pickup.locator('summary').first().tap();
+    await panel.waitFor();
+  };
+  return {pickup,panel,showPickup};
+}
+
 async function journey({office=false,external=false,uncertain=false}={}) {
   const submitted=[],actions=[];
   let status={status:'ready',recipient,cc,loadNumber:'FIX-100',awaitBrokerOk:false,sentAt:null,source:null,documentIds:[],reason:null};
@@ -72,14 +83,8 @@ async function journey({office=false,external=false,uncertain=false}={}) {
     },
   });
   const {page,context,stops}=fixture;
-  const pickup=page.locator('li[data-progress] > details').filter({has:page.locator('summary').filter({hasText:stops[0].place})}).first();
-  const panel=pickup.locator('[data-pickup-wizard]');
+  const {pickup,panel,showPickup}=pickupPanel(page,stops);
   const send=button(panel,'Send to broker');
-  const showPickup=async()=>{
-    await pickup.locator('summary').first().waitFor();
-    if (!await pickup.evaluate(el=>el.open)) await pickup.locator('summary').first().tap();
-    await panel.waitFor();
-  };
   async function step(n) {
     await pickup.locator('[data-pickup-wizard="'+n+'"]').waitFor();
     assert.equal(await panel.count(),1);
@@ -182,10 +187,143 @@ async function journey({office=false,external=false,uncertain=false}={}) {
     throw error;
   } finally {release();await context.close();}
 }
+
+// The Edge function owns the cursor. Every request must identify the whole reviewed
+// packet in the same order, including when a fresh browser resumes a partial send.
+async function multipart(interrupt) {
+  const bol1={...files[0],byte_size:interrupt?1_400_000:95_000};
+  const bol2={...files[2],byte_size:interrupt?1_500_000:95_000};
+  const seal={...files[4],byte_size:interrupt?1_000_000:95_000};
+  function cargo(i) {
+    const name='cargo-'+i+'.jpg';
+    return {...files[3],id:'00000000-0000-4000-8000-000000000'+(200+i),file_name:name,
+      sha256:createHash('sha256').update(name).digest('hex'),byte_size:interrupt?1_100_000:95_000};
+  }
+  const photos=Array.from({length:interrupt?1:23},(_,i)=>cargo(i));
+  const docs=[seal,bol1,files[1],...photos,bol2]; // deliberately mixed filing order
+  const documentIds=[bol1,bol2,...photos,seal].map(d=>d.id);
+  // The two BOLs exactly fill the byte limit. In the other fixture only the
+  // file-count limit is reached, so just the seal goes in the second email.
+  const boundary=interrupt?2:25;
+  const delivered=[],actions=[];
+  let requests=0,partialReads=0,release;
+  const holdLast=new Promise(resolve=>{release=resolve;});
+  const common={recipient,cc,loadNumber:'FIX-100',awaitBrokerOk:false};
+  let status={...common,status:'ready',documentIds:[],sentAt:null,source:null,reason:null,sentParts:0};
+  const fixture=await visit(browser,{width:375,height:667},{
+    pickupTools:true,
+    configureStops(stops) {
+      Object.assign(stops[0],{key:stopKey,terminalWorkflow:true,arrivedAt:now(),brokerArrivalNotice:'queued',
+        terminalRules:{sendDocument:true,awaitBrokerOk:false},terminalProgress:{checkedInAt:now(),handledAt:now()},
+        bolFiles:docs.filter(f=>f.kind==='bol').map(f=>({id:f.id,name:f.file_name,attachedAt:f.created_at,original:true}))});
+    },
+    async intercept({req,url,route,stops}) {
+      const name=url.pathname.split('/').at(-1);
+      if (req.method()!=='POST'||!['rr_driver_terminal_step','rr_pickup_attachments','rr_pickup_mail_status','rr-pickup-packet'].includes(name)) return false;
+      const body=req.postDataJSON();
+      let data;
+      if (name==='rr-pickup-packet') {
+        assert.equal(url.pathname,'/functions/v1/rr-pickup-packet');
+        assert.deepEqual(body,{loadId,stopKey,...common,documentIds},'The exact initial selection must survive every part, failure and reload.');
+        ++requests;
+        if (requests===1) {
+          delivered.push(...body.documentIds.slice(0,boundary));
+          status={...status,status:'retry',source:'app',documentIds:body.documentIds,parts:2,sentParts:1,part:1,count:documentIds.length};
+          data={...status,status:'continue'};
+        } else if (interrupt && requests===2) {
+          await route.abort('connectionreset');
+          return true;
+        } else {
+          assert.equal(requests,interrupt?3:2,'Do not replay an accepted email.');
+          assert.equal(status.sentParts,1);
+          await holdLast;
+          delivered.push(...body.documentIds.slice(boundary));
+          status={...status,status:'accepted',part:2,sentParts:2,sentAt:now()};
+          data=status;
+        }
+      } else {
+        assert.equal(body.p_load_id,loadId);
+        assert.equal(body.p_stop_key,stopKey);
+        if (name==='rr_pickup_attachments') data=docs;
+        else if (name==='rr_pickup_mail_status') {
+          if (status.status==='retry') ++partialReads;
+          data=status;
+        } else {
+          assert.equal(body.p_action,'complete');
+          assert.equal(status.status,'accepted');
+          assert.deepEqual(delivered,documentIds,'Every selected file must be delivered exactly once before advancing.');
+          actions.push(body.p_action);
+          stops[0].doneAt=now();
+          data=stops[0];
+        }
+      }
+      await route.fulfill({json:data});return true;
+    },
+  });
+  const {page,context,stops}=fixture;
+  const {panel,showPickup}=pickupPanel(page,stops);
+  const remaining=button(panel,'Send remaining');
+  const expectPart=()=>{
+    let seen=0;
+    return page.waitForRequest(req=>req.method()==='POST' && req.url().endsWith('/rr-pickup-packet') && ++seen===2);
+  };
+  try {
+    await showPickup();
+    await button(panel,'Exclude wrong.pdf').tap();
+    await button(panel,'Continue to photos').tap();
+    await button(panel,'Review & send').tap();
+    await panel.getByText(new RegExp('^'+documentIds.length+' selected')).waitFor();
+    assert.equal(requests,0);
+    const second=expectPart();
+    await button(panel,'Send to broker').tap();
+    await second;
+    if (interrupt) {
+      await remaining.waitFor();
+      assert.equal(requests,2);
+      assert.deepEqual(actions,[]);
+      assert.equal(stops[0].doneAt,null);
+      const priorReads=partialReads;
+      docs.unshift(cargo(90)); // added by dispatch after part 1, outside this packet
+      await page.evaluate(key=>sessionStorage.removeItem(key),'rr:pickup:'+loadId+':'+stopKey+':driver');
+      await page.reload();
+      await showPickup();
+      await remaining.waitFor();
+      assert.ok(partialReads>priorReads,'Restore progress from the server, without a local draft.');
+      assert.equal(await panel.getAttribute('data-pickup-wizard'),'4');
+      assert.equal(requests,2,'Reload must never submit the remaining email automatically.');
+      const resumed=page.waitForRequest(req=>req.method()==='POST' && req.url().endsWith('/rr-pickup-packet'));
+      await remaining.tap();
+      await resumed;
+    }
+    assert.deepEqual(delivered,documentIds.slice(0,boundary));
+    assert.deepEqual(actions,[]);
+    assert.equal(stops[0].doneAt,null);
+    assert.equal(await button(panel,'Finish pickup').count(),0);
+    release();
+    await page.locator('li[data-current] > details > summary').filter({hasText:stops[1].place}).waitFor();
+    await page.reload();
+    await showPickup();
+    await panel.getByText(/Sent to broker/i).first().waitFor();
+    assert.equal(await remaining.count(),0);
+    assert.equal(await button(panel,'Send to broker').count(),0);
+    assert.equal(requests,interrupt?3:2);
+    assert.deepEqual(delivered,documentIds);
+    assert.deepEqual(actions,['complete']);
+    assert.deepEqual(await page.evaluate(()=>window.fixtureHandoffs||[]),[]);
+    fixture.check();
+  } catch (error) {
+    console.error({interrupt,requests,partialReads,actions},(await page.locator('body').innerText()).slice(0,3200));
+    throw error;
+  } finally {release();await context.close();}
+}
+
 try {
   await journey();
   await journey({office:true});
   await journey({external:true});
   await journey({uncertain:true});
   console.log('Pickup wizard passed: driver and office, reselection, combined mail, duplicate taps, external receipt, uncertain delivery and reload.');
+  await multipart(false);
+  await multipart(true);
+  console.log('Multipart pickup passed: 26 files in one tap, interrupted 5 MB packet resumed from the server, and no premature completion.');
 } finally {await browser.close();}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {pickupFiles,selectedPacket,submitPickup,pickupMailStatus} from '../../app/operator/pickupWizard.js';
+import {pickupFiles,selectedPacket,submitPickup,pickupMailStatus,pickupParts} from '../../app/operator/pickupWizard.js';
 
 const bol={id:'1',load_id:'load',kind:'bol',file_name:'BOL.pdf',sha256:'a',byte_size:550000};
 const photo={id:'2',load_id:'load',kind:'supporting',attachment_kind:'seal',sha256:'b',byte_size:510000};
@@ -17,8 +17,12 @@ test('Only pickup materials from this load appear. One copy of each selected fil
   assert.equal(packet.bytes,1060000);
   assert.equal(packet.issue,'');
   assert.match(selectedPacket([photo],new Set()).issue,/BOL/);
-  assert.match(selectedPacket([bol,{...photo,byte_size:2500000}],new Set()).issue,/2.9 MB/);
-  assert.match(selectedPacket(Array.from({length:26},(_,i)=>({...bol,sha256:String(i)})),new Set()).issue,/25 files/);
+  const large=selectedPacket([bol,{...photo,byte_size:2500000}],new Set());
+  assert.equal(large.issue,'');
+  assert.equal(large.parts,2);
+  const pages=selectedPacket(Array.from({length:106},(_,i)=>({...bol,id:'page'+i,sha256:String(i),byte_size:115000})),new Set());
+  assert.equal(pages.issue,'');
+  assert.deepEqual(pickupParts(pages.files).map(f=>f.length),[25,25,25,25,6]);
 });
 test('No preview, stale, recipient-less or photo-only state can trigger an email',async()=>{
   let calls=0;
@@ -47,4 +51,58 @@ test('Uncertain send only reconciles against the server and never replays',async
   assert.equal((await submitPickup(client,'load','key',review,[bol,photo])).status,'unknown');
   assert.equal(invoked,2);
   assert.equal((await pickupMailStatus({},'load','key')).status,'unknown');
+});
+
+test('One tap sends 123 files without repetition, with the same reviewed IDs and progress on each part',async()=>{
+  const rows=Array.from({length:123},(_,i)=>({...bol,id:'pg'+i,sha256:String(i),byte_size:580000}));
+  const {files,parts}=selectedPacket(rows,new Set());
+  const documentIds=rows.map(f=>f.id);
+  assert.equal(parts,25);
+  const seen=[],progress=[];
+  let part=0;
+  const client={functions:{invoke:async(name,{body})=>{
+    assert.deepEqual(body.documentIds,documentIds);
+    seen.push(...body.documentIds.slice(part*5,part*5+5));
+    part++;
+    return {data:{...review,documentIds,parts,sentParts:part,status:part===parts?'accepted':'continue'}};
+  }}};
+  const sent=await submitPickup(client,'load','key',review,files,(i,n)=>progress.push([i,n]));
+  assert.equal(sent.status,'accepted');
+  assert.equal(progress.length,25);
+  assert.deepEqual(progress.at(-1),[25,25]);
+  assert.deepEqual(seen,documentIds);
+});
+
+test('After a disconnect resume only frozen files, decline replay on ambiguous status or invalid progress',async()=>{
+  const cargo={...photo,id:'3',attachment_kind:'cargo',sha256:'c',byte_size:2500000};
+  const rows=[photo,bol,cargo];
+  const packet=selectedPacket(rows,new Set());
+  const documentIds=packet.files.map(f=>f.id);
+  assert.deepEqual(documentIds,['1','3','2']);
+  assert.equal(packet.parts,3);
+  const progress={...review,status:'retry',sentParts:1,parts:3,documentIds};
+  let calls=0;
+  const client={functions:{invoke:async(name,{body})=>{
+    calls++;
+    assert.deepEqual(body.documentIds,documentIds);
+    if(calls===2) throw Error('network down');
+    return {data:{...progress,status:calls===4?'accepted':'continue',sentParts:calls===1?1:calls-1}};
+  }},rpc:async()=>({data:progress})};
+  const partial=await submitPickup(client,'load','key',review,packet.files);
+  assert.equal(calls,2);
+  assert.deepEqual(partial,progress);
+  const resumed=selectedPacket([{...photo,id:'extra',sha256:'extra'},...rows],new Set(['1']),partial.documentIds);
+  assert.deepEqual(resumed.files,packet.files);
+  assert.ok(selectedPacket([bol,cargo],new Set(),partial.documentIds).issue);
+  assert.equal((await submitPickup(client,'load','key',partial,rows)).status,'unavailable');
+  assert.equal(calls,2);
+  assert.equal((await submitPickup(client,'load','key',partial,resumed.files)).status,'accepted');
+  assert.equal(calls,4);
+  for(const bad of [{sentParts:0},{sentParts:2},{parts:4},{documentIds:['1']},{cc:'other@example.test'}]){
+    let writes=0;
+    const c={functions:{invoke:async()=>{writes++;return {data:{...progress,status:'continue',...bad}};}},
+      rpc:async()=>({data:{status:'review'}})};
+    assert.equal((await submitPickup(c,'load','key',review,packet.files)).status,'review');
+    assert.equal(writes,1);
+  }
 });
