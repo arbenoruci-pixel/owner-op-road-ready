@@ -1,0 +1,61 @@
+.card {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  overflow-wrap: anywhere;
+}
+.heading, .summary, .actions {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+}
+.heading { justify-content: space-between; }
+.card .heading h4 { margin: 0; color: var(--fg); font-size: 16px; letter-spacing: -.01em; text-transform: none; }
+.badge {
+  border-radius: 20px;
+  padding: 5px 10px;
+  font-size: 13px;
+  font-weight: 700;
+  background: var(--neutral-bg, var(--btn));
+  color: var(--neutral-text, var(--muted));
+}
+.badge[data-status="invoiced"] { color: var(--blue-text, var(--accent)); background: var(--blue-bg, var(--btn)); }
+.badge[data-status="paid"] { color: var(--green, #61dfaf); background: var(--green-bg, #123933); }
+.summary { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.summary strong { font-size: 17px; color: var(--fg); }
+.summary span:last-child { margin-left: auto; }
+.actions:empty { display: none; }
+.card .actions button {
+  flex: 1 0 auto;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 620;
+  white-space: normal;
+}
+.card .actions .main { background: #245ecc; color: white; }
+.card .actions .undo { background: var(--gold-bg, var(--btn)); color: var(--gold-text, var(--fg)); }
+.card .actions button:disabled { opacity: .6; }
+.confirm { display: grid; min-width: 0; gap: 10px; border-top: 1px solid var(--line); padding-top: 10px; font-size: 15px; }
+.card .confirm label { display: grid; gap: 5px; margin: 0; font-size: 13px; color: var(--muted); }
+.card .confirm input {
+  background: var(--bg);
+  color: var(--fg);
+  font-size: 16px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  min-width: 0;
+}
+.card p, .unavailable { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.card p[role="alert"] { color: var(--bad); }

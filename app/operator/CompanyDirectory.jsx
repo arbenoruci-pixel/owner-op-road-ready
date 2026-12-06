@@ -9,6 +9,8 @@ import {stopStillOpen} from './stopGuide.js';
 import {sourceKind} from './stopPresentation.js';
 import {companyLoadDraft,dispatchChanges,loadFieldsEdit,ruleFields,stopFields} from './companyLoadEdit.js';
 import CompanyTripProgress from './CompanyTripProgress.jsx';
+import CompanyBilling from './CompanyBilling.jsx';
+import {billingLabel,isBilled,readCompanyBilling} from './companyBilling.js';
 import {companyTripStatus,companyTripStops} from './companyTripStatus.js';
 import css from './companyDirectory.module.css';
 import jump from './companyTarget.module.css';
@@ -132,15 +134,17 @@ function MovePod({pod,stop,route,load,onSaved}){
       catch(e){setError(e.message);}finally{lock.current=false;setBusy(false);}
     }}>{busy?'Moving…':'Move this POD'}</button>{error&&<p role="alert">{error}</p>}</details>;
 }
-function LoadDetail({operator,id,refresh,target,summary}){
+function LoadDetail({operator,id,refresh,target,summary,onBillingChange}){
+  const [savedBilling,setSavedBilling]=useState(null);
   const c=usePortalClient(),[editing,setEditing]=useState(false),[version,setVersion]=useState(0),[notice,setNotice]=useState('');
   const state=useRead(async()=>{
     const {data:load,error}=await c.from('rr_lease_loads').select(detailFields).eq('operator_id',operator.id).eq('id',id).single();
     if(error)throw error;
     if(!load||load.id!==id||load.operator_id!==operator.id)throw Error('This load is unavailable for the selected driver.');
-    const [route,docs]=await Promise.all([rpc(c,'rr_lease_driver_route',{p_load_id:id}),
-      allRows(()=>c.from('rr_lease_documents').select(docFields).eq('load_id',id).order('created_at',{ascending:false}).order('id'))]);
-    return {load,route,docs};
+    const [route,docs,billing]=await Promise.all([rpc(c,'rr_lease_driver_route',{p_load_id:id}),
+      allRows(()=>c.from('rr_lease_documents').select(docFields).eq('load_id',id).order('created_at',{ascending:false}).order('id')),
+      readCompanyBilling(c,[load]).then(rows=>rows[0]||null).catch(()=>null)]);
+    return {load,route,docs,billing};
   },[c,operator.id,id,refresh,version]);
   const destination=useRef(null),opened=useRef(false);
   useEffect(()=>{
@@ -154,7 +158,12 @@ function LoadDetail({operator,id,refresh,target,summary}){
   const anchor={ref:destination,tabIndex:-1,'data-company-target':focus};
   function saved(message){setEditing(false);setNotice(message);setVersion(v=>v+1);}
   const draft=target?.drafts?.find(d=>d.load_id===id);
-  const trip=target&&state.value&&companyTripStatus(state.value.load,state.value.route,{driver:summary,docs:state.value.docs,draft});
+  const billing=savedBilling?.snapshot===state.value?savedBilling.row:state.value?.billing;
+  const updateBilling=row=>{
+    setSavedBilling({snapshot:state.value,row});
+    onBillingChange?.(row);
+  };
+  const trip=state.value&&companyTripStatus(state.value.load,state.value.route,{driver:summary,docs:state.value.docs,draft});
   const progressRoute=target&&state.value&&companyTripStops(state.value.load,state.value.route,{docs:state.value.docs,draft});
   const edit=<button type="button" onClick={()=>{setNotice('');setEditing(true);}}>Edit load</button>;
   return <ReadState state={state}>{({load,route,docs})=>editing?<EditLoad load={load} route={route} onSaved={()=>saved('Load details saved.')} onCancel={()=>setEditing(false)}/>:
@@ -165,7 +174,9 @@ function LoadDetail({operator,id,refresh,target,summary}){
         <p>{lane(load)}</p>
         <div><Status status={trip.key} label={trip.label}/><small>{channelName(load.billing_channel)}</small>{edit}</div>
       </header>:<div className={css.title}><div><small>{operator.driver_name} · {stateName(load.status)}</small><h3>Load #{load.load_number}</h3><b>{load.broker_name}</b></div>{edit}</div>}
-      {target&&<CompanyTripProgress load={load} route={progressRoute} trip={trip} draft={draft} onInvoice={target.onInvoice}/>}
+      {target&&<CompanyTripProgress load={load} route={progressRoute} trip={trip} draft={draft} onInvoice={target.onInvoice} billed={isBilled(billing)} tracking={Boolean(billing)}/>}
+      {trip?.completed&&load.billing_channel==='FIRSTLINE_FACTORED'&&
+        <CompanyBilling load={load} billing={billing} onSaved={updateBilling}/>}
       {notice&&<p role="status">{notice}</p>}
       {target?<><h4 {...(focus==='documents'?anchor:{})}>Load documents</h4>
         {docs.length?<div className={jump.attachments}>{docs.map(d=><DocumentButton key={d.id} doc={d} tile/>)}</div>:<p>No documents filed.</p>}</>:
@@ -209,21 +220,27 @@ function LoadInbox({loads,onOpen,refresh,summary}){
     if(error)throw error;
     return Array.isArray(data)?data:[];
   },[c,loads,refresh]);
-  // An invoice file or a closed trip alone is not a recorded invoice.
+  const billing=useRead(()=>readCompanyBilling(c,loads),[c,loads,refresh]);
+  const statuses=new Map((billing.value||[]).map(row=>[row.load_id,row]));
+  // A completed delivery and an internal request do not prove submission.
   const invoiced=new Map((summary?.invoicedLoads||[]).map(l=>[l.id,l]));
   return <div className={jump.mailList}>{loads.map(l=>{
-    const billed=invoiced.get(l.id);
+    const row=statuses.get(l.id);
+    const prior=invoiced.get(l.id);
+    const billed=row?isBilled(row):Boolean(prior);
+    const label=billingLabel(row||prior?.billing)||'Invoiced';
     const trip=summary?.tripStates?.[l.id]||companyTripStatus(l,[],{driver:summary,docs:metadata.value});
-    const invoiceNo=String(billed?.invoice_number??'').trim().replace(/^#/,'');
-    const kinds=[...new Set((metadata.value||[]).filter(d=>d.load_id===l.id&&d.is_ready&&d.is_current).map(d=>d.kind))];
+    // Keep the phone row short. The full invoice reference lives inside Billing.
+    const invoiceNo=row||prior?.billing?'':String(prior?.invoice_number||'').trim().replace(/^#/,'');
+    const kinds=[...new Set((metadata.value||[]).filter(d=>d.load_id===l.id&&d.is_ready&&d.is_current&&(!billed||d.kind!=='invoice')).map(d=>d.kind))];
     return <button className={jump.mail} key={l.id} type="button" onClick={()=>onOpen(l.id)}>
       <span className={jump.indicator} aria-hidden="true" data-status={trip.key}>{trip.completed?'✓':''}</span>
       <span className={jump.mailBody}>
         <span className={jump.line}><strong>Load #{l.load_number} · {l.broker_name}</strong><PickupTime load={l}/><span aria-hidden="true" className={jump.chevron}>›</span></span>
         <span className={jump.line}><span className={jump.route}>{lane(l)}</span>{l.gross_cents!=null&&<b>{amount(l.gross_cents)}</b>}</span>
         <span className={jump.labels}><Status status={trip.key} label={trip.label}/>
-          {billed&&<Status status="invoiced" label="Invoiced"/>}
-          {invoiceNo&&<span className={jump.invoice}>Invoice #{invoiceNo}</span>}
+          {billed&&<Status status={label.toLowerCase()} label={label}/>}
+          {billed&&invoiceNo&&<span className={jump.invoice}>#{invoiceNo}</span>}
           {kinds.length>0&&<span className={jump.files}><PaperIcon clip/>{kinds.map(kindLabel).join(' · ')}</span>}</span>
       </span>
     </button>;
@@ -255,7 +272,7 @@ function DriverLoads({operator,refresh,onOpen,inbox=false,summary}){
     {(page>0||next)&&<div className={css.actions}><button disabled={!page} onClick={()=>setPage(p=>p-1)}>Previous</button><button disabled={!next} onClick={()=>setPage(p=>p+1)}>Next</button></div>}
   </>}</ReadState></>;
 }
-function OverviewDetail({operator,refresh,target,onExit,summary}){
+function OverviewDetail({operator,refresh,target,onExit,summary,onBillingChange}){
   const [selection,setSelection]=useState(()=>target.focus==='driver'?null:target);
   const loadId=selection?.loadId;
   const section=useRef(null);
@@ -273,15 +290,15 @@ function OverviewDetail({operator,refresh,target,onExit,summary}){
         {(!operator||!loadId)&&<span aria-hidden="true">‹</span>}Inbox</button>
     </nav>
     {!operator?<p role="alert">This driver is no longer available in your company.</p>:
-      loadId?<LoadDetail key={loadId} operator={operator} id={loadId} refresh={refresh} summary={summary} target={{...selection,drafts:target.drafts,onInvoice:target.onInvoice}}/>:
+      loadId?<LoadDetail key={loadId} operator={operator} id={loadId} refresh={refresh} summary={summary} onBillingChange={onBillingChange} target={{...selection,drafts:target.drafts,onInvoice:target.onInvoice}}/>:
       <DriverLoads operator={operator} refresh={refresh} inbox summary={summary} onOpen={id=>setSelection({loadId:id,focus:'load'})}/>}
   </section>;
 }
-export default function CompanyDirectory({operators,refresh,target,onExit,summary}){
+export default function CompanyDirectory({operators,refresh,target,onExit,summary,onBillingChange}){
   const [driver,setDriver]=useState(null),[load,setLoad]=useState(null);
   if(target){
     const {operatorId,loadId,stopKey,focus,token}=target;
-    return <OverviewDetail key={JSON.stringify([operatorId,loadId,stopKey,focus,token])} summary={summary?.find(item=>item.operatorId===operatorId)}
+    return <OverviewDetail onBillingChange={onBillingChange} key={JSON.stringify([operatorId,loadId,stopKey,focus,token])} summary={summary?.find(item=>item.operatorId===operatorId)}
       operator={operators.find(o=>o.id===operatorId)} refresh={refresh} target={target} onExit={onExit}/>;
   }
   const operator=operators.find(o=>o.id===driver);

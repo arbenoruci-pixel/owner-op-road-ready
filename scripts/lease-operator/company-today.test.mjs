@@ -132,9 +132,10 @@ test('driver cards use actual progress, correct trip miles and show next assigne
   assert.equal(drivers[1].next,null);
 });
 
-function mock({rows=[load],drafts=[],fail=[],docs=[],settlements=[]}={}){
+function mock({rows=[load],drafts=[],billing=[],fail=[],docs=[],settlements=[]}={}){
   const calls=[];
-  return {calls,
+  const batches=[];
+  return {calls,batches,
     from(table){
       assert.ok(['rr_lease_loads','rr_lease_documents','rr_lease_settlements'].includes(table));
       const filters=[];
@@ -165,6 +166,10 @@ function mock({rows=[load],drafts=[],fail=[],docs=[],settlements=[]}={}){
       calls.push(name);
       if(fail.includes(name))throw Error('private detail');
       if(name==='rr_lease_pod_invoice_drafts')return {data:drafts};
+      if(name==='rr_company_billing_status'){
+        batches.push(args.p_load_ids);
+        return {data:billing};
+      }
       assert.equal(name,'rr_lease_driver_route');
       assert.ok(rows.some(l=>l.id===args.p_load_id&&l.operator_id==='one'));
       return {data:[pickup,drop(1)]};
@@ -179,6 +184,7 @@ test('scoped, bounded reads with no driver or financial writes and no cross-comp
   const data=await readCompanyToday(client,operators);
   assert.equal(data.loads.length,60);
   assert.equal(client.calls.filter(n=>n==='rr_lease_driver_route').length,12);
+  assert.deepEqual(client.batches,[rows.slice(0,60).map(l=>l.id)]);
   assert.equal(data.drafts.length,0);
   assert.ok(data.warnings.length>0);
   const empty=mock();
@@ -187,7 +193,7 @@ test('scoped, bounded reads with no driver or financial writes and no cross-comp
 });
 
 test('read failures are isolated, surface safe warnings and keep driver links available',async()=>{
-  for(const failure of ['rr_lease_loads','rr_lease_documents','rr_lease_pod_invoice_drafts','rr_lease_driver_route','rr_lease_settlements']){
+  for(const failure of ['rr_lease_loads','rr_lease_documents','rr_lease_pod_invoice_drafts','rr_lease_driver_route','rr_lease_settlements','rr_company_billing_status']){
     const data=await readCompanyToday(mock({fail:[failure]}),operators);
     const {warnings,drivers}=companyToday(data,now);
     assert.ok(warnings.length>0);
@@ -195,6 +201,57 @@ test('read failures are isolated, surface safe warnings and keep driver links av
     assert.equal(drivers.length,2);
     assert.equal(drivers[0].status,failure==='rr_lease_loads'?'Check loads':'In transit');
   }
+});
+
+const billingRow=(status='invoiced',id=load.id)=>({load_id:id,status,
+  invoice_number:status==='none'?null:'NEX-L-10',invoiced_at:status==='none'?null:doneAt,
+  paid_at:status==='paid'?doneAt:null,revision:1,can_edit:true,source:'manual'});
+
+test('one scoped invoice lookup covers historical trips even without any open route',async()=>{
+  const closed={...load,status:'closed'};
+  const client=mock({rows:[closed,{...closed,id:'other',operator_id:'foreign'},
+    {...closed,id:'direct',billing_channel:'AMAZON_DIRECT'}],billing:[billingRow('paid')]});
+  const data=await readCompanyToday(client,operators);
+  assert.deepEqual(client.batches,[[closed.id]]);
+  assert.equal(client.calls.includes('rr_lease_driver_route'),false);
+  const [driver,other]=companyToday(data,now).drivers;
+  assert.equal(driver.loads.find(l=>l.id===closed.id).billing.status,'paid');
+  assert.equal(driver.invoicedLoads[0].billing.status,'paid');
+  assert.equal(driver.invoicedCount,1);
+  assert.equal(other.invoicedCount,0);
+});
+
+test('Invoiced and Paid supersede stale invoice prompts without changing trip completion',()=>{
+  const route=[{...pickup,bolFiles:[]},delivered(1)];
+  for(const state of ['invoiced','paid']){
+    for(const status of ['ready','pending_review']){
+      const billing=billingRow(state);
+      const {drivers,issues}=view(route,{billing:[billing],drafts:[{load_id:load.id,status,
+        notifications:[{document_id:'old-scan',review_status:'PENDING'}]}]});
+      assert.deepEqual(issues,[]);
+      const [driver]=drivers;
+      assert.equal(driver.loads[0].billing.status,state);
+      assert.equal(driver.invoicedLoads[0].invoice_number,billing.invoice_number);
+      assert.equal(driver.tripStates[load.id].label,'Completed');
+      assert.equal(driver.tripStates[load.id].canRequestInvoice,false);
+    }
+  }
+});
+
+test('a corrected or unsent record never inherits the old draft billing badge',()=>{
+  const {drivers}=view([pickup,delivered(1)],{billing:[billingRow('none'),billingRow('paid','unrelated')],
+    drafts:[{load_id:load.id,status:'factoring_recorded',invoice_number:'OLD'}]});
+  assert.equal(drivers[0].invoicedCount,0);
+  assert.equal(drivers[0].loads[0].billing.status,'none');
+});
+
+test('billing never clears a real correction or a missing POD',()=>{
+  const billing=[billingRow('paid')];
+  const incorrect=view([pickup,delivered(1)],{billing,drafts:[{load_id:load.id,status:'correction_review'}]});
+  assert.equal(incorrect.issues[0].title,'Review POD correction');
+  const missing=view([pickup,delivered(1),{...drop(2),doneAt}],{billing});
+  assert.equal(missing.issues[0].kind,'missing-pod');
+  assert.equal(missing.issues[0].stopKey,'d2');
 });
 
 test('search and driver badges scope active, prior and recorded invoices to the authorized driver',()=>{

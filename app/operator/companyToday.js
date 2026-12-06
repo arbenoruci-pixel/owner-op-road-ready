@@ -1,6 +1,7 @@
 import {driverItinerary,stopActivity} from './driverItinerary.js';
 import {currentWeek,formatDay} from './financials.js';
 import {companyTripStatus,companyTripStops} from './companyTripStatus.js';
+import {isBilled,readCompanyBilling} from './companyBilling.js';
 import {stopStillOpen} from './stopGuide.js';
 import {cityIndex,previousDeliveries,ratePerMile,tripMileage} from './tripMileage.js';
 
@@ -11,8 +12,8 @@ const array=value=>Array.isArray(value)?value:[];
 const unique=values=>[...new Set(values.filter(Boolean))];
 const byPickup=(a,b)=>(Date.parse(a.pickup_at)||Infinity)-(Date.parse(b.pickup_at)||Infinity);
 const freight=load=>load?.id && load.load_type==='FREIGHT' && !load.cancelled_at;
-// A factoring record proves an invoice is on file. It is not evidence of
-// sending, funding, or driver payment. A draft alone is never an invoice.
+// Older snapshots may only include the invoice record. An explicit tracking
+// state always wins, including a corrected or still-unsent invoice.
 const recorded=draft=>draft?.status==='factoring_recorded'||
   (draft?.status==='correction_review'&&Boolean(draft.invoice_number?.trim()));
 let places;
@@ -21,7 +22,7 @@ let places;
 // their existing detail screens. Only request routes for a small working set.
 export async function readCompanyToday(client,operators){
   const ids=unique(operators.map(o=>o.id));
-  const result={operators,loads:[],drafts:[],settlements:[],routes:{},documents:[],warnings:[]};
+  const result={operators,loads:[],drafts:[],billing:[],settlements:[],routes:{},documents:[],warnings:[]};
   if(!ids.length)return result;
   const warn=message=>{if(!result.warnings.includes(message))result.warnings.push(message);};
   async function read(request,warning){
@@ -63,6 +64,16 @@ export async function readCompanyToday(client,operators){
   }
   result.loads=[...catalog.values()];
   result.drafts=array(inbox).filter(d=>catalog.has(d.load_id));
+  // One lookup for all 60 open, 24 recent and at most 100 draft-linked loads,
+  // including historical invoices that no longer need route checks.
+  async function getBilling(){
+    try{result.billing=await readCompanyBilling(client,result.loads);}
+    catch{
+      result.billingUnavailable=true;
+      warn('Invoice and payment status is unavailable.');
+    }
+  }
+  const billing=getBilling();
   const pending=new Set(result.drafts.filter(d=>d.status==='pending_review').map(d=>d.load_id));
   // Spread route requests across drivers before loading extra trips for any one driver.
   const queues=ids.map(id=>result.loads.filter(l=>l.operator_id===id&&active.includes(l.status))
@@ -75,7 +86,7 @@ export async function readCompanyToday(client,operators){
   const selected=candidates.slice(0,12);
   if(candidates.length>selected.length)warn('Stop checks cover the first 12 active or unfinished trips. Open a load for all stops.');
   const selectedIds=selected.map(l=>l.id);
-  if(!selectedIds.length)return result;
+  if(!selectedIds.length){await billing;return result;}
   const docs=read(()=>client.from('rr_lease_documents').select('id,load_id,kind,is_current,is_ready')
     .in('load_id',selectedIds).in('kind',['bol','pod']).eq('is_current',true).eq('is_ready',true).limit(301),
     'Document checks are incomplete.');
@@ -89,7 +100,7 @@ export async function readCompanyToday(client,operators){
     }
   }
   await Promise.all(Array.from({length:Math.min(4,work.length)},routes));
-  const documents=await docs;
+  const [documents]=await Promise.all([docs,billing]);
   result.documents=array(documents).filter(d=>selectedIds.includes(d.load_id));
   result.filesUnavailable=!documents||documents.length>300;
   if(documents?.length>300)warn('Document checks are incomplete.');
@@ -163,19 +174,24 @@ function loadIssues(load,name,stops,draft,coverage,nextStop,now){
   const fileLabel=files+' file'+(files===1?'':'s');
   const ratio=total?verified+'/'+total+' deliveries verified':'Check delivery count';
   const needs=load.billing_channel==='FIRSTLINE_FACTORED';
+  const billed=isBilled(load.billing);
   const firstGap=corrections[0]||missing[0];
   const drop=stops.find(s=>s.kind==='delivery'&&s.number===firstGap);
   if(draft?.status==='correction_review'){
     add('review-pod','Review POD correction','Check the existing invoice and packet','warning','invoice');
-  }else if(draft?.status==='ready'){
+  }else if(draft?.status==='ready'&&!billed){
     add('invoice','Ready to invoice','Review invoice draft · '+load.broker_name,'info','invoice');
-  }else if(draft?.status!=='factoring_recorded'&&load.status!=='closed'){
+  }else if(billed||(draft?.status!=='factoring_recorded'&&load.status!=='closed')){
     if(needs&&firstGap){
       const correction=corrections.length>0;
       const gaps=correction?corrections:missing;
       const label=gaps.length===1?'Delivery '+firstGap:'Deliveries '+gaps.join(', ');
       add('missing-pod',correction?'POD correction needed':'Missing POD',
         label+' · '+fileLabel+' · '+ratio,'urgent','load',drop);
+    }else if(billed){
+      // A superseded upload can stay in the original office notification.
+      // Keep real coverage exceptions, without asking to invoice it again.
+      if(coverage.conflict)add('review-pod','Check delivery count',fileLabel+' · '+ratio,'warning','invoice');
     }else if(draft?.status==='pending_review'){
       const pending=array(draft.notifications).some(d=>d.review_status==='PENDING'&&!d.addendum);
       const allDone=history.includes(load.status)||stops.length&&stops.every(s=>!stopStillOpen(s,stops,load.status));
@@ -186,7 +202,7 @@ function loadIssues(load,name,stops,draft,coverage,nextStop,now){
     }else if(needs&&coverage.unplaced&&!load.final_pod_id){
       add('review-pod','Check POD assignment',fileLabel+' · Confirm delivery','warning');
     }
-    if(missingPickup&&active.includes(load.status))add('missing-bol','Missing BOL',
+    if(missingPickup&&active.includes(load.status)&&(!billed||missingPickup.terminalRules?.sendDocument))add('missing-bol','Missing BOL',
       'Pickup '+missingPickup.number+' · '+(missingPickup.place||missingPickup.address||'Check documents'),'warning','load',missingPickup);
   }
   return out;
@@ -195,7 +211,9 @@ function loadIssues(load,name,stops,draft,coverage,nextStop,now){
 export function companyToday(data,nowMs=Date.now()){
   const issues=[],drivers=[];
   const drafts=new Map(array(data.drafts).map(d=>[d.load_id,d]));
-  const loads=array(data.loads).filter(freight);
+  const billing=new Map(array(data.billing).map(row=>[row.load_id,row]));
+  const loads=array(data.loads).filter(freight).map(l=>l.billing_channel==='FIRSTLINE_FACTORED'&&billing.has(l.id)?
+    {...l,billing:billing.get(l.id)}:l);
   const previous=previousDeliveries(loads);
   const seen=new Set();
   for(const operator of data.operators){
@@ -229,8 +247,8 @@ export function companyToday(data,nowMs=Date.now()){
       nextStop?.arrivedAt?'At '+nextStop.kind:current.status==='picked_up'?'In transit':current.status==='delivered'?'At delivery':'Assigned';
     const sorted=own.slice().sort((a,b)=>(Date.parse(b.updated_at)||0)-(Date.parse(a.updated_at)||0));
     const last=sorted.find(l=>reports[l.id].finished)||null;
-    const invoicedLoads=sorted.filter(l=>recorded(drafts.get(l.id))).map(l=>{
-      const invoice=drafts.get(l.id);
+    const invoicedLoads=sorted.filter(l=>l.billing?isBilled(l.billing):!data.billingUnavailable&&recorded(drafts.get(l.id))).map(l=>{
+      const invoice=l.billing||drafts.get(l.id);
       return {...l,invoice_number:invoice.invoice_number,invoice_status:invoice.status};
     });
     const driver={active:current,next,invoicedLoads};

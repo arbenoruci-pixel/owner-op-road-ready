@@ -65,7 +65,7 @@ function matches(filter,value){
   throw Error('Unsupported fixture filter '+filter);
 }
 const readOnly=new Set(['rr_company_my_offices','rr_company_office_operators','rr_company_pending_admin_invites','rr_lease_open_driver_workspace',
-  'rr_company_invoice_request_status',
+  'rr_company_invoice_request_status','rr_company_billing_status',
   'rr_lease_driver_route','rr_lease_pod_invoice_drafts','rr_driver_notices','rr_lease_step3_pod_status','rr_driver_open_terminal_loads',
   'rr_driver_stop_mail_receipts','rr_lease_pod_correction_loads','rr_driver_detention_stops']);
 
@@ -112,6 +112,7 @@ async function scenario(browser,mode,width){
         {'access-control-expose-headers':'Content-Range','content-range':rows.length?'0-'+(rows.length-1)+'/'+rows.length:'*/0'});
     }
     if(name==='rr_lease_settlements')return reply([]);
+    if(name==='rr_company_billing_status')return reply([]);
     if(name==='rr_company_invoice_request_status'){
       const {p_load_id:key}=req.postDataJSON();
       assert.deepEqual(req.postDataJSON(),{p_load_id:key});

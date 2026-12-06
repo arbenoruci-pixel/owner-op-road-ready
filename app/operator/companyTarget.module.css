@@ -179,7 +179,8 @@
   line-height: 1.25;
 }
 .status:is([data-status="assigned"],[data-status="picked_up"]) { color: var(--blue-text); background: var(--blue-bg); }
-.status[data-status="invoiced"] { color: var(--green); background: var(--green-bg); }
+.status[data-status="invoiced"] { color: var(--blue-text); background: var(--blue-bg); }
+.status[data-status="paid"] { color: var(--green); background: var(--green-bg); }
 .status[data-status="delivered"] { color: var(--purple-text); background: var(--purple-bg); }
 .status[data-status="staging"] { color: var(--gold-text); background: var(--gold-bg); }
 .loadHeader { display: grid; gap: 8px; padding-block: 6px 12px; border-bottom: 1px solid var(--line); }

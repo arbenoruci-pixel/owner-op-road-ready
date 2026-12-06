@@ -1,0 +1,21 @@
+// Only office-confirmed submissions and payments receive a billing badge.
+// A request, invoice file and completed trip are independent of that evidence.
+export const isBilled=row=>row?.status==='invoiced'||row?.status==='paid';
+export const billingLabel=row=>row?.status==='paid'?'Paid':row?.status==='invoiced'?'Invoiced':'';
+export async function readCompanyBilling(client,loads){
+  const ids=[...new Set(loads.filter(l=>l.id&&l.load_type==='FREIGHT'&&l.billing_channel==='FIRSTLINE_FACTORED'&&
+    !l.cancelled_at&&['assigned','picked_up','delivered','closed'].includes(l.status)).map(l=>l.id))];
+  if(!ids.length)return [];
+  if(ids.length>200)throw Error('Too many loads for one billing check.');
+  const {data,error}=await client.rpc('rr_company_billing_status',{p_load_ids:ids});
+  if(error||!Array.isArray(data))throw Error('Billing status unavailable.');
+  const seen=new Set();
+  for(const row of data){
+    if(!ids.includes(row?.load_id)||seen.has(row.load_id)||!['none','invoiced','paid'].includes(row.status)||
+      !Number.isSafeInteger(row.revision)||row.revision<0||typeof row.can_edit!=='boolean'){
+      throw Error('Could not verify billing status.');
+    }
+    seen.add(row.load_id);
+  }
+  return data;
+}

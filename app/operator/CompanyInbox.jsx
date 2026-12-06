@@ -4,6 +4,7 @@ import {usePortalClient} from './PortalSession.jsx';
 import {money,useRead} from './Step3Workspace.jsx';
 import {appointment} from './portalData.js';
 import {readCompanyToday,companyToday} from './companyToday.js';
+import {billingLabel} from './companyBilling.js';
 import CompanyDirectory from './CompanyDirectory.jsx';
 import s from './companyInbox.module.css';
 
@@ -25,7 +26,8 @@ export function InboxRefresh({onRefresh}){
 }
 const compact=value=>String(value??'').trim().toLowerCase();
 const matches=(query,...values)=>values.some(v=>compact(v).includes(query));
-const matchLoad=(l,q)=>matches(q,l.load_number,'#'+l.load_number,l.broker_name,l.pickup_address,l.delivery_address);
+const matchLoad=(l,q)=>matches(q,l.load_number,'#'+l.load_number,l.broker_name,l.pickup_address,l.delivery_address,
+  l.billing?.invoice_number,l.invoice_number,billingLabel(l.billing));
 const timeZone='America/Chicago';
 function inboxDate(value,now){
   const date=new Date(value);
@@ -43,7 +45,8 @@ function Driver({d,load,issue,now,onOpen}){
   const miles=trip&&d.mileage;
   const coverage=trip&&d.coverage;
   const invoiced=load&&d.invoicedLoads.some(l=>l.id===load.id);
-  const description=issue&&issue.loadId===load?.id?issue.title:invoiced?'Invoiced':trip?d.status:load?d.tripStates?.[load.id]?.label||d.status:d.status;
+  const paid=load?.billing?.status==='paid';
+  const description=issue&&issue.loadId===load?.id?issue.title:trip?d.status:load?d.tripStates?.[load.id]?.label||d.status:d.status;
   const gap=issue?.loadId===load?.id&&['missing-bol','missing-pod'].includes(issue?.kind);
   const location=gap?issue.detail.split(' · ')[0]:stop?.place||stop?.address||load?.delivery_address;
   const gross=load?.gross_cents!=null?money(load.gross_cents):null;
@@ -57,8 +60,10 @@ function Driver({d,load,issue,now,onOpen}){
       <span className={s.name}><b>{d.name}</b>{stamp&&<time dateTime={load.updated_at} title="Last load update · Chicago time">{stamp}</time>}<Icon name="arrow" size={14}/></span>
       {load?<span className={s.subject}><span>Load #{load.load_number} · {load.broker_name}</span>{gross&&<strong>{gross}</strong>}</span>:<span className={s.subject}>{d.operator.company_name}</span>}
       <span className={s.preview}><span>{[description,location].filter(Boolean).join(' · ')}</span>
-        {!!d.activeCount&&<span className={s.active}>{d.active?'Active':'Upcoming'}</span>}
-        {!!d.invoicedCount&&<span className={s.done}><Icon name="check" size={12}/>{d.invoicedCount} invoiced</span>}
+        {invoiced?<span className={paid?s.done:s.active}><Icon name="check" size={12}/>{paid?'Paid':'Invoiced'}</span>:<>
+          {!!d.activeCount&&<span className={s.active}>{d.active?'Active':'Upcoming'}</span>}
+          {!!d.invoicedCount&&<span className={s.done}><Icon name="check" size={12}/>{d.invoicedCount} invoiced</span>}
+        </>}
       </span>
       {upcoming&&<span className={s.appointment}>{stop.kind==='pickup'?'Pickup':'Delivery'} {stop.number} · {upcoming}</span>}
       {detail.length>0&&<span className={s.meta}>{detail.join(' · ')}</span>}
@@ -102,7 +107,22 @@ export default function CompanyInbox({operators,refresh,done,embedded,openOffice
     return ()=>{clearInterval(interval);document.removeEventListener('visibilitychange',foreground);};
   },[target]);
   const now=Math.max(clock,snapshot.value?.time||0);
-  const today=useMemo(()=>snapshot.value?companyToday(snapshot.value.value,now):null,[snapshot.value,now]);
+  // Reflect confirmed edits while navigating within one driver's inbox.
+  // A new server snapshot supersedes the local edits on refresh or re-entry.
+  const [edits,setEdits]=useState(null);
+  function onBillingChange(row){
+    const base=snapshot.value;
+    if(!base?.value.loads.some(l=>l.id===row.load_id))return;
+    setEdits(old=>{
+      const rows=old?.base===base?old.rows:base.value.billing;
+      return {base,rows:[...rows.filter(r=>r.load_id!==row.load_id),row]};
+    });
+  }
+  const today=useMemo(()=>{
+    const data=snapshot.value?.value;
+    if(!data)return null;
+    return companyToday(edits?.base===snapshot.value?{...data,billing:edits.rows}:data,now);
+  },[snapshot.value,edits,now]);
   const waiting=!today&&!snapshot.error;
   const [linkNotice,setLinkNotice]=useState('');
   useEffect(()=>{
@@ -150,7 +170,7 @@ export default function CompanyInbox({operators,refresh,done,embedded,openOffice
     <button type="button" ref={anchor} className={s.back} onClick={back}>‹ Inbox</button>
     {target.focus==='settlement'?renderSettlement(target):renderInvoice(target.loadId)}
   </section>;
-  if(target)return <CompanyDirectory operators={operators} refresh={refresh}
+  if(target)return <CompanyDirectory operators={operators} refresh={refresh} onBillingChange={onBillingChange}
     target={{...target,drafts:snapshot.value?.value.drafts,onInvoice:loadId=>setTarget({focus:'invoice',loadId})}} onExit={back} summary={today?.drivers||[]}/>;
   const q=compact(query);
   const drivers=today?.drivers||[];

@@ -260,6 +260,7 @@ export async function visit(browser, viewport, options = {}) {
       case 'rr_lease_step3_worklist':
       case 'rr_lease_step3_company_summary': data = {}; break;
       case 'rr_lease_step3_firstline_proofs':
+      case 'rr_company_billing_status':
       case 'rr_lease_pod_invoice_drafts': data = []; break;
       case 'rr_lease_driver_stop_done': {
         const body = req.postDataJSON();

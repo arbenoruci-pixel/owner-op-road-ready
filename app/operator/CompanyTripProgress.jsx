@@ -18,7 +18,7 @@ const messages={
   eligible:'Email the office to review this load and prepare the invoice for FirstLine.',
 };
 const valid=status=>Object.hasOwn(messages,status)&&!['checking','uncertain','unavailable'].includes(status);
-function InvoiceRequest({load,trip,draft,onInvoice}){
+function InvoiceRequest({load,trip,draft,onInvoice,tracking}){
   const client=usePortalClient(),lock=useRef(false);
   const [status,setStatus]=useState('checking'),[attempt,recheck]=useState(0);
   useEffect(()=>{
@@ -48,7 +48,7 @@ function InvoiceRequest({load,trip,draft,onInvoice}){
   return <div className={css.request} data-operator-update-pending={status==='submitting'||undefined}>
     <div role="status" aria-live="polite">
       {status==='accepted'&&<strong>Invoice requested</strong>}
-      {status==='invoiced'&&<strong>Invoiced{draft?.invoice_number?' · #'+draft.invoice_number.replace(/^#/,''):''}</strong>}
+      {status==='invoiced'&&<strong>{tracking?'Invoice on file':'Invoiced'}{draft?.invoice_number?' · #'+draft.invoice_number.replace(/^#/,''):''}</strong>}
       <p>{status==='submitting'?'Sending request…':messages[status]}</p>
     </div>
     {(ready||status==='submitting')&&<button className={css.send} type="button" disabled={!ready} onClick={send}>
@@ -60,7 +60,7 @@ function InvoiceRequest({load,trip,draft,onInvoice}){
   </div>;
 }
 
-export default function CompanyTripProgress({load,route,trip,draft,onInvoice}){
+export default function CompanyTripProgress({load,route,trip,draft,onInvoice,billed=false,tracking=false}){
   const drops=route.filter(s=>s.kind==='delivery');
   const steps=route.map(s=>{
     const receipt=s.kind==='delivery'&&s.pods?.length>0;
@@ -80,7 +80,7 @@ export default function CompanyTripProgress({load,route,trip,draft,onInvoice}){
       <span aria-hidden="true">{step.done?'✓':i+1}</span><b>{step.label}</b>
       <small>{i===current&&step.note==='Upcoming'?'Next stop':step.note}</small>
     </li>)}</ol>:<p>Stop details unavailable.</p>}
-    {load.billing_channel==='FIRSTLINE_FACTORED'&&trip.completed&&
-      <InvoiceRequest load={load} trip={trip} draft={draft} onInvoice={onInvoice}/>}
+    {!billed&&load.billing_channel==='FIRSTLINE_FACTORED'&&trip.completed&&
+      <InvoiceRequest load={load} tracking={tracking} trip={trip} draft={draft} onInvoice={onInvoice}/>}
   </section>;
 }
