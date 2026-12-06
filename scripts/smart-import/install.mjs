@@ -26,6 +26,7 @@ export function installSmartImport(root = process.cwd()) {
     'OfficerSimulationScreen.jsx', 'officerSimulation.css', 'officerSimulation.js',
     'MileageEvidenceCorrection.jsx', 'officerMileage.js', 'officerTeamMileage.js',
     'officerGatewayQuarter.js', 'useOfficerGatewayQuarter.js']) fs.copyFileSync(path.join(root, 'scripts/smart-import', file), path.join(root, base, file));
+  patch(base+'officerSimulation.js', "from '../hos-midnight/core.js'", "from '../../core/hos/splitReviewV110.js'");
   fs.copyFileSync(path.join(root, 'scripts/smart-import/fuelStatement.js'), path.join(root, 'source/src/modules/document-readers/fuel-receipt/fuelStatementV1103.js'));
   fs.copyFileSync(path.join(root, 'scripts/smart-import/ImportDocumentsScreen.jsx'), path.join(root, 'source/src/modules/home/ImportDocumentsScreenV110435.jsx'));
 

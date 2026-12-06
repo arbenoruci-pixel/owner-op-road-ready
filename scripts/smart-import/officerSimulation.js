@@ -1,5 +1,6 @@
-import {quarterPeriod} from './core.js';
+import {importDate,quarterPeriod} from './core.js';
 import {auditTruckKey} from './truckAuditInventory.js';
+import {completedSplitReviewer, uncovered} from '../hos-midnight/core.js';
 
 const dayMs = 86_400_000;
 const section = 'https://www.ecfr.gov/current/title-49/subtitle-B/chapter-III/subchapter-B/part-395/subpart-A/section-395.3';
@@ -49,7 +50,7 @@ function inspectDay(book,date,name,formats) {
   const form=content?.form || {};
   const units=new Set([form.truck,content?.dayForm?.truck,sig?.certificationContext?.form?.truck,book.formByDay?.[date]?.truck].map(auditTruckKey).filter(Boolean));
   const day={date,unit:units.size===1 ? [...units][0] : '',units,zone:content?.homeTimezone || '',sig:sig?.certifiedFingerprint || '',
-    events:[],reason:'',signed:false,exception:false,splitPeriods:[]};
+    events:[],reason:'',signed:false,exception:false};
   const invalid=reason=>({...day,signed:false,events:[],reason});
   if (!sig?.signed || book.certifyStatus?.[date]!=='Certified' || sig.needsRecertification || sig.changedAfterSignAt) {
     return invalid('A current driver certification is needed for this saved day.');
@@ -76,34 +77,33 @@ function inspectDay(book,date,name,formats) {
   if (cursor!==1440) day.reason='The signed day has uncovered minutes; clocks restart at each gap.';
   return day;
 }
-// Either OFF or SB can be the shorter portion. Keep a rest block intact
-// across midnight so a complete overnight rest is not flagged as a split.
-function flagPotentialSplitPeriods(days) {
-  let first=null, last=null, zone='', affected=[];
-  function finish() {
-    if (first!==null && last-first>=120 && last-first<600) {
-      for (const day of affected) day.splitPeriods.push({start:first,end:last});
-    }
-    first=null;last=null;affected=[];
-  }
+function signedDutyBlocks(days) {
+  const blocks=new Map();
+  let block;
   for (const [index,day] of days) {
-    for (const row of day.events) {
-      const start=index*1440+row.startMin, end=index*1440+row.endMin;
-      if (start!==last || zone!==day.zone || !['OFF','SB'].includes(row.status)) finish();
-      if (!['OFF','SB'].includes(row.status)) continue;
-      if (first===null) first=start;
-      if (affected.at(-1)!==day) affected.push(day);
-      last=end;zone=day.zone;
+    for (const {status,startMin,endMin} of day.events) {
+      const start=index*1440+startMin, end=index*1440+endMin;
+      if (block?.end!==start || block.zone!==day.zone) {
+        block={zone:day.zone, timeline:[], rests:[]};
+        blocks.set(start,block);
+      }
+      block.end=end;
+      block.timeline.push({status,startAbs:start,endAbs:end});
+      if (status==='OFF' || status==='SB') {
+        const previous=block.rests.at(-1);
+        if (previous?.end===start) previous.end=end;
+        else block.rests.push({start,end});
+      }
     }
   }
-  finish();
+  return blocks;
 }
 function freshClocks(at) {
   return {blockStart:at, shiftStart:null, drive:0, breakDrive:0, resting:0, nonDriving:0, cycleWork:[], restart:null};
 }
 function scopeRule(code) { return table[code] || ['Signed duty evidence','49 CFR 395.8']; }
 
-export function runOfficerSimulation({state={},driverId='',truck='',quarter,today,asOf=new Date(),standardRulesConfirmed=false,cycle=''}={}) {
+export function runOfficerSimulation({state={},driverId='',truck='',quarter,today,asOf=new Date(),standardRulesConfirmed=false,cycle='',focusDay=''}={}) {
   const period=quarterPeriod(quarter), selected=auditTruckKey(truck);
   const active=state.activeDriverId || state.teamDrivers?.[0]?.id || 'driver_primary';
   const book=driverId===active ? state : state.teamLogbooksByDriverId?.[driverId] || {};
@@ -149,7 +149,7 @@ export function runOfficerSimulation({state={},driverId='',truck='',quarter,toda
   if (finish+1<indexOf(current) && hasRecord(nextDate) && (!nextZone || nextDate<localDate(nextZone))) {
     days.set(finish+1,inspectDay(book,nextDate,name,formats));
   }
-  flagPotentialSplitPeriods(days);
+  const signedBlocks=signedDutyBlocks(days);
   function finding(day,code,title,detail,severity,startMin=null,endMin=null,source=[]) {
     const [,rule]=scopeRule(code), id=[driverId,selected,day.date,code,startMin??''].join('|');
     findings.push({id,code,date:day.date,severity,title,detail,rule,sourceUrl:table[code]?section:logsRule,
@@ -159,7 +159,7 @@ export function runOfficerSimulation({state={},driverId='',truck='',quarter,toda
   let clocks=null, lastEnd=null,lastZone='', unknownShift=false, unknownCycle=false;
   for (const [i,day] of days) {
     if (i>finish) break;
-    const inScope=i>=start && day.units.has(selected);
+    const inScope=i>=start && day.units.has(selected) && (!focusDay || day.date===focusDay);
     if (inScope && day.reason) finding(day,'records','Review duty record',day.reason,'review',null,null);
     // Explicitly discarded or unsigned days form a gap and cannot carry a clock.
     if (!day.signed || !day.events.length) {clocks=null;continue;}
@@ -185,16 +185,33 @@ export function runOfficerSimulation({state={},driverId='',truck='',quarter,toda
       if(e.status==='D') {
         function exceed(code,atLimit,explanation) {
           if (!inScope || day.unit!==selected || end<=atLimit) return;
-          const from=Math.max(at,atLimit)-i*1440;
-          const checkSplit=(code==='drive'||code==='window') && Array.from(days.values()).some(d=>
-            d.splitPeriods.some(rest=>rest.start>=c.shiftStart && rest.end<=at));
+          const from=Math.max(at,atLimit);
+          const splitType=code==='drive'?'drive11':code==='window'?'window14':null;
+          const block=signedBlocks.get(c.blockStart);
+          const checkSplit=splitType && block.rests.some(rest=>rest.start>=c.shiftStart && rest.end<=at &&
+            rest.end-rest.start>=120 && rest.end-rest.start<600);
+          let ranges=[[from,end]];
+          if (checkSplit) {
+            // The shift clock starts only after a witnessed full reset. Do not
+            // let unknown work before the first such reset supply a split.
+            const firstReset=block.rests.find(rest=>rest.end-rest.start>=600);
+            block.review ??= completedSplitReviewer(block.timeline.filter(row=>row.startAbs>=firstReset.start));
+            ranges=block.review(splitType,from,end);
+            if (!ranges.length) return;
+          }
           const possibleException=adjacent.some(x=>x?.exception);
           const severity=standardRulesConfirmed===true && !checkSplit && !possibleException ? 'violation':'review';
           const evidenceStart=code==='cycle'?earliest:c.blockStart;
-          const source=Array.from(days.entries()).filter(([ix])=>ix<=i && (ix+1)*1440>evidenceStart).map(([,d])=>[d.date,d.sig]);
-          const detail=explanation+' Driving recorded '+minuteLabel(from)+'–'+minuteLabel(e.endMin)+' '+day.zone+'.'+
-            (checkSplit?' Verify a possible split-sleeper calculation.':'')+(possibleException?' An exception is mentioned in the surrounding log.':'');
-          finding(day,code,scopeRule(code)[0],detail,severity,from,e.endMin,source);
+          const evidenceEnd=checkSplit ? block.end : end;
+          const source=Array.from(days.entries()).filter(([ix])=>ix*1440<evidenceEnd && (ix+1)*1440>evidenceStart).map(([,d])=>[d.date,d.sig]);
+          for (const [rangeStart,rangeEnd] of ranges) {
+            const startMin=rangeStart-i*1440, endMin=rangeEnd-i*1440;
+            const detail=(checkSplit?'Before split adjustment: ':'')+explanation+
+              ' Driving to review '+minuteLabel(startMin)+'–'+minuteLabel(endMin)+' '+day.zone+'.'+
+              (checkSplit?' The signed records do not establish split-sleeper coverage for these minutes.':'')+
+              (possibleException?' An exception is mentioned in the surrounding log.':'');
+            finding(day,code,scopeRule(code)[0],detail,severity,startMin,endMin,source);
+          }
         }
         if (c.shiftStart!==null) {
           exceed('drive',at+Math.max(0,660-c.drive),'Accumulated driving at the end of this interval: '+minutes(c.drive+span)+'.');
@@ -216,4 +233,31 @@ export function runOfficerSimulation({state={},driverId='',truck='',quarter,toda
   if (unknownCycle) limits.push('Some cycle checks need the preceding signed duty days or a documented 34-hour restart.');
   if (coverage.missingDates.length) limits.push('Dates with no attributable saved day do not establish a duty violation.');
   return output;
+}
+
+// The daily review can see more events than the signed audit, including an
+// unsigned rest on the following day. Keep unresolved signed evidence visible
+// even when the current timeline already shows a qualifying or provisional pair.
+export function signedDayWindowFindings(state,day,asOf=new Date()) {
+  const signature=state.signatureByDay?.[day];
+  if (!signature?.signed || state.certifyStatus?.[day]!=='Certified' || !signature.certifiedContent ||
+      signature.needsRecertification || signature.changedAfterSignAt || !day || importDate(day)!==day) return [];
+  const truck=signature.certifiedContent.form?.truck || signature.certifiedContent.dayForm?.truck;
+  if (!truck) return [];
+  const driverId=state.activeDriverId || state.teamDrivers?.[0]?.id || 'driver_primary';
+  const quarter=day.slice(0,4)+'-Q'+Math.ceil(Number(day.slice(5,7))/3);
+  const audit=runOfficerSimulation({state,driverId,truck,quarter,asOf,focusDay:day});
+  return audit.findings.filter(f=>f.code==='window' || f.code==='drive');
+}
+
+export function additionalSignedWindowRanges(findings,localRanges,events) {
+  return findings.flatMap(finding=>{
+    const type=finding.code==='window'?'window14':'drive11';
+    const shown=localRanges.filter(range=>range.type===type).map(range=>[range.startMin,range.endMin]);
+    return uncovered(finding.startMin,finding.endMin,shown).map(([startMin,endMin])=>{
+      const event=events.find(row=>row.status==='D' && row.startMin<=startMin && startMin<row.endMin);
+      const text=finding.title+' · '+minuteLabel(startMin)+'–'+minuteLabel(endMin)+' · Signed records';
+      return {type,startMin,endMin,eventId:event?.id || '',text,detail:finding.detail,signedEvidence:true};
+    });
+  });
 }

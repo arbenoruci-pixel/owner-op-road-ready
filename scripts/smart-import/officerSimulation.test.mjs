@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {runOfficerSimulation} from './officerSimulation.js';
+import {runOfficerSimulation,signedDayWindowFindings,additionalSignedWindowRanges} from './officerSimulation.js';
 import {createCertificationRecord} from '../../source/src/modules/logbook/certificationV110.js';
 
 const first='2026-07-01', previous='2026-06-30';
@@ -95,4 +95,54 @@ test('the current driver day in the home terminal is never counted as a complete
   const r=checks(s,{today:'2026-07-02',asOf:new Date('2026-07-02T05:15:00Z')});
   assert.equal(r.scopeDays,0);
   assert.equal(r.checkedDays,0);
+});
+
+function splitDuty({extraDrive=0,morning='OFF',night=359}={}) {
+  const rows=[event(morning,0,421),event('ON',421,437),event('D',437,466),event('ON',466,529),
+    event('D',529,602),event('SB',602,756),event('ON',756,771),event('D',771,978),
+    event('OFF',978,1008),event('D',1008,1353+extraDrive),event('SB',1353+extraDrive,1440)];
+  return [[previous,[event('OFF',0,1440)]],[first,rows],
+    ['2026-07-02',[event('SB',0,night+extraDrive),event('ON',night+extraDrive,600),event('OFF',600,1440)]]];
+}
+
+test('qualified overnight rest clears the 21:01–22:33 window from the quarter and the daily signed review',()=>{
+  for (const morning of ['SB','OFF']) {
+    const state=fixture(splitDuty({morning})), before=structuredClone(state);
+    assert.deepEqual(codes(checks(state),'window'),[]);
+    assert.deepEqual(signedDayWindowFindings(state,first,settings.asOf),[]);
+    assert.deepEqual(state,before);
+  }
+});
+
+test('pending, missing, unsigned or disconnected rest does not clear signed driving; daily shows the identical time',()=>{
+  const next='2026-07-02';
+  for (const mode of ['short','missing','unsigned','gap','timezone','changed']) {
+    const entries=splitDuty({night:mode==='short'?358:359});
+    if(mode==='missing') entries.pop();
+    if(mode==='gap') entries[2][1][0].startMin=1;
+    const state=fixture(entries);
+    if(mode==='unsigned') state.certifyStatus[next]='Needs signature';
+    if(mode==='changed') state.signatureByDay[next].certifiedContent.events[0].endMin++;
+    if(mode==='timezone') {
+      state.homeTerminalTimeZone='America/Chicago';
+      delete state.signatureByDay[next];
+      state.signatureByDay[next]=createCertificationRecord(state,next,{driverName:'Driver A',signatureDataUrl:'fixture',now:11});
+    }
+    const quarter=codes(checks(state),'window').filter(f=>f.date===first);
+    const daily=signedDayWindowFindings(state,first,settings.asOf);
+    assert.deepEqual(quarter.map(f=>[f.startMin,f.endMin]),[[1261,1353]],mode);
+    assert.deepEqual(daily.map(f=>[f.code,f.startMin,f.endMin]),[['window',1261,1353]],mode);
+    const events=[{id:'other',status:'D',startMin:1200,endMin:1261},{id:'review',status:'D',startMin:1261,endMin:1353}];
+    const [warning]=additionalSignedWindowRanges(daily,[],events);
+    assert.equal(warning.eventId,'review');assert.equal(warning.signedEvidence,true);
+    assert.deepEqual(additionalSignedWindowRanges(daily,[{type:'window14',startMin:1250,endMin:1353}],events),[]);
+    assert.deepEqual(additionalSignedWindowRanges(daily,[{type:'window14',startMin:1300,endMin:1310}],events)
+      .map(r=>[r.startMin,r.endMin]),[[1261,1300],[1310,1353]]);
+  }
+});
+
+test('a real one-minute 11-hour excess survives a completed 14-hour split',()=>{
+  const state=fixture(splitDuty({extraDrive:7}));
+  assert.deepEqual(codes(checks(state),'window'),[]);
+  assert.deepEqual(codes(checks(state),'drive').map(f=>[f.startMin,f.endMin]),[[1359,1360]]);
 });

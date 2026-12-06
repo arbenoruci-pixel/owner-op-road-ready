@@ -364,7 +364,7 @@ function mergeIntervals(intervals) {
   return merged;
 }
 
-function uncovered(start,end,covered) {
+export function uncovered(start,end,covered) {
   let fragments=[[start,end]];
   for(const [s,e] of covered)fragments=fragments.flatMap(([a,b])=>{
     if(e<=a||s>=b)return [[a,b]];
@@ -398,6 +398,16 @@ function coverageForPairs(pairs,rows,nowAbs) {
     }
   }
   return {drive11:mergeIntervals(driveCoverage),window14:mergeIntervals(shiftCoverage)};
+}
+
+// A historical audit can clear minutes only with completed pairs from one
+// continuous run of signed events. Reuse the daily review's selected lineage
+// and calculate its coverage once for every finding in that run.
+export function completedSplitReviewer(timeline) {
+  const observedEnd=timeline.at(-1).endAbs;
+  const proofs=proofSet(timeline,observedEnd,false);
+  const covered=coverageForPairs(proofs.completed,proofs.rows,observedEnd);
+  return (type,start,end)=>uncovered(start,end,covered[type]);
 }
 
 /** Only subtract proven legal portions from one consistent pairing lineage.

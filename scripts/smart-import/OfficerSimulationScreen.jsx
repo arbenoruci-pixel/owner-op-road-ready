@@ -155,7 +155,7 @@ export default function OfficerSimulationScreen({account,state,truck,driverId,dr
       {revision>0 && <p role="status">Rechecked saved duty records.</p>}
     </div>
     <div className="rr-officer-settings">
-      <label><input type="checkbox" checked={standardRulesConfirmed} disabled={profile?.dot===false} onChange={e=>changeRules({standard:e.target.checked})}/><span>Standard interstate property-carrier rules applied throughout these dates, with no exceptions or split sleeper periods.</span></label>
+      <label><input type="checkbox" checked={standardRulesConfirmed} disabled={profile?.dot===false} onChange={e=>changeRules({standard:e.target.checked})}/><span>Standard interstate property-carrier rules applied throughout these dates. Qualifying split-sleeper periods are included. No other exceptions applied.</span></label>
       {profile?.dot===false && <p>Federal DOT applicability is marked outside scope. Review that setting under DOT documents if needed.</p>}
       <label className="rr-officer-cycle">Driver’s cycle<select value={cycle} onChange={e=>changeRules({cycle:e.target.value})}><option value="">Unconfirmed</option><option value="60/7">60 hours / 7 days</option><option value="70/8">70 hours / 8 days</option></select></label>
       {rulesNotice && <small role="status">{rulesNotice}</small>}
