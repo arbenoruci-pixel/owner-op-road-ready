@@ -165,3 +165,7 @@
 [data-theme='light'] .readerGroup[data-tone="warning"],[data-theme='light'] .readerGroup[data-tone="timing"] {--tone:#795100;}
 [data-theme='light'] .readerGroup[data-tone="paper"] {--tone:#195789;}
 [data-theme='light'] .readerGroup[data-tone="contact"] {--tone:#146251;}
+
+.arrival details.pickupArrival {border:0;background:transparent;padding:0}
+.arrival .pickupArrival summary {cursor:pointer;min-height:44px;padding:12px 4px;color:#a6bdd8;font-size:.95rem}
+.arrival .pickupArrival[open] {display:grid;gap:8px}

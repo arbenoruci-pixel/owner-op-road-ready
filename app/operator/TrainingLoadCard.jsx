@@ -74,9 +74,23 @@ function References({rows,label}) {
 }
 
 function TrainingStop({label, kind, place, view, at, zone, schedule, note, guided,
-  expanded, current, position, total, progress, finished, onExpand, onCollapse, summaryRef, children}) {
+  paperwork, expanded, current, position, total, progress, finished, onExpand, onCollapse, summaryRef, children}) {
   const {address,mapsHref,rawAddress,references} = view;
   const city = locality(address);
+  const locationDetails=<>
+        <div className={css.placeRow}>
+          {mapsHref ? <a className={css.maps} aria-label={'Open ' + label.toLowerCase() + ' in Google Maps: ' + address}
+            href={mapsHref} target="_blank" rel="noreferrer">
+            <span className={css.address}>{address}</span>
+            <span className={css.mapLabel}><StopIcon kind="maps"/><span className={css.visuallyHidden}>Maps</span></span>
+          </a> : <span className={css.address}>
+            {rawAddress && rawAddress !== place && <span>{rawAddress}<br/></span>}
+            Confirm the street address with dispatch.
+          </span>}
+          {address && <CopyButton value={address} label={label.toLowerCase() + ' address'}/>}
+        </div>
+        <References rows={references} label={label}/>
+  </>;
   return <li className={css.stop} value={position} data-current={current || undefined} data-finished={finished || undefined} data-progress={progress}>
     <details className={css.stopDetails} open={expanded} onToggle={event => {
       // Notification deep links can also open a stop through its native disclosure.
@@ -96,18 +110,7 @@ function TrainingStop({label, kind, place, view, at, zone, schedule, note, guide
         <span className={css.chevron} aria-hidden="true"/>
       </summary>
       <div className={css.stopBody}>
-        <div className={css.placeRow}>
-          {mapsHref ? <a className={css.maps} aria-label={'Open ' + label.toLowerCase() + ' in Google Maps: ' + address}
-            href={mapsHref} target="_blank" rel="noreferrer">
-            <span className={css.address}>{address}</span>
-            <span className={css.mapLabel}><StopIcon kind="maps"/><span className={css.visuallyHidden}>Maps</span></span>
-          </a> : <span className={css.address}>
-            {rawAddress && rawAddress !== place && <span>{rawAddress}<br/></span>}
-            Confirm the street address with dispatch.
-          </span>}
-          {address && <CopyButton value={address} label={label.toLowerCase() + ' address'}/>}
-        </div>
-        <References rows={references} label={label}/>
+        {paperwork ? <details className={css.pickupLocation}><summary>Pickup address &amp; numbers</summary>{locationDetails}</details> : locationDetails}
         {children}
         {note && !guided && <details className={css.stopNotes}>
           <summary>{label} instructions</summary><p>{note}</p>
@@ -117,7 +120,7 @@ function TrainingStop({label, kind, place, view, at, zone, schedule, note, guide
   </li>;
 }
 
-export default function LoadCard({load, previous, route, routeError, stopControls, arrivalActive, status, podStatus,
+export default function LoadCard({pickupReceipt,load, previous, route, routeError, stopControls, arrivalActive, status, podStatus,
   controls, initialOpen, gross, completed=false, correction=false, completionIssues=[], issueStopKeys, brokerAction, children,
   displayMode, documents, pods, finishedAt, driverPreview=false}) {
   const [detentionSummary,setDetentionSummary] = useState(null);
@@ -280,6 +283,7 @@ export default function LoadCard({load, previous, route, routeError, stopControl
           {stops.map(stop => <span key={stopKey(stop)} data-stage={isFinished(stop) ? 'done' : stop === first ? 'current' : undefined}/>)}
         </div>
         <small>{finishedCount} of {stops.length} stops complete</small>
+        {pickupReceipt && <strong role="status" className={css.pickupReceipt}>✓ {pickupReceipt.label} · {pickupReceipt.receipt}</strong>}
       </div>}
       {!stops.length && <p role="status">Loading route…</p>}
       {showHistoryDetail ? cardOpen && <CompletedLoadDetail load={load} routeTitle={routeTitle} stops={stops} documents={documents} pods={pods || []}
@@ -296,12 +300,13 @@ export default function LoadCard({load, previous, route, routeError, stopControl
           const phoneTools = brokerAction?.(stop,view.facilityCalls);
           const progress = stop===reopened ? 'Loading in progress' : needsCorrection(stop) ? 'POD correction' : hasIssue(stop) ? (isPickup ? 'Completion missing' : 'POD missing') : finished ? 'Completed' :
             stop.arrivalNeedsReview ? 'Review arrival' : reportedAt(stop) ? 'Arrived' : stop === expected ? 'Next stop' : 'Upcoming';
-          return <TrainingStop key={stopKey(stop)} {...details} label={label} current={stop === first}
+          const paperwork=Boolean(isPickup && active && (stop.terminalProgress?.checkedInAt || stop.pickupReopened) && !stop.arrivalNeedsReview);
+          return <TrainingStop paperwork={paperwork} key={stopKey(stop)} {...details} label={label} current={stop === first}
             position={stops.indexOf(stop) + 1} total={stops.length} expanded={expandedKey === stopKey(stop)}
             onExpand={() => selectStop(stopKey(stop))} onCollapse={() => selectStop(stopKey(stop) === currentKey ? null : currentKey)}
             summaryRef={stop === first ? currentHeading : stop === lastFinished ? completedHeading : undefined} finished={finished} progress={progress} view={view} guided={Boolean(stop.key && (arrivalActive || stop.arrivedAt))} place={view.place || (rehearsal ? trainingPlace : null)}>
-            {phoneTools && <div className={css.contactRow} role="group" aria-label={label+' phone numbers'}>{phoneTools}</div>}
-            {stop.key && stopControls ? stopControls(stop,label,null) : null}
+            {phoneTools && !paperwork && <div className={css.contactRow} role="group" aria-label={label+' phone numbers'}>{phoneTools}</div>}
+            {stop.key && stopControls ? stopControls(stop,label,paperwork?phoneTools:null) : null}
             {rehearsal && !isPickup && <p className={css.note}>Check in at <b>Lot 2</b>. Wait for release before going to the plant.</p>}
           </TrainingStop>;
         })}

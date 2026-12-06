@@ -42,8 +42,19 @@ export async function filePickupAttachment(client, loadId, stopKey, file, reques
 
 // Keep every original that fits. Work on one image at a time to limit mobile memory.
 export async function preparePickupFiles(file) {
+  return prepareFiles(file, false);
+}
+
+// Leave room in the pickup email for other BOL pages, cargo and seal.
+// Preserve the entire frame. Never compress an existing PDF or a small photo.
+export async function prepareWizardFiles(file) {
+  return prepareFiles(file, true);
+}
+
+async function prepareFiles(file, forMail) {
   const mime = sourceMime(file);
-  if (bolFileTypes.includes(mime) && file.size > 0 && file.size <= MAX_BOL_BYTES) return [file];
+  const budget = forMail && mime !== 'application/pdf' ? 550_000 : MAX_BOL_BYTES;
+  if (bolFileTypes.includes(mime) && file.size > 0 && file.size <= budget) return [file];
   if (mime === 'application/pdf' && file.size > MAX_BOL_BYTES) return splitPickupPdf(file);
   if (!file.size || !['image/jpeg','image/png','image/webp','image/heic','image/heif'].includes(mime)) {
     throw Error('Choose a PDF or a supported photo.');
@@ -58,7 +69,10 @@ export async function preparePickupFiles(file) {
       image.src = url;
     });
     const longest = Math.max(image.naturalWidth,image.naturalHeight);
-    for (const [edge, quality] of [[3400,.91],[2800,.86],[2400,.8],[1900,.78]]) {
+    const attempts = forMail
+      ? [[2200,.88],[2000,.84],[1800,.8],[1600,.76],[1600,.69]]
+      : [[3400,.91],[2800,.86],[2400,.8],[1900,.78]];
+    for (const [edge, quality] of attempts) {
       const ratio = Math.min(1,edge/longest);
       canvas.width = Math.max(1,Math.round(image.naturalWidth*ratio));
       canvas.height = Math.max(1,Math.round(image.naturalHeight*ratio));
@@ -69,7 +83,10 @@ export async function preparePickupFiles(file) {
       ctx.imageSmoothingQuality = 'high';
       ctx.drawImage(image,0,0,canvas.width,canvas.height);
       const jpeg = await new Promise(resolve => canvas.toBlob(resolve,'image/jpeg',quality));
-      if (jpeg?.size && jpeg.type === 'image/jpeg' && jpeg.size <= MAX_BOL_BYTES) {
+      const last = quality === attempts.at(-1)[1];
+      // On dense pages, prioritize legibility and let Review show the actual size.
+      if (jpeg?.size && jpeg.type === 'image/jpeg' && jpeg.size <= (last ? MAX_BOL_BYTES : budget)) {
+        if (forMail && bolFileTypes.includes(mime) && file.size <= jpeg.size) return [file];
         return [new File([jpeg],file.name.replace(/\.[^.]*$/,'').slice(0,246)+'.jpg',{type:jpeg.type})];
       }
     }

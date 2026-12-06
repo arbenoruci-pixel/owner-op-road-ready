@@ -32,6 +32,9 @@ function bolFiles() {
 async function journey({office=false,reopened=false}={}) {
   const finished=office||reopened;
   const loadingUpdates=[];
+  let releasePhoto;
+  const blocked=new Promise(resolve=>{releasePhoto=resolve;});
+  let rejectedPage=null;
   const fixture=await visit(browser,{width:375,height:667},{
     profile:office?'carrier':undefined,broker:false,pickupTools:true,
     configureStops(stops) {
@@ -41,7 +44,15 @@ async function journey({office=false,reopened=false}={}) {
     },
     async intercept({req,url,route,stops}) {
       const rpc=url.pathname.split('/').pop();
-      if (req.method()!=='POST'||!['rr_driver_terminal_step','rr_pickup_attachments','rr_pickup_attachment_file','rr_pickup_loading'].includes(rpc)) return false;
+      if (req.method()==='POST'&&rpc==='rr_lease_download_chunk') {
+        const body=req.postDataJSON();
+        const index=saved.findIndex(d=>d.id===body.p_document_id);
+        assert.ok(index>=0);
+        assert.equal(body.p_index,0);
+        await route.fulfill({json:uploads[index].p_base64});
+        return true;
+      }
+      if (req.method()!=='POST'||!['rr_driver_terminal_step','rr_pickup_attachments','rr_pickup_attachment_file','rr_pickup_loading','rr_pickup_mail_status'].includes(rpc)) return false;
       const body=req.postDataJSON();
       assert.equal(body.p_load_id,loadId);
       assert.equal(body.p_stop_key,pickupKey);
@@ -55,6 +66,9 @@ async function journey({office=false,reopened=false}={}) {
         actions.push(body.p_action);
         stops[0].terminalProgress.handledAt=now();
         data=stops[0];
+      } else if (rpc==='rr_pickup_mail_status') {
+        data={status:'unavailable',recipient:null,cc:'driver@example.test',sentAt:null,source:null,
+          loadNumber:'FIX-100',awaitBrokerOk:false,documentIds:[],reason:'Ask dispatch to confirm the broker email.'};
       } else if (rpc==='rr_pickup_loading') {
         assert.equal(reopened,true);
         assert.deepEqual(body,{p_load_id:loadId,p_stop_key:pickupKey,p_open:false});
@@ -69,6 +83,15 @@ async function journey({office=false,reopened=false}={}) {
         assert.equal(body.p_mime,'image/png');
         const bytes=Buffer.from(body.p_base64,'base64');
         assert.equal(body.p_sha256,createHash('sha256').update(bytes).digest('hex'));
+        if (body.p_file_name==='page-2.png') {
+          if (!rejectedPage) {
+            rejectedPage=body;
+            await route.fulfill({status:503,json:{message:'Fixture missed the upload acknowledgment.'}});
+            return true;
+          }
+          assert.deepEqual(body,rejectedPage,'Retry must preserve the attachment and its original request ID.');
+        }
+        if (body.p_kind==='cargo') await blocked;
         uploads.push(body);
         data={id:'00000000-0000-4000-8000-'+String(100+uploads.length).padStart(12,'0'),load_id:loadId,
           kind:body.p_kind==='bol'?'bol':'supporting',attachment_kind:body.p_kind,
@@ -85,29 +108,30 @@ async function journey({office=false,reopened=false}={}) {
   try {
     const stop=stops[0];
     const pickup=page.locator('li > details').filter({has:page.locator('summary').filter({hasText:stop.place})}).first();
-    const panel=page.locator('[id="rr-pickup-bol-'+loadId+'-'+pickupKey+'"]');
+    const panel=pickup.locator('[data-pickup-wizard]');
     const queued=panel.locator('[data-pickup-queued]');
     const rows=panel.locator('[data-pickup-saved]');
     const camera=panel.getByLabel('Take BOL photo',{exact:true});
     const choose=kind=>panel.getByLabel('Choose pickup '+kind+' file',{exact:true});
     if (reopened) {
       const {arrivedAt,doneAt,terminalProgress}=structuredClone(stop);
-      await panel.getByText('Loading in progress',{exact:true}).waitFor();
-      await rows.nth(4).waitFor();
+      await rows.nth(3).waitFor();
       const firstStop=page.locator('li[data-progress] > details > summary').first();
       assert.ok((await firstStop.innerText()).includes(stop.place),'Reopened pickup is first in the guide.');
-      const finish=button(panel,'Finish pickup documents');
-      await button(panel,'Cargo').tap();
+      await button(panel,'Continue to photos').tap();
+      await panel.locator('[data-pickup-saved="seal"]').waitFor();
       await choose('Cargo').setInputFiles(await photo(page,'cargo.png','#552277'));
-      await queued.first().waitFor();
-      assert.equal(await finish.isDisabled(),true);
-      await button(panel,'Upload 1 file').tap();
-      await rows.nth(5).waitFor();
+      await panel.locator('[data-pickup-queued="cargo"]').waitFor();
+      assert.equal(await button(panel,'Review & send').isDisabled(),true,'Wait for all uploads before reviewing.');
+      releasePhoto();
+      await panel.locator('[data-pickup-saved="cargo"]').waitFor();
       assert.equal(uploads.at(-1).p_kind,'cargo');
       assert.equal(stop.bolFiles.length,4);
       assert.deepEqual(loadingUpdates,[],'Adding a photo keeps the pickup open.');
-      await finish.tap();
-      await finish.waitFor({state:'detached'});
+      await button(panel,'Review & send').tap();
+      await button(panel,'Finish without email').tap();
+      await button(panel,'Finish pickup').tap();
+      await page.locator('li[data-current] > details > summary').filter({hasText:stops[1].place}).waitFor();
       assert.equal(stop.pickupReopened,false);
       assert.deepEqual({arrivedAt:stop.arrivedAt,doneAt:stop.doneAt,terminalProgress:stop.terminalProgress},
         {arrivedAt,doneAt,terminalProgress},'Filing additional paperwork preserves all pickup times.');
@@ -117,46 +141,59 @@ async function journey({office=false,reopened=false}={}) {
       await page.getByLabel('Workspace').selectOption(operatorId);
       await pickup.locator('summary').first().waitFor();
       if (!await pickup.evaluate(el=>el.open)) await pickup.locator('summary').first().tap();
-      await button(pickup,'Add BOL').tap();
-      await rows.nth(2).waitFor();
-      assert.equal(await button(pickup,'Add POD').isDisabled(),true);
+      await button(pickup,'View pickup files').tap();
+      await rows.nth(1).waitFor();
+      assert.equal(await pickup.getByRole('button',{name:'Add POD',disabled:false}).count(),0);
       assert.equal(await page.locator('button:enabled').filter({hasText:'Arrive at receiver'}).count(),0);
       const completedAt=stop.doneAt;
       await choose('BOL').setInputFiles([await photo(page,'page-3.png','#2452ee'),await photo(page,'page-4.png','#03abaa')]);
-      await queued.nth(1).waitFor();
-      await button(panel,'Upload 2 files').tap();
-      await rows.nth(4).waitFor();
+      await rows.nth(3).waitFor();
       assert.equal(stop.doneAt,completedAt);
       assert.equal(await panel.getByRole('button',{name:/Email BOL|Share BOL/,disabled:false}).count(),0);
       assert.deepEqual(uploads.map(u=>u.p_kind),['bol','bol','seal','bol','bol']);
     } else {
-      await button(pickup,'Confirm loaded').tap();
+      await pickup.locator('[data-pickup-wizard="1"]').waitFor();
+      await panel.getByText('Loading in progress',{exact:true}).waitFor();
+      assert.equal(await pickup.getByRole('button',{name:/^Add BOL$|^Email broker$|^Add POD$/}).count(),0);
+      if (process.env.QA_SCREEN_DIR) await panel.screenshot({path:process.env.QA_SCREEN_DIR+'/pickup-wizard-1.png'});
+      await button(pickup,'Loading done').tap();
       // A successful load confirmation must expose the uploader immediately, even without a broker email.
-      await button(panel,'Seal').waitFor();
+      await button(panel,'Scan BOL').waitFor();
+      await button(panel,'Back').tap();
+      await button(panel,'Continue to BOL').tap();
+      await button(panel,'Scan BOL').waitFor();
+      assert.deepEqual(actions,['handled'],'Returning to step 1 must not retime loading.');
       assert.equal(await choose('BOL').evaluate(el=>el.multiple),true);
       const first=await photo(page,'page-1.png','#f5e663');
       assert.equal(await camera.getAttribute('capture'),'environment');
       await camera.setInputFiles(first);
-      await queued.first().waitFor();
-      await button(panel,'Save BOL').tap();
       await rows.first().waitFor();
       assert.equal(await page.getByRole('dialog').count(),0,'Saving a photo must leave the uploader available.');
       assert.equal(uploads[0].p_base64,first.buffer.toString('base64'));
+      await rows.first().getByRole('button',{name:/Preview/}).tap();
+      const preview=page.getByRole('dialog',{name:'page-1.png'});
+      await preview.getByRole('img',{name:'page-1.png'}).waitFor();
+      await button(preview,'Close').tap();
       await camera.setInputFiles(await photo(page,'page-2.png','#17aa66'));
-      await queued.first().waitFor();
-      await button(panel,'Seal').tap();
+      await button(panel,'Retry page-2.png').waitFor();
+      assert.equal(await button(panel,'Continue to photos').isDisabled(),true);
+      assert.equal(uploads.length,1);
+      await button(panel,'Retry page-2.png').tap();
+      await rows.nth(1).waitFor();
+      await button(panel,'Continue to photos').tap();
+      await button(panel,'Add seal photo').waitFor();
       await choose('Seal').setInputFiles(await photo(page,'seal.png','#b13344'));
-      await queued.nth(1).waitFor();
-      assert.equal(uploads.length,1,'The second page and seal stay queued until upload.');
-      await button(panel,'Upload 2 files').tap();
-      await rows.nth(2).waitFor();
+      await panel.locator('[data-pickup-saved="seal"]').waitFor();
       await queued.first().waitFor({state:'detached'});
       assert.deepEqual(uploads.map(u=>[u.p_file_name,u.p_kind]),[['page-1.png','bol'],['page-2.png','bol'],['seal.png','seal']]);
       assert.equal(stop.doneAt,null,'Adding documents cannot silently complete the pickup.');
       await page.reload();
-      await button(pickup,'Add BOL').first().tap();
-      await rows.nth(2).waitFor();
-      assert.equal(await rows.count(),3);
+      await panel.waitFor();
+      if (await panel.getAttribute('data-pickup-wizard')==='3') await button(panel,'Back').tap();
+      await rows.nth(1).waitFor();
+      assert.equal(await rows.count(),2);
+      await button(panel,'Continue to photos').tap();
+      await panel.locator('[data-pickup-saved="seal"]').waitFor();
       assert.deepEqual(stop.bolFiles.map(b=>b.name),['page-1.png','page-2.png']);
     }
     assert.equal(new Set(uploads.map(u=>u.p_request_id)).size,uploads.length);
@@ -172,7 +209,7 @@ async function journey({office=false,reopened=false}={}) {
   } catch(error) {
     console.error((await page.locator('body').innerText()).slice(0,3600));
     throw error;
-  } finally {await context.close();}
+  } finally {releasePhoto();await context.close();}
 }
 
 try {

@@ -137,3 +137,7 @@
   .card[open]:not([data-compact]) > .inside {display:grid;grid-template-columns:minmax(0,1fr);}
   .inside > .progress, .inside > .timeline {order:-1;}
 }
+.stopBody details.pickupLocation {padding:0;background:transparent;border:0}
+.stopBody details.pickupLocation summary {cursor:pointer;padding:12px 0;min-height:44px;font-size:.93rem;color:#a6bdd8}
+.progress:has(.pickupReceipt) {flex-wrap:wrap}
+.progress .pickupReceipt {flex:1 0 100%;color:#62e2b7;font-size:.91rem;line-height:1.35}

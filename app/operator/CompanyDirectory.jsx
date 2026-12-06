@@ -11,6 +11,7 @@ import {companyLoadDraft,dispatchChanges,loadFieldsEdit,ruleFields,stopFields} f
 import CompanyTripProgress from './CompanyTripProgress.jsx';
 import CompanyBilling from './CompanyBilling.jsx';
 import PickupBol from './PickupBol.jsx';
+import PickupWizard from './PickupWizard.jsx';
 import DriverPay from './DriverPay.jsx';
 import CompanyFreightWeek from './CompanyFreightWeek.jsx';
 import {billingLabel,isBilled,readCompanyBilling} from './companyBilling.js';
@@ -188,6 +189,9 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
       {viewerId && viewerId===operator.carrier_user_id && load.load_type==='FREIGHT' &&
         ['assigned','picked_up'].includes(load.status) && !trip?.completed &&
         route.filter(stop=>stop.kind==='pickup').map(stop=>
+          stop.terminalProgress?.handledAt && !stop.arrivalNeedsReview ?
+          <PickupWizard key={load.id+':'+stop.key} client={c} office load={load} stop={stop} label={stopName(stop)}
+            onChanged={()=>setVersion(v=>v+1)}/> :
           <PickupBol key={stop.key} office load={load} stop={stop} label={stopName(stop)}
             autoOpen={Boolean(stop.pickupReopened || (stop.key===stopKey && target?.issue==='missing-bol'))}
             onSaved={()=>setVersion(v=>v+1)}/>)}

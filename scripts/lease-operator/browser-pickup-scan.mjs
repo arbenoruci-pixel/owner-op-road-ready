@@ -5,12 +5,24 @@ import {PDFDocument} from 'pdf-lib';
 import {visit} from './browser-arrival-email.mjs';
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const browser=await chromium.launch({executablePath:process.env.TEST_CHROMIUM_PATH || undefined,headless:true});
-const files=[],counts=[];
-try {
+async function run(wizard) {
+  const files=[],counts=[];
   const fixture=await visit(browser,{width:375,height:667},{
     pickupTools:true,broker:false,
+    configureStops(stops) {
+      if (!wizard) return;
+      const at=new Date().toISOString();
+      Object.assign(stops[0],{key:'1'.repeat(32)+'-1',arrivedAt:at,terminalWorkflow:true,
+        terminalRules:{sendDocument:true,awaitBrokerOk:false},terminalProgress:{checkedInAt:at,handledAt:at},bolFiles:[]});
+    },
     async intercept({url,req,route,stops}) {
       const name=url.pathname.split('/').at(-1);
+      if (req.method()!=='POST') return false;
+      if (wizard && name==='rr_pickup_mail_status') {
+        await route.fulfill({json:{status:'unavailable',reason:'Missing broker email.',cc:'driver@example.test',
+          recipient:null,loadNumber:'FIX-100',awaitBrokerOk:false,documentIds:[]}});
+        return true;
+      }
       if(!['rr_pickup_attachments','rr_pickup_attachment_file'].includes(name))return false;
       const args=req.postDataJSON();
       assert.equal(args.p_stop_key,stops[0].key);
@@ -32,8 +44,8 @@ try {
   });
   const {page,context}=fixture;
   const tap=(root,name)=>root.getByRole('button',{name,exact:true}).first().click();
-  await tap(page,'Add BOL');
-  await tap(page,'Scan BOL');
+  if (!wizard) await tap(page,'Add BOL');
+  await tap(wizard?page.locator('[data-pickup-wizard="2"]'):page,'Scan BOL');
   const scanner=page.getByRole('dialog',{name:'BOL scanner'});
   const sources=await page.evaluate(()=>Array.from({length:9},(_,i)=>{
     const c=document.createElement('canvas');
@@ -65,5 +77,9 @@ try {
   assert.deepEqual(fixture.attachmentRequests,[]);
   fixture.check();
   await context.close();
-  console.log('Passed: continuous pickup scanning across 8 + 1 pages, two stored PDFs, no email or trip changes.');
+  console.log(wizard?'Pickup wizard':'Standalone BOL','passed: continuous scanning across 8 + 1 pages, two stored PDFs, no email or trip changes.');
+}
+try {
+  await run(true);
+  await run(false);
 } finally {await browser.close();}

@@ -1,0 +1,67 @@
+.wizard {--fg:#f5f8fd;--line:#344557;--btn:#192d4d;--accent:#91bdff;--valid:#64e1b8;--warn:#ffca71;display:grid;min-width:0;gap:11px;padding:13px;border:1px solid #314258;border-radius:16px;background:#111a26;color:#f5f8fd;scroll-margin-top:88px;outline:none;overflow-wrap:anywhere;container-type:inline-size}
+.wizard > *,.wizard p,.wizard dl,.wizard h4 {min-width:0;margin:0}
+.wizard header,.wizard h4 {display:flex;align-items:center;justify-content:space-between;gap:8px}
+.wizard header {color:#c5d5e6;font-size:.9rem}
+.wizard h4 {font-weight:800;font-size:1.27rem;line-height:1.25;color:#fff}
+.wizard p {font-size:.98rem;line-height:1.45;color:#dbe4f0}
+.wizard small,.wizard dt {color:#adbed1;font-size:.85rem;line-height:1.4;font-weight:550}
+.wizard button,.wizard summary,.wizard select {min-height:44px;touch-action:manipulation;cursor:pointer}
+.wizard button:focus-visible,.wizard summary:focus-visible {outline:3px solid #9bcfff;outline-offset:2px}
+.wizard button {min-width:0}
+.wizard .steps {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;isolation:isolate}
+.wizard .steps button {position:relative;display:flex;flex-direction:column;gap:5px;align-items:center;justify-content:flex-start;padding:0;background:none;color:#9baac0;opacity:1;border:0;font-size:.79rem;font-weight:680;min-height:55px;line-height:1.25}
+.wizard .steps button:disabled {cursor:default}
+.wizard .steps button:after {content:'';position:absolute;left:50%;width:100%;height:2px;background:#37485d;top:15px;z-index:-1}
+.wizard .steps button:last-child:after {display:none}
+.wizard .steps button span {display:grid;place-items:center;border-radius:50%;height:32px;width:32px;background:#223046;color:#a9bace;border:1px solid #445572;font-weight:800;font-size:.94rem}
+.wizard .steps button[data-done] {color:#64e1b8}
+.wizard .steps button[data-done] span,.wizard .steps button[data-done]:after {background:#45d3a6;color:#082d24;border-color:#45d3a6}
+.wizard .steps button[aria-current] {color:#fff}
+.wizard .steps button[aria-current] span {background:#ffc258;color:#2a1900;border-color:#ffc258;box-shadow:0 0 0 4px #ffc25820}
+.wizard .actions {display:flex;align-items:stretch;gap:8px}
+.wizard button.primary,.wizard button.back,.wizard button.secondary {min-height:51px;line-height:1.25;font-size:1rem;font-weight:750;border-radius:12px}
+.wizard button.back {background:#182230;border:1px solid #41526b;color:#e2e9f6;padding:10px 13px;flex:none}
+.wizard button.primary {background:#ffc152;color:#211500;border:none;flex:1;padding:12px 10px;display:flex;align-items:center;justify-content:center;gap:9px}
+.wizard[data-pickup-wizard="4"] button.primary {background:#346de5;color:white}
+.wizard button.primary:disabled {opacity:.55}
+.wizard .link,.wizard .secondary {border:1px solid #334866;color:#9cc7ff;background:transparent;font-weight:700}
+.wizard .link {border:none}
+.wizard .receipt,.wizard .warn {display:grid;gap:5px;padding:12px;font-size:.9rem;border-radius:12px;line-height:1.4}
+.wizard .receipt {background:#10312d;border:1px solid #21624e;color:#bcf1df}
+.wizard .done,.wizard .receipt strong {color:#66e6bb;font-size:1.02rem}
+.wizard .receipt small {color:#b9e1d5}
+.wizard .warn {background:#392915;color:#ffdc9e}
+.wizard .hint {color:#ffcd78}
+.wizard .routing {display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px 14px;align-items:baseline;font-size:.96rem}
+.wizard .routing dd {margin:0;font-weight:650}
+.wizard .routing small {display:block}
+.wizard details.message {border:0;background:transparent;padding:0;color:#cfddf0}
+.wizard .message summary {cursor:pointer;font-size:.88rem;color:#96c5ff;padding:10px 0;line-height:1.4}
+.wizard .message p {white-space:pre-line;font-size:.9rem;padding-top:9px}
+.wizard .message select {max-width:100%;width:100%;margin:6px 0}
+.wizard .review {display:grid;gap:4px;min-width:0}
+.wizard .review strong {font-size:.87rem;color:#cee0f9}
+.wizard .reviewRows > div {display:flex;gap:6px;align-items:center;border-bottom:1px solid #2c394b}
+.wizard .review input[type=checkbox] {width:23px;height:23px;margin:0 8px 0 3px;accent-color:#41d7aa;flex:none}
+.wizard .review button {display:block;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;font-size:.87rem;padding:8px 0;color:#c9d6e8;background:none;border:none}
+.wizard .review button b {color:#8bbfff;margin-right:8px}
+@container (max-width:275px) {
+  .wizard .steps button {font-size:.7rem}
+  .wizard .actions button {padding-inline:8px;font-size:.92rem}
+}
+
+.wizard .reviewRows {min-width:0;max-height:clamp(113px,26dvh,275px);overflow-y:auto;scroll-padding-block:6px;scrollbar-color:#57769b #1b2a40}
+.wizard .actions {position:sticky;bottom:var(--nav-height,70px);background:#111a26;z-index:1;border-block:5px solid #111a26;border-radius:12px}
+.wizard .actions button.primary {background:#ffc152;color:#211500}
+.wizard[data-pickup-wizard="4"] .actions button.primary {background:#326be5;color:white}
+.wizard details.message > summary {list-style:none;display:flex;align-items:center;gap:9px}
+.wizard details.message > summary::-webkit-details-marker {display:none}
+.wizard details.message > summary:before {content:'';height:7px;width:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(-45deg);flex:none}
+.wizard details.message[open] > summary:before {transform:rotate(45deg)}
+.wizard .actions > button:disabled {opacity:.58}
+@media(max-height:740px) {
+  .wizard {gap:8px;scroll-margin-top:64px}
+  .wizard .routing {gap:5px 10px}
+  .wizard .message summary {padding-block:6px}
+  .wizard .reviewRows {max-height:125px}
+}

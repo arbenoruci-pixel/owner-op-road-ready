@@ -237,7 +237,7 @@ function ArrivalEmailSheet({client, load, route, stop, label, at, synced, open, 
   </dialog>;
 }
 
-export default function StopArrivalGuide({client, ratecon, load, route, stop, label, canArrive, isExpected, beforeArrival, recordArrival, onRecorded, completionAction, quickTools, openPaperwork, canFile, readOnly=false}) {
+export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ratecon, load, route, stop, label, canArrive, isExpected, beforeArrival, recordArrival, onRecorded, completionAction, quickTools, openPaperwork, canFile, readOnly=false}) {
   const items = stopGuideItems(load, stop);
   const timed = items.find(item => /\b(?:ahead|in advance|before arriv\w*|prior to arriv\w*|before check[ -]?in|en route|before pickup|before delivery|minutes? (?:out|away|prior)|hours? (?:out|away|prior))\b/i.test(item.body));
   const localRule = items.find(item => /^(At this stop|Pickup instruction|Delivery instruction|Reefer instructions)$/i.test(item.label) || /\b(check[ -]?in|dock|gate|appointment|pickup|delivery|temperature|seal|lumpers?)\b/i.test(item.label));
@@ -309,6 +309,22 @@ export default function StopArrivalGuide({client, ratecon, load, route, stop, la
   const brokerNotice = stop.brokerArrivalNotice || saved?.brokerArrivalNotice || pending?.brokerArrivalNotice;
   const brokerStatus = ({queued:'Broker arrival email queued.',submitted:'Broker arrival email submitted.',review:'Broker arrival email needs office review.',missing:brokerEmail(load)?'Broker email was missing at arrival. A contact is now available.':'Broker email missing · ask dispatch.'})[brokerNotice];
   const automaticBrokerNotice = Boolean(brokerNotice || pending?.autoBrokerArrival);
+  const arrivalDetails=<>
+    {showEmail && <>
+      <button type="button" className={css.emailAction} ref={mailLauncher} disabled={readOnly} aria-haspopup="dialog" onClick={() => setMailOpen(true)}>
+        <ActionIcon mail/> {automaticBrokerNotice ? 'Email '+facility : 'Email arrival update'}
+      </button>
+      {!readOnly && <ArrivalEmailSheet client={client} load={load} route={route} stop={stop} label={label}
+        at={reportedAt} synced={Boolean(arrivedAt)} open={mailOpen} close={closeEmail} status={officeStatus} automaticBrokerNotice={automaticBrokerNotice}/>}
+    </>}
+    {pickupWizard ? pickupContacts : quickTools}
+    {reportedAt && !useTerminal && finish}
+    {reportedAt && <div className={css.recorded} role="status">
+      <strong>{arrivedAt ? 'Arrived' : 'Arrival reported'} · {stopArrivalTime(reportedAt, stop.zone)}</strong>
+      {officeStatus && <small>{officeStatus}</small>}
+      {brokerStatus && <small>{brokerStatus}</small>}
+    </div>}
+  </>;
   if (!reportedAt && !available && !items.length && !stop.arrivalNeedsReview) return <>{quickTools}{finish}</>;
   return <div className={css.arrival} data-operator-update-pending={busy || open || mailOpen || confirm ? 'true' : undefined}>
     {stop.arrivalNeedsReview && !arrivedAt && <small role="status">Route changed. Dispatch needs to confirm the earlier arrival.</small>}
@@ -324,22 +340,12 @@ export default function StopArrivalGuide({client, ratecon, load, route, stop, la
         <ActionIcon/>{busy ? 'Saving arrival…' : 'Arrive at ' + facility}
       </button>)}
     {error && <p role="alert">{error}</p>}
-    {useTerminal && reportedAt && <StopTerminalProgress client={client} load={load} route={route} stop={stop} label={label}
+    {pickupWizard ? React.cloneElement(pickupWizard,{detentionCheckIn}) : useTerminal && reportedAt && <StopTerminalProgress client={client} load={load} route={route} stop={stop} label={label}
       synced={Boolean(arrivedAt)} readOnly={readOnly} onChanged={onRecorded} openPaperwork={openPaperwork} canFile={canFile} detentionCheckIn={detentionCheckIn}/>}
-    {showEmail && <>
-      <button type="button" className={css.emailAction} ref={mailLauncher} disabled={readOnly} aria-haspopup="dialog" onClick={() => setMailOpen(true)}>
-        <ActionIcon mail/> {automaticBrokerNotice ? 'Email '+facility : 'Email arrival update'}
-      </button>
-      {!readOnly && <ArrivalEmailSheet client={client} load={load} route={route} stop={stop} label={label}
-        at={reportedAt} synced={Boolean(arrivedAt)} open={mailOpen} close={closeEmail} status={officeStatus} automaticBrokerNotice={automaticBrokerNotice}/>}
-    </>}
-    {quickTools}
-    {reportedAt && !useTerminal && finish}
-    {reportedAt && <div className={css.recorded} role="status">
-      <strong>{arrivedAt ? 'Arrived' : 'Arrival reported'} · {stopArrivalTime(reportedAt, stop.zone)}</strong>
-      {officeStatus && <small>{officeStatus}</small>}
-      {brokerStatus && <small>{brokerStatus}</small>}
-    </div>}
+    {pickupWizard && <details className={css.pickupArrival}><summary>Arrival &amp; contacts</summary>
+      {arrivalDetails}
+    </details>}
+    {!pickupWizard && arrivalDetails}
       {items.length > 0 && !open && <button type="button" className={css.ruleLauncher} aria-haspopup="dialog" ref={launcher} onClick={() => setOpen(true)}>
         <span aria-hidden="true">≡</span> Driver instructions <small>({items.length})</small>
       </button>}

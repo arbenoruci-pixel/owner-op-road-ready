@@ -14,6 +14,7 @@ import BrokerCall from './BrokerCall.jsx';
 import BrokerEmail from './BrokerEmail.jsx';
 import {DeliveryPicker,StartLoadDialog,openStopPaperwork} from './StopToolDialogs.jsx';
 import PickupBol from './PickupBol.jsx';
+import PickupWizard from './PickupWizard.jsx';
 import {stopStillOpen} from './stopGuide.js';
 import {driverLoadProgress} from './driverLoadProgress.js';
 import {previousDeliveries} from './tripMileage.js';
@@ -273,6 +274,7 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
  const [startAction,setStartAction]=useState('');
  const [chooseDelivery,setChooseDelivery]=useState(false);
  const [pickupPanel,setPickupPanel]=useState(null);
+ const [pickupReceipt,setPickupReceipt]=useState(null);
  const startReply=useRef(null);
  useEffect(()=>()=>{startReply.current?.(false);startReply.current=null;},[]);
  useEffect(()=>{if(sourceLoad.status!=='staging')setStarted(false);},[sourceLoad.status]);
@@ -373,12 +375,17 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
        const saved = await rpc(c,'rr_lease_driver_stop_done',{p_load_id:load.id,p_stop_key:stop.key});
        if (saved !== true) throw Error('Completion could not be confirmed. Refresh this load and try again.');
      }} done={() => setRouteVersion(v => v+1)}>{waiting ? 'Waiting for arrival to sync…' : 'Complete ' + label.toLowerCase()}</Action>;
-   const pickupPanelView = pickupUpload && <PickupBol key={'bol-'+load.id+'-'+stop.key} office={driverPreview}
+   const pickupWizard=guide && pickupUpload && !completed && arrivalActive && !stop.arrivalNeedsReview &&
+     (stop.terminalProgress?.checkedInAt || stop.pickupReopened) && <PickupWizard key={load.id+':'+stop.key} client={c}
+       load={load} stop={stop} label={label} office={driverPreview} transportFile={driverPreview?null:transportFile}
+       onFilePicked={onFilePicked} onChanged={()=>setRouteVersion(v=>v+1)}
+       onReceipt={receipt=>setPickupReceipt({loadId:load.id,label,receipt})}/>;
+   const pickupPanelView = !pickupWizard && pickupUpload && <PickupBol key={'bol-'+load.id+'-'+stop.key} office={driverPreview}
        autoOpen={Boolean(stop.pickupReopened || pickupPanel===stop.key)}
        requestApi={api} load={load} stop={stop} label={label} onSaved={()=>setRouteVersion(v=>v+1)} transportFile={driverPreview ? null : transportFile} onFilePicked={onFilePicked}/>;
    return <div className={css.stack} id={'rr-detention-'+load.id+'-'+stop.key}>
      {stop.pickupReopened && pickupPanelView}
-     {guide && <StopArrivalGuide ratecon={ratecon} key={load.id + ':' + stop.key} readOnly={driverPreview} client={c} route={stops}
+     {guide && <StopArrivalGuide pickupWizard={pickupWizard} pickupContacts={phoneTools} ratecon={ratecon} key={load.id + ':' + stop.key} readOnly={driverPreview} client={c} route={stops}
        load={load} stop={{...stop,address:stopPresentation(load,stop,stops).address}} label={label} quickTools={quickTools} completionAction={completion} canFile={hasDocumentTool} openPaperwork={()=>showPaperwork(stop)} canArrive={!completed && (arrivalActive || staged) && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
        beforeArrival={staged ? ()=>confirmStart('record your arrival at '+label.toLowerCase()+' · '+(stop.place || stop.address || 'this stop')) : undefined}
        recordArrival={() => rpc(c, stop.autoBrokerArrivalEnabled ? 'rr_driver_stop_arrive_notify' : 'rr_lease_driver_stop_arrive', {p_load_id:load.id, p_stop_key:stop.key})}
@@ -407,7 +414,7 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
      {acceptance?.issue}
      {!driverView && !deliveries.length && pod}
    </>;
-   return <><LoadCard load={load} previous={previous} displayMode={displayMode} documents={docs.value} pods={pods} finishedAt={progress.finishedAt} driverPreview={driverPreview} completed={completed} correction={rejected} completionIssues={progress.issues} issueStopKeys={progress.issueStopKeys}
+   return <><LoadCard pickupReceipt={pickupReceipt?.loadId===load.id?pickupReceipt:null} load={load} previous={previous} displayMode={displayMode} documents={docs.value} pods={pods} finishedAt={progress.finishedAt} driverPreview={driverPreview} completed={completed} correction={rejected} completionIssues={progress.issues} issueStopKeys={progress.issueStopKeys}
      brokerAction={(stop,facilityCalls) => <BrokerCall load={load} stop={stop} facilityCalls={facilityCalls}/>} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive || staged} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen && Boolean(stops || route.error)} gross={money(load.gross_cents)}>
      {acceptance?.broker}{more}
    </LoadCard>
