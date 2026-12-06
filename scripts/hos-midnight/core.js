@@ -107,13 +107,41 @@ function standardLimitRanges(rows,blocks) {
   return ranges;
 }
 
+function scoresForPath(path,context) {
+  const known=context.scoresByPath.get(path);
+  if(known)return known;
+  // A lineage is immutable within this evaluation. Distinct arrays that
+  // represent the same lineage continue to share the canonical score.
+  const key=path.map(p=>p.id+':'+p.driveBeforeFirst+':'+p.shiftBeforeFirst).join('|');
+  let scores=context.scores.get(key);
+  if(!scores){scores=new Map();context.scores.set(key,scores);}
+  context.scoresByPath.set(path,scores);
+  return scores;
+}
+
+function standardAllowance(context,at) {
+  const known=context.allowanceByTime.get(at);
+  if(known!==undefined)return known;
+  const reset=context.blocks.filter(b=>b.duration>=TOTAL&&b.startAbs+TOTAL<=at)
+    .sort((a,b)=>b.endAbs-a.endAbs)[0];
+  const floor=reset?.endAbs??context.rows[0]?.startAbs??at;
+  const firstWork=context.rows.find(e=>duty(e)&&e.endAbs>floor&&e.startAbs<at);
+  const standardDrive=Math.max(0,DRIVE-sumDriving(context.rows,floor,at));
+  const standardShift=Math.max(0,SHIFT-(firstWork?at-Math.max(firstWork.startAbs,floor):0));
+  const available=Math.min(standardDrive,standardShift);
+  context.allowanceByTime.set(at,available);
+  return available;
+}
+
 function pathScore(path,context,at) {
-  const key=`${at}|${path.map(p=>p.id+':'+p.driveBeforeFirst+':'+p.shiftBeforeFirst).join('|')}`;
-  if(context.scores.has(key))return context.scores.get(key);
-  const coverage=coverageForPairs(path,context.rows,at);
+  const scores=scoresForPath(path,context);
+  const known=scores.get(at);
+  if(known)return known;
+  let coverage;
   const fragments={drive11:[],window14:[]};
   for(const range of context.standard) {
     if(range.startAbs>=at)continue;
+    coverage??=coverageForPairs(path,context.rows,at);
     fragments[range.type].push(...uncovered(range.startAbs,Math.min(at,range.endAbs),coverage[range.type]));
   }
   const counts=[0,0,0];
@@ -123,16 +151,10 @@ function pathScore(path,context,at) {
   }
   const tail=path.at(-1);
   const u=tail?usage(context.rows,tail,at):null;
-  const reset=context.blocks.filter(b=>b.duration>=TOTAL&&b.startAbs+TOTAL<=at)
-    .sort((a,b)=>b.endAbs-a.endAbs)[0];
-  const floor=reset?.endAbs??context.rows[0]?.startAbs??at;
-  const firstWork=context.rows.find(e=>duty(e)&&e.endAbs>floor&&e.startAbs<at);
-  const standardDrive=Math.max(0,DRIVE-sumDriving(context.rows,floor,at));
-  const standardShift=Math.max(0,SHIFT-(firstWork?at-Math.max(firstWork.startAbs,floor):0));
-  const standardAvailable=Math.min(standardDrive,standardShift);
+  const standardAvailable=standardAllowance(context,at);
   const available=Math.max(standardAvailable,u?Math.min(u.driveRemainingMinutes,u.shiftRemainingMinutes):0);
   const score=[...counts,-available,tail?.pending?1:0,-(tail?.recalculationAbs??-Infinity)];
-  context.scores.set(key,score);return score;
+  scores.set(at,score);return score;
 }
 
 function comparePaths(a,b,context,at) {
@@ -283,7 +305,8 @@ function proofSet(timeline,nowAbs,allowPending=true) {
   const key=JSON.stringify([nowAbs,allowPending,rows]);
   if(reviewMemo.has(key))return reviewMemo.get(key);
   const {blocks,periods}=restPeriods(rows);
-  const scoring={rows,blocks,standard:standardLimitRanges(rows,blocks),scores:new Map()};
+  const scoring={rows,blocks,standard:standardLimitRanges(rows,blocks),
+    scores:new Map(),scoresByPath:new WeakMap(),allowanceByTime:new Map()};
   const completed=completedPairs(rows,blocks,periods,scoring);
   const pending=allowPending?pendingPairs(rows,blocks,periods,completed,nowAbs,scoring):[];
   const selected=choosePath([...completed,...pending].map(pair=>pair.lineage),scoring,nowAbs);

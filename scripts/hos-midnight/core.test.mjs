@@ -3,6 +3,32 @@ import {test} from 'node:test';
 import {evaluateSplitSleeperReview,observedHosTimeline,reviewSplitHosRanges} from './core.js';
 import {overnightFixture,row,range} from './fixture.js';
 
+test('historical scoring retains exact ranges and chosen rest pairs across repeated daily resets',()=>{
+  const rows=[];
+  const statuses=['OFF','ON','D','OFF','D','ON','SB'];
+  for(let day=0;day<25;day++) {
+    const bounds=day%4===0?[0,400,417,1140,1164,1175,1190,1440]:[0,400,417,680,717,925,954,1440];
+    statuses.forEach((status,i)=>rows.push(row('event-'+rows.length,status,
+      day*1440+bounds[i],day*1440+bounds[i+1])));
+  }
+  const ranges=['drive11','window14','cycle70'].map(type=>range(type,900,1200));
+  for(const [day,starts,first,second,drive,shift] of [
+    [1,[954,954,900],1190,2880,471,554],
+    [4,[1077,1190,900],5274,7600,734,790],
+    [19,[954,954,900],26874,28800,471,554],
+  ]) {
+    const result=reviewSplitHosRanges(ranges,rows,{
+      dayStartAbs:day*1440,dayEndAbs:(day+1)*1440,nowAbs:25*1440,
+    });
+    assert.deepEqual(result.ranges.map(r=>[r.type,r.startMin,r.endMin]),
+      ranges.map((r,i)=>[r.type,starts[i],1200]));
+    assert.equal(result.completed.length,day);
+    assert.equal(result.pending.length,0);
+    assert.deepEqual([result.split.first.startAbs,result.split.second.endAbs,
+      result.split.driveUsedMinutes,result.split.shiftUsedMinutes],[first,second,drive,shift]);
+  }
+});
+
 const review=(rows,now,rs=[range('window14',1261,1353)],end=1440)=>reviewSplitHosRanges(rs,rows,
   {dayStartAbs:0,dayEndAbs:end,nowAbs:now});
 
