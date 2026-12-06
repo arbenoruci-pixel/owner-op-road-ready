@@ -87,6 +87,7 @@ function matches(filter,value){
   throw new Error('Unsupported fixture filter '+filter);
 }
 const readOnly=new Set(['rr_lease_open_driver_workspace','rr_lease_driver_route','rr_lease_pod_invoice_drafts','rr_lease_step3_worklist',
+  'rr_company_invoice_request_status',
   'rr_lease_step3_firstline_proofs','rr_lease_step3_company_summary','rr_driver_notices','rr_company_my_offices',
   'rr_company_office_operators','rr_company_pending_admin_invites','rr_driver_stop_mail_receipts','rr_lease_step3_pod_status',
   'rr_driver_open_terminal_loads','rr_lease_pod_correction_loads','rr_driver_detention_stops']);
@@ -121,6 +122,12 @@ async function run(browser,width,mode){
       const key=req.postDataJSON().p_load_id;
       assert.ok(routes.has(key));
       return reply(routes.get(key));
+    }
+    if(name==='rr_company_invoice_request_status'){
+      const key=req.postDataJSON().p_load_id;
+      assert.deepEqual(req.postDataJSON(),{p_load_id:key});
+      assert.ok(routes.has(key));
+      return reply(key===billed.id?'invoiced':key===ready.id?'eligible':'ineligible');
     }
     if(name==='rr_lease_documents'){
       return reply(empty?[]:docs.filter(d=>['load_id','kind','id','is_current','is_ready'].every(k=>matches(params.get(k),d[k]))));

@@ -1,6 +1,6 @@
 import {driverItinerary,stopActivity} from './driverItinerary.js';
 import {currentWeek,formatDay} from './financials.js';
-import {driverLoadProgress} from './driverLoadProgress.js';
+import {companyTripStatus,companyTripStops} from './companyTripStatus.js';
 import {stopStillOpen} from './stopGuide.js';
 import {cityIndex,previousDeliveries,ratePerMile,tripMileage} from './tripMileage.js';
 
@@ -208,16 +208,18 @@ export function companyToday(data,nowMs=Date.now()){
       const stops=array(data.routes?.[load.id]),draft=drafts.get(load.id);
       const files=array(data.documents).filter(d=>d.load_id===load.id&&d.is_ready!==false&&d.is_current!==false);
       const coverage=paperwork(load,stops,draft,files,data.filesUnavailable);
-      const progress=driverLoadProgress(load,stops,{received:coverage.files>0});
+      const {completed}=companyTripStatus(load,stops,{draft,docs:files});
       const openTerminal=stops.some(s=>s.terminalWorkflow&&!s.doneAt);
-      const nextStop=progress.finished?null:stops.find(s=>stopStillOpen(s,stops,load.status)&&
+      const checked=completed?[]:companyTripStops(load,stops,{draft,docs:files});
+      const nextStop=checked.find(s=>stopStillOpen(s,checked,load.status)&&
         (active.includes(load.status)||s.terminalWorkflow))||null;
-      reports[load.id]={revision:load.updated_at||load,finished:progress.finished,activity:stopActivity(stops),openTerminal};
-      trips.set(load.id,{stops,coverage,nextStop});
+      reports[load.id]={revision:load.updated_at||load,finished:completed,activity:stopActivity(stops),openTerminal};
+      trips.set(load.id,{stops,coverage,nextStop,draft,docs:files});
       issues.push(...loadIssues(load,name,stops,draft,coverage,nextStop,nowMs));
     }
     const {current,upcoming,planned}=driverItinerary(own,reports,{now:nowMs});
-    const next=upcoming[0]||planned[0]||null;
+    // A second picked-up trip needs review. Keep the next assignment visible.
+    const next=upcoming.find(l=>l.status==='assigned')||planned[0]||null;
     const shown=current||next;
     const {stops=[],coverage=null,nextStop=null}=trips.get(shown?.id)||{};
     const metrics=shown?tripMileage(shown,stops,previous.get(shown.id),data.places):{};
@@ -226,12 +228,17 @@ export function companyToday(data,nowMs=Date.now()){
     const status=!current?(data.activeUnavailable?'Check loads':next?.status==='staging'?'Planned':next?'Upcoming':'No active load'):
       nextStop?.arrivedAt?'At '+nextStop.kind:current.status==='picked_up'?'In transit':current.status==='delivered'?'At delivery':'Assigned';
     const sorted=own.slice().sort((a,b)=>(Date.parse(b.updated_at)||0)-(Date.parse(a.updated_at)||0));
-    const last=sorted.find(l=>history.includes(l.status)||reports[l.id].finished)||null;
+    const last=sorted.find(l=>reports[l.id].finished)||null;
     const invoicedLoads=sorted.filter(l=>recorded(drafts.get(l.id))).map(l=>{
       const invoice=drafts.get(l.id);
       return {...l,invoice_number:invoice.invoice_number,invoice_status:invoice.status};
     });
-    drivers.push({operator,operatorId:operator.id,name,active:current,next,nextStop,status,mileage,coverage,updatedAt:shown?.updated_at||null,
+    const driver={active:current,next,invoicedLoads};
+    const tripStates=Object.fromEntries(own.map(load=>{
+      const {stops,docs,draft}=trips.get(load.id);
+      return [load.id,companyTripStatus(load,stops,{driver,docs,draft})];
+    }));
+    drivers.push({operator,operatorId:operator.id,name,active:current,next,nextStop,status,mileage,coverage,tripStates,updatedAt:shown?.updated_at||null,
       loads:sorted,last,activeCount:Number(Boolean(current))+upcoming.length,
       invoiced:invoicedLoads.length>0,invoicedCount:invoicedLoads.length,invoicedLoads});
   }

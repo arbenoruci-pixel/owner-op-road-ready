@@ -43,7 +43,7 @@ function Driver({d,load,issue,now,onOpen}){
   const miles=trip&&d.mileage;
   const coverage=trip&&d.coverage;
   const invoiced=load&&d.invoicedLoads.some(l=>l.id===load.id);
-  const description=issue&&issue.loadId===load?.id?issue.title:invoiced?'Invoiced':trip?d.status:load?String(load.status).replaceAll('_',' '):d.status;
+  const description=issue&&issue.loadId===load?.id?issue.title:invoiced?'Invoiced':trip?d.status:load?d.tripStates?.[load.id]?.label||d.status:d.status;
   const gap=issue?.loadId===load?.id&&['missing-bol','missing-pod'].includes(issue?.kind);
   const location=gap?issue.detail.split(' · ')[0]:stop?.place||stop?.address||load?.delivery_address;
   const gross=load?.gross_cents!=null?money(load.gross_cents):null;
@@ -57,7 +57,7 @@ function Driver({d,load,issue,now,onOpen}){
       <span className={s.name}><b>{d.name}</b>{stamp&&<time dateTime={load.updated_at} title="Last load update · Chicago time">{stamp}</time>}<Icon name="arrow" size={14}/></span>
       {load?<span className={s.subject}><span>Load #{load.load_number} · {load.broker_name}</span>{gross&&<strong>{gross}</strong>}</span>:<span className={s.subject}>{d.operator.company_name}</span>}
       <span className={s.preview}><span>{[description,location].filter(Boolean).join(' · ')}</span>
-        {!!d.activeCount&&<span className={s.active}>{d.activeCount} active</span>}
+        {!!d.activeCount&&<span className={s.active}>{d.active?'Active':'Upcoming'}</span>}
         {!!d.invoicedCount&&<span className={s.done}><Icon name="check" size={12}/>{d.invoicedCount} invoiced</span>}
       </span>
       {upcoming&&<span className={s.appointment}>{stop.kind==='pickup'?'Pickup':'Delivery'} {stop.number} · {upcoming}</span>}
@@ -104,6 +104,31 @@ export default function CompanyInbox({operators,refresh,done,embedded,openOffice
   const now=Math.max(clock,snapshot.value?.time||0);
   const today=useMemo(()=>snapshot.value?companyToday(snapshot.value.value,now):null,[snapshot.value,now]);
   const waiting=!today&&!snapshot.error;
+  const [linkNotice,setLinkNotice]=useState('');
+  useEffect(()=>{
+    const url=new URL(window.location.href);
+    const id=url.searchParams.get('invoiceLoad')?.toLowerCase();
+    if(!id||waiting||target||!operators.length)return;
+    let live=true;
+    async function locate(){
+      let operatorId=today?.drivers.find(d=>d.loads.some(l=>l.id===id))?.operatorId;
+      if(!operatorId&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)){
+        try{
+          const {data,error}=await client.from('rr_lease_loads').select('id,operator_id').eq('id',id)
+            .in('operator_id',operators.map(o=>o.id)).maybeSingle();
+          if(!error&&data?.id===id&&operators.some(o=>o.id===data.operator_id))operatorId=data.operator_id;
+        }catch{ /* Keep the inbox available if the linked load is no longer visible. */ }
+      }
+      if(!live)return;
+      const current=new URL(window.location.href);
+      current.searchParams.delete('invoiceLoad');
+      window.history.replaceState(window.history.state,'',current);
+      if(operatorId)setTarget({operatorId,loadId:id,focus:'load'});
+      else setLinkNotice('This load is unavailable in the current company.');
+    }
+    locate();
+    return ()=>{live=false;};
+  },[client,scope,today,waiting,target]);
   useEffect(()=>{
     if(['invoice','settlement'].includes(target?.focus)){
       anchor.current?.focus({preventScroll:true});
@@ -125,13 +150,14 @@ export default function CompanyInbox({operators,refresh,done,embedded,openOffice
     <button type="button" ref={anchor} className={s.back} onClick={back}>‹ Inbox</button>
     {target.focus==='settlement'?renderSettlement(target):renderInvoice(target.loadId)}
   </section>;
-  if(target)return <CompanyDirectory operators={operators} refresh={refresh} target={target} onExit={back} summary={today?.drivers||[]}/>;
+  if(target)return <CompanyDirectory operators={operators} refresh={refresh}
+    target={{...target,drafts:snapshot.value?.value.drafts,onInvoice:loadId=>setTarget({focus:'invoice',loadId})}} onExit={back} summary={today?.drivers||[]}/>;
   const q=compact(query);
   const drivers=today?.drivers||[];
   const rows=drivers.flatMap(d=>{
     if(filter==='active'&&!d.activeCount||filter==='invoiced'&&!d.invoicedCount)return [];
     const byName=matches(q,d.name,d.operator.company_name);
-    const group=filter==='invoiced'?d.invoicedLoads:filter==='active'?d.loads.filter(l=>['assigned','picked_up'].includes(l.status)||l.id===d.active?.id):d.loads;
+    const group=filter==='invoiced'?d.invoicedLoads:filter==='active'?d.loads.filter(l=>!d.tripStates[l.id]?.completed&&(['assigned','picked_up'].includes(l.status)||l.id===d.active?.id)):d.loads;
     const hits=byName?[]:group.filter(l=>matchLoad(l,q));
     const match=hits[0];
     if(!byName&&!match&&!matches(q,d.nextStop?.place,d.nextStop?.address))return [];
@@ -153,6 +179,7 @@ export default function CompanyInbox({operators,refresh,done,embedded,openOffice
         ()=>setTarget({operatorId:item.operatorId,loadId:item.loadId,focus:'invoice'}):null});
   }
   return <section className={s.inbox} aria-label="Company inbox" ref={anchor}>
+    {linkNotice&&<p role="alert" className={s.note}>{linkNotice}</p>}
     {!embedded&&<div className={s.brand}><h1>MyLoad · Inbox</h1><InboxRefresh onRefresh={done}/></div>}
     <div className={s.search}><Icon name="search"/><input type="search" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck="false"
       aria-label="Search driver, load number, broker or city" placeholder="Search driver, load #, broker or city…" value={query} onChange={e=>setQuery(e.target.value)}/></div>
