@@ -1,4 +1,4 @@
-import {shortFormHeader} from './shortFormFields.js';
+import {matchingShortForm} from './shortFormFields.js';
 import {evidenceFor} from './input.js';
 
 // On some LTL originals the receiver writes a name and date in the blank
@@ -7,8 +7,8 @@ import {evidenceFor} from './input.js';
 const monthNote=/^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(?:\d{1,2}[a-z]{0,3}|[a-z]{1,3})$/i;
 export function shortFormDeliveryNote(page){
   for(const observation of page.observations){
-    const {lines}=observation,header=shortFormHeader(lines);
-    if(!header)continue;
+    const {lines}=observation;
+    if(!matchingShortForm(page,lines))continue;
     const footer=lines.find(l=>l.box?.y>.65&&/^carrier['’]?s\s+liability\b/i.test(l.text.trim()));
     if(!footer)continue;
     const rows=lines.filter(l=>l.box&&l.box.y>.25&&l.box.y<footer.box.y&&/^(?:\d+\s+)?(?:box(?:es)?\s+)?[\d,.]+\s*(?:lbs?|kgs?)\.?$/i.test(l.text.trim()));

@@ -26,10 +26,10 @@ function table(observation){
   }
   const byX=(a,b)=>a.box.x-b.box.x;
   const peers=lines.filter(line=>line.box&&line.box.x>=start.box.x&&sameRow(start,line)).sort(byX);
-  // OCR can drop the t in Qty. Accept that only when three distinct
-  // column headings are backed by separately aligned cells on every row.
-  const clipped=/^\s*QY\s*$/i.test(start.text)&&/^\s*TYPE\s*$/i.test(peers[1]?.text)&&/^\s*WEIGHT\s*$/i.test(peers[2]?.text);
-  const labels=clipped?peers.slice(0,3):[1,2,3].map(n=>peers.slice(0,n)).find(cells=>header.test(textOf(cells)));
+  // OCR can drop the t in Qty. Require three aligned cells on each
+  // affected row. A merged Type/Weight needs a second complete read.
+  const clipped=/^\s*QY\s*$/i.test(start.text);
+  const labels=[1,2,3].map(n=>peers.slice(0,n)).find(cells=>header.test(clipped?'Qty '+textOf(cells.slice(1)):textOf(cells)));
   if(!labels||/^(?:EACH|PER|UNIT|EA\b)/i.test(peers[labels.length]?.text.trim()||''))return null;
   const last=labels.at(-1).box,left=start.box.x-.02,right=last.x+last.width+.02;
   const below=lines.filter(line=>line.box&&line.box.x>=left&&line.box.x<right
@@ -42,15 +42,17 @@ function table(observation){
     previous=line;
   }
   rows.forEach(row=>row.sort(byX));
-  if(clipped&&rows.some(row=>row.length!==3||row.some((cell,i)=>Math.abs(cell.box.x-labels[i].box.x)>.018)))return null;
-  return {labels,rows};
+  if(clipped&&rows.some(row=>row.length!==3||labels.some((label,i)=>Math.abs(row[i].box.x-label.box.x)>.018)))return null;
+  return {labels,rows,clipped};
 }
 
 // Slice original tokens rather than presenting a sum as printed text. A row
 // can be one OCR line, several cells, or a quantity followed by "Box 500 LB".
 function readTable(page,observation){
   const data=table(observation);
-  if(!data||data.rows.length<2||!data.labels.every(reliable))return null;
+  if(!data||data.rows.length<2)return null;
+  const independent=data.labels.every(reliable)&&(!data.clipped||data.labels.length===3);
+  if(!independent&&data.labels.some(label=>!label.box||label.confidence!=null&&label.confidence<.45))return null;
   const proof=(line,start=0,end=line.text.length)=>({...evidenceFor(page,observation,line,start,end),supportMethod:'sum_item_rows'});
   const rows=[];
   for(const cells of data.rows){
@@ -72,7 +74,8 @@ function readTable(page,observation){
     rows.push({count,type,unit:weight.unit,thousandths:weight.thousandths,
       totalUnits:tokens(match.indices[1]),weight:tokens(match.indices[3]),typeProof:tokens(match.indices[2])});
   }
-  return {rows,labels:[...data.labels.map(line=>proof(line)),...rows.flatMap(row=>row.typeProof)]};
+  return {rows,independent,intact:!data.clipped,image:observation.sourceImageId,
+    labels:[...data.labels.map(line=>proof(line)),...rows.flatMap(row=>row.typeProof)]};
 }
 
 export function withBolRowTotals(fields,pages){
@@ -82,6 +85,9 @@ export function withBolRowTotals(fields,pages){
   if(pages.length!==1||!missing('weight')&&!missing('totalUnits'))return fields;
   const [page]=pages,reads=page.observations.map(o=>readTable(page,o)).filter(Boolean);
   if(!reads.length||new Set(reads.map(read=>JSON.stringify(read.rows.map(r=>[r.count,r.type,r.thousandths,r.unit])))).size!==1)return fields;
+  // Weak headers alone cannot establish a table. Both passes must read
+  // every row identically, and one must retain the complete heading.
+  if(!reads.some(r=>r.independent)&&(!reads.some(r=>r.intact)||new Set(reads.map(r=>r.image).filter(Boolean)).size<2))return fields;
   const {rows}=reads[0],{unit,type}=rows[0];
   const total=rows.reduce((sum,row)=>sum+row.thousandths,0),count=rows.reduce((sum,row)=>sum+row.count,0);
   if(!Number.isSafeInteger(total)||!Number.isSafeInteger(count))return fields;

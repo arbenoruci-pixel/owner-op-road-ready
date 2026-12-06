@@ -36,7 +36,7 @@ BASE_PROFILES.find(p=>p.id==='bol').variants.push({
 });
 const bolParties=BASE_PROFILES.find(p=>p.id==='bol').fields;
 bolParties.shipmentNumber={label:'Shipment number',kind:'identifier',required:false,displayWhenFound:true,shortFormField:'shipmentNumber'};
-for(const key of ['shipper','consignee','carrier','trailerNumber','documentDate'])bolParties[key].shortFormField=key;
+for(const key of ['bolNumber','shipper','consignee','carrier','trailerNumber','documentDate'])bolParties[key].shortFormField=key;
 // Combined BOL/delivery is an explicit BOL label; standalone delivery and
 // neighboring sales-order numbers remain separate references.
 bolParties.bolNumber.pattern=identifier('BOL[ \\t]*/[ \\t]*DELIVERY|BOL|B/L|BILL OF LADING');

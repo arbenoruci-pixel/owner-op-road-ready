@@ -89,3 +89,17 @@ test('an OCR-clipped Qty needs three aligned columns and strictly positive row q
   plain.lines.find(l=>l.text==='QTY TYPE WEIGHT').text='Qy Type Weight';
   assert.deepEqual(values(read(plain).documents[0].fields),[null,null]);
 });
+
+test('weak table headers need an intact heading and identical rows across distinct source images',()=>{
+  const first=scan(),second=scan('separate');
+  first.lines[4].confidence=.51;
+  second.lines.splice(4,1,cell('Qy',.06,.45,.018,.82),cell('Type Weight',.12,.45,.09,.63));
+  second.lines.splice(second.lines.findIndex(l=>l.text==='Box 1,101 LB'),1,cell('Box',.12,.47),cell('1,101 LB',.17,.47));
+  assert.deepEqual(values(read(first).documents[0].fields),[null,null]);
+  assert.deepEqual(values(read(second).documents[0].fields),[null,null]);
+  assert.deepEqual(values(read(first,second).documents[0].fields),['4501 LB','12']);
+  const copy={...second,sourceImageId:first.sourceImageId};
+  assert.deepEqual(values(read(first,copy).documents[0].fields),[null,null]);
+  second.lines.find(l=>l.text==='8').text='7';
+  assert.deepEqual(values(read(first,second).documents[0].fields),[null,null]);
+});

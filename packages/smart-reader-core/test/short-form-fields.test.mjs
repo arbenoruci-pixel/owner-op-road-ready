@@ -72,3 +72,27 @@ test('no date guesses, unrelated trailer numbers or maritime container substitut
   rows.find(line=>line.text.startsWith('Container')).text='Container: ABCD1234567';
   assert.equal(fields(rows).trailerNumber.value,null);
 });
+
+test('scanned rules next to headings and labels keep the printed identifier and parties',()=>{
+  const noisy=fixture().map(l=>({...l,text:l.text.replace('Original - Not Negotiable Deliver','Original = Not Negotiable _Deliver')
+    .replace('BOL :','‘BOL ;').replace('STORE ','‘STORE ').replace('Example Works Co., Inc.', '| Example Works Co., Inc.')}));
+  const g=readDocument(input(noisy)).documents[0];
+  assert.equal(g.kind,'bol');assert.equal(g.fields.bolNumber.value,'003388');
+  assert.equal(g.fields.consignee.value,'STORE 482 XP MARKET');
+  assert.equal(g.fields.shipper.value,'Example Works Co., Inc.');
+  const other=noisy.map(l=>({...l,text:l.text.replace('003388','003387')}));
+  assert.equal(fields(fixture(),other).bolNumber.value,null);
+});
+
+test('a partial pass can support the carrier and delivery prompt only for the same numbered short form',()=>{
+  const first=fixture();
+  first[0].text=first[0].text.replace(' Deliver',' _ Deliver');
+  const partial=fixture(true).filter(l=>!l.text.includes('Company:')).map(l=>({...l,text:l.text.replace('BOL :','BOL ;')}));
+  partial.push(row('8 Box 450 LB',.12,.48),{...row('J Smith',.1,.66),confidence:.48},
+    row('Nov 26th',.43,.66),row("Carrier's liability",.08,.82));
+  const group=readDocument(input(first,partial)).documents[0];
+  assert.equal(group.deliveryReview?.reason,'possible_delivery_note');
+  assert.equal(group.fields.carrier.value,'SAMPLE TRUCKING');
+  assert.equal(group.fields.carrier.candidates[0].evidence.length,2);
+  assert.equal(readDocument(input(first,partial.map(l=>({...l,text:l.text.replace('003388','003389')})))).documents[0].deliveryReview,undefined);
+});
