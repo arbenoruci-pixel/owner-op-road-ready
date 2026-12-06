@@ -98,3 +98,54 @@ test('only the original still-active save gesture can hand a new BOL to Mail onc
   assert.equal(delayed.take(),false);
   assert.equal(captureBolMailGesture(browser),null);
 });
+
+test('pickup attachments preserve original bytes, kind and request ID across a failed retry',async()=>{
+  const {preparePickupFiles,filePickupAttachment} = await import('../../app/operator/pickupBol.js');
+  const calls = [];
+  const client = {rpc:async(name,args)=>{
+    assert.equal(name,'rr_pickup_attachment_file');
+    calls.push(args);
+    if (calls.length===1) return {error:{code:'timeout'}};
+    return {data:{id:'saved-'+args.p_kind,load_id:args.p_load_id,kind:args.p_kind==='bol'?'bol':'supporting',
+      attachment_kind:args.p_kind,sha256:args.p_sha256}};
+  }};
+  for (const kind of ['bol','seal','cargo']) {
+    const file = new File(['photo-'+kind],kind+'.jpg',{type:'image/jpeg'});
+    const [ready] = await preparePickupFiles(file);
+    assert.equal(ready,file);
+    const save = () => filePickupAttachment(client,'load-a','pickup-2',ready,'request-'+kind,kind);
+    if (kind==='bol') await assert.rejects(save(),/Could not confirm/);
+    assert.equal((await save()).attachment_kind,kind);
+    assert.equal(calls.at(-1).p_base64,Buffer.from('photo-'+kind).toString('base64'));
+  }
+  assert.deepEqual(calls[0],calls[1]);
+  assert.deepEqual(calls.map(c=>c.p_kind),['bol','bol','seal','cargo']);
+  const wrongKind = {rpc:async(name,args)=>({data:{id:'saved',kind:'supporting',load_id:args.p_load_id,
+    attachment_kind:'cargo',sha256:args.p_sha256}})};
+  await assert.rejects(filePickupAttachment(wrongKind,'load-a','pickup-2',new File(['a'],'a.jpg'),'id','seal'),/Could not confirm/);
+  await assert.rejects(preparePickupFiles(new File(['x'],'danger.html',{type:'text/html'})),/Choose a PDF/);
+});
+
+test('large pickup PDFs split into ordered parts without losing or duplicating pages',async()=>{
+  const {PDFDocument,PDFName} = await import('pdf-lib');
+  const {preparePickupFiles} = await import('../../app/operator/pickupBol.js');
+  const pdf = await PDFDocument.create();
+  // Use different widths to verify page order after splitting, and raw, uncompressed streams for size.
+  for (const width of [400,500,600]) {
+    const page = pdf.addPage([width,700]);
+    const stream = pdf.context.stream(new Uint8Array(1100000).fill(32));
+    page.node.set(PDFName.of('Contents'),pdf.context.register(stream));
+  }
+  const original = new File([await pdf.save()],'pages.pdf',{type:'application/pdf'});
+  assert.ok(original.size>MAX_BOL_BYTES);
+  const parts = await preparePickupFiles(original);
+  assert.ok(parts.length>1);
+  const widths = [];
+  for(const part of parts) {
+    assert.equal(bolMime(part),'application/pdf');
+    widths.push(...(await PDFDocument.load(await part.arrayBuffer())).getPages().map(p=>p.getWidth()));
+  }
+  assert.deepEqual(widths,[400,500,600]);
+  pdf.catalog.set(PDFName.of('AcroForm'),pdf.context.obj({Fields:[]}));
+  await assert.rejects(preparePickupFiles(new File([await pdf.save()],'form.pdf')),/Keep this form intact/);
+});

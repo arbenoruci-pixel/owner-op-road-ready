@@ -15,13 +15,26 @@ const doc={id:'fixture-pod',kind:'pod',file_name:'signed-fixture.pdf',mime_type:
 try {
   const office=await visit(browser,viewport,{profile:'carrier'});
   const page=office.page;
+  const filed=[];
   await page.route('**/rest/v1/**',async route=>{
     const url=new URL(route.request().url()),name=url.pathname.split('/').pop();
     if(name==='rr_lease_loads' && url.searchParams.get('operator_id')==='eq.'+operatorId){
       return route.fulfill({json:url.searchParams.has('id')?load:[load],headers:{'content-range':'0-0/1'}});
     }
-    if(name==='rr_lease_documents')return route.fulfill({json:[doc]});
-    if(name==='rr_lease_driver_route') return route.fulfill({json:[office.stops[0],{...office.stops[1],pods:[{id:doc.id,name:doc.file_name}]}]});
+    if(name==='rr_lease_documents')return route.fulfill({json:[doc,...filed]});
+    if(name==='rr_pickup_attachments' || name==='rr_pickup_attachment_file'){
+      const args=route.request().postDataJSON();
+      assert.equal(args.p_load_id,load.id);
+      assert.equal(args.p_stop_key,office.stops[0].key);
+      if(name==='rr_pickup_attachments')return route.fulfill({json:filed});
+      assert.equal(args.p_kind,'bol');
+      assert.equal(args.p_mime,'application/pdf');
+      assert.deepEqual(Buffer.from(args.p_base64,'base64'),bytes);
+      const bol={...doc,id:'office-bol',load_id:load.id,kind:'bol',attachment_kind:'bol',file_name:args.p_file_name};
+      filed.push(bol);
+      return route.fulfill({json:bol});
+    }
+    if(name==='rr_lease_driver_route') return route.fulfill({json:[office.stops[0],{...office.stops[1],pods:[{id:doc.id,name:doc.file_name}]},{...office.stops[1],key:'delivery-2',number:2,pods:[]}]});
     if(name==='rr_lease_download_chunk')return route.fulfill({json:bytes.toString('base64')});
     if(name==='rr_company_edit_load'){
       const args=route.request().postDataJSON();
@@ -64,6 +77,14 @@ try {
   await page.getByRole('button',{name:/Open POD/}).click();
   await page.getByRole('img',{name:'Page 1 of 1'}).waitFor();
   await page.getByRole('dialog').getByRole('button',{name:'Close'}).click();
+  const panel=page.locator('details[id^="rr-pickup-bol-"]').first();
+  await panel.locator('summary').click();
+  await panel.getByLabel('Choose pickup BOL file',{exact:true}).setInputFiles({name:'more.pdf',mimeType:'application/pdf',buffer:bytes});
+  await panel.getByRole('button',{name:'Save BOL',exact:true}).click();
+  await panel.locator('[data-pickup-saved="bol"]').getByText(/more.pdf/).waitFor();
+  assert.equal(filed.length,1);
+  assert.equal(await panel.evaluate(el=>el.open),true);
+  assert.equal(await panel.getByRole('button',{name:/Email BOL to broker/}).count(),0);
   await page.getByRole('button',{name:'Edit load'}).click();
   await page.getByLabel('Broker',{exact:true}).fill('Updated broker');
   await page.getByRole('button',{name:'Save changes'}).click();

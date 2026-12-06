@@ -3,27 +3,111 @@ import {sha256} from './driverRecordUpload.js';
 
 export const MAX_BOL_BYTES = 2_900_000;
 export const bolFileTypes = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
-const extensions = {pdf:'application/pdf', jpg:'image/jpeg', jpeg:'image/jpeg', png:'image/png', webp:'image/webp'};
+const extensions = {heic:'image/heic',heif:'image/heif',pdf:'application/pdf', jpg:'image/jpeg', jpeg:'image/jpeg', png:'image/png', webp:'image/webp'};
+
+function sourceMime(file) {
+  const ext = file.name.split('.').at(-1).toLowerCase();
+  return file.type || (Object.hasOwn(extensions,ext) && extensions[ext]);
+}
 
 export function bolMime(file) {
-  const ext = file.name.split('.').at(-1).toLowerCase();
-  const mime = file.type || (Object.hasOwn(extensions,ext) && extensions[ext]);
+  const mime = sourceMime(file);
   if (!bolFileTypes.includes(mime) || file.size < 1 || file.size > MAX_BOL_BYTES) {
     throw Error('Choose a PDF, JPEG, PNG or WebP up to 2.9 MB, or scan the BOL.');
   }
   return mime;
 }
 
-export async function filePickupBol(client, loadId, stopKey, file, requestId) {
+export function filePickupBol(client, loadId, stopKey, file, requestId) {
+  return filePickupAttachment(client,loadId,stopKey,file,requestId,'bol',true);
+}
+
+export async function filePickupAttachment(client, loadId, stopKey, file, requestId, kind, legacy = false) {
+  if (!['bol','seal','cargo'].includes(kind)) throw Error('Choose BOL, Seal or Cargo.');
   const mime = bolMime(file);
   const bytes = new Uint8Array(await file.arrayBuffer());
   const digest = await sha256(bytes);
-  const {data, error} = await client.rpc('rr_pickup_bol_file', {
+  const {data, error} = await client.rpc(legacy ? 'rr_pickup_bol_file' : 'rr_pickup_attachment_file', {
+    ...(!legacy && {p_kind:kind}),
     p_load_id:loadId, p_stop_key:stopKey, p_request_id:requestId, p_file_name:file.name,
     p_mime:mime, p_base64:base64Bytes(bytes), p_sha256:digest,
   });
-  if (error || !data?.id || data.load_id !== loadId || data.kind !== 'bol' || data.sha256 !== digest) {
-    throw Error('Could not confirm this BOL was saved. Check the pickup and retry with the same file.');
+  if (error?.code === '23505') throw Error('Already filed or linked to other paperwork. Check this photo and pickup.');
+  if (error || !data?.id || data.load_id !== loadId || data.kind !== (kind === 'bol' ? 'bol' : 'supporting')
+    || (!legacy && data.attachment_kind !== kind) || data.sha256 !== digest) {
+    throw Error('Could not confirm the upload. Check your connection and retry.');
   }
   return data;
+}
+
+// Keep every original that fits. Work on one image at a time to limit mobile memory.
+export async function preparePickupFiles(file) {
+  const mime = sourceMime(file);
+  if (bolFileTypes.includes(mime) && file.size > 0 && file.size <= MAX_BOL_BYTES) return [file];
+  if (mime === 'application/pdf' && file.size > MAX_BOL_BYTES) return splitPickupPdf(file);
+  if (!file.size || !['image/jpeg','image/png','image/webp','image/heic','image/heif'].includes(mime)) {
+    throw Error('Choose a PDF or a supported photo.');
+  }
+  const url = URL.createObjectURL(file);
+  const image = new Image();
+  const canvas = document.createElement('canvas');
+  try {
+    await new Promise((resolve,reject) => {
+      image.onload = resolve;
+      image.onerror = () => reject(Error('This device could not open the photo. Choose JPEG or use the camera.'));
+      image.src = url;
+    });
+    const longest = Math.max(image.naturalWidth,image.naturalHeight);
+    for (const [edge, quality] of [[3400,.91],[2800,.86],[2400,.8],[1900,.78]]) {
+      const ratio = Math.min(1,edge/longest);
+      canvas.width = Math.max(1,Math.round(image.naturalWidth*ratio));
+      canvas.height = Math.max(1,Math.round(image.naturalHeight*ratio));
+      const ctx = canvas.getContext('2d',{alpha:false});
+      if (!ctx) break;
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(image,0,0,canvas.width,canvas.height);
+      const jpeg = await new Promise(resolve => canvas.toBlob(resolve,'image/jpeg',quality));
+      if (jpeg?.size && jpeg.type === 'image/jpeg' && jpeg.size <= MAX_BOL_BYTES) {
+        return [new File([jpeg],file.name.replace(/\.[^.]*$/,'').slice(0,246)+'.jpg',{type:jpeg.type})];
+      }
+    }
+    throw Error('Choose a smaller photo or use the scanner.');
+  } finally {
+    URL.revokeObjectURL(url);
+    canvas.width = canvas.height = 1;
+  }
+}
+
+async function splitPickupPdf(file) {
+  const {PDFDocument,PDFName} = await import('pdf-lib');
+  const hint = 'Use Scan BOL or choose a smaller PDF (2.9 MB per file).';
+  let source;
+  try {
+    source = await PDFDocument.load(await file.arrayBuffer(),{updateMetadata:false});
+  } catch { throw Error('Could not read the PDF. '+hint); }
+  // Rewriting a signed or interactive PDF could invalidate signatures or drop fields.
+  if (source.catalog.has(PDFName.of('AcroForm')) || source.catalog.has(PDFName.of('Perms'))) {
+    throw Error('Keep this form intact. Choose a PDF up to 2.9 MB.');
+  }
+  const parts = [];
+  async function addRange(indices) {
+    const target = await PDFDocument.create();
+    const pages = await target.copyPages(source,indices);
+    for (const page of pages) target.addPage(page);
+    const bytes = await target.save();
+    if (bytes.length <= MAX_BOL_BYTES) {
+      const suffix = '-p'+(indices[0]+1)+(indices.length>1 ? '-'+(indices.at(-1)+1) : '')+'.pdf';
+      parts.push(new File([bytes],file.name.replace(/\.pdf$/i,'').slice(0,220)+suffix,{type:'application/pdf'}));
+      return;
+    }
+    if (indices.length < 2) throw Error('Page '+(indices[0]+1)+' is too large. '+hint);
+    const mid = Math.ceil(indices.length / 2);
+    await addRange(indices.slice(0,mid));
+    await addRange(indices.slice(mid));
+  }
+  if (!source.getPageCount()) throw Error('The PDF has no pages.');
+  await addRange(source.getPageIndices());
+  return parts;
 }

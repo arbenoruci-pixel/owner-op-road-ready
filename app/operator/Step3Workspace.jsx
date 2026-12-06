@@ -272,6 +272,7 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
  const [started,setStarted]=useState(false);
  const [startAction,setStartAction]=useState('');
  const [chooseDelivery,setChooseDelivery]=useState(false);
+ const [pickupPanel,setPickupPanel]=useState(null);
  const startReply=useRef(null);
  useEffect(()=>()=>{startReply.current?.(false);startReply.current=null;},[]);
  useEffect(()=>{if(sourceLoad.status!=='staging')setStarted(false);},[sourceLoad.status]);
@@ -323,6 +324,7 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
    const type=stop.kind==='pickup' ? 'BOL' : 'POD';
    const label=(stop.kind==='pickup' ? 'pickup' : 'delivery')+' '+stop.number;
    if(!await confirmStart('add a '+type+' for '+label))return;
+   if(stop.kind==='pickup')setPickupPanel(stop.key);
    openStopPaperwork(load.id,stop);
  }
  function selectPodDelivery(stop) {
@@ -352,10 +354,12 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
    const pickup = stop.kind === 'pickup';
    const hasDocumentTool = personalLayout && (pickup ? staged || activeFreight : deliveryPaperwork);
    const panelId = (pickup ? 'rr-pickup-bol-' : 'rr-delivery-pod-') + load.id + '-' + stop.key;
+   const pickupUpload=personalLayout && pickup && activeFreight && (!driverPreview || (arrivalActive && !completed));
+   const canAdd=hasDocumentTool && (!driverPreview || pickupUpload);
    const pickupDocs=pickup && hasDocumentTool && deliveryPaperwork && deliveries.length>0;
    const quickTools = personalLayout && <div className={css.stopTools} data-pickup-docs={pickupDocs || undefined} role="group" aria-label={label + ' tools'}>
      <BrokerEmail load={load} stop={stop} label={label}/>
-     {hasDocumentTool && <button type="button" disabled={driverPreview} aria-controls={staged || driverPreview ? undefined : panelId} onClick={()=>showPaperwork(stop)}>
+     {hasDocumentTool && <button type="button" disabled={!canAdd} aria-controls={staged || !canAdd ? undefined : panelId} onClick={()=>showPaperwork(stop)}>
        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M14 3H5v18h14V8zM14 3v6h5M8 14h7m-3.5-3.5v7"/></svg>
        {pickup ? 'Add BOL' : 'Add POD'}
      </button>}
@@ -369,14 +373,17 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
        const saved = await rpc(c,'rr_lease_driver_stop_done',{p_load_id:load.id,p_stop_key:stop.key});
        if (saved !== true) throw Error('Completion could not be confirmed. Refresh this load and try again.');
      }} done={() => setRouteVersion(v => v+1)}>{waiting ? 'Waiting for arrival to sync…' : 'Complete ' + label.toLowerCase()}</Action>;
+   const pickupPanelView = pickupUpload && <PickupBol key={'bol-'+load.id+'-'+stop.key} office={driverPreview}
+       autoOpen={Boolean(stop.pickupReopened || pickupPanel===stop.key)}
+       requestApi={api} load={load} stop={stop} label={label} onSaved={()=>setRouteVersion(v=>v+1)} transportFile={driverPreview ? null : transportFile} onFilePicked={onFilePicked}/>;
    return <div className={css.stack} id={'rr-detention-'+load.id+'-'+stop.key}>
+     {stop.pickupReopened && pickupPanelView}
      {guide && <StopArrivalGuide ratecon={ratecon} key={load.id + ':' + stop.key} readOnly={driverPreview} client={c} route={stops}
        load={load} stop={{...stop,address:stopPresentation(load,stop,stops).address}} label={label} quickTools={quickTools} completionAction={completion} canFile={hasDocumentTool} openPaperwork={()=>showPaperwork(stop)} canArrive={!completed && (arrivalActive || staged) && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
        beforeArrival={staged ? ()=>confirmStart('record your arrival at '+label.toLowerCase()+' · '+(stop.place || stop.address || 'this stop')) : undefined}
        recordArrival={() => rpc(c, stop.autoBrokerArrivalEnabled ? 'rr_driver_stop_arrive_notify' : 'rr_lease_driver_stop_arrive', {p_load_id:load.id, p_stop_key:stop.key})}
        onRecorded={() => setRouteVersion(version => version + 1)}/>}
-     {personalLayout && !driverPreview && activeFreight && stop.kind === 'pickup' && <PickupBol key={'bol-'+load.id+'-'+stop.key}
-       requestApi={api} load={load} stop={stop} label={label} onSaved={()=>setRouteVersion(v=>v+1)} transportFile={transportFile} onFilePicked={onFilePicked}/>}
+     {!stop.pickupReopened && pickupPanelView}
      {!guide && <>{quickTools}{completion()}</>}
      {!personalLayout && stop.doneAt && <strong className={css.green}>{label} done ✓</strong>}
      {stop.pods.map(p=><div key={p.id}>

@@ -31,8 +31,40 @@ const previousPodId = '00000000-0000-4000-8000-000000000021';
 const previousPodName = 'delivery-1-signed.pdf';
 const previousPodBytes = Buffer.from('%PDF-1.4\nSynthetic signed Delivery 1 POD\n%%EOF');
 
+// WebKit reports null for intercepted File request bodies. Keep the exact, immutable
+// File passed to fetch, scoped to the upload and stop. Never substitute fixture bytes.
+export async function capturePodUploads(context) {
+  await context.addInitScript(()=>{
+    const send=window.fetch;
+    window.fixturePodBodies=new Map();
+    window.fetch=function(resource,init) {
+      if (init?.body instanceof Blob && init.method==='POST'
+          && new URL(resource,location.href).href===location.origin+'/api/operator/pod/commit-upload') {
+        const headers=new Headers(init.headers);
+        const key=JSON.stringify([headers.get('x-upload-id'),headers.get('x-stop-key')]);
+        window.fixturePodBodies.set(key,init.body);
+      }
+      return send.apply(this,arguments);
+    };
+  });
+}
+
+export async function podUploadBytes(req) {
+  const bytes=req.postDataBuffer();
+  if (bytes!==null) return bytes;
+  const key=JSON.stringify([await req.headerValue('x-upload-id'),await req.headerValue('x-stop-key')]);
+  const captured=await req.frame().evaluate(async key=>{
+    const body=window.fixturePodBodies.get(key);
+    window.fixturePodBodies.delete(key);
+    if (!(body instanceof Blob)) throw Error('Missing original POD upload body');
+    return Array.from(new Uint8Array(await body.arrayBuffer()));
+  },key);
+  return Buffer.from(captured);
+}
+
 export async function visit(browser, viewport, options = {}) {
   const context = await browser.newContext({viewport, isMobile:true, hasTouch:true, serviceWorkers:'block'});
+  if (options.capturePod) await capturePodUploads(context);
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const office = options.profile === 'carrier';
@@ -236,11 +268,12 @@ export async function visit(browser, viewport, options = {}) {
         assert.deepEqual(req.postDataJSON(),{loadId,stopKey:pickup.key,recipient:'assigned@example.test',documentId:bolId});
         attachmentRequests.push(req.postDataJSON());
         data={status:'accepted',recipient:'assigned@example.test'};break;
-      case 'rr_pickup_bol_list':
+      case 'rr_pickup_attachments': case 'rr_pickup_bol_list':
         data = req.postDataJSON().p_stop_key === pickup.key ? [...savedBols.values()] : [];
         break;
-      case 'rr_pickup_bol_file': {
+      case 'rr_pickup_attachment_file': {
         const body = req.postDataJSON();
+        assert.equal(body.p_kind,'bol');
         assert.equal(body.p_load_id,loadId);
         assert.equal(body.p_stop_key,pickup.key);
         assert.equal(body.p_sha256,createHash('sha256').update(Buffer.from(body.p_base64,'base64')).digest('hex'));
@@ -249,7 +282,7 @@ export async function visit(browser, viewport, options = {}) {
         bolBytes=body.p_base64;
         const existing = savedBols.get(body.p_request_id);
         if (existing) assert.equal(existing.sha256,body.p_sha256);
-        else savedBols.set(body.p_request_id,{id:bolId,load_id:loadId,kind:'bol',file_name:body.p_file_name,
+        else savedBols.set(body.p_request_id,{id:bolId,load_id:loadId,kind:'bol',attachment_kind:body.p_kind,file_name:body.p_file_name,
           storage_backend:'database',chunk_count:1,mime_type:body.p_mime,byte_size:Buffer.from(body.p_base64,'base64').length,sha256:body.p_sha256,is_ready:true});
         // File landed on the server, but the first upload confirmation did not reach the driver.
         if (options.retryBol && bolRequests.length === 1) return route.fulfill({status:503,json:{message:'Fixture upload receipt unavailable'}});
@@ -345,6 +378,11 @@ async function driverProfilePreview(browser) {
     assert.equal(await currentStage(office.page), await currentStage(driver.page));
     assert.equal(await driver.page.getByRole('button',{name:'Arrive at shipper'}).first().isEnabled(),true);
     assert.equal(await office.page.locator('button:enabled').filter({hasText:'Arrive at shipper'}).count(),0);
+    const activePickup=office.page.getByRole('listitem').filter({hasText:pickup.place});
+    const addBol=activePickup.getByRole('button',{name:'Add BOL',exact:true});
+    assert.equal(await addBol.isEnabled(),true,'The office can add paperwork to an active driver load.');
+    assert.equal(await addBol.getAttribute('aria-controls'),'rr-pickup-bol-'+loadId+'-'+pickup.key);
+    assert.equal(await activePickup.getByRole('button',{name:'Add POD',exact:true}).isDisabled(),true);
     const menu = office.page.getByRole('navigation',{name:'Operator tabs'});
     await menu.getByRole('button',{name:'PAY'}).click();
     await office.page.getByRole('heading',{name:'Weekly pay',exact:true}).waitFor();
@@ -384,7 +422,8 @@ async function carrierConfirmsStops(browser) {
     const pickupRow = history.locator('..').getByLabel('Completed load details').locator('details').filter({has:page.locator('summary').filter({hasText:'Completed shipper'})}).first();
     const complete = pickupRow.getByRole('button',{name:'Complete pickup',exact:true});
     assert.equal(await complete.isEnabled(),true);
-    assert.equal(await pickupRow.getByRole('button',{name:'Add BOL',exact:true}).isDisabled(),true);
+    assert.equal(await pickupRow.getByRole('button',{name:'Add BOL',exact:true}).isDisabled(),true,
+      'A historical completed load remains read-only for pickup paperwork.');
     await complete.tap();
     await pickupRow.getByRole('alert').waitFor();
     assert.equal(await missing.isVisible(),true,'A failed completion must leave the warning actionable.');
@@ -519,13 +558,16 @@ async function pickupBolHandoff(browser) {
     await pickupRow.locator('input[type=file][aria-label="Choose pickup BOL file"]').setInputFiles(file);
     const save = pickupRow.getByRole('button',{name:'Save BOL',exact:true});
     await save.tap();
-    await pickupRow.getByRole('alert').filter({hasText:/confirm.*saved/i}).waitFor();
+    await pickupRow.getByRole('alert').filter({hasText:/could not confirm the upload/i}).waitFor();
     const draft = page.getByRole('dialog',{name:'BOL review email'});
     assert.equal(await draft.isVisible(),false,'A driver cannot email unconfirmed paperwork.');
     assert.equal(reviewRequests.length,0);
     assert.deepEqual(await page.evaluate(() => window.fixtureHandoffs||[]),arrivalHandoffs);
     await save.tap();
     const attachment=page.getByRole('dialog',{name:'Email BOL to broker'});
+    await pickupRow.locator('[data-pickup-saved]').waitFor();
+    assert.equal(await attachment.count(),0,'Saving the BOL leaves the document picker available.');
+    await pickupRow.getByRole('button',{name:'Email BOL to broker',exact:true}).tap();
     await attachment.getByRole('button',{name:'Send with BOL'}).waitFor();
     await attachment.getByText(file.name,{exact:true}).waitFor();
     assert.equal(attachmentRequests.length,0,'Saving the original never sends it to the broker.');

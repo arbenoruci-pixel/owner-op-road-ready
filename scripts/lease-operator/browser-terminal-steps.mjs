@@ -1,7 +1,7 @@
 // Local synthetic iPhone-width journey; browser API, uploads, and mail delivery are intercepted.
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
-import {visit} from './browser-arrival-email.mjs';
+import {visit,podUploadBytes} from './browser-arrival-email.mjs';
 
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright');
 const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
@@ -15,7 +15,7 @@ const now=()=>new Date().toISOString();
 let currentPage;
 try {
   const fixture=await visit(browser,{width:390,height:844},{
-    multiStop:true, autoBroker:true,
+    multiStop:true, autoBroker:true, capturePod:true,
     configureStops(stops) {
       for (const [index,stop] of stops.entries()) {
         Object.assign(stop,{key:String(index+1).repeat(32)+'-1',autoBrokerArrivalEnabled:true,
@@ -43,10 +43,11 @@ try {
           } else throw Error('Unexpected terminal action '+action);
           data=stop;break;
         }
-        case 'rr_pickup_bol_file':
-          assert.equal(stop.kind,'pickup');savedBol={id:bolId,load_id:loadId,kind:'bol',file_name:body.p_file_name,is_ready:true,sha256:body.p_sha256};
+        case 'rr_pickup_attachment_file':
+          assert.equal(body.p_kind,'bol');
+          assert.equal(stop.kind,'pickup');savedBol={id:bolId,load_id:loadId,kind:'bol',attachment_kind:body.p_kind,file_name:body.p_file_name,is_ready:true,sha256:body.p_sha256};
           stop.bolFiles=[{id:bolId,name:savedBol.file_name,attachedAt:now(),original:true}];data=savedBol;break;
-        case 'rr_pickup_bol_list': data=savedBol?[savedBol]:[];break;
+        case 'rr_pickup_attachments': case 'rr_pickup_bol_list': data=savedBol?[savedBol]:[];break;
         case 'rr_driver_stop_mail_receipts': data=receipts;break;
         case 'rr_driver_bol_mail_status': data={status:receipts.some(r=>r.documentId===bolId)?'accepted':'ready',recipient};break;
         case 'rr-broker-bol':
@@ -61,7 +62,9 @@ try {
         case 'create-upload':
           assert.equal(body.loadId,loadId);uploadName=body.fileName;data={uploadId:'mock-'+podIds.length};break;
         case 'commit-upload': {
-          assert.equal(stop.kind,'delivery');assert.match(req.postDataBuffer().toString(),/Fixture signed/);
+          assert.equal(stop.kind,'delivery');
+          assert.equal(await req.headerValue('content-type'),'application/pdf');
+          assert.deepEqual(await podUploadBytes(req),Buffer.from('%PDF-1.4 Fixture signed '+stop.number));
           const id=podIds[stop.number-1];stop.pods=[{id,name:uploadName,original:true,rejected:false,attachedAt:now()}];
           data={loadId,documentId:id,stopKey:stop.key,review_status:'PENDING'};break;
         }
@@ -76,7 +79,12 @@ try {
   await page.reload();await page.getByRole('heading',{name:'File BOL'}).waitFor();
   await page.locator('[data-primary-stop-action]').filter({hasText:'Add BOL'}).click();
   await page.getByLabel('Choose pickup BOL file').first().setInputFiles({name:'fixture-bol.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4 Fixture BOL')});
-  await btn('Save BOL');let dialog=page.getByRole('dialog',{name:'Email BOL to broker'});
+  await btn('Save BOL');
+  const pickup=page.locator('[id="rr-pickup-bol-'+loadId+'-'+stops[0].key+'"]');
+  await pickup.locator('[data-pickup-saved]').waitFor();
+  let dialog=page.getByRole('dialog',{name:'Email BOL to broker'});
+  assert.equal(await dialog.count(),0);
+  await pickup.getByRole('button',{name:'Email BOL to broker',exact:true}).click();
   await dialog.getByRole('button',{name:'Send with BOL'}).click();await dialog.getByText(/Submitted to the broker/).waitFor();
   await dialog.getByRole('button',{name:'Close',exact:true}).click();
   await page.reload();await btn('Broker gave OK');

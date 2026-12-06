@@ -1,0 +1,14 @@
+.uploader, .group { min-width:0; grid-template-columns:minmax(0,1fr); overflow-wrap:anywhere; }
+.kinds { display:grid; gap:6px; grid-template-columns:repeat(3,minmax(0,1fr)); }
+.uploader .kinds button { padding-inline:4px; }
+.group { display:grid; gap:8px; padding-top:10px; border-top:1px solid var(--line); }
+.row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px; align-items:center; }
+.row > small { grid-column:1/-1; }
+.uploader .row button { min-width:0; padding:8px; font-size:.88rem; }
+.uploader .row .file { display:grid; gap:3px; text-align:left; overflow-wrap:anywhere; font-weight:500; }
+.file span { color:var(--accent); font-weight:700; }
+.uploader button.upload { background:#2456c5; color:white; border-color:#5483e8; }
+.uploader small.status { color:var(--valid,var(--accent)); font-weight:650; }
+.uploader .kinds button[aria-pressed="true"] { color:#f5f9ff; background:#1c4989; border-color:#71adff; }
+.reopened { display:grid; gap:4px; padding:10px 12px; border-inline-start:3px solid #f8b84a; background:var(--surface-inset); border-radius:6px; }
+.reopened strong { color:var(--warn,#f8b84a); }

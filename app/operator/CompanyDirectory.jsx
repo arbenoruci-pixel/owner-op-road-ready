@@ -10,6 +10,7 @@ import {sourceKind} from './stopPresentation.js';
 import {companyLoadDraft,dispatchChanges,loadFieldsEdit,ruleFields,stopFields} from './companyLoadEdit.js';
 import CompanyTripProgress from './CompanyTripProgress.jsx';
 import CompanyBilling from './CompanyBilling.jsx';
+import PickupBol from './PickupBol.jsx';
 import DriverPay from './DriverPay.jsx';
 import CompanyFreightWeek from './CompanyFreightWeek.jsx';
 import {billingLabel,isBilled,readCompanyBilling} from './companyBilling.js';
@@ -137,7 +138,7 @@ function MovePod({pod,stop,route,load,onSaved}){
       catch(e){setError(e.message);}finally{lock.current=false;setBusy(false);}
     }}>{busy?'Moving…':'Move this POD'}</button>{error&&<p role="alert">{error}</p>}</details>;
 }
-function LoadDetail({operator,id,refresh,target,summary,onBillingChange}){
+function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange}){
   const [savedBilling,setSavedBilling]=useState(null);
   const c=usePortalClient(),[editing,setEditing]=useState(false),[version,setVersion]=useState(0),[notice,setNotice]=useState('');
   const state=useRead(async()=>{
@@ -148,7 +149,7 @@ function LoadDetail({operator,id,refresh,target,summary,onBillingChange}){
       allRows(()=>c.from('rr_lease_documents').select(docFields).eq('load_id',id).order('created_at',{ascending:false}).order('id')),
       readCompanyBilling(c,[load]).then(rows=>rows[0]||null).catch(()=>null)]);
     return {load,route,docs,billing};
-  },[c,operator.id,id,refresh,version]);
+  },[c,operator.id,id,refresh,version],{keepWhileRefreshing:true});
   const destination=useRef(null),opened=useRef(false);
   useEffect(()=>{
     if(!destination.current||opened.current)return;
@@ -184,6 +185,12 @@ function LoadDetail({operator,id,refresh,target,summary,onBillingChange}){
       {target?<><h4 {...(focus==='documents'?anchor:{})}>Load documents</h4>
         {docs.length?<div className={jump.attachments}>{docs.map(d=><DocumentButton key={d.id} doc={d} tile/>)}</div>:<p>No documents filed.</p>}</>:
         <p>{load.gross_cents!=null&&'Gross '+usd(load.gross_cents)+' · '}{stateName(load.billing_channel)}</p>}
+      {viewerId && viewerId===operator.carrier_user_id && load.load_type==='FREIGHT' &&
+        ['assigned','picked_up'].includes(load.status) && !trip?.completed &&
+        route.filter(stop=>stop.kind==='pickup').map(stop=>
+          <PickupBol key={stop.key} office load={load} stop={stop} label={stopName(stop)}
+            autoOpen={Boolean(stop.pickupReopened || (stop.key===stopKey && target?.issue==='missing-bol'))}
+            onSaved={()=>setVersion(v=>v+1)}/>)}
       {target&&(load.reefer_instructions||Object.values(companyLoadDraft(load,route).rules).some(Boolean))&&<h4>Broker &amp; trip notes</h4>}
       {Object.entries(companyLoadDraft(load,route).rules).filter(([,v])=>v).map(([k,v])=><p key={k}><b>{ruleFields[k]}</b> · {v}</p>)}
       {load.reefer_instructions&&<p><b>Temperature</b> · {load.reefer_instructions}</p>}
@@ -305,7 +312,7 @@ function OverviewDetail({operator,viewerId,refresh,target,onExit,summary,onBilli
         {(!operator||!loadId)&&<span aria-hidden="true">‹</span>}Inbox</button>
     </nav>
     {!operator?<p role="alert">This driver is no longer available in your company.</p>:
-      loadId?<LoadDetail key={loadId} operator={operator} id={loadId} refresh={refresh} summary={summary} onBillingChange={onBillingChange} target={{...selection,drafts:target.drafts,onInvoice:target.onInvoice}}/>:
+      loadId?<LoadDetail key={loadId} viewerId={viewerId} operator={operator} id={loadId} refresh={refresh} summary={summary} onBillingChange={onBillingChange} target={{...selection,drafts:target.drafts,onInvoice:target.onInvoice}}/>:
       <DriverLoads operator={operator} viewerId={viewerId} refresh={refresh} inbox summary={summary} onOpen={id=>setSelection({loadId:id,focus:'load'})}/>}
   </section>;
 }
@@ -319,7 +326,7 @@ export default function CompanyDirectory({operators,viewerId,refresh,target,onEx
   const operator=operators.find(o=>o.id===driver);
   return <section className={css.directory} aria-label="Company driver directory">
     {operator?<><button className={css.back} onClick={()=>load?setLoad(null):setDriver(null)}>‹ {load?'Loads · '+operator.driver_name:'All drivers'}</button>
-      {load?<LoadDetail key={load} operator={operator} id={load} refresh={refresh}/>:<DriverLoads key={driver} viewerId={viewerId} operator={operator} refresh={refresh} onOpen={setLoad}/>}</>:
+      {load?<LoadDetail key={load} viewerId={viewerId} operator={operator} id={load} refresh={refresh}/>:<DriverLoads key={driver} viewerId={viewerId} operator={operator} refresh={refresh} onOpen={setLoad}/>}</>:
       <><h3>Drivers</h3>{[...operators].sort((a,b)=>(a.driver_name||'').localeCompare(b.driver_name||'')).map(o=>
         <button className={css.row} key={o.id} onClick={()=>{setLoad(null);setDriver(o.id);}}><strong>{o.driver_name||o.company_name}</strong><small>{o.company_name}</small></button>)}</>}
   </section>;

@@ -62,7 +62,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   const receipt = purpose === 'maintenance';
   const bol = purpose === 'bol';
   const pageLimit = receipt || bol ? MAX_PHOTO_PAGES : MAX_POD_PHOTO_PAGES;
-  const selectionLimits = receipt || bol ? undefined : {maxPages: pageLimit, maxBytes: MAX_POD_SOURCE_BYTES};
+  const selectionLimits = receipt ? undefined : {maxPages: pageLimit, maxBytes: MAX_POD_SOURCE_BYTES};
   const documentLabel = receipt ? 'receipt' : bol ? 'BOL' : 'POD';
   const scanLabel = receipt ? 'Receipt scanner' : documentLabel + ' scanner';
   const submitStatus = receipt ? 'Preparing receipt…' : bol ? 'Saving BOL…' : 'Uploading POD…';
@@ -213,11 +213,11 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     });
   }
 
-  async function upload() {
+  async function upload(continueScanning = false) {
     if (working.current) return;
     submitting.current = true;
     try {
-      await run(submitStatus, () => uploadReviewedPod(
+      const saved = await run(submitStatus, () => uploadReviewedPod(
         reviewedPdf, pages, () => buildPodScanPdf(pages, loadLabel, purpose),
         file => {
           if (!mounted.current) return;
@@ -225,9 +225,17 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
             rememberReceiptPhotoSource(page.preview,page);
             return page.preview;
           }));
-          return onUpload(file);
+          return bol ? onUpload(file,continueScanning) : onUpload(file);
         },
       ));
+      // Free the last batch only after every page has been acknowledged.
+      if (saved && bol && continueScanning && mounted.current) {
+        reviewedPdf.current = null;
+        lastCameraScene.current = null;
+        setPages([]);
+        setSelected(0);
+        openCamera();
+      }
     } finally {
       submitting.current = false;
     }
@@ -334,7 +342,8 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
         {review && <footer className={css.footer}>
           <button type="button" disabled={Boolean(busy)} onClick={adjust}><ScanIcon name="frame"/>Adjust edges</button>
           {canAdd && <button type="button" className={css.primary} disabled={Boolean(busy)} onClick={() => openCamera()}><ScanIcon name="camera"/>Add more</button>}
-          <button type="button" disabled={Boolean(busy)} className={canAdd ? undefined : css.primary} onClick={upload}>{receipt ? (uploading ? 'Preparing…' : 'Use receipt') : bol ? (uploading ? 'Saving…' : 'Save BOL') : (uploading ? 'Uploading…' : 'Upload POD')}</button>
+          {bol && !canAdd && <button type="button" disabled={Boolean(busy)} onClick={() => upload(true)}>Save &amp; scan more</button>}
+          <button type="button" disabled={Boolean(busy)} className={canAdd ? undefined : css.primary} onClick={() => upload()}>{receipt ? (uploading ? 'Preparing…' : 'Use receipt') : bol ? (uploading ? 'Saving…' : 'Save BOL') : (uploading ? 'Uploading…' : 'Upload POD')}</button>
         </footer>}
       </>}
     </div>}

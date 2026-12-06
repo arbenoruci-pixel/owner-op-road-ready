@@ -131,3 +131,9 @@
 .tripMetrics small,.tripMetrics p {color:var(--muted);font-size:.82rem;line-height:1.4;}
 .tripMetrics p,.tripBasis {grid-column:1/-1;margin:0;}
 .tripMetrics b {color:var(--fg);}
+
+/* Keep the current pickup action above the bottom navigation on short phones. */
+@media (max-height: 740px) and (max-width: 600px) {
+  .card[open]:not([data-compact]) > .inside {display:grid;grid-template-columns:minmax(0,1fr);}
+  .inside > .progress, .inside > .timeline {order:-1;}
+}

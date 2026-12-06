@@ -39,11 +39,17 @@ export default function StopTerminalProgress({client,load,route,stop,label,synce
   },[client,load.id,stop.key,progress.handledAt,docIds,readOnly]);
   async function record(action) {
     if (lock.current || readOnly || !synced) return;
+    if (pickup && action==='complete' && document.getElementById('rr-pickup-bol-'+load.id+'-'+stop.key)?.querySelector('[data-operator-update-pending="true"]')) {
+      setError('Save or remove your pickup photos before finishing.');
+      openPaperwork?.();
+      return;
+    }
     lock.current=true;setBusy(true);setError('');
     try {
       const {data,error:failure}=await client.rpc('rr_driver_terminal_step',{p_load_id:load.id,p_stop_key:stop.key,p_action:action});
       if (failure || !data || data.key!==stop.key) throw Error(failure?.message || 'Refresh this stop and try again.');
       setImmediate(data);setVerify('');onChanged?.();
+      if (pickup && action==='handled' && canFile) openPaperwork?.();
     } catch (e) {setError(e.message||'This step could not be saved. Try again.');}
     finally {setBusy(false);lock.current=false;}
   }
@@ -64,7 +70,7 @@ export default function StopTerminalProgress({client,load,route,stop,label,synce
     title='Wait for broker clearance';description='Confirm only after the broker has given you the OK to leave.';
     action='Broker gave OK';run=()=>setVerify('broker_ok');
   } else {
-    title=pickup?'Ready to leave pickup':'Ready to finish delivery';description='Confirm when you have finished this stop.';
+    title=pickup?'Ready to leave pickup':'Ready to finish delivery';description=pickup && canFile?'Add BOL pages, seal or cargo photos below. Finish when you’re ready.':'Confirm when you have finished this stop.';
     action='Complete '+label.toLowerCase();run=()=>record('complete');
   }
   const stopName=stop.place||label;
@@ -80,10 +86,10 @@ export default function StopTerminalProgress({client,load,route,stop,label,synce
         <strong>Has the broker cleared you to leave {stopName}?</strong>
         <div className={css.actions}><button type="button" onClick={()=>setVerify('')}>Back</button>
           <button type="button" data-primary-stop-action="" disabled={busy||readOnly} onClick={()=>record('broker_ok')}>Yes, broker approved</button></div>
-      </> : action && <button type="button" data-primary-stop-action="" disabled={busy||readOnly||!synced} onClick={run}>{busy?'Saving…':action}</button>}
+      </> : action && <button type="button" data-primary-stop-action="" disabled={busy||(readOnly && !(pickup && run===openPaperwork))||!synced} onClick={run}>{busy?'Saving…':action}</button>}
       {!synced && <small role="status">Waiting for arrival to sync…</small>}
     </div>}
-    {progress.handledAt && docs.length>0 && !readOnly && <StopBrokerUpdate client={client} load={load} route={route} stop={activeStop} label={label}
+    {progress.handledAt && docs.length>0 && !readOnly && !stop.pickupReopened && <StopBrokerUpdate client={client} load={load} route={route} stop={activeStop} label={label}
       required={rules.sendDocument && !sent} onSubmitted={()=>{setSubmittedDocIds(docIds);setSubmitted(true);}}/>}
     {!done && rules.sendDocument && !sent && docs.length>0 && !readOnly && <details className={css.manualSent}>
       <summary>Already sent this outside MyLoad?</summary>

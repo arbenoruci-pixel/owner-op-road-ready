@@ -307,7 +307,7 @@ export default function StopArrivalGuide({client, ratecon, load, route, stop, la
   const finish = completionAction?.(Boolean(!arrivedAt && ['local','checking'].includes(pending?.state)));
   const useTerminal = Boolean(Object.hasOwn(stop,'terminalRules') && !stop.arrivalNeedsReview && (reportedAt || available));
   const brokerNotice = stop.brokerArrivalNotice || saved?.brokerArrivalNotice || pending?.brokerArrivalNotice;
-  const brokerStatus = ({queued:'Broker arrival email queued.',submitted:'Broker arrival email submitted.',review:'Broker arrival email needs office review.',missing:'Broker email missing · ask dispatch.'})[brokerNotice];
+  const brokerStatus = ({queued:'Broker arrival email queued.',submitted:'Broker arrival email submitted.',review:'Broker arrival email needs office review.',missing:brokerEmail(load)?'Broker email was missing at arrival. A contact is now available.':'Broker email missing · ask dispatch.'})[brokerNotice];
   const automaticBrokerNotice = Boolean(brokerNotice || pending?.autoBrokerArrival);
   if (!reportedAt && !available && !items.length && !stop.arrivalNeedsReview) return <>{quickTools}{finish}</>;
   return <div className={css.arrival} data-operator-update-pending={busy || open || mailOpen || confirm ? 'true' : undefined}>

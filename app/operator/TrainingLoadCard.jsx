@@ -166,11 +166,13 @@ export default function LoadCard({load, previous, route, routeError, stopControl
     ? stops.find(stop => stop.kind === 'delivery' && !stop.pods?.length) : null;
   const hasIssue = stop => completed && issueStopKeys?.has(stop.key);
   const issueStop = completed && issueStopKeys ? stops.find(hasIssue) : correctionStop || missingPod;
-  const focus = atStop || expected || issueStop || (!active && !cancelled ? stops.at(-1) : null);
+  // Reopening paperwork must not re-time an arrival or restart detention.
+  const reopened = active && !atStop && stops.find(stop=>stop.kind==='pickup' && stop.pickupReopened);
+  const focus = reopened || atStop || expected || issueStop || (!active && !cancelled ? stops.at(-1) : null);
   const first = active && focus ? focus : null;
   const displayed = first ? [first, ...stops.filter(stop => stop !== first)] : stops;
   const stopKey = stop => stop.key || stop.kind + '-' + stop.number;
-  const isFinished = stop => !hasIssue(stop) && !needsCorrection(stop) && (completed || !stopStillOpen(stop,stops,load.status));
+  const isFinished = stop => stop !== reopened && !hasIssue(stop) && !needsCorrection(stop) && (completed || !stopStillOpen(stop,stops,load.status));
   const finishedStops = stops.filter(isFinished);
   const finishedCount = finishedStops.length;
   const lastFinished = finishedStops.at(-1);
@@ -223,7 +225,7 @@ export default function LoadCard({load, previous, route, routeError, stopControl
   const routeTitle = [endpoint(stops[0], load.pickup_address), endpoint(stops.at(-1), load.delivery_address)].filter(Boolean).join(' → ');
   const loadIdentity = [load.broker_name, load.load_number && '#' + load.load_number].filter(Boolean).join(' · ');
   const stage = focus ? (needsCorrection(focus) ? 'POD correction' : !active ? status :
-    focus.doneAt || (!focus.terminalWorkflow && focus.pods?.some(p => !p.rejected)) ? 'Stop complete' :
+    focus===reopened ? 'Loading in progress' : focus.doneAt || (!focus.terminalWorkflow && focus.pods?.some(p => !p.rejected)) ? 'Stop complete' :
     reportedAt(focus) ? 'At ' + focus.kind : 'Next: ' + focus.kind) : (active ? 'Route pending' : status);
   const attention = correction || Boolean(correctionStop);
   const showCheck = completed && !cancelled;
@@ -292,7 +294,7 @@ export default function LoadCard({load, previous, route, routeError, stopControl
           const finished = isFinished(stop);
           const view = stopPresentation(load,stop,stops);
           const phoneTools = brokerAction?.(stop,view.facilityCalls);
-          const progress = needsCorrection(stop) ? 'POD correction' : hasIssue(stop) ? (isPickup ? 'Completion missing' : 'POD missing') : finished ? 'Completed' :
+          const progress = stop===reopened ? 'Loading in progress' : needsCorrection(stop) ? 'POD correction' : hasIssue(stop) ? (isPickup ? 'Completion missing' : 'POD missing') : finished ? 'Completed' :
             stop.arrivalNeedsReview ? 'Review arrival' : reportedAt(stop) ? 'Arrived' : stop === expected ? 'Next stop' : 'Upcoming';
           return <TrainingStop key={stopKey(stop)} {...details} label={label} current={stop === first}
             position={stops.indexOf(stop) + 1} total={stops.length} expanded={expandedKey === stopKey(stop)}

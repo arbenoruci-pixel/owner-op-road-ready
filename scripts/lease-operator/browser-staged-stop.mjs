@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
+import {capturePodUploads,podUploadBytes} from './browser-arrival-email.mjs';
 
 const {chromium} = await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright');
 const origin = new URL(process.env.TEST_OPERATOR_ORIGIN || 'http://127.0.0.1:3000').origin;
@@ -18,6 +19,7 @@ const deliveryNote = 'Call receiver at 507-555-0132 before delivery. Use the rec
 
 async function visit(browser, status, height=812, withQueue=false) {
   const context = await browser.newContext({viewport:{width:375,height},isMobile:true,hasTouch:true,serviceWorkers:'block'});
+  await capturePodUploads(context);
   const page = await context.newPage();
   page.setDefaultTimeout(7500);
   const owner = status === 'staging';
@@ -80,7 +82,7 @@ async function visit(browser, status, height=812, withQueue=false) {
       assert.equal(await req.headerValue('x-upload-id'),uploadId);
       assert.equal(await req.headerValue('x-stop-key'),selected.key);
       assert.equal(await req.headerValue('content-type'),'application/pdf');
-      assert.deepEqual(req.postDataBuffer(),fixturePod);
+      assert.deepEqual(await podUploadBytes(req),fixturePod);
       selected.pods=[{id:documentId,name:'delivery-2.pdf',attachedAt:new Date().toISOString()}];
       requests.push({name:'commit-pod',stop:selected.key});
       return route.fulfill({json:{loadId,documentId,stopKey:selected.key,review_status:'PENDING'}});
@@ -99,7 +101,7 @@ async function visit(browser, status, height=812, withQueue=false) {
       case 'rr_driver_notices': data={items:[],total:0}; break;
       case 'rr_lease_documents': data=url.searchParams.has('kind')?null:[];break;
       case 'rr_driver_open_terminal_loads': data=guided ? [openDelivery.id] : [];break;
-      case 'rr_lease_step3_pod_status': case 'rr_driver_detention_stops': case 'rr_lease_pod_correction_loads':case 'rr_pickup_bol_list': data=[];break;
+      case 'rr_lease_step3_pod_status': case 'rr_driver_detention_stops': case 'rr_lease_pod_correction_loads':case 'rr_pickup_attachments':case 'rr_pickup_bol_list': data=[];break;
       case 'rr_start_my_staged_freight': {
         assert.equal(owner,true);
         assert.deepEqual(req.postDataJSON(),{p_load_id:loadId});
@@ -274,9 +276,13 @@ async function stagedDocument(browser,kind) {
     await button(confirmation,'Start load').click();
     await confirmation.waitFor({state:'hidden'});
     const panel=page.locator('[id="'+(kind==='bol'?'rr-pickup-bol-':'rr-delivery-pod-')+loadId+'-'+target.key+'"]');
-    await panel.locator('input[type="file"]').waitFor({state:'attached'});
+    await panel.locator('input[type="file"]').first().waitFor({state:'attached'});
     assert.ok(await panel.evaluate(el=>el.tagName==='DETAILS'? el.open : !!el.querySelector('details[open],form')));
-    assert.equal(await panel.locator('input[type="file"]').count(),1);
+    assert.equal(await panel.locator('input[type="file"]').count(),kind==='bol'?2:1);
+    if(kind==='bol') {
+      assert.equal(await panel.locator('input[type=file][multiple]').count(),1);
+      assert.equal(await panel.locator('input[type=file][capture=environment]').count(),1);
+    }
     assert.deepEqual(requests,[{name:'rr_start_my_staged_freight',loadId}],'Opening paperwork may start the chosen load exactly once, without recording arrival.');
     if(kind==='pod'){
       await panel.locator('input[type="file"]').setInputFiles({name:'delivery-2.pdf',mimeType:'application/pdf',buffer:fixturePod});
