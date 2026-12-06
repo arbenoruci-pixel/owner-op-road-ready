@@ -3,7 +3,7 @@ const number = '(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d{1,3})?';
 const token = new RegExp('^('+number+')(?:[ \\t]*(LB|LBS|KG|KGS|IBS))?(?=[ \\t|)\\]\\}]|$)', 'id');
 function weightField(label, source) {
   return {label, kind:'shipping_weight', required:false, displayWhenFound:true,measurementRow:true,
-    excludePattern:/^[\s|]*WEIGHT\s+SUBJECT\s+TO\b/i,
+    excludePattern:/^[\s|]*WEIGHT\s+(?:SUBJECT\s+TO\b|OF\s+ENTIRE(?:\s+SHIPMENT\b|\s*$))/i,
     pattern:new RegExp('^[\\s|\\[\\]]*(?:'+source+')[ \\t]*:?[ \\t]+(.+?)\\s*$', 'id'),
     rightLabel:new RegExp('^\\s*(?:'+source+')\\s*:?\\s*$', 'i'), valuePattern:token};
 }

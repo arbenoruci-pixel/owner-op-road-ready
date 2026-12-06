@@ -33,16 +33,73 @@ export function folderScanLabel(request, selectedType, labelFor) {
   return (request.shipment ? 'Shipment / BOL #' : 'Load #') + request.loadNo + ' · ' + label;
 }
 
-export function folderReviewReason({request, selectedType, analysis, documentDate, readingReady, machineFolder, actualFolder, folderCandidate, readerResult}) {
+const normalize=value=>String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g,'');
+const bolAlias=alias=>['bol_number','bol'].includes(alias.kind) && alias.source!=='load_info';
+
+// Check the actual page and OCR slice before relying on a printed reference.
+// A copied field value or a folder selected by the driver is insufficient.
+function printedReference(page,field,label) {
+  if (field?.status!=='supported' || field.issues?.length || !field.value) return '';
+  const found=field.candidates?.some(candidate=>candidate.value===field.value && candidate.evidence?.some(ref=>{
+    const observation=page.observations.find(o=>o.id===ref.observationId);
+    const line=observation?.lines.find(l=>l.id===ref.lineId);
+    return line && ref.pageId===page.id && ref.sourceImageId===observation.sourceImageId &&
+      !ref.matchIssue && (line.confidence==null || line.confidence>=.8) &&
+      label.test(line.text.slice(0,ref.start)) && line.text.slice(ref.start,ref.end)===ref.quote && ref.quote===field.value;
+  }));
+  return found ? normalize(field.value) : '';
+}
+
+function reviewedPodMatches(result,folder,candidates,date,raw,folderNumbers) {
+  if (result?.engine!=='owned-smart-reader' || !result.documentId || result.pageCount!==1 ||
+      result.pages?.length!==1 || result.documents?.length!==1 || result.automaticReading?.ready ||
+      result.automaticReading?.issues?.includes('mixed_documents') ||
+      result.automaticReading?.unresolved?.some(key=>['bolNumber','loadNumber'].includes(key)) ||
+      !folder || !Array.isArray(candidates) || (raw?.references!=null && !Array.isArray(raw.references))) return false;
+  const [group]=result.documents,[page]=result.pages,decision=group.typeCorrection;
+  const original=result.documentId+':'+page.id+':original';
+  const onPage=source=>source?.pageId===page.id && source.sourceImageId===original && source.pageNumber===page.number;
+  const proof=result.automaticReading;
+  if (proof && ((proof.documentId && proof.documentId!==result.documentId) || (proof.groupId && proof.groupId!==group.id) ||
+      (proof.sourceImageId && proof.sourceImageId!==original))) return false;
+  if (group.kind!=='pod' || group.boundaryReview || group.pageIds?.length!==1 || group.pageIds[0]!==page.id ||
+      decision?.origin!=='human' || decision.confirmed!==true || decision.kind!=='pod' || decision.delivery!=='receiver_signed' ||
+      !onPage(decision.sourcePage) || !page.observations?.some(o=>o.sourceImageId===original)) return false;
+  const {deliveryDate,bolNumber,loadNumber,shipmentNumber}=group.fields;
+  const correction=deliveryDate?.correction;
+  if (deliveryDate?.status!=='confirmed' || deliveryDate.value!==date || correction?.origin!=='human' ||
+      correction.confirmed!==true || correction.documentId!==result.documentId || correction.groupId!==group.id ||
+      correction.field!=='deliveryDate' || correction.value!==date || !onPage(correction.sourcePage) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
+      new Date(date).toISOString().slice(0,10)!==date || (folder.deliveryDate && folder.deliveryDate!==date)) return false;
+
+  const bol=printedReference(page,bolNumber,/^\s*(?:BOL|B\/L|BILL OF LADING)\s*(?:NO\.?|NUMBER|#|:)\s*[:#]?\s*$/i);
+  if (bol.length<4 || !/\d/.test(bol) || normalize(group.reference)!==bol || folder.shipmentAmbiguous ||
+      folder.brokerIdentityConflict || (raw?.bolNo && normalize(raw.bolNo)!==bol)) return false;
+  const matches=candidates.filter(c=>
+    c.aliases?.some(a=>bolAlias(a) && normalize(a.value)===bol) ||
+    c.stops?.some(stop=>normalize(stop.bolNumber || stop.bolNo)===bol) ||
+    (c.shipmentFiling && normalize(c.shipmentReference)===bol));
+  if (matches.length!==1 || matches[0]!==folder) return false;
+  if (loadNumber?.status==='needs_review' || (loadNumber?.value && !folderNumbers.has(normalize(loadNumber.value)))) return false;
+  // Older scans may have mistaken a short-form Shipment label for Load.
+  const shipment=!loadNumber?.value && printedReference(page,shipmentNumber,/^\s*SHIPMENT\s*(?:NO\.?|NUMBER|#|:)\s*[:#]?\s*$/i);
+  const loadMatches=value=>!normalize(value) || folderNumbers.has(normalize(value)) || normalize(value)===shipment;
+  return loadMatches(raw?.loadNo) && (raw?.references || []).every(ref=>
+    ref && (ref.kind==='load_number' ? loadMatches(ref.value) : !bolAlias(ref) || normalize(ref.value)===bol));
+}
+
+export function folderReviewReason({request, selectedType, analysis, documentDate, readingReady, machineFolder, actualFolder, folderCandidate, folderCandidates, readerResult}) {
   if (!request) return '';
   if (!actualFolder || actualFolder !== request.loadNo) return 'The selected folder needs to be checked.';
   if (analysis?.scanMeta?.folderOriginalOnly) return 'The original could not be read.';
   const evidence = analysis?.typeEvidenceV110334;
   if (!documentDate || !selectedType || selectedType === 'other' || evidence?.mixedDocuments || evidence?.attachmentReview?.required || analysis?.pageReadingV110328?.unreadablePages?.length)
     return 'The document type or details need review.';
-  const normalize=value=>String(value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g,'');
   const aliases=(folderCandidate?.aliases || []).filter(alias=>['load_number','order_number','leg_number'].includes(alias.kind) && alias.source!=='load_info');
   const folderNumbers=new Set([actualFolder,...aliases.map(alias=>alias.value)].map(normalize));
+  if (selectedType==='pod' && !readingReady && folderCandidate?.loadNo===actualFolder &&
+      reviewedPodMatches(readerResult,folderCandidate,folderCandidates,documentDate,analysis?.fields,folderNumbers)) return '';
   const group=readerResult?.documents?.find(item=>item.id===readerResult.automaticReading?.groupId);
   const loadField=group?.fields?.loadNumber;
   const confirmedNumber=readingReady && loadField?.status==='confirmed' ? loadField.value : '';

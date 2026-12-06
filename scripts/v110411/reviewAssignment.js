@@ -14,6 +14,8 @@ export function reviewAssignment({analysis,review,typeId,state,businessStore,loa
   const selected=manual?loadNo:attachmentReview?'':initialScanLoadV11037(result,match);
   const safeMatch=attachmentReview?{...match,automatic:false,requiresConfirmation:true,reason:result.typeEvidenceV110334.reason||'Check the attached pages before choosing a load folder.'}:match;
   return {match:safeMatch,loadNo:selected,assignment:manual?assignment:selected?(match.source||'document_reference'):'unassigned',
-    documentDate:source.fields?.documentDate||source.fields?.date||'',
+    documentDate:typeId==='pod'&&review.result?.documents?.[0]?.typeCorrection?.delivery==='receiver_signed'
+      ? source.fields?.deliveryDate||'' : (typeId==='pod'&&source.fields?.deliveryDate)||source.fields?.documentDate||source.fields?.date||'',
+
     stopSequence:selected===match.loadNo?Number(match.stopSequence||0):0};
 }

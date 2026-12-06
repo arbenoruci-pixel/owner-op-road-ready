@@ -8,6 +8,8 @@ import {partyKey} from './partyEvidence.js';
 import {rateDateContext,expandShortYear,linkedCertificateContext} from './dateContext.js';
 import {validateBol} from './bolChecks.js';
 import {corroborateBolReference} from './barcodeEvidence.js';
+import {shortFormDeliveryNote} from './shortFormDelivery.js';
+import {withBolRowTotals} from './bolRowMeasurements.js';
 import {reconcileBolMeasurements} from './measurementConsensus.js';
 import {rateContinuation} from './rateContinuation.js';
 import {contractRateContinuation} from './contractRate.js';
@@ -147,8 +149,8 @@ function extractField(pages, spec, dateContext=null) {
 export function fieldsForProfile(pages,kind,dateContext=null) {
   const profile=PROFILES.find(p=>p.id===kind);
   const fields=profile?Object.fromEntries(Object.entries(profile.fields).map(([key,spec])=>[key,extractField(pages,spec,dateContext)])):{};
-  if(kind==='bol'){fields.bolNumber=corroborateBolReference(pages,fields.bolNumber);return reconcileBolMeasurements(fields);}
-  return fields;
+  if(kind==='bol'){fields.bolNumber=corroborateBolReference(pages,fields.bolNumber);return withBolRowTotals(reconcileBolMeasurements(fields),pages);}
+  return kind==='pod'?withBolRowTotals(fields,pages):fields;
 }
 
 export function describeGroups(groups,pages,identities) {
@@ -162,7 +164,9 @@ export function describeGroups(groups,pages,identities) {
       :group.kind==='signing_certificate'?linkedCertificateContext(groupPages,rateContexts):null;
     const fields=fieldsForProfile(groupPages,group.kind,context);
     const checks=group.kind==='invoice'?validateInvoice(fields):group.kind==='unloading_receipt'?validateUnloadingReceipt(fields):group.kind==='bol'?validateBol(groupPages,fields):[];
-    return {...group,...sourcePageScope(groupPages),label:profile?.label||'Uncategorized document',description:describeReaderDocument(groupPages),fields,checks,requiresReview:true,canAutoFile:false};
+    const deliveryReview=group.kind==='bol'&&groupPages.length===1&&fields.bolNumber?.status==='supported'
+      && !group.boundaryReview && shortFormDeliveryNote(groupPages[0]);
+    return {...group,...(deliveryReview?{deliveryReview}:{}),...sourcePageScope(groupPages),label:profile?.label||'Uncategorized document',description:describeReaderDocument(groupPages),fields,checks,requiresReview:true,canAutoFile:false};
   });
 }
 

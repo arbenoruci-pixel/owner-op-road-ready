@@ -40,9 +40,14 @@ export function confirmDocumentKind(result,request){
   if(!profile)throw new Error('Choose a supported document type.');
   const sourcePage=pageSource(result,group,request);
   if(group.kind===request.kind)return result;
-  if(Object.values(group.fields).some(f=>f.status==='confirmed'))throw new Error('This document already has confirmed fields. Keep its current type.');
+  const deliveryChange=group.kind==='bol'&&profile.id==='pod'||group.kind==='pod'&&profile.id==='bol';
+  const confirmed=Object.entries(group.fields).filter(([,f])=>f.status==='confirmed');
+  if(confirmed.some(([key,f])=>!deliveryChange||profile.fields[key]?.kind!==f.kind))throw new Error('This document already has confirmed fields. Keep its current type.');
   const next=structuredClone(result),updated=next.documents.find(d=>d.id===group.id);
   Object.assign(updated,{kind:profile.id,label:profile.label,role:profile.role||'primary',identityStatus:'confirmed',fields:fieldsForProfile(result.pages.filter(p=>group.pageIds.includes(p.id)),profile.id),requiresReview:true,canAutoFile:false});
+  // A signed BOL has the same printed fields. Preserve reviewed values
+  // only when the destination has the identical field and semantic type.
+  for(const [key] of confirmed)updated.fields[key]=structuredClone(group.fields[key]);
   updated.checks=checks(updated,next.pages);
   updated.typeCorrection={kind:profile.id,sourcePage,origin:'human',confirmed:true,trainingEligible:false};
   next.reviewRevision++;

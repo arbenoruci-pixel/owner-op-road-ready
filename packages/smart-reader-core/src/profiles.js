@@ -35,6 +35,8 @@ BASE_PROFILES.find(p=>p.id==='bol').variants.push({
   signals:[/^\s*NAME\s+OF\s+CARRIER\s*:/i,/^\s*CONSIGNED\s*TO\s*:/i,/^\s*TOTAL\s+WEIGHT\s*:/i],
 });
 const bolParties=BASE_PROFILES.find(p=>p.id==='bol').fields;
+bolParties.shipmentNumber={label:'Shipment number',kind:'identifier',required:false,displayWhenFound:true,shortFormField:'shipmentNumber'};
+for(const key of ['shipper','consignee','carrier','trailerNumber','documentDate'])bolParties[key].shortFormField=key;
 // Combined BOL/delivery is an explicit BOL label; standalone delivery and
 // neighboring sales-order numbers remain separate references.
 bolParties.bolNumber.pattern=identifier('BOL[ \\t]*/[ \\t]*DELIVERY|BOL|B/L|BILL OF LADING');
@@ -83,7 +85,10 @@ bolContext.fields.poNumber.noisyPattern=/^[\s]*[\[{}|]+\s*(?:(?:CUSTOMER|CUST)\s
 const bolStructure={id:'bol',heading:/$a/,signals:[],structuralSignals:bolContext.structuralSignals};
 bolContext.fields.bolNumber.bolHeaderContext=bolStructure;
 bolContext.fields.trailerNumber.bolEquipmentContext=bolStructure;
-export const PROFILES=Object.freeze([...BASE_PROFILES,...truckingProfiles(BASE_PROFILES)]);
+const trucking=truckingProfiles(BASE_PROFILES);
+const podFields=trucking.find(profile=>profile.id==='pod').fields;
+podFields.loadNumber={...podFields.loadNumber,shortFormField:'loadNumber'};
+export const PROFILES=Object.freeze([...BASE_PROFILES,...trucking]);
 
 export function normalizeValue(kind, raw, sourceLabel=null) {
   const value=raw.trim().replace(/[ \t]+/g,' ');if(!value)return {value:null,issue:'empty'};

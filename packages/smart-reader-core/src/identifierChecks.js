@@ -11,6 +11,7 @@ import {nativeCellMatches} from './nativeCells.js';
 import {reconcilePartyNoise} from './partyNoise.js';
 import {recoverPartialBolDates,recoverCarrierInitialSpacing} from './bolRecovery.js';
 import {bolHeaderMatches,bolEquipmentMatches} from './bolHeader.js';
+import {shortFormMatches} from './shortFormFields.js';
 import {referenceRowMatches} from './referenceRows.js';
 import {bolTableMeasurementMatches} from './bolTableMeasurements.js';
 import {agreementPartyMatches} from './agreementParties.js';
@@ -45,6 +46,7 @@ export function pageFieldMatches(page,spec){
   if(spec.bolWeightColumn)matches.push(...bolTableMeasurementMatches(page,spec));
   if(spec.bolHeaderContext)matches.push(...bolHeaderMatches(page,spec.bolHeaderContext));
   if(spec.bolEquipmentContext)matches.push(...bolEquipmentMatches(page,spec.bolEquipmentContext));
+  if(spec.shortFormField)shortFormMatches(page,spec.shortFormField,matches);
   if(spec.noisyLabel)for(const match of matches)if(spec.noisyLabel.test(match.labelLine?.text||match.line.text))match.issue||='damaged_label';
   if(spec.receiptRow){
     // A single geometric proposal stays reviewable. Two clear same-row reads

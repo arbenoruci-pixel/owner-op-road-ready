@@ -98,8 +98,11 @@ if (!fs.readFileSync(foundation,'utf8').includes(foundationImport)) fs.writeFile
 patch(foundation,"      document.fileName,\n      references,", "      document.fileName,\n      searchableReading(document),\n      references,");
 
 patch(sheet,"      Object.assign(storageFieldsV10964,shipmentFields);","      Object.assign(storageFieldsV10964,shipmentFields);\n      if (nameDraft?.trim() || previousDocument && retainedReaderName(previousDocument)) storageFieldsV10964.readerCustomName = true;");
-patch(sheet,"    const typeId=typeChosenByDriver.current || (folderRequest && folderKind!=='auto') ?selectedType:filingTypeForReview(value.summary)||selectedType;",`    const typeId=typeChosenByDriver.current || (folderRequest && folderKind!=='auto') ? selectedType :
-      (unclassifiedReason(value.result,false) ? 'other' : filingTypeForReview(value.summary)||selectedType);`);
+patch(sheet,"    const typeId=typeChosenByDriver.current || (folderRequest && folderKind!=='auto') ?selectedType:filingTypeForReview(value.summary)||selectedType;",`    const decision=value.result?.documents?.length===1&&value.result.documents[0].typeCorrection;
+    const deliveryKind=decision?.origin==='human'&&decision.delivery&&['pod','bol'].includes(decision.kind)&&decision.kind;
+    if(deliveryKind==='pod'&&!dateChosenByDriverV110411.current&&!value.result.documents[0].fields.deliveryDate?.value)setDocumentDate('');
+    const typeId=deliveryKind || (typeChosenByDriver.current || (folderRequest && folderKind!=='auto') ? selectedType :
+      (unclassifiedReason(value.result,false) ? 'other' : filingTypeForReview(value.summary)||selectedType));`);
 patch(sheet,"    let refreshed=reviewAssignment(",`    if (unclassifiedReason(value.result,typeChosenByDriver.current)) {
       if (!folderRequest && !loadSelectionSourceV11037.startsWith('driver_')) {
         setSelectedLoadNo('');setLoadSelectionSourceV11037('unassigned');
@@ -146,3 +149,11 @@ patch(sheet,"  if (record.status === 'needs_review') return store;", `  if (reco
   }`);
 patch(sheet,"      setMessage(`The reader could not verify this file. The original is safe; confirm the three fields below. ${String(error?.message || '')}`.trim());",
   "      setMessage('The page text could not be verified. You can retake the page or save the original for review.');");
+
+patch(sheet,"readerResult:readerReviewV110345?.result});","readerResult:currentReading,folderCandidates:candidates});");
+patch(sheet,"        const target=requestedScanFolder(evidenceContextV110413,'bol',fresh);",`        const target=requestedScanFolder(evidenceContextV110413,'bol',fresh);
+        if(!pendingOriginal&&selectedType==='pod'&&!readingReady){
+          const reason=folderReviewReason({request:folderRequest,selectedType,analysis,documentDate,readingReady,
+            actualFolder:target,folderCandidate:fresh.find(c=>c.loadNo===target),folderCandidates:fresh,readerResult:currentReading});
+          if(reason)throw Error(reason);
+        }`);

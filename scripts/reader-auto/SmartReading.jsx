@@ -3,10 +3,28 @@ import React,{useEffect,useRef,useState} from 'react';
 import CompactReading from './CompactReadingV1104101.jsx';
 import {readDocumentAutomatically} from './readerAiFallbackV110398.js';
 import {originalDigest} from '../../../../lib/reader-ai/read.js';
+import {partialShippingPage} from '../../../../packages/smart-reader-core/src/shortFormDelivery.js';
+import {deliveryChoice,confirmDeliveryChoice} from '../../../../lib/reader-ai/deliveryReview.js';
 import {applyAutomaticReading} from '../../../../lib/reader-ai/automatic.js';
 import {SMART_READING_VERSION} from '../../../../lib/reader-ai/smartReading.js';
 import {withAiAbort} from '../../../../lib/reader-ai/diagnostics.js';
 import styles from './CompactReadingV1104101.module.css';
+
+function DeliveryCheck({file,disabled,onChoose,allowBol}){
+  const [url,setUrl]=useState(''),[deliveryDate,setDate]=useState('');
+  useEffect(()=>{
+    const objectUrl=URL.createObjectURL(file);
+    setUrl(objectUrl);
+    return ()=>URL.revokeObjectURL(objectUrl);
+  },[file]);
+  return <div>
+    <p>Check the receiver’s signature and date on the original. Pickup signatures alone belong to the BOL.</p>
+    {url?<div className={styles.original}><img src={url} alt="Original page for checking the delivery signature"/></div>:null}
+    <div className={styles.fields}><label>Delivery date, if clear<input type="date" value={deliveryDate} onChange={event=>setDate(event.target.value)} disabled={disabled}/></label></div>
+    <button type="button" className={styles.primary} disabled={disabled||!url} onClick={()=>onChoose('pod',deliveryDate)}>Confirm signed POD</button>
+    {allowBol?<button type="button" disabled={disabled||!url} onClick={()=>onChoose('bol','')}>BOL only</button>:null}
+  </div>;
+}
 
 export default function SmartReading(props){
   const {analysis,result,group,sources,onConfirm,onField,disabled}=props;
@@ -47,14 +65,30 @@ export default function SmartReading(props){
       .finally(()=>clearTimeout(timer));
     return()=>{active.current++;request.abort();clearTimeout(timer);props.signal?.removeEventListener('abort',abort);};
   },[analysis,result.documentId,page?.id,retry]);
-  if(mode==='local'||mode==='legacy')return <CompactReading {...props} autoRead={mode==='legacy'&&result.pageCount===1&&!analysis.automaticReadingStage&&!analysis.userSelectedTypeV11036}/>;
-  const verified=Object.entries(group.fields).filter(([,f])=>f.status==='confirmed'&&f.value);
+  const chooseDelivery=mode!=='reading'&&file&&deliveryChoice(result,group);
+  const checkedDelivery=group.typeCorrection?.origin==='human'&&group.typeCorrection.delivery;
+  if((mode==='local'||mode==='legacy')&&!chooseDelivery&&!checkedDelivery)return <CompactReading {...props} autoRead={mode==='legacy'&&result.pageCount===1&&!analysis.automaticReadingStage&&!analysis.userSelectedTypeV11036}/>;
+  const shipping=['bol','pod'].includes(group.kind);
+  const partial=shipping&&result.pageCount===1&&partialShippingPage(page);
+  const visible=Object.entries(group.fields).filter(([,f])=>f.value&&(f.status==='confirmed'||
+    shipping&&mode!=='reading'&&f.status==='supported'&&(!result.automaticReading?.ready||f.calculation)));
+  function choose(kind,deliveryDate){
+    try{
+      const next=confirmDeliveryChoice(latest.current.result,{documentId:result.documentId,groupId:group.id,pageId:page.id,
+        sourceImageId,expectedRevision:result.reviewRevision,userConfirmed:true,kind,deliveryDate});
+      onConfirm(next);setMode('done');setMessage(kind==='pod'?'Signed POD confirmed.':'Bill of lading confirmed.');
+    }catch(error){setMode('attention');setMessage(error.message);}
+  }
   return <section className={styles.card} aria-label={`Automatic reading for ${group.label}`}>
-    <h3>{mode==='reading'?'Reading and checking…':result.automaticReading?.ready?'Details ready':group.label}</h3>
-    <p role="status">{message}</p>
-    <div className={styles.values}>{verified.map(([key,f])=><div className={styles.value} key={key}><span><b>{f.label}</b><br/>{f.value}</span><button type="button" disabled={disabled} onClick={()=>onField(key)}>Edit</button></div>)}</div>
+    <h3>{mode==='reading'?'Reading and checking…':chooseDelivery?'Possible proof of delivery (POD)':result.automaticReading?.ready?'Details ready':group.label}</h3>
+    {partial?<p role="status">Page {partial.current} of {partial.total}. Only this page was scanned. Check the other pages for additional items or exceptions.</p>:null}
+    {!chooseDelivery||mode==='attention'?<p role="status">{message}</p>:null}
+    {chooseDelivery?<DeliveryCheck file={file} disabled={disabled} onChoose={choose}
+      allowBol={!['deliveryDate','deliveredTo','loadNumber'].some(key=>group.fields[key]?.status==='confirmed')}/>:null}
+    {checkedDelivery==='receiver_signed'&&!group.fields.deliveryDate?.value?<button type="button" disabled={disabled} onClick={()=>onField('deliveryDate')}>Enter delivery date</button>:null}
+    <div className={styles.values}>{visible.map(([key,f])=><div className={styles.value} key={key}><span><b>{f.label}</b><br/>{f.value}</span><button type="button" disabled={disabled} onClick={()=>onField(key)}>Edit</button></div>)}</div>
     {mode==='reading'?<button type="button" onClick={()=>controller.current?.abort()}>Stop reading</button>:null}
-    {mode==='attention'?<><button type="button" disabled={disabled} onClick={()=>{setMode('reading');setMessage('Reading and checking the original…');setRetry(v=>v+1);}}>Read again</button><button type="button" disabled={disabled} onClick={()=>setMode('legacy')}>Check details</button></>:null}
-    {mode==='done'&&!result.automaticReading?.ready?<button type="button" disabled={disabled} onClick={()=>setMode('legacy')}>Check unclear details</button>:null}
+    {mode==='attention'&&!chooseDelivery?<><button type="button" disabled={disabled} onClick={()=>{setMode('reading');setMessage('Reading and checking the original…');setRetry(v=>v+1);}}>Read again</button><button type="button" disabled={disabled} onClick={()=>setMode('legacy')}>Check details</button></>:null}
+    {mode==='done'&&!chooseDelivery&&!checkedDelivery&&!result.automaticReading?.ready?<button type="button" disabled={disabled} onClick={()=>setMode('legacy')}>Check unclear details</button>:null}
   </section>;
 }

@@ -5,7 +5,7 @@ import {sourceRateStops} from './rateStopProjection.js';
 import {hasCarrierTender,hasRateStructure} from './rateVocabulary.js';
 import {documentReferences} from './documentReference.js';
 
-const mapping={bolNo:'bolNumber',shipper:'shipper',consignee:'consignee',carrierName:'carrier',trailerNo:'trailerNumber',
+const mapping={bolNo:'bolNumber',shipmentNumber:'shipmentNumber',shipper:'shipper',consignee:'consignee',carrierName:'carrier',trailerNo:'trailerNumber',
   poNumber:'poNumber',documentDate:'documentDate',deliveryDate:'deliveryDate',weight:'weight',netWeight:'netWeight',tareWeight:'tareWeight',totalUnits:'totalUnits',temperature:'temperature'};
 const referenceKinds={bolNo:'bol_number',poNumber:'po_number',trailerNo:'trailerNo'};
 const aliases={shipper:'origin',consignee:'destination',documentDate:'date'};
@@ -84,6 +84,14 @@ export function scanWithSourceFields(analysis,review,selectedType){
     proofs[key]={status:field.status,value:field.value,evidence:valid,...(validPage?{sourcePage:pageSource}:{})};
     evidence[key]=fieldEvidence[key]={fieldLabel:field.label,value:field.value,source:field.status==='confirmed'?(field.correction?.origin==='machine'?'machine_confirmed':'driver_confirmed'):'document_text',
       status:field.status==='confirmed'?'confirmed':'read',excerpt:[...new Set(valid.map(ref=>ref.quote))].join('\n').slice(0,350)};
+  }
+  // A shipper's shipment ID must not become the broker's load reference.
+  if(shipping&&proofs.shipmentNumber&&!doc.fields.loadNumber?.value){
+    const shipment=proofs.shipmentNumber.value;
+    if(String(fields.loadNo||'').trim()===shipment){
+      delete fields.loadNo;delete fieldEvidence.loadNo;delete fieldConfidence.loadNo;delete evidence.loadNo;
+    }
+    if(Array.isArray(fields.references))fields.references=fields.references.filter(ref=>ref.kind!=='load_number'||String(ref.value).trim()!==shipment);
   }
   if(rate)fields.stops=sourceRateStops(fields,proofs);
   const fieldReferenceKinds=delivery?{...referenceKinds,loadNo:'load_number'}:referenceKinds;

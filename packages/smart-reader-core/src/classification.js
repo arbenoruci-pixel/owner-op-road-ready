@@ -1,4 +1,5 @@
 // Matching views never replace source text or its evidence offsets.
+import {shortFormHeader} from './shortFormFields.js';
 import {rateConfirmationProfile} from './rateConfirmation.js';
 import {deliveryEvidence,receiverStampEvidence,fuelReceiptEvidence} from './typeEvidence.js';
 import {contractRateEvidence} from './contractRate.js';
@@ -106,6 +107,11 @@ export function profileEvidence(lines,profile,{lineIndices}={}){
     if(support)return {method:support.every(line=>line.confidence==null||line.confidence>=.8)?'fuel_transaction':'weak_fuel_transaction',lines:support};
   }
   if(profile.id==='bol'&&!lineIndices){
+    const header=shortFormHeader(lines);
+    if(header){
+      const evidence=[...new Set(Object.values(header))];
+      return {method:evidence.every(l=>l.confidence==null||l.confidence>=.8)?'heading':'noisy_heading',lines:evidence};
+    }
     const support=damagedShortBolEvidence(lines)||shortFormColumnEvidence(lines);
     if(support)return support;
   }
