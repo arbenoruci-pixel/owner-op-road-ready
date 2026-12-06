@@ -10,10 +10,44 @@ import {stopStillOpen} from './stopGuide.js';
 import {sourceKind} from './stopPresentation.js';
 import {companyLoadDraft,dispatchChanges,loadFieldsEdit,ruleFields,stopFields} from './companyLoadEdit.js';
 import css from './companyDirectory.module.css';
+import jump from './companyTarget.module.css';
 
 const stopName=s=>(s.kind==='pickup'?'Pickup ':'Delivery ')+s.number;
 const stateName=s=>String(s||'').replaceAll('_',' ');
+const channelName=value=>({FIRSTLINE_FACTORED:'FirstLine factoring',AMAZON_DIRECT:'Amazon direct'}[value]||
+  stateName(value).toLowerCase().replace(/\b[a-z]/g,c=>c.toUpperCase()));
 const detailFields=loadFields+',updated_at,broker_rules,billing_channel,load_type';
+const kindLabel=kind=>({ratecon:'Rate con',bol:'BOL',pod:'POD',invoice:'Invoice',supporting:'Supporting'}[kind]||stateName(kind));
+const driverName=o=>o.driver_name||o.company_name||'Driver';
+const amount=cents=>usd(cents).replace(/\.00$/,'');
+function city(address,fallback){
+  const text=String(address||'').trim();
+  const match=text.match(/(?:^|[,\n])\s*([^,\n]+?),\s*([A-Z]{2})(?:\s+\d{5}(?:-\d{4})?)?(?:,?\s+(?:USA?|United States))?\s*$/i);
+  return match?match[1]+', '+match[2].toUpperCase():text||fallback;
+}
+const lane=load=>city(load.pickup_address,'Pickup pending')+' → '+city(load.delivery_address,'Delivery pending');
+function PickupTime({load}){
+  const {pickup_at:at,pickup_timezone:zone}=load,full=appointment(at,zone);
+  if(!full)return null;
+  let label;
+  try{
+    const date=new Date(at),now=new Date(),timeZone=zone||'UTC';
+    const day=new Intl.DateTimeFormat('en-US',{timeZone,month:'short',day:'numeric',year:'numeric'});
+    label=day.format(date)===day.format(now)?date.toLocaleTimeString('en-US',{timeZone,hour:'numeric',minute:'2-digit'}):
+      date.toLocaleDateString('en-US',{timeZone,month:'short',day:'numeric'});
+  }catch{label=full.split(',')[0];}
+  return <time dateTime={at} title={'Pickup · '+full} aria-label={'Pickup '+full}>{label}</time>;
+}
+function Status({status}){
+  return <span className={jump.status} data-status={status}>{stateName(status)||'Status pending'}</span>;
+}
+function PaperIcon({clip=false}){
+  return <svg width={clip?14:20} height={clip?14:20} viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    {clip?<path d="m20 11-8.9 8.9a6 6 0 0 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7l-9.1 9.1a2 2 0 0 1-2.8-2.8l8.5-8.5"/>:
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6M8 13h8M8 17h5"/>}
+  </svg>;
+}
 function EditLoad({load,route,onSaved,onCancel}) {
   const client=usePortalClient(),lock=useRef(false);
   const [draft,change]=useState(()=>companyLoadDraft(load,route));
@@ -53,7 +87,7 @@ function EditLoad({load,route,onSaved,onCancel}) {
       <div className={css.actions}><button type="submit" className={css.save}>{busy?'Saving…':'Save changes'}</button><button type="button" onClick={onCancel}>Cancel</button></div>
     </fieldset></form>;
 }
-function DocumentButton({doc,caption,officePod=false}){
+function DocumentButton({doc,caption,officePod=false,tile=false}){
   const c=usePortalClient(),[file,setFile]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const lock=useRef(false);
   async function open(){
@@ -64,7 +98,12 @@ function DocumentButton({doc,caption,officePod=false}){
     finally{lock.current=false;setBusy(false);}
   }
   const close=()=>setFile(null);
-  return <div><button className={css.file} disabled={busy||!doc.is_ready} onClick={open}>{busy?'Opening…':caption||doc.file_name}</button>
+  return <div><button type="button" className={tile?jump.attachment:css.file} disabled={busy||!doc.is_ready} onClick={open}>
+    {tile?<><span data-kind={doc.kind}><PaperIcon/>{kindLabel(doc.kind)}</span>
+      <span>{busy?'Opening…':doc.file_name}</span>
+      {(doc.is_current===false||!doc.is_ready)&&<small>{[doc.is_current===false&&'Prior version',!doc.is_ready&&'Pending'].filter(Boolean).join(' · ')}</small>}</>:
+      busy?'Opening…':caption||doc.file_name}
+  </button>
     {error&&<p role="alert">{error}</p>}
     {file&&(file.type==='application/pdf'?<PdfDialog keepPinchZoom heading={doc.file_name} cachedBlob={file} onClose={close}/>:
       file.type.startsWith('image/')?<FiledOriginalPreview blob={file} name={doc.file_name} close={close}/>:<FileDownload file={file} name={doc.file_name} close={close}/>)}</div>;
@@ -86,26 +125,55 @@ function MovePod({pod,stop,route,load,onSaved}){
       catch(e){setError(e.message);}finally{lock.current=false;setBusy(false);}
     }}>{busy?'Moving…':'Move this POD'}</button>{error&&<p role="alert">{error}</p>}</details>;
 }
-function LoadDetail({operator,id,refresh}){
+function LoadDetail({operator,id,refresh,target}){
   const c=usePortalClient(),[editing,setEditing]=useState(false),[version,setVersion]=useState(0),[notice,setNotice]=useState('');
   const state=useRead(async()=>{
     const {data:load,error}=await c.from('rr_lease_loads').select(detailFields).eq('operator_id',operator.id).eq('id',id).single();
     if(error)throw error;
+    if(!load||load.id!==id||load.operator_id!==operator.id)throw Error('This load is unavailable for the selected driver.');
     const [route,docs]=await Promise.all([rpc(c,'rr_lease_driver_route',{p_load_id:id}),
       allRows(()=>c.from('rr_lease_documents').select(docFields).eq('load_id',id).order('created_at',{ascending:false}).order('id'))]);
     return {load,route,docs};
   },[c,operator.id,id,refresh,version]);
+  const destination=useRef(null),opened=useRef(false);
+  useEffect(()=>{
+    if(!destination.current||opened.current)return;
+    opened.current=true;
+    destination.current.focus({preventScroll:true});
+    destination.current.scrollIntoView({block:'start'});
+  },[state.value]);
+  const focus=target?.stopKey&&target.focus==='load'?'stop':target?.focus;
+  const stopKey=focus==='stop'&&target.stopKey&&state.value?.route.some(s=>s.key===target.stopKey)?target.stopKey:null;
+  const anchor={ref:destination,tabIndex:-1,'data-company-target':focus};
   function saved(message){setEditing(false);setNotice(message);setVersion(v=>v+1);}
+  const edit=<button type="button" onClick={()=>{setNotice('');setEditing(true);}}>Edit load</button>;
   return <ReadState state={state}>{({load,route,docs})=>editing?<EditLoad load={load} route={route} onSaved={()=>saved('Load details saved.')} onCancel={()=>setEditing(false)}/>:
-    <div className={css.stack}><div className={css.title}><div><small>{operator.driver_name} · {stateName(load.status)}</small><h3>Load #{load.load_number}</h3><b>{load.broker_name}</b></div>
-      <button onClick={()=>{setNotice('');setEditing(true);}}>Edit load</button></div>
+    <div className={css.stack}>
+      {target?<header className={jump.loadHeader}>
+        <div><h3 {...(focus==='load'?anchor:{})}>Load #{load.load_number} <span>·</span> <b>{load.broker_name}</b></h3>
+          {load.gross_cents!=null&&<strong title="Gross USD">{amount(load.gross_cents)}</strong>}</div>
+        <p>{lane(load)}</p>
+        <div><Status status={load.status}/><small>{channelName(load.billing_channel)}</small>{edit}</div>
+      </header>:<div className={css.title}><div><small>{operator.driver_name} · {stateName(load.status)}</small><h3>Load #{load.load_number}</h3><b>{load.broker_name}</b></div>{edit}</div>}
       {notice&&<p role="status">{notice}</p>}
-      <p>{load.gross_cents!=null&&'Gross '+usd(load.gross_cents)+' · '}{stateName(load.billing_channel)}</p>
+      {target?<><h4 {...(focus==='documents'?anchor:{})}>Load documents</h4>
+        {docs.length?<div className={jump.attachments}>{docs.map(d=><DocumentButton key={d.id} doc={d} tile/>)}</div>:<p>No documents filed.</p>}</>:
+        <p>{load.gross_cents!=null&&'Gross '+usd(load.gross_cents)+' · '}{stateName(load.billing_channel)}</p>}
+      {target&&(load.reefer_instructions||Object.values(companyLoadDraft(load,route).rules).some(Boolean))&&<h4>Broker &amp; trip notes</h4>}
       {Object.entries(companyLoadDraft(load,route).rules).filter(([,v])=>v).map(([k,v])=><p key={k}><b>{ruleFields[k]}</b> · {v}</p>)}
       {load.reefer_instructions&&<p><b>Temperature</b> · {load.reefer_instructions}</p>}
-      <h4>Stops</h4>{route.map(stop=><article key={stop.key} className={css.card}>
+      <h4 {...(focus==='stop'&&!stopKey?anchor:{})}>Stops</h4>
+      {focus==='stop'&&target.stopKey&&!stopKey&&<p role="status">The selected stop is no longer on this route. Check the current stops below.</p>}
+      {route.map(stop=><article key={stop.key} className={css.card}
+        {...(stopKey&&stop.key===stopKey?{...anchor,'aria-label':stopName(stop)+' · Load #'+load.load_number}:{})}>
         <small>{stopName(stop)} · {!stopStillOpen(stop,route,load.status)?'Complete':stop.arrivedAt?'Arrived':'Upcoming'}</small>
         <strong>{stop.place||stop.address||'Address pending'}</strong>
+        {stopKey===stop.key&&target?.issue==='missing-pod'&&(!stop.pods?.length||stop.pods.every(p=>p.rejected))&&
+          <div className={jump.gap}>
+            <b>{stop.pods?.length?'POD correction needed':'Missing POD'}</b>
+            {target.onCoverage&&<button type="button" onClick={target.onCoverage}>Review delivery coverage</button>}
+          </div>}
+        {stopKey===stop.key&&target?.issue==='missing-bol'&&!stop.bolFiles?.length&&<b className={jump.gap}>Missing BOL</b>}
         {stop.place&&stop.address&&<p>{stop.address}</p>}
         {(stop.schedule||stop.at)&&<p>{stop.schedule||appointment(stop.at,stop.zone)}</p>}
         {stop.reference&&<p>Reference <b>{stop.reference}</b></p>}{stop.note&&<p>{stop.note}</p>}
@@ -118,25 +186,91 @@ function LoadDetail({operator,id,refresh}){
           <MovePod pod={p} stop={stop} route={route} load={load} onSaved={()=>saved('POD filed at the selected delivery.')}/></div>;})}
       </article>)}
       {load.steps.some(s=>s?.detail&&!sourceKind(s))&&<details><summary>Dispatch instructions</summary>{load.steps.map((s,i)=>s?.detail&&!sourceKind(s)&&<p key={i}><b>{s.title}</b> · {s.detail}</p>)}</details>}
-      <h4>Load documents</h4>{docs.length?docs.map(d=><div className={css.card} key={d.id}><small>{d.kind.toUpperCase()}{d.is_current===false?' · Prior version':''}{!d.is_ready?' · Pending':''}</small><DocumentButton doc={d}/></div>):<p>No documents filed.</p>}
+      {!target&&<><h4>Load documents</h4>{docs.length?docs.map(d=><div className={css.card} key={d.id}><small>{d.kind.toUpperCase()}{d.is_current===false?' · Prior version':''}{!d.is_ready?' · Pending':''}</small><DocumentButton doc={d}/></div>):<p>No documents filed.</p>}</>}
     </div>}</ReadState>;
 }
-function DriverLoads({operator,refresh,onOpen}){
+function LoadInbox({loads,onOpen,refresh,summary}){
+  const c=usePortalClient();
+  const metadata=useRead(async()=>{
+    if(!loads.length)return [];
+    const {data,error}=await c.from('rr_lease_documents').select('load_id,kind,is_current,is_ready')
+      .in('load_id',loads.map(l=>l.id)).eq('is_ready',true).eq('is_current',true).limit(500);
+    if(error)throw error;
+    return Array.isArray(data)?data:[];
+  },[c,loads,refresh]);
+  // An invoice file or a closed trip alone is not a recorded invoice.
+  const invoiced=new Map((summary?.invoicedLoads||[]).map(l=>[l.id,l]));
+  return <div className={jump.mailList}>{loads.map(l=>{
+    const billed=invoiced.get(l.id);
+    const invoiceNo=String(billed?.invoice_number??'').trim().replace(/^#/,'');
+    const kinds=[...new Set((metadata.value||[]).filter(d=>d.load_id===l.id&&d.is_ready&&d.is_current).map(d=>d.kind))];
+    return <button className={jump.mail} key={l.id} type="button" onClick={()=>onOpen(l.id)}>
+      <span className={jump.indicator} aria-hidden="true" data-status={billed?'invoiced':l.status}>{billed?'✓':''}</span>
+      <span className={jump.mailBody}>
+        <span className={jump.line}><strong>Load #{l.load_number} · {l.broker_name}</strong><PickupTime load={l}/><span aria-hidden="true" className={jump.chevron}>›</span></span>
+        <span className={jump.line}><span className={jump.route}>{lane(l)}</span>{l.gross_cents!=null&&<b>{amount(l.gross_cents)}</b>}</span>
+        <span className={jump.labels}><Status status={billed?'invoiced':l.status}/>
+          {invoiceNo&&<span className={jump.invoice}>Invoice #{invoiceNo}</span>}
+          {kinds.length>0&&<span className={jump.files}><PaperIcon clip/>{kinds.map(kindLabel).join(' · ')}</span>}</span>
+      </span>
+    </button>;
+  })}</div>;
+}
+function DriverLoads({operator,refresh,onOpen,inbox=false,summary}){
   const c=usePortalClient(),[page,setPage]=useState(0);
   const size=25;
   const state=useRead(async()=>{
-    const {data,error,count}=await c.from('rr_lease_loads').select('id,broker_name,load_number,status,pickup_address,delivery_address,pickup_at',{count:'exact'})
+    const {data,error,count}=await c.from('rr_lease_loads').select('id,broker_name,load_number,status,pickup_address,delivery_address,pickup_at'+(inbox?',pickup_timezone,gross_cents':''),{count:'exact'})
       .eq('operator_id',operator.id).order('pickup_at',{ascending:false,nullsFirst:false}).order('id').range(page*size,(page+1)*size-1);
-    if(error)throw error;return {data,count};
+    if(error)throw error;
+    if(!Array.isArray(data))throw Error('The load list is unavailable.');
+    // Content-Range can be absent. Keep the returned rows and allow a full
+    // page to be followed by another one even when the total is unknown.
+    const total=Number.isInteger(count)&&count>=page*size+data.length?count:null;
+    return {data,count:total??data.length,partial:total===null&&(page>0||data.length===size),
+      next:total===null?data.length===size:(page+1)*size<total};
   },[c,operator.id,refresh,page]);
-  return <><h3>{operator.driver_name||operator.company_name}</h3><ReadState state={state}>{({data,count})=><>
-    <small>{count} loads</small>{data.map(l=><button key={l.id} className={css.row} onClick={()=>onOpen(l.id)}><strong>#{l.load_number} · {l.broker_name}</strong>
+  const name=driverName(operator);
+  return <>{inbox?<header className={jump.driver}>
+    <div><h3>{name}</h3><small>{operator.company_name}</small></div>
+    <span aria-hidden="true">{name.trim().split(/\s+/).slice(0,2).map(n=>Array.from(n)[0]).join('').toUpperCase()}</span>
+  </header>:<h3>{name}</h3>}<ReadState state={state}>{({data,count,partial,next})=><>
+    <small className={inbox?jump.count:undefined}>{count} {count===1?'load':'loads'}{partial?' on this page':''}</small>
+    {inbox?<LoadInbox loads={data} refresh={refresh} onOpen={onOpen} summary={summary}/>:data.map(l=><button key={l.id} className={css.row} onClick={()=>onOpen(l.id)}><strong>#{l.load_number} · {l.broker_name}</strong>
       <span>{l.pickup_address||'Pickup pending'} → {l.delivery_address||'Delivery pending'}</span><small>{stateName(l.status)}</small></button>)}
-    {!count&&<p>No loads assigned.</p>}{count>size&&<div className={css.actions}><button disabled={!page} onClick={()=>setPage(p=>p-1)}>Previous</button><button disabled={(page+1)*size>=count} onClick={()=>setPage(p=>p+1)}>Next</button></div>}
+    {!data.length&&<p>{page?'No more loads.':'No loads assigned.'}</p>}
+    {(page>0||next)&&<div className={css.actions}><button disabled={!page} onClick={()=>setPage(p=>p-1)}>Previous</button><button disabled={!next} onClick={()=>setPage(p=>p+1)}>Next</button></div>}
   </>}</ReadState></>;
 }
-export default function CompanyDirectory({operators,refresh}){
+function OverviewDetail({operator,refresh,target,onExit,summary}){
+  const [selection,setSelection]=useState(()=>target.focus==='driver'?null:target);
+  const loadId=selection?.loadId;
+  const section=useRef(null);
+  useEffect(()=>{
+    if(!loadId||!operator){
+      section.current?.focus({preventScroll:true});
+      section.current?.scrollIntoView({block:'start'});
+    }
+  },[loadId,operator?.id]);
+  return <section ref={section} tabIndex={-1} className={css.directory+' '+jump.detail} aria-label="Company driver directory">
+    <nav className={jump.nav} aria-label="Company overview navigation">
+      {operator&&loadId&&<button type="button" aria-label={'All loads · '+driverName(operator)} onClick={()=>setSelection(null)}>
+        <span aria-hidden="true">‹</span><strong>{driverName(operator)}</strong></button>}
+      <button type="button" aria-label="Back to overview" onClick={onExit}>
+        {(!operator||!loadId)&&<span aria-hidden="true">‹</span>}Inbox</button>
+    </nav>
+    {!operator?<p role="alert">This driver is no longer available in your company.</p>:
+      loadId?<LoadDetail key={loadId} operator={operator} id={loadId} refresh={refresh} target={selection}/>:
+      <DriverLoads operator={operator} refresh={refresh} inbox summary={summary} onOpen={id=>setSelection({loadId:id,focus:'load'})}/>}
+  </section>;
+}
+export default function CompanyDirectory({operators,refresh,target,onExit,summary}){
   const [driver,setDriver]=useState(null),[load,setLoad]=useState(null);
+  if(target){
+    const {operatorId,loadId,stopKey,focus,token}=target;
+    return <OverviewDetail key={JSON.stringify([operatorId,loadId,stopKey,focus,token])} summary={summary?.find(item=>item.operatorId===operatorId)}
+      operator={operators.find(o=>o.id===operatorId)} refresh={refresh} target={target} onExit={onExit}/>;
+  }
   const operator=operators.find(o=>o.id===driver);
   return <section className={css.directory} aria-label="Company driver directory">
     {operator?<><button className={css.back} onClick={()=>load?setLoad(null):setDriver(null)}>‹ {load?'Loads · '+operator.driver_name:'All drivers'}</button>

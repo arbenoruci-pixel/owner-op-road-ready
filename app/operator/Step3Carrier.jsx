@@ -1,7 +1,7 @@
 'use client';
 import React,{useState,useRef} from 'react';
 import TeamAccess from './TeamAccess.jsx';
-import CompanyDirectory from './CompanyDirectory.jsx';
+import CompanyInbox from './CompanyInbox.jsx';
 import DriverNotices from './DriverNotices.jsx';
 import CarrierPodInvoiceInbox from './PodInvoiceDrafts.jsx';
 import {usePortalClient} from './PortalSession.jsx';
@@ -17,7 +17,7 @@ const reasonField=<label>Review reason / evidence reference<textarea name="reaso
 function Submit({label,run,done,children}){const [busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');const lock=useRef(false);
  return <form className={css.form} onSubmit={async e=>{e.preventDefault();if(lock.current)return;const f=new FormData(e.currentTarget);lock.current=true;setBusy(true);setError('');setMessage('');try{await run(f);setMessage('Saved');done?.()}catch(e){setError(e.message||'Review required')}finally{lock.current=false;setBusy(false)}}}>{children}<button className={css.primary} type="submit" disabled={busy}>{busy?'Working…':label}</button>{error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}</form>
 }
-function Panel({title,subtitle,children}){return <details className={css.panel}><summary><span><strong>{title}</strong>{subtitle&&<small>{subtitle}</small>}</span><span>Open</span></summary><div className={css.detail}>{children}</div></details>}
+function Panel({title,subtitle,children,focused}){return <details className={css.panel} open={focused||undefined}><summary><span><strong>{title}</strong>{subtitle&&<small>{subtitle}</small>}</span><span>Open</span></summary><div className={css.detail}>{children}</div></details>}
 function OperatorSelect({operators,name='operatorId'}){return <label>Operator<select name={name} required defaultValue=""><option value="" disabled>Select verified operator</option>{operators.map(o=><option value={o.id} key={o.id}>{o.company_name} · {o.driver_name}</option>)}</select></label>}
 function LoadSelect({loads,required=false,name='loadId'}){return <label>Matched load<select name={name} required={required} defaultValue=""><option value="">{required?'Select exact load':'No existing load'}</option>{loads.map(l=><option key={l.id} value={l.id}>{l.broker_name} · {l.load_number} ({l.status})</option>)}</select></label>}
 function SettlementSelect({settlements,required=false}){return <label>Draft settlement<select name="settlementId" required={required} defaultValue=""><option value="">Select exact settlement</option>{settlements.map(s=><option key={s.id} value={s.id}>{s.driver_name} · {s.week_start}</option>)}</select></label>}
@@ -78,8 +78,8 @@ function TonuReview({l,done,refresh}){
 }
 
 function Finalize({l,done}){const c=usePortalClient();return <Panel title={l.broker_name+' · '+l.load_number} subtitle="Confirm actual delivery"><OriginalLink id={l.final_pod_id}/><Submit label="Finalize all stops and allocate settlement" done={done} run={f=>{if(!f.has('complete'))throw Error('Confirm every required stop');return rpc(c,'rr_lease_step3_finalize',{p_load_id:l.id,p_delivery_date:val(f,'date'),p_reason:val(f,'reason')})}}><label>Actual delivery date<input type="date" name="date" required/></label><label className={css.checkbox}><input type="checkbox" name="complete" required/>All required stops completed</label>{reasonField}</Submit></Panel>}
-function SettlementControl({s,done,refresh}){const c=usePortalClient(),state=useRead(()=>rows(c.from('rr_lease_settlement_totals').select('*').eq('settlement_id',s.id)),[c,s.id,refresh]);
- return <Panel title={s.driver_name+' · '+s.week_start} subtitle="Draft weekly statement"><ReadState state={state}>{rs=>{if(!rs[0])return <p>Totals unavailable</p>;try{const t=settlementDisplay(rs[0]);return <div className={css.stack}><p>Estimated {money(t.estimatedNetCents)} · verified {money(t.verifiedNetCents)}</p><p>Confirmed payable: {t.isConfirmed?money(t.netCents):'Pending'}</p></div>}catch{return <p role="alert">Reconciliation required</p>}}}</ReadState>
+function SettlementControl({s,done,refresh,focused}){const c=usePortalClient(),state=useRead(()=>rows(c.from('rr_lease_settlement_totals').select('*').eq('settlement_id',s.id)),[c,s.id,refresh]);
+ return <Panel title={s.driver_name+' · '+s.week_start} subtitle="Draft weekly statement" focused={focused}><ReadState state={state}>{rs=>{if(!rs[0])return <p>Totals unavailable</p>;try{const t=settlementDisplay(rs[0]);return <div className={css.stack}><p>Estimated {money(t.estimatedNetCents)} · verified {money(t.verifiedNetCents)}</p><p>Confirmed payable: {t.isConfirmed?money(t.netCents):'Pending'}</p></div>}catch{return <p role="alert">Reconciliation required</p>}}}</ReadState>
  {['insurance','fuel','eld'].map(k=><div key={k} className={css.panel}><div className={css.detail}><h3>{k.toUpperCase()}</h3>{k!=='fuel'&&<Submit label={'Apply authorized weekly '+k} done={done} run={f=>rpc(c,'rr_lease_step3_apply_weekly_cost',{p_settlement_id:s.id,p_kind:k,p_reason:val(f,'reason')})}>{reasonField}</Submit>}<Submit label={'Save '+k+' review'} done={done} run={f=>rpc(c,'rr_lease_step3_cost_review',{p_settlement_id:s.id,p_kind:k,p_outcome:val(f,'outcome'),p_reason:val(f,'reason')})}><label>Outcome<select name="outcome"><option value="complete">Complete</option><option value="none">Confirmed none</option><option value="deferred">Documented defer</option></select></label>{reasonField}</Submit></div></div>)}
  <Submit label="Issue settlement · LOCKED snapshot" done={done} run={f=>{if(!f.has('confirm'))throw Error('Confirm issue');return rpc(c,'rr_lease_step3_issue',{p_settlement_id:s.id,p_reason:val(f,'reason')})}}><label className={css.checkbox}><input name="confirm" type="checkbox" required/>I reviewed the statement and understand issuance is immutable.</label>{reasonField}</Submit></Panel>}
 function ReportUpload({kind,done,workspaceId}){const c=usePortalClient(),[file,setFile]=useState(null),[result,setResult]=useState(null);return <Panel title={kind==='amazon'?'Import Amazon Relay CSV/XLSX':'Import FirstLine CSV'}><label>Original report<input type="file" accept={kind==='amazon'?'.csv,.xlsx':'.csv'} onChange={e=>setFile(e.target.files?.[0]||null)}/></label><Action run={async()=>{if(!file)throw Error('Select original report');const ext=file.name.toLowerCase().split('.').at(-1);if(ext!=='csv'&&(ext!=='xlsx'||kind!=='amazon'))throw Error('Unsupported format');const result=await api(c,'imports/'+kind,file,{...(workspaceId?{'X-Company-Workspace':workspaceId}:{}),'Content-Type':ext==='csv'?'text/csv':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});setResult(result);done?.()}}>Archive and import for review</Action>{result&&<p>Original archived · {JSON.stringify(result.results||{})} · no automatic payout</p>}</Panel>}
@@ -96,13 +96,32 @@ function OfficeTools({operators,refresh,done,podLoadId,onClearPodLoad,openNotice
  <h2>Weekly settlement controls</h2>{work.settlements?.map(s=><SettlementControl key={s.id} s={s} done={done} refresh={refresh}/>)}</>}</ReadState></div>;
 }
 
+function SettlementReview({target,refresh,done}){
+ const client=usePortalClient();
+ const state=useRead(()=>rpc(client,'rr_lease_step3_worklist'),[client,refresh,target.settlementId]);
+ return <section aria-label="Settlement review" className={css.stack}>
+   <h2>Settlement review</h2>
+   <ReadState state={state}>{work=>{
+     const draft=work.settlements?.find(s=>s.id===target.settlementId&&s.operator_id===target.operatorId&&
+       s.status==='draft'&&s.week_start===target.weekStart);
+     return draft?<SettlementControl s={draft} focused done={done} refresh={refresh}/>:<p role="status">This draft is no longer available for review.</p>;
+   }}</ReadState>
+ </section>;
+}
 export default function CarrierControl(props){
  const [office,setOffice]=useState(Boolean(props.podLoadId||props.openNotice));
  React.useEffect(()=>{if(props.podLoadId||props.openNotice)setOffice(true);},[props.podLoadId,props.openNotice]);
- return <div className={css.stack}><h2>Company control · private</h2>
-   <div className={css.bar}><button aria-pressed={!office} onClick={()=>setOffice(false)}>Drivers &amp; loads</button>
-   <button aria-pressed={office} onClick={()=>setOffice(true)}>Office tools</button></div>
-   {props.canManageTeam && <TeamAccess ownerId={props.ownerId}/>}
-   {office?<OfficeTools {...props}/>:<CompanyDirectory operators={props.operators} refresh={props.refresh}/>}
- </div>;
+ const team=props.canManageTeam&&<TeamAccess ownerId={props.ownerId}/>;
+ const showOffice=()=>{setOffice(true);window.scrollTo(0,0);};
+ const showInbox=()=>{props.onClearPodLoad?.();setOffice(false);window.scrollTo(0,0);};
+ return <>
+   <h2 className={css.screenReaderOnly}>Company control · private</h2>
+   {office?<div className={css.stack}>
+     <div className={css.bar}><button type="button" onClick={showInbox}>‹ Drivers &amp; loads</button><h3>Office tools</h3></div>
+     {props.tools}{team}<OfficeTools {...props}/>
+   </div>:<CompanyInbox key={JSON.stringify([props.ownerId,...props.operators.map(o=>o.id)])} {...props} team={team} openOffice={showOffice}
+     renderSettlement={target=><SettlementReview target={target} refresh={props.refresh} done={props.done}/>}
+     renderInvoice={id=><CarrierPodInvoiceInbox key={id} loadId={id} refresh={props.refresh} done={props.done} onClear={showOffice}
+       renderReview={p=><PhonePodDecision p={p} done={props.done}/>}/>}/>}
+ </>;
 }

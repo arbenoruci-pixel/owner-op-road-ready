@@ -1,0 +1,253 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readCompanyToday,companyToday} from '../../app/operator/companyToday.js';
+
+const now=Date.parse('2026-12-04T15:00:00Z'),doneAt='2026-12-04T13:00:00Z';
+const operators=[{id:'one',driver_name:'A Driver'},{id:'two',driver_name:'B Driver'}];
+const load={id:'one-load',load_number:'L-10',operator_id:'one',broker_name:'Example',status:'picked_up',
+  load_type:'FREIGHT',billing_channel:'FIRSTLINE_FACTORED',gross_cents:66000,pickup_timezone:'America/Chicago',
+  pickup_at:doneAt,delivery_at:'2026-12-04T22:30:00Z',updated_at:doneAt};
+const pickup={key:'a',kind:'pickup',number:1,address:'100 Example Road',doneAt,bolFiles:[{id:'bol'}]};
+const drop=n=>({key:'d'+n,kind:'delivery',number:n,address:'Receiver '+n,pods:[],zone:'America/New_York'});
+const delivered=n=>({...drop(n),doneAt,pods:[{id:'pod'+n}]});
+const covered=delivery=>({delivery,document_id:'pod'+delivery});
+const draft={load_id:load.id,status:'pending_review',deliveries:{total:3,covered:[covered(1),covered(2)]}};
+function view(stops,changes={}){
+  const data={operators,loads:[load],routes:{[load.id]:stops},...changes};
+  const before=structuredClone(data);
+  const out=companyToday(data,now);
+  assert.deepEqual(data,before);
+  return out;
+}
+
+test('three originals covering only two drops point at the exact missing stop even with a pending draft',()=>{
+  const first=delivered(1);
+  first.pods.push({id:'extra-pod'});
+  const {issues}=view([pickup,first,delivered(2),{...drop(3),doneAt}],{drafts:[draft]});
+  assert.equal(issues.length,1);
+  const [issue]=issues;
+  assert.equal(issue.kind,'missing-pod');
+  assert.equal(issue.tone,'urgent');
+  assert.equal(issue.target,'load');
+  assert.equal(issue.stopKey,'d3');
+  assert.equal(issue.operatorId,'one');
+  assert.match(issue.detail,/Delivery 3 .*3 files .*2\/3 deliveries verified/);
+});
+
+test('one stop can hold multiple signed files, and a confirmed packet can cover multiple stops',()=>{
+  const coveredPacket=[{delivery:1,document_id:'packet'},{delivery:2,document_id:'packet'}];
+  const {drivers,issues}=view([pickup,{...drop(1),doneAt,pods:[{id:'packet'}]},{...drop(2),doneAt},drop(3)],
+    {drafts:[{...draft,deliveries:{total:3,covered:coveredPacket}}]});
+  assert.equal(drivers[0].coverage.files,1);
+  assert.equal(drivers[0].coverage.verified,2);
+  assert.equal(drivers[0].nextStop.number,3);
+  assert.equal(issues.length,0);
+  const single=view([pickup,{...drop(1),doneAt,pods:[{id:'a'},{id:'b'},{id:'c'}]}],
+    {drafts:[{...draft,deliveries:{total:1,covered:[]}}]});
+  assert.deepEqual(single.issues.map(i=>i.kind),['review-pod']);
+});
+
+test('a review is never called a missing POD if proof is unassigned, stop count conflicts, or data is incomplete',()=>{
+  const route=[pickup,delivered(1),delivered(2),{...drop(3),doneAt}];
+  for(const extra of [
+    {drafts:[draft],documents:[{id:'unplaced',kind:'pod',load_id:load.id}]},
+    {drafts:[{...draft,deliveries:{total:4,covered:[covered(1)]}}]},
+    {drafts:[draft],filesUnavailable:true},
+    {drafts:[draft],loads:[{...load,final_pod_id:'legacy-pod'}]},
+  ]){
+    const {issues}=view(route,extra);
+    assert.ok(issues.every(i=>i.kind!=='missing-pod'));
+    assert.equal(issues[0].target,'invoice');
+  }
+});
+
+test('upcoming, arrived, in-progress terminal, cancelled and non-factored stops do not create missing-proof alerts',()=>{
+  for(const next of [drop(3),{...drop(3),arrivedAt:doneAt},{...drop(3),terminalWorkflow:true,arrivedAt:doneAt}]){
+    const {issues}=view([pickup,delivered(1),delivered(2),next],{drafts:[draft]});
+    assert.deepEqual(issues,[]);
+  }
+  for(const change of [{load_type:'TONU'},{status:'cancelled'},{status:'staging'},{billing_channel:'AMAZON_DIRECT'}]){
+    assert.deepEqual(view([pickup,{...drop(1),doneAt}],{loads:[{...load,...change}]}).issues,[]);
+  }
+});
+
+test('terminal workflow, rejected and replacement PODs keep independent status',()=>{
+  const bad={...drop(1),doneAt,pods:[{id:'bad',rejected:true}]};
+  assert.equal(view([pickup,bad]).issues[0].title,'POD correction needed');
+  assert.equal(view([pickup,{...bad,pods:[...bad.pods,{id:'good'}]}]).issues.length,0);
+  const {drivers}=view([pickup,{...drop(1),terminalWorkflow:true,arrivedAt:doneAt,pods:[{id:'first'}]}],
+    {loads:[{...load,status:'delivered'}]});
+  assert.equal(drivers[0].status,'At delivery');
+  assert.equal(drivers[0].nextStop.key,'d1');
+});
+
+test('approved coverage and invoice readiness come from the scoped draft without inventing billing actions',()=>{
+  const ready={...draft,status:'ready',deliveries:{total:1,covered:[covered(1)]}};
+  const confirmed={...load,status:'delivered',actual_delivery_date:'2026-12-04'};
+  const {issues}=view([pickup,delivered(1)],{loads:[confirmed],drafts:[ready]});
+  assert.deepEqual(issues.map(i=>[i.kind,i.target]),[['invoice','invoice']]);
+  assert.deepEqual(view([pickup,delivered(1)],{loads:[confirmed],drafts:[{...ready,status:'factoring_recorded'}]}).issues,[]);
+  const correction=view([pickup,delivered(1)],{loads:[confirmed],drafts:[{...ready,status:'correction_review'}]});
+  assert.equal(correction.issues[0].title,'Review POD correction');
+});
+
+test('BOLs checked on completed pickups only, unassigned originals and incomplete reads avoid false alerts',()=>{
+  const first={...pickup,bolFiles:[]};
+  const route=[first,drop(1)];
+  assert.equal(view(route).issues[0].kind,'missing-bol');
+  assert.equal(view(route).issues[0].stopKey,'a');
+  assert.equal(view(route,{documents:[{kind:'bol',load_id:load.id,id:'existing'}]}).issues.length,0);
+  assert.equal(view(route,{filesUnavailable:true}).issues.length,0);
+  assert.equal(view([{...first,doneAt:null},drop(1)],{loads:[{...load,status:'assigned'}]}).issues.length,0);
+});
+
+test('appointment reminders respect stop-local display, absolute offsets and the current stop only',()=>{
+  const due={...drop(1),at:'2026-12-04T10:45:00-05:00'};
+  const near=view([pickup,due,{...drop(2),at:'2026-12-04T15:05:00Z'}]);
+  assert.equal(near.issues.length,1);
+  assert.equal(near.issues[0].title,'Delivery in 45 min');
+  assert.match(near.issues[0].detail,/10:45 AM EST/);
+  assert.equal(near.issues[0].stopKey,'d1');
+  for(const change of [{at:'2026-12-04T15:30:00'},{at:null,schedule:'10 AM FCFS'},{at:'2026-12-04T16:00:01Z'},
+    {arrivedAt:doneAt},{terminalProgress:{checkedInAt:doneAt}}]){
+    assert.equal(view([pickup,{...due,...change}]).issues.length,0);
+  }
+  assert.match(view([pickup,{...due,zone:'unknown'}]).issues[0].detail,/UTC/);
+});
+
+test('driver cards use actual progress, correct trip miles and show next assigned load over staging',()=>{
+  const stops=[pickup,drop(1)];
+  const current={...load,broker_rules:{tripMileage:{loaded:200,empty:20,stops:stops.map(s=>s.address)}}};
+  const next={...load,id:'later',status:'assigned',pickup_at:'2026-12-05T14:00:00Z'};
+  const {drivers}=view(stops,{loads:[next,current,{...next,id:'stage',status:'staging'},
+    {...load,id:'other',operator_id:'different-company'}]});
+  assert.equal(drivers.length,2);
+  assert.equal(drivers[0].active.id,load.id);
+  assert.equal(drivers[0].next.id,'later');
+  assert.equal(drivers[0].status,'In transit');
+  assert.equal(drivers[0].mileage.miles,220);
+  assert.equal(drivers[0].mileage.rate,'$3.00');
+  assert.equal(drivers[0].mileage.basis,'all');
+  assert.equal(drivers[1].status,'No active load');
+  assert.equal(drivers[1].next,null);
+});
+
+function mock({rows=[load],drafts=[],fail=[],docs=[],settlements=[]}={}){
+  const calls=[];
+  return {calls,
+    from(table){
+      assert.ok(['rr_lease_loads','rr_lease_documents','rr_lease_settlements'].includes(table));
+      const filters=[];
+      const query={
+        select(columns){
+          assert.doesNotMatch(columns,/storage_path|sha256|base64/);
+          if(table==='rr_lease_settlements')assert.equal(columns,'id,operator_id,week_start,status');
+          return this;
+        },
+        in(key,values){filters.push([key,values]);return this;},
+        eq(key,value){return this.in(key,[value]);},order(){return this;},
+        limit(count){
+          calls.push(table);
+          assert.ok(count<=301);
+          if(table==='rr_lease_settlements'){
+            assert.equal(count,100);
+            assert.deepEqual(filters,[['operator_id',['one','two']],['status',['draft']]]);
+          }
+          const source=table==='rr_lease_loads'?rows:table==='rr_lease_settlements'?settlements:docs;
+          if(fail.includes(table))return {error:{message:'private detail'}};
+          const data=source.filter(row=>filters.every(([k,v])=>v.includes(row[k]))).slice(0,count);
+          return {data};
+        },
+      };
+      return query;
+    },
+    rpc(name,args){
+      calls.push(name);
+      if(fail.includes(name))throw Error('private detail');
+      if(name==='rr_lease_pod_invoice_drafts')return {data:drafts};
+      assert.equal(name,'rr_lease_driver_route');
+      assert.ok(rows.some(l=>l.id===args.p_load_id&&l.operator_id==='one'));
+      return {data:[pickup,drop(1)]};
+    },
+  };
+}
+
+test('scoped, bounded reads with no driver or financial writes and no cross-company leaks',async()=>{
+  const rows=Array.from({length:90},(_,i)=>({...load,id:'trip-'+i}));
+  rows.push({...load,id:'hidden',operator_id:'other'});
+  const client=mock({rows,drafts:[{...draft,load_id:'hidden'}]});
+  const data=await readCompanyToday(client,operators);
+  assert.equal(data.loads.length,60);
+  assert.equal(client.calls.filter(n=>n==='rr_lease_driver_route').length,12);
+  assert.equal(data.drafts.length,0);
+  assert.ok(data.warnings.length>0);
+  const empty=mock();
+  assert.deepEqual((await readCompanyToday(empty,[])).loads,[]);
+  assert.deepEqual(empty.calls,[]);
+});
+
+test('read failures are isolated, surface safe warnings and keep driver links available',async()=>{
+  for(const failure of ['rr_lease_loads','rr_lease_documents','rr_lease_pod_invoice_drafts','rr_lease_driver_route','rr_lease_settlements']){
+    const data=await readCompanyToday(mock({fail:[failure]}),operators);
+    const {warnings,drivers}=companyToday(data,now);
+    assert.ok(warnings.length>0);
+    assert.doesNotMatch(warnings.join(' '),/private detail/);
+    assert.equal(drivers.length,2);
+    assert.equal(drivers[0].status,failure==='rr_lease_loads'?'Check loads':'In transit');
+  }
+});
+
+test('search and driver badges scope active, prior and recorded invoices to the authorized driver',()=>{
+  const billed={...load,id:'prior',load_number:'PREV',status:'closed',updated_at:'2026-12-01T10:00:00Z'};
+  const correction={...billed,id:'correction',updated_at:'2026-12-03T10:00:00Z'};
+  const ready={...billed,id:'ready',updated_at:'2026-12-02T10:00:00Z'};
+  const other={...billed,id:'other',operator_id:'two'};
+  const planned={...load,id:'planning',status:'staging'};
+  const future={...load,id:'future',status:'assigned',pickup_at:'2026-12-08T08:00:00Z'};
+  const {drivers}=view([pickup,drop(1)],{loads:[load,billed,ready,correction,other,planned,future],drafts:[
+    {load_id:billed.id,status:'factoring_recorded',invoice_number:'EXAMPLE-1'},
+    {load_id:ready.id,status:'ready'},
+    {load_id:correction.id,status:'correction_review',invoice_number:'EXAMPLE-2'},
+    {load_id:other.id,status:'correction_review'},
+  ]});
+  const [first,second]=drivers;
+  assert.equal(first.activeCount,2);
+  assert.equal(first.invoicedCount,2);
+  assert.deepEqual(first.invoicedLoads.map(l=>[l.id,l.invoice_number]),[['correction','EXAMPLE-2'],['prior','EXAMPLE-1']]);
+  assert.equal(first.last.id,'correction');
+  assert.equal(first.loads.length,6);
+  assert.equal(second.activeCount,0);
+  assert.equal(second.invoiced,false);
+  assert.equal(second.last.id,'other');
+  assert.equal(second.loads.length,1);
+});
+
+test('several files at the same verified delivery never imply missing or unreviewed proof at a future stop',()=>{
+  const first=delivered(1);
+  first.pods.push({id:'duplicate-page'});
+  const {issues}=view([pickup,first,delivered(2),drop(3)],{drafts:[draft]});
+  assert.equal(issues.length,0);
+});
+
+test('only prior Chicago weeks still in draft appear, exactly once, after invoices with no payment inference',async()=>{
+  const prior={id:'prior',operator_id:'two',week_start:'2026-11-23',status:'draft'};
+  const rows=[prior,prior,{...prior,id:'running',week_start:'2026-11-30'},{...prior,id:'future',week_start:'2026-12-07'},
+    {...prior,id:'issued',status:'issued'},{...prior,id:'paid',status:'paid'},{...prior,id:'malformed',week_start:'invalid'},
+    {...prior,id:'foreign',operator_id:'another'},{...prior,id:'sunday',week_start:'2026-11-22'}];
+  const client=mock({rows:[],settlements:rows});
+  const data=await readCompanyToday(client,operators);
+  assert.deepEqual(client.calls.filter(x=>x==='rr_lease_settlements'),['rr_lease_settlements']);
+  assert.ok(data.settlements.every(s=>s.operator_id==='two'&&s.status==='draft'));
+  const {issues}=companyToday(data,now);
+  assert.deepEqual(issues,[{id:'settlement:prior',kind:'settlement',target:'settlement',tone:'info',
+    operatorId:'two',driverName:'B Driver',settlementId:'prior',weekStart:'2026-11-23',title:'Review settlement',
+    detail:'Week of Nov 23, 2026 · Draft'}]);
+  const all=view([pickup,delivered(1)],{drafts:[{load_id:load.id,status:'ready'}],settlements:rows});
+  assert.deepEqual(all.issues.map(i=>i.kind),['invoice','settlement']);
+});
+
+test('the settlement week changes exactly at Chicago midnight on Monday',()=>{
+  const data={operators,loads:[],settlements:[{id:'s',operator_id:'one',status:'draft',week_start:'2026-11-30'}]};
+  assert.equal(companyToday(data,Date.parse('2026-12-07T05:59:59Z')).issues.length,0);
+  assert.equal(companyToday(data,Date.parse('2026-12-07T06:00:00Z')).issues.length,1);
+});

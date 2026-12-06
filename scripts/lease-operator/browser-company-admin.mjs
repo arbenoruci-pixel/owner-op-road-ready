@@ -13,6 +13,14 @@ let state='wrong-account',accepted=0;
 try{
   const fixture=await visit(browser,{width:390,height:844});
   const {page}=fixture;
+  await page.route('**/rest/v1/rr_lease_settlements?*',async route=>{
+    const request=route.request(),query=new URL(request.url()).searchParams;
+    assert.equal(state,'active');
+    assert.equal(request.method(),'GET');
+    assert.equal(query.get('operator_id'),'in.('+operator.id+')');
+    assert.equal(query.get('status'),'eq.draft');
+    return route.fulfill({json:[]});
+  });
   await page.route('**/rest/v1/rpc/**',async route=>{
     const name=new URL(route.request().url()).pathname.split('/').pop();
     if(name==='rr_company_my_offices')return route.fulfill({json:state==='active'?[{owner_id:owner,role:'admin'}]:[]});
@@ -45,6 +53,7 @@ try{
   assert.ok(!new URL(page.url()).searchParams.has('invite'));
   await page.goto(origin+'/operator');
   await page.getByRole('heading',{name:'Company control · private'}).waitFor();
+  await page.getByRole('button',{name:/Owner driver/}).waitFor();
   state='revoked';
   await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
   await page.getByText(/No company access is assigned/).waitFor();

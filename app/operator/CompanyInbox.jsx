@@ -1,0 +1,185 @@
+'use client';
+import React,{useEffect,useMemo,useRef,useState} from 'react';
+import {usePortalClient} from './PortalSession.jsx';
+import {money,useRead} from './Step3Workspace.jsx';
+import {appointment} from './portalData.js';
+import {readCompanyToday,companyToday} from './companyToday.js';
+import CompanyDirectory from './CompanyDirectory.jsx';
+import s from './companyInbox.module.css';
+
+const paths={
+  search:<><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 4.5 4.5"/></>,
+  arrow:<path d="m9 5 7 7-7 7"/>,
+  refresh:<><path d="M20 11a8 8 0 1 0-2.3 6.6M20 5v6h-6"/></>,
+  clock:<><circle cx="12" cy="12" r="9"/><path d="M12 6.5V12l4 2"/></>,
+  file:<><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6M9 17h4"/></>,
+  check:<path d="m4 12 5 5L20 6"/>,
+  warning:<><path d="m10.4 4-8 14a1.6 1.6 0 0 0 1.4 2.4h16.4a1.6 1.6 0 0 0 1.4-2.4l-8-14a1.85 1.85 0 0 0-3.2 0Z"/><path d="M12 9v4m0 3.5v.1"/></>,
+  tools:<><path d="M3 7h7m4 0h7M3 17h11m4 0h3"/><circle cx="12" cy="7" r="2.2"/><circle cx="16" cy="17" r="2.2"/></>,
+};
+function Icon({name,size=18}){
+  return <svg width={size} height={size} aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round">{paths[name]}</svg>;
+}
+export function InboxRefresh({onRefresh}){
+  return <button type="button" title="Refresh inbox" aria-label="Refresh inbox" className={s.refresh} onClick={onRefresh}><Icon name="refresh" size={20}/></button>;
+}
+const compact=value=>String(value??'').trim().toLowerCase();
+const matches=(query,...values)=>values.some(v=>compact(v).includes(query));
+const matchLoad=(l,q)=>matches(q,l.load_number,'#'+l.load_number,l.broker_name,l.pickup_address,l.delivery_address);
+const timeZone='America/Chicago';
+function inboxDate(value,now){
+  const date=new Date(value);
+  if(!value||!Number.isFinite(date.getTime()))return '';
+  const day=t=>new Intl.DateTimeFormat('en-US',{timeZone,month:'short',day:'numeric',year:'numeric'}).format(t);
+  return new Intl.DateTimeFormat('en-US',day(date)===day(now)?
+    {timeZone,hour:'numeric',minute:'2-digit'}:{timeZone,month:'short',day:'numeric'}).format(date);
+}
+function Driver({d,load,issue,now,onOpen}){
+  const active=d.activeCount>0||Boolean(issue);
+  const initials=d.name.trim().split(/\s+/).slice(0,2).map(w=>Array.from(w)[0]).join('').toUpperCase();
+  const trip=load&&load.id===(d.active||d.next)?.id;
+  const stop=trip&&d.nextStop;
+  const upcoming=stop&&(stop.schedule||appointment(stop.at,stop.zone));
+  const miles=trip&&d.mileage;
+  const coverage=trip&&d.coverage;
+  const invoiced=load&&d.invoicedLoads.some(l=>l.id===load.id);
+  const description=issue&&issue.loadId===load?.id?issue.title:invoiced?'Invoiced':trip?d.status:load?String(load.status).replaceAll('_',' '):d.status;
+  const gap=issue?.loadId===load?.id&&['missing-bol','missing-pod'].includes(issue?.kind);
+  const location=gap?issue.detail.split(' · ')[0]:stop?.place||stop?.address||load?.delivery_address;
+  const gross=load?.gross_cents!=null?money(load.gross_cents):null;
+  const stamp=inboxDate(load?.updated_at,now);
+  const detail=[miles?.miles&&(miles.cityEstimate?'Est. ':'')+miles.miles.toLocaleString('en-US')+(miles.basis==='loaded'?' loaded mi':' mi'),
+    miles?.rate&&miles.rate+'/mi',coverage?.bol===true?'BOL ✓':null,coverage?.total&&coverage.files?'POD '+coverage.verified+'/'+coverage.total+' verified':null,
+    trip&&d.active&&d.next?'Next #'+d.next.load_number:null].filter(Boolean);
+  return <button type="button" data-testid="today-driver" className={s.driver} data-active={active||undefined} onClick={onOpen}>
+    <span className={s.dot} aria-hidden="true"/><span className={s.avatar} aria-hidden="true">{initials}</span>
+    <span className={s.lines}>
+      <span className={s.name}><b>{d.name}</b>{stamp&&<time dateTime={load.updated_at} title="Last load update · Chicago time">{stamp}</time>}<Icon name="arrow" size={14}/></span>
+      {load?<span className={s.subject}><span>Load #{load.load_number} · {load.broker_name}</span>{gross&&<strong>{gross}</strong>}</span>:<span className={s.subject}>{d.operator.company_name}</span>}
+      <span className={s.preview}><span>{[description,location].filter(Boolean).join(' · ')}</span>
+        {!!d.activeCount&&<span className={s.active}>{d.activeCount} active</span>}
+        {!!d.invoicedCount&&<span className={s.done}><Icon name="check" size={12}/>{d.invoicedCount} invoiced</span>}
+      </span>
+      {upcoming&&<span className={s.appointment}>{stop.kind==='pickup'?'Pickup':'Delivery'} {stop.number} · {upcoming}</span>}
+      {detail.length>0&&<span className={s.meta}>{detail.join(' · ')}</span>}
+    </span>
+  </button>;
+}
+function Issue({item,open}){
+  const icon=item.kind==='appointment'?'clock':item.tone==='urgent'?'warning':'file';
+  return <button type="button" className={s.issue} data-testid="today-issue" data-tone={item.tone} onClick={open}>
+    <span className={s.symbol}><Icon name={icon}/></span>
+    <span className={s.lines}><span className={s.headline}><b>{item.title}</b><span>{item.loadNumber?'#'+item.loadNumber:item.driverName}</span></span>
+      <span className={s.description}>{[item.loadNumber&&item.driverName,item.detail].filter(Boolean).join(' · ')}</span>
+    </span><Icon name="arrow" size={15}/>
+  </button>;
+}
+
+export default function CompanyInbox({operators,refresh,done,embedded,openOffice,renderInvoice,renderSettlement,tools,team}){
+  const client=usePortalClient();
+  const [clock,setClock]=useState(()=>Date.now()),[retry,setRetry]=useState(0);
+  const [query,setQuery]=useState(''),[filter,setFilter]=useState('all'),[expanded,setExpanded]=useState(false);
+  const [target,setTarget]=useState(null);
+  const anchor=useRef(null),returnTo=useRef(null),lastTime=useRef(Date.now());
+  const scope=JSON.stringify(operators.map(o=>[o.id,o.driver_name,o.company_name]));
+  const snapshot=useRead(async()=>{
+    const value=await readCompanyToday(client,operators);
+    const time=Date.now();
+    return {value,time};
+  },[client,scope,refresh,retry]);
+  useEffect(()=>{
+    const minute=()=>setClock(Date.now());
+    const interval=setInterval(minute,60000);
+    function foreground(){
+      if(document.visibilityState!=='visible')return;
+      minute();
+      if(!target&&Date.now()-lastTime.current>60000){
+        lastTime.current=Date.now();
+        setRetry(n=>n+1);
+      }
+    }
+    document.addEventListener('visibilitychange',foreground);
+    return ()=>{clearInterval(interval);document.removeEventListener('visibilitychange',foreground);};
+  },[target]);
+  const now=Math.max(clock,snapshot.value?.time||0);
+  const today=useMemo(()=>snapshot.value?companyToday(snapshot.value.value,now):null,[snapshot.value,now]);
+  const waiting=!today&&!snapshot.error;
+  useEffect(()=>{
+    if(['invoice','settlement'].includes(target?.focus)){
+      anchor.current?.focus({preventScroll:true});
+      anchor.current?.scrollIntoView({block:'start'});
+    }else if(!target&&returnTo.current&&!waiting){
+      const {y,id}=returnTo.current;
+      returnTo.current=null;
+      const button=Array.from(anchor.current?.querySelectorAll('[data-return]')||[]).find(b=>b.dataset.return===id);
+      button?.querySelector('button')?.focus({preventScroll:true});
+      window.scrollTo(0,y);
+    }
+  },[target,waiting]);
+  function open(id,next){
+    returnTo.current={y:window.scrollY,id};
+    setTarget(next);
+  }
+  function back(){setTarget(null);setRetry(n=>n+1);}
+  if(['invoice','settlement'].includes(target?.focus))return <section className={s.review}>
+    <button type="button" ref={anchor} className={s.back} onClick={back}>‹ Inbox</button>
+    {target.focus==='settlement'?renderSettlement(target):renderInvoice(target.loadId)}
+  </section>;
+  if(target)return <CompanyDirectory operators={operators} refresh={refresh} target={target} onExit={back} summary={today?.drivers||[]}/>;
+  const q=compact(query);
+  const drivers=today?.drivers||[];
+  const rows=drivers.flatMap(d=>{
+    if(filter==='active'&&!d.activeCount||filter==='invoiced'&&!d.invoicedCount)return [];
+    const byName=matches(q,d.name,d.operator.company_name);
+    const group=filter==='invoiced'?d.invoicedLoads:filter==='active'?d.loads.filter(l=>['assigned','picked_up'].includes(l.status)||l.id===d.active?.id):d.loads;
+    const hits=byName?[]:group.filter(l=>matchLoad(l,q));
+    const match=hits[0];
+    if(!byName&&!match&&!matches(q,d.nextStop?.place,d.nextStop?.address))return [];
+    const issue=today.issues.find(i=>i.operatorId===d.operatorId);
+    const load=match||(filter==='invoiced'?d.invoicedLoads[0]:d.active||d.next||d.loads.find(l=>l.id===issue?.loadId)||d.last);
+    return [{d,load,issue,match:hits.length===1?match:null}];
+  }).sort((a,b)=>Number(Boolean(b.d.activeCount||b.issue))-Number(Boolean(a.d.activeCount||a.issue))||
+    (Date.parse(b.load?.updated_at)||0)-(Date.parse(a.load?.updated_at)||0));
+  const issues=(today?.issues||[]).filter(i=>{
+    if(!q||matches(q,i.driverName,i.title,i.detail,i.loadNumber,'#'+i.loadNumber))return true;
+    return drivers.find(d=>d.operatorId===i.operatorId)?.loads.some(l=>l.id===i.loadId&&matchLoad(l,q));
+  });
+  function openItem(item){
+    if(item.kind==='settlement')return open(item.id,{...item,focus:'settlement'});
+    const focus=item.stopKey?'stop':item.target==='invoice'?'invoice':item.kind==='review-pod'?'documents':'load';
+    const draft=snapshot.value.value.drafts.find(d=>d.load_id===item.loadId);
+    open(item.id,{operatorId:item.operatorId,loadId:item.loadId,stopKey:item.stopKey,focus,
+      issue:item.kind,onCoverage:item.kind==='missing-pod'&&draft?.status==='pending_review'?
+        ()=>setTarget({operatorId:item.operatorId,loadId:item.loadId,focus:'invoice'}):null});
+  }
+  return <section className={s.inbox} aria-label="Company inbox" ref={anchor}>
+    {!embedded&&<div className={s.brand}><h1>MyLoad · Inbox</h1><InboxRefresh onRefresh={done}/></div>}
+    <div className={s.search}><Icon name="search"/><input type="search" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck="false"
+      aria-label="Search driver, load number, broker or city" placeholder="Search driver, load #, broker or city…" value={query} onChange={e=>setQuery(e.target.value)}/></div>
+    <section className={s.attention} aria-label="Needs Attention" aria-busy={waiting}>
+      <div className={s.sectionHead}><h3>Needs Attention</h3>{today&&<span className={s.count}>{issues.length}</span>}
+        {issues.length>2&&<button type="button" aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>{expanded?'Show less':'See all '+issues.length}</button>}
+      </div>
+      {waiting?<p role="status" className={s.note}>Checking stops and documents…</p>:snapshot.error?
+        <p role="alert" className={s.note}>Couldn’t check the inbox. <button type="button" onClick={done}>Retry</button></p>:
+        !issues.length?<p className={s.note}>{q?'No matching items.':today.warnings.length?'No items found in the available records.':'No open alerts for the loads checked.'}</p>:
+        (expanded?issues:issues.slice(0,2)).map(item=><div key={item.id} data-return={item.id}><Issue item={item} open={()=>openItem(item)}/></div>)}
+      {!!today?.warnings.length&&<details className={s.warn}><summary>Some checks are incomplete</summary>{today.warnings.map(w=><p key={w}>{w}</p>)}<button type="button" onClick={done}>Check again</button></details>}
+    </section>
+    <section aria-label="My Drivers" aria-busy={waiting}>
+      <div className={s.sectionHead}><h3>My Drivers</h3>{today&&<span className={s.count}>{rows.length}</span>}</div>
+      <div role="group" aria-label="Filter drivers" className={s.filters}>
+        {Object.entries({all:'All Drivers',active:'Active',invoiced:'Invoiced'}).map(([id,label])=>
+          <button type="button" key={id} aria-pressed={filter===id} onClick={()=>setFilter(id)}>{id==='invoiced'&&<Icon name="check" size={14}/>}{label}</button>)}
+      </div>
+      {rows.map(({d,load,issue,match})=><div key={d.operatorId} data-return={d.operatorId}><Driver d={d} load={load} now={now} issue={issue}
+        onOpen={()=>open(d.operatorId,match?{operatorId:d.operatorId,loadId:match.id,focus:'load'}:{operatorId:d.operatorId,focus:'driver'})}/></div>)}
+      {today&&!rows.length&&<p className={s.note}>{!drivers.length?'No drivers assigned.':filter==='invoiced'?'No matching recent invoices.':'No matching drivers.'}</p>}
+      {snapshot.error&&operators.map(o=><button key={o.id} type="button" className={s.fallback} onClick={()=>open(o.id,{operatorId:o.id,focus:'driver'})}>{o.driver_name||o.company_name}<Icon name="arrow"/></button>)}
+    </section>
+    <div className={s.foot}>{today&&<p>Active and recent loads · Updated {inboxDate(snapshot.value.time,now)} CT</p>}
+      <button type="button" className={s.tools} onClick={openOffice}><Icon name="tools"/>Office tools<Icon name="arrow" size={15}/></button>
+      {tools}{team}
+    </div>
+  </section>;
+}

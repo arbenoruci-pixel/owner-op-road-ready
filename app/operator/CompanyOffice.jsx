@@ -6,6 +6,7 @@ import {rows} from './portalData.js';
 import CarrierControl from './Step3Carrier.jsx';
 import DriverPay, {OwnPay} from './DriverPay.jsx';
 import css from './step3.module.css';
+import inboxStyle from './companyInbox.module.css';
 
 export function officeLocation(search) {
   const params = new URLSearchParams(search);
@@ -74,7 +75,12 @@ export default function CompanyOffice({session, renderOwnerTools}) {
   const requested=typeof window==='undefined'?null:new URLSearchParams(window.location.search).get('invite');
   const invites=(data?.invites||[]).filter(invite=>!requested || invite.id===requested);
   const companyName=managed.find(o=>o.workspace_kind==='carrier')?.company_name;
-  return <section className={css.shell} data-theme="light">
+  const inbox=(owner||manager)&&!showPay&&!legacy;
+  const actions=<div className={css.bar}>
+          <button type="button" aria-pressed={showPay} onClick={()=>{setLegacy(false);setShowPay(v=>!v);}}>{showPay?'Back to company control':'Payment history'}</button>
+          {owner && renderOwnerTools && <button type="button" onClick={()=>{setShowPay(false);setLegacy(value=>!value);}}>{legacy?'Company control':'Other carrier tools'}</button>}
+        </div>;
+  return <section className={inbox?css.shell+' '+inboxStyle.canvas:css.shell} data-theme={inbox?'dark':'light'}>
     <div className={css.content}>
       {(!data || invites.length>0 || !office) && <p>{session.user.email}</p>}
       {error&&<p role="alert">{error} <button type="button" onClick={retry}>Check access again</button></p>}
@@ -88,11 +94,8 @@ export default function CompanyOffice({session, renderOwnerTools}) {
         {' '}<button type="button" onClick={retry}>Check access again</button>
       </p>}
       {(owner||manager) && <>
-        {companyName&&<h1>{companyName}</h1>}
-        <div className={css.bar}>
-          <button type="button" aria-pressed={showPay} onClick={()=>{setLegacy(false);setShowPay(v=>!v);}}>{showPay?'Back to company control':'Payment history'}</button>
-          {owner && renderOwnerTools && <button type="button" onClick={()=>{setShowPay(false);setLegacy(value=>!value);}}>{legacy?'Company control':'Other carrier tools'}</button>}
-        </div>
+        {companyName&&!inbox&&<h1>{companyName}</h1>}
+        {!inbox&&actions}
         {(showPay || (owner && renderOwnerTools && legacy)) && operator ? <>
           {managed.length>1 && <label>Workspace<select value={operator.id} onChange={e=>setSelected(e.target.value)}>
             {managed.map(o=><option key={o.id} value={o.id}>{o.company_name} · {o.driver_name}</option>)}
@@ -101,7 +104,7 @@ export default function CompanyOffice({session, renderOwnerTools}) {
             <OwnPay key={operator.id} operator={operator} refresh={refresh} viewerId={session.user.id}/> :
             <DriverPay key={operator.id} operator={operator} refresh={refresh} viewerId={session.user.id} driverPreview/> :
             renderOwnerTools(operator)}
-        </> : <CarrierControl key={office.owner_id} ownerId={office.owner_id} canManageTeam operators={managed} refresh={refresh} done={reload}/>}
+        </> : <CarrierControl tools={actions} key={office.owner_id} ownerId={office.owner_id} canManageTeam operators={managed} refresh={refresh} done={reload}/>}
       </>}
     </div>
   </section>;

@@ -22,6 +22,8 @@ import {stopPresentation} from './stopPresentation.js';
 import {PendingArrivalProvider, PendingArrivalStatus} from './PendingStopArrivals.jsx';
 import OperatorWallet from './OperatorWallet.jsx';
 import CarrierControl from './Step3Carrier.jsx';
+import {InboxRefresh} from './CompanyInbox.jsx';
+import inboxStyle from './companyInbox.module.css';
 import DriverLoadAlerts, {DriverPhoneAlertSettings} from './DriverLoadAlerts.jsx';
 import {detentionFromUrl} from './loadAlerts.js';
 import DriverNotices from './DriverNotices.jsx';
@@ -588,11 +590,13 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  const workspaceFeedTarget = (driverView || (driverPreview && tab!=='company') || ownerInbox) && noticeWorkspace?.id===operator.id;
  const carrierFeedTarget = !workspaceFeedTarget && tab==='company' && company && noticeWorkspace?.workspace_kind==='carrier' && noticeWorkspace.carrier_user_id===session.user.id;
  const initials=(operator.driver_name || operator.company_name || 'Profile').trim().split(/\s+/).slice(0,2).map(word=>Array.from(word)[0]).join('').toUpperCase();
+ const inCompany=tab==='company'&&company;
  const driverNavigation = <>
- <header className={css.topRow}>
-   <div><h1 className={css.wordmark}>MyLoad</h1>
+ <header className={inCompany?css.topRow+' '+inboxStyle.mailTop:css.topRow}>
+   <div><h1 className={css.wordmark}>{inCompany?'MyLoad · Inbox':'MyLoad'}</h1>
      {driverPreview && tab!=='company' && <small>Viewing {operator.driver_name || operator.company_name}</small>}
    </div>
+   {inCompany&&<InboxRefresh onRefresh={reload}/>}
    <details className={css.profile} ref={profile} onToggle={checkAdminOffice} style={{'--driver-initials':JSON.stringify(initials)}}><summary aria-label="Profile">Profile</summary>
      <div className={css.profileMenu}><strong>{operator.driver_name}</strong><small>{operator.company_name}</small>
        {workspacePicker}
@@ -619,7 +623,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  </>}
  </>;
 
- return <PendingArrivalProvider enabled={own || driverView} client={arrivalClient} operatorId={operator.id} userId={session.user.id}>{!personalLayout && workspacePicker}<section className={personalLayout ? css.shell+' '+css.driverShell : css.shell} data-driver-portal={personalLayout || undefined} data-operator-update-pending={transportFile ? 'true' : undefined} data-operator-passive-view={Boolean(personalLayout && (tab === 'load' || tab === 'pay'))} data-theme={dark?'dark':'light'}>
+ return <PendingArrivalProvider enabled={own || driverView} client={arrivalClient} operatorId={operator.id} userId={session.user.id}>{!personalLayout && workspacePicker}<section className={(personalLayout ? css.shell+' '+css.driverShell : css.shell)+(inCompany?' '+inboxStyle.canvas:'')} data-driver-portal={personalLayout || undefined} data-operator-update-pending={transportFile ? 'true' : undefined} data-operator-passive-view={Boolean(personalLayout && (tab === 'load' || tab === 'pay'))} data-theme={dark?'dark':'light'}>
  {personalLayout ? driverNavigation : <>
  <header className={css.hero}><div><small>{operator.driver_name}</small><h1>{operator.company_name}</h1></div><button type="button" aria-pressed={dark} onClick={()=>setDark(v=>!v)}>{dark?'Light mode':'Dark mode'}</button></header>
  <nav className={css.tabs} aria-label="Operator tabs" data-operator-navigation>{[['load','LOAD'],['pay','PAY'],['docs','DOCS'],['truck','TRUCK']].map(([key,label])=><button key={key} aria-pressed={tab===key} type="button" onClick={()=>{clearPodLoad();setTab(key)}}>{label}</button>)}</nav>
@@ -653,7 +657,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  </aside>}
  {(tab==='truck'||truckScan)&&<div hidden={tab!=='truck'}><TruckTools operator={operator} refresh={refresh} done={reload} driverPreview={driverPreview} onScanStatus={setTruckScan}
    onChooseLoad={file=>{setTransportFile(file);selectTab('load')}}/></div>}
- {tab==='company'&&company&&<CarrierControl ownerId={session.user.id} canManageTeam operators={operators.filter(o=>o.carrier_user_id===session.user.id)} refresh={refresh} done={reload} podLoadId={podLoadId} onClearPodLoad={clearPodLoad}
+ {tab==='company'&&company&&<CarrierControl embedded={personalLayout} ownerId={session.user.id} canManageTeam operators={operators.filter(o=>o.carrier_user_id===session.user.id)} refresh={refresh} done={reload} podLoadId={podLoadId} onClearPodLoad={clearPodLoad}
    openNotice={carrierFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>}
  </div></section></PendingArrivalProvider>;
 }

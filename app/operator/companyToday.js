@@ -1,0 +1,256 @@
+import {driverItinerary,stopActivity} from './driverItinerary.js';
+import {currentWeek,formatDay} from './financials.js';
+import {driverLoadProgress} from './driverLoadProgress.js';
+import {stopStillOpen} from './stopGuide.js';
+import {cityIndex,previousDeliveries,ratePerMile,tripMileage} from './tripMileage.js';
+
+const fields='id,operator_id,load_number,broker_name,status,load_type,billing_channel,pickup_at,pickup_timezone,pickup_address,delivery_at,delivery_timezone,delivery_address,updated_at,actual_delivery_date,pod_received_at,final_pod_id,gross_cents,broker_rules';
+const active=['assigned','picked_up'];
+const history=['delivered','closed'];
+const array=value=>Array.isArray(value)?value:[];
+const unique=values=>[...new Set(values.filter(Boolean))];
+const byPickup=(a,b)=>(Date.parse(a.pickup_at)||Infinity)-(Date.parse(b.pickup_at)||Infinity);
+const freight=load=>load?.id && load.load_type==='FREIGHT' && !load.cancelled_at;
+// A factoring record proves an invoice is on file. It is not evidence of
+// sending, funding, or driver payment. A draft alone is never an invoice.
+const recorded=draft=>draft?.status==='factoring_recorded'||
+  (draft?.status==='correction_review'&&Boolean(draft.invoice_number?.trim()));
+let places;
+
+// A bounded operational snapshot. Load history and document bytes stay in
+// their existing detail screens. Only request routes for a small working set.
+export async function readCompanyToday(client,operators){
+  const ids=unique(operators.map(o=>o.id));
+  const result={operators,loads:[],drafts:[],settlements:[],routes:{},documents:[],warnings:[]};
+  if(!ids.length)return result;
+  const warn=message=>{if(!result.warnings.includes(message))result.warnings.push(message);};
+  async function read(request,warning){
+    try{
+      const {data,error}=await request();
+      if(!error&&Array.isArray(data))return data;
+    }catch{ /* Respect partial access and retain the sections that loaded. */ }
+    warn(warning);
+    return null;
+  }
+  const loads=()=>client.from('rr_lease_loads').select(fields).in('operator_id',ids);
+  const group=(statuses,n)=>read(()=>loads().in('status',statuses).order('updated_at',{ascending:false}).order('id').limit(n+1),
+    'Some load details could not be checked.');
+  const [open,recent,inbox,settlements]=await Promise.all([
+    group([...active,'staging'],60),group(history,24),
+    read(()=>client.rpc('rr_lease_pod_invoice_drafts',{p_after_load_id:null,p_limit:100,p_load_id:null}),
+      'POD and invoice review is unavailable.'),
+    read(()=>client.from('rr_lease_settlements').select('id,operator_id,week_start,status')
+      .in('operator_id',ids).eq('status','draft').order('week_start',{ascending:false}).limit(100),
+      'Some settlements could not be checked.'),
+  ]);
+  result.settlements=array(settlements).filter(s=>s?.status==='draft'&&ids.includes(s.operator_id));
+  if(settlements?.length===100)warn('More draft settlements may be available in Office tools.');
+  result.activeUnavailable=open===null;
+  if(open?.length>60)warn('Showing the 60 most recently updated open loads.');
+  if(inbox?.length===100)warn('More invoice drafts may be available in Office tools.');
+  const catalog=new Map();
+  function add(rows,statuses){
+    for(const load of array(rows)){
+      if(freight(load)&&ids.includes(load.operator_id)&&statuses.includes(load.status)&&!catalog.has(load.id))catalog.set(load.id,load);
+    }
+  }
+  add(open?.slice(0,60),[...active,'staging']);
+  add(recent?.slice(0,24),history);
+  const unresolved=unique(array(inbox).map(d=>d.load_id)).filter(id=>!catalog.has(id));
+  if(unresolved.length){
+    const extra=await read(()=>loads().in('id',unresolved).limit(100),'Some invoice loads are unavailable.');
+    add(extra,[...active,...history]);
+  }
+  result.loads=[...catalog.values()];
+  result.drafts=array(inbox).filter(d=>catalog.has(d.load_id));
+  const pending=new Set(result.drafts.filter(d=>d.status==='pending_review').map(d=>d.load_id));
+  // Spread route requests across drivers before loading extra trips for any one driver.
+  const queues=ids.map(id=>result.loads.filter(l=>l.operator_id===id&&active.includes(l.status))
+    .sort((a,b)=>Number(b.status==='picked_up')-Number(a.status==='picked_up')||byPickup(a,b)));
+  const live=queues.flatMap(q=>q.slice(0,1)).concat(queues.flatMap(q=>q.slice(1)));
+  const delivered=result.loads.filter(l=>l.status==='delivered'&&(pending.has(l.id)||!l.final_pod_id));
+  // A driver can still be working an open terminal after a final POD upload.
+  const latest=ids.map(id=>result.loads.find(l=>l.operator_id===id&&l.status==='delivered')).filter(Boolean);
+  const candidates=unique([...live,...latest,...delivered]);
+  const selected=candidates.slice(0,12);
+  if(candidates.length>selected.length)warn('Stop checks cover the first 12 active or unfinished trips. Open a load for all stops.');
+  const selectedIds=selected.map(l=>l.id);
+  if(!selectedIds.length)return result;
+  const docs=read(()=>client.from('rr_lease_documents').select('id,load_id,kind,is_current,is_ready')
+    .in('load_id',selectedIds).in('kind',['bol','pod']).eq('is_current',true).eq('is_ready',true).limit(301),
+    'Document checks are incomplete.');
+  const work=selected.slice();
+  async function routes(){
+    while(work.length){
+      const load=work.shift();
+      const stops=await read(()=>client.rpc('rr_lease_driver_route',{p_load_id:load.id}),'Some stops could not be checked.');
+      if(stops?.length)result.routes[load.id]=stops;
+      else warn('Some stops could not be checked.');
+    }
+  }
+  await Promise.all(Array.from({length:Math.min(4,work.length)},routes));
+  const documents=await docs;
+  result.documents=array(documents).filter(d=>selectedIds.includes(d.load_id));
+  result.filesUnavailable=!documents||documents.length>300;
+  if(documents?.length>300)warn('Document checks are incomplete.');
+  if(live.some(l=>result.routes[l.id]?.length&&!l.broker_rules?.tripMileage?.loaded)){
+    // Reuse the same local city estimates as the driver's trip card.
+    places??=import('../../scripts/v110421/censusPlaces.js').then(m=>cityIndex(m.default)).catch(()=>{places=null;return null;});
+    result.places=await places;
+  }
+  return result;
+}
+
+function paperwork(load,stops,draft,files,unavailable){
+  const drops=stops.filter(s=>s.kind==='delivery'),pickups=stops.filter(s=>s.kind==='pickup');
+  const total=draft?.deliveries?.total||drops.length||null;
+  const conflict=Boolean(drops.length&&total!==drops.length);
+  const covered=new Set(array(draft?.deliveries?.covered).filter(c=>c.document_id&&Number.isInteger(c.delivery)
+    &&c.delivery>0&&c.delivery<=total).map(c=>c.delivery));
+  const assigned=drops.flatMap(s=>array(s.pods).map(p=>p.id));
+  const notified=array(draft?.notifications).filter(p=>!p.addendum);
+  const originals=unique([...assigned,...files.filter(f=>f.kind==='pod').map(f=>f.id),
+    ...notified.map(p=>p.document_id),...array(draft?.deliveries?.covered).map(c=>c.document_id),load.final_pod_id]);
+  const tagged=new Set([...assigned,...array(draft?.deliveries?.covered).map(c=>c.document_id)]);
+  const unplaced=originals.some(id=>!tagged.has(id))||(!originals.length&&load.pod_received_at);
+  const rejected=new Set(notified.filter(p=>p.review_status==='REJECTED').map(p=>p.document_id));
+  const missing=[],corrections=[];
+  let unverified=false;
+  for(const stop of drops){
+    if(conflict||covered.has(stop.number))continue;
+    const pods=array(stop.pods);
+    if(pods.length){
+      if(pods.every(p=>p.rejected||rejected.has(p.id)))corrections.push(stop.number);
+      else unverified=true;
+    }else if(!unavailable&&!unplaced&&(stop.doneAt||(!stop.terminalWorkflow&&history.includes(load.status)&&load.actual_delivery_date))){
+      missing.push(stop.number);
+    }
+  }
+  const bolIds=files.filter(f=>f.kind==='bol').map(f=>f.id);
+  const hasBol=pickups.some(s=>s.bolFiles?.length)||bolIds.length>0;
+  const bol=hasBol?true:unavailable||!pickups.length?null:false;
+  const unassignedBol=bolIds.some(id=>!pickups.some(p=>p.bolFiles?.some(b=>b.id===id)));
+  const missingPickup=pickups.find(s=>!s.bolFiles?.length&&!unavailable&&!unassignedBol&&
+    !stopStillOpen(s,stops,load.status)&&(s.terminalRules?.sendDocument||load.billing_channel==='FIRSTLINE_FACTORED'));
+  return {total,verified:covered.size,files:originals.length,missing,corrections,bol,missingPickup,conflict,unplaced,unverified};
+}
+
+// Only an explicit instant identifies how close an appointment is. Keep
+// free-form windows and local-only times on the driver card without guessing.
+function appointment(stop,now){
+  if(!stop?.at||stop.arrivedAt||stop.terminalProgress?.checkedInAt||!/(Z|[+-]\d\d:?\d\d)$/i.test(stop.at))return;
+  const delta=Date.parse(stop.at)-now;
+  if(!Number.isFinite(delta)||delta>3600000||delta< -86400000)return;
+  const kind=stop.kind==='pickup'?'Pickup':'Delivery';
+  const label=delta<0?'Check '+kind.toLowerCase():delta===0?kind+' due now':kind+' in '+Math.ceil(delta/60000)+' min';
+  const options={hour:'numeric',minute:'2-digit',timeZoneName:'short',timeZone:stop.zone||'UTC'};
+  let time;
+  try{time=new Intl.DateTimeFormat('en-US',options).format(new Date(stop.at));}
+  catch{time=new Intl.DateTimeFormat('en-US',{...options,timeZone:'UTC'}).format(new Date(stop.at));}
+  return {title:label,detail:[stop.place||stop.address,time].filter(Boolean).join(' · '),tone:delta<0?'urgent':'warning'};
+}
+
+function loadIssues(load,name,stops,draft,coverage,nextStop,now){
+  if(load.status==='staging')return [];
+  const out=[];
+  function add(kind,title,detail,tone,target='load',stop=null){
+    out.push({id:load.id+':'+kind,operatorId:load.operator_id,driverName:name,loadId:load.id,loadNumber:load.load_number,
+      stopKey:stop?.key||null,kind,title,detail,tone,target,at:stop?.at||null,zone:stop?.zone||null});
+  }
+  const due=load.status!=='closed'&&appointment(nextStop,now);
+  if(due)add('appointment',due.title,due.detail,due.tone,'load',nextStop);
+  const {missing,missingPickup,corrections,verified,total,files}=coverage;
+  const fileLabel=files+' file'+(files===1?'':'s');
+  const ratio=total?verified+'/'+total+' deliveries verified':'Check delivery count';
+  const needs=load.billing_channel==='FIRSTLINE_FACTORED';
+  const firstGap=corrections[0]||missing[0];
+  const drop=stops.find(s=>s.kind==='delivery'&&s.number===firstGap);
+  if(draft?.status==='correction_review'){
+    add('review-pod','Review POD correction','Check the existing invoice and packet','warning','invoice');
+  }else if(draft?.status==='ready'){
+    add('invoice','Ready to invoice','Review invoice draft · '+load.broker_name,'info','invoice');
+  }else if(draft?.status!=='factoring_recorded'&&load.status!=='closed'){
+    if(needs&&firstGap){
+      const correction=corrections.length>0;
+      const gaps=correction?corrections:missing;
+      const label=gaps.length===1?'Delivery '+firstGap:'Deliveries '+gaps.join(', ');
+      add('missing-pod',correction?'POD correction needed':'Missing POD',
+        label+' · '+fileLabel+' · '+ratio,'urgent','load',drop);
+    }else if(draft?.status==='pending_review'){
+      const pending=array(draft.notifications).some(d=>d.review_status==='PENDING'&&!d.addendum);
+      const allDone=history.includes(load.status)||stops.length&&stops.every(s=>!stopStillOpen(s,stops,load.status));
+      if(pending||coverage.conflict||coverage.unplaced||allDone||coverage.unverified){
+        add('review-pod',coverage.conflict?'Check delivery count':pending?'Review POD':'Review paperwork',
+          fileLabel+' · '+ratio,'warning','invoice');
+      }
+    }else if(needs&&coverage.unplaced&&!load.final_pod_id){
+      add('review-pod','Check POD assignment',fileLabel+' · Confirm delivery','warning');
+    }
+    if(missingPickup&&active.includes(load.status))add('missing-bol','Missing BOL',
+      'Pickup '+missingPickup.number+' · '+(missingPickup.place||missingPickup.address||'Check documents'),'warning','load',missingPickup);
+  }
+  return out;
+}
+
+export function companyToday(data,nowMs=Date.now()){
+  const issues=[],drivers=[];
+  const drafts=new Map(array(data.drafts).map(d=>[d.load_id,d]));
+  const loads=array(data.loads).filter(freight);
+  const previous=previousDeliveries(loads);
+  const seen=new Set();
+  for(const operator of data.operators){
+    if(!operator?.id||seen.has(operator.id))continue;
+    seen.add(operator.id);
+    const name=operator.driver_name||operator.company_name||'Driver';
+    const own=loads.filter(l=>l.operator_id===operator.id&&[...active,...history,'staging'].includes(l.status));
+    const reports={},trips=new Map();
+    for(const load of own){
+      const stops=array(data.routes?.[load.id]),draft=drafts.get(load.id);
+      const files=array(data.documents).filter(d=>d.load_id===load.id&&d.is_ready!==false&&d.is_current!==false);
+      const coverage=paperwork(load,stops,draft,files,data.filesUnavailable);
+      const progress=driverLoadProgress(load,stops,{received:coverage.files>0});
+      const openTerminal=stops.some(s=>s.terminalWorkflow&&!s.doneAt);
+      const nextStop=progress.finished?null:stops.find(s=>stopStillOpen(s,stops,load.status)&&
+        (active.includes(load.status)||s.terminalWorkflow))||null;
+      reports[load.id]={revision:load.updated_at||load,finished:progress.finished,activity:stopActivity(stops),openTerminal};
+      trips.set(load.id,{stops,coverage,nextStop});
+      issues.push(...loadIssues(load,name,stops,draft,coverage,nextStop,nowMs));
+    }
+    const {current,upcoming,planned}=driverItinerary(own,reports,{now:nowMs});
+    const next=upcoming[0]||planned[0]||null;
+    const shown=current||next;
+    const {stops=[],coverage=null,nextStop=null}=trips.get(shown?.id)||{};
+    const metrics=shown?tripMileage(shown,stops,previous.get(shown.id),data.places):{};
+    const miles=metrics.total??metrics.loaded??null;
+    const mileage={...metrics,miles,basis:metrics.total==null?'loaded':'all',rate:ratePerMile(shown?.gross_cents,miles)};
+    const status=!current?(data.activeUnavailable?'Check loads':next?.status==='staging'?'Planned':next?'Upcoming':'No active load'):
+      nextStop?.arrivedAt?'At '+nextStop.kind:current.status==='picked_up'?'In transit':current.status==='delivered'?'At delivery':'Assigned';
+    const sorted=own.slice().sort((a,b)=>(Date.parse(b.updated_at)||0)-(Date.parse(a.updated_at)||0));
+    const last=sorted.find(l=>history.includes(l.status)||reports[l.id].finished)||null;
+    const invoicedLoads=sorted.filter(l=>recorded(drafts.get(l.id))).map(l=>{
+      const invoice=drafts.get(l.id);
+      return {...l,invoice_number:invoice.invoice_number,invoice_status:invoice.status};
+    });
+    drivers.push({operator,operatorId:operator.id,name,active:current,next,nextStop,status,mileage,coverage,updatedAt:shown?.updated_at||null,
+      loads:sorted,last,activeCount:Number(Boolean(current))+upcoming.length,
+      invoiced:invoicedLoads.length>0,invoicedCount:invoicedLoads.length,invoicedLoads});
+  }
+  const priority={urgent:0,warning:1,info:2};
+  issues.sort((a,b)=>priority[a.tone]-priority[b.tone]||(Date.parse(a.at)||Infinity)-(Date.parse(b.at)||Infinity)||a.id.localeCompare(b.id));
+  // Driver statements are independent of load billing. Keep the current
+  // Chicago week open and put prior drafts after every time-sensitive task.
+  const cutoff=currentWeek(new Date(nowMs));
+  const byOperator=new Map(drivers.map(d=>[d.operatorId,d]));
+  const reported=new Set();
+  for(const s of array(data.settlements)){
+    const driver=byOperator.get(s?.operator_id),week=s?.week_start;
+    if(!driver||!s.id||reported.has(s.id)||s.status!=='draft'||!/^\d{4}-\d{2}-\d{2}$/.test(week)||week>=cutoff)continue;
+    const date=new Date(week+'T12:00:00Z');
+    if(date.getUTCDay()!==1||date.toISOString().slice(0,10)!==week)continue;
+    reported.add(s.id);
+    issues.push({id:'settlement:'+s.id,kind:'settlement',target:'settlement',tone:'info',operatorId:driver.operatorId,
+      driverName:driver.name,settlementId:s.id,weekStart:week,title:'Review settlement',detail:'Week of '+formatDay(week)+' · Draft'});
+  }
+  drivers.sort((a,b)=>a.name.localeCompare(b.name));
+  return {drivers,issues,warnings:array(data.warnings)};
+}
