@@ -1,0 +1,180 @@
+// Disposable PGlite only. Exercises the installed draft and billing projections,
+// both provider outcomes, owner verification and existing accounting locks.
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+const {PGlite}=await import(process.env.PGLITE_MODULE||'@electric-sql/pglite');
+const db=new PGlite();
+const exec=sql=>db.exec(sql);
+const read=name=>readFile(new URL('../../supabase/migrations/'+name+'.sql',import.meta.url),'utf8');
+const value=async (sql,params=[])=>Object.values((await db.query('select '+sql,params)).rows[0])[0];
+const owner='adfe5868-3256-4fc4-80a3-27acb7c77404';
+const [admin,other,operator,load,rate,pod,receipt,otherLoad]=Array.from({length:8},()=>randomUUID());
+const user=id=>exec(`reset role; set role authenticated; set app.uid='${id}';`);
+const service=()=>exec("reset role; set role service_role; set app.uid='';");
+const claim=(p,actor=owner)=>value('public.rr_company_packet_claim($1,$2,$3)',[actor,load,JSON.stringify(p)]);
+const status=()=>value('public.rr_company_packet_status($1)',[load]);
+const finish=(id,s)=>value('public.rr_company_packet_finish($1,$2,$3)',[load,id,s]);
+const resolve=(id,sent,proof='Owner checked Sent Items')=>value('public.rr_company_packet_reconcile($1,$2,$3,$4)',[load,id,sent,proof]);
+const billing=()=>value('public.rr_company_billing_status(array[$1::uuid])->0',[load]);
+const mark=(s,rev,id=load)=>value('public.rr_company_mark_billing($1,$2,$3,$4)',[id,s,rev,'NEX-00123']);
+try{
+  await exec(`
+    create role anon; create role authenticated; create role service_role;
+    create schema auth; create schema rr_lease_private;
+    create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('app.uid',true),'')::uuid$$;
+    create function rr_lease_private.company_access(uuid,uuid) returns boolean language sql stable
+      as $$ select $1=$2 or $2='${admin}'::uuid $$;
+    create function rr_lease_private.step2c_lock_carrier(uuid) returns void language sql as $$select pg_advisory_xact_lock(hashtext($1::text))$$;
+    create function rr_lease_private.lock_company_team(uuid) returns void language sql as $$select pg_advisory_xact_lock(hashtext($1::text))$$;
+    create function rr_lease_private.invoice_request_context(uuid,uuid) returns jsonb language sql as $$select '{}'::jsonb$$;
+    create table public.rr_lease_operators(id uuid primary key,carrier_user_id uuid,driver_name text,company_archived_at timestamptz);
+    create table public.rr_lease_loads(id uuid primary key,operator_id uuid,load_type text default 'FREIGHT',
+      billing_channel text default 'FIRSTLINE_FACTORED',status text default 'delivered',cancelled_at timestamptz,
+      load_number text,broker_name text default 'Broker',pickup_address text,delivery_address text,gross_cents bigint default 420000,
+      actual_delivery_date date default current_date-1,final_pod_id uuid,updated_at timestamptz default now(),settlement_id uuid);
+    create function rr_lease_private.route_stops(public.rr_lease_loads) returns setof jsonb language sql
+      as $$select '{"key":"D","kind":"delivery","number":1}'::jsonb$$;
+    create table public.rr_lease_factoring(load_id uuid,invoice_no text,amount_cents bigint,status text,
+      sent_reference text,sent_at timestamptz,funding_reference text,funded_at timestamptz);
+    create table public.rr_lease_factoring_events(id uuid default gen_random_uuid(),load_id uuid,operator_id uuid,carrier_user_id uuid,
+      invoice_reference text,amount_cents bigint,event_type text,event_at timestamptz default now(),review_status text,reverses_id uuid);
+    create table rr_lease_private.invoice_requests(load_id uuid,claim_id uuid,status text);
+    create table rr_lease_private.terminal_stop_progress(load_id uuid,stop_key text);
+    create table rr_lease_private.driver_stop_completions(load_id uuid,stop_key text,done_at timestamptz);
+    create table rr_lease_private.driver_stop_pods(load_id uuid,document_id uuid,stop_key text);
+    create table public.rr_lease_documents(id uuid primary key,load_id uuid,kind text,sha256 text,is_ready boolean default true,
+      is_current boolean default true,file_name text);
+    create table public.rr_lease_mail_events(document_id uuid,load_id uuid,verified_for_billing boolean,carrier_user_id uuid,sha256 text,
+      source_kind text,rejected_at timestamptz,approved_at timestamptz);
+    create table rr_lease_private.company_scan_versions(document_id uuid,revision int,original_sha256 text,load_id uuid,carrier_user_id uuid);
+    create table rr_lease_private.pod_invoice_drafts(load_id uuid,delivery_total int,id uuid default gen_random_uuid(),
+      received_at timestamptz default now(),updated_at timestamptz default now());
+    create table rr_lease_private.pod_workflow_carriers(carrier_user_id uuid);
+    create table rr_lease_private.pod_delivery_links(load_id uuid,delivery int,revision int,document_id uuid);
+    create table rr_lease_private.pod_mail_outbox(load_id uuid,document_id uuid,carrier_user_id uuid,status text,
+      received_at timestamptz default now(),reason text,addendum boolean default false,assigned_upload boolean default true,changed_at timestamptz);
+    create table rr_lease_private.pod_addenda(document_id uuid,load_id uuid,sha256 text,file_name text);
+    create table rr_lease_private.step2b_pod_decisions(document_id uuid,decision text,set_as_final boolean);
+    insert into public.rr_lease_operators values('${operator}','${owner}','Test Driver');
+    insert into public.rr_lease_loads(id,operator_id,load_number,final_pod_id) values
+      ('${load}','${operator}','00123','${pod}'),('${otherLoad}','${operator}','00124',null);
+    insert into public.rr_lease_documents values
+      ('${rate}','${load}','ratecon',repeat('a',64)),('${pod}','${load}','pod',repeat('b',64)),('${receipt}','${load}','supporting',repeat('c',64));
+    insert into public.rr_lease_mail_events values ('${rate}','${load}',true,'${owner}',repeat('a',64),'office'),
+      ('${pod}','${load}',true,'${owner}',repeat('b',64),'driver_upload');
+    insert into rr_lease_private.pod_workflow_carriers values('${owner}');
+    insert into rr_lease_private.pod_invoice_drafts values('${load}',1);
+    insert into rr_lease_private.pod_delivery_links values('${load}',1,1,'${pod}');
+    insert into rr_lease_private.pod_mail_outbox values('${load}','${pod}','${owner}','accepted');
+    insert into rr_lease_private.step2b_pod_decisions values('${pod}','APPROVE',true);
+    insert into rr_lease_private.company_scan_versions values('${pod}',2,repeat('b',64),'${load}','${owner}');
+  `);
+  const draft=await read('20261127012000_pod_invoice_workflow');
+  const start=draft.indexOf('create function public.rr_lease_pod_invoice_drafts(');
+  await exec(draft.slice(start,draft.indexOf('$$;',start)+3).replace('o.carrier_user_id=auth.uid()',
+    'o.company_archived_at is null and rr_lease_private.company_access(o.carrier_user_id,auth.uid())'));
+  await exec(await read('20261206230000_company_billing_status'));
+  await exec(await read('20261207010000_company_packet_send'));
+  const packet={
+    number:'NEX-00123',sha256:'f'.repeat(64),date:await value("to_char(now() at time zone 'America/Chicago','YYYY-MM-DD')"),
+    grossCents:420000,freightCents:425000,totalCents:439715,revision:0,
+    sources:[{id:rate,sha256:'a'.repeat(64),revision:0},{id:pod,sha256:'b'.repeat(64),revision:2},{id:receipt,sha256:'c'.repeat(64),revision:0}],
+    receipts:[{docId:receipt,payer:'carrier',treatment:'reimburse',cents:14715,reference:'TST-123'}]
+  };
+  await user(other);
+  assert.equal((await status()).status,'denied');
+  await user(admin);
+  assert.equal((await status()).owner,false);
+  await user(owner);
+  assert.equal((await status()).owner,true);
+  assert.equal((await status()).status,'none');
+  await assert.rejects(()=>claim(packet),/permission denied/);
+  await assert.rejects(()=>finish(randomUUID(),'accepted'),/permission denied/);
+  await service();
+  assert.equal((await claim(packet,admin)).status,'denied');
+  const [rateSrc,podSrc,recSrc]=packet.sources;
+  const broker={...packet.receipts[0],payer:'broker',treatment:'records'};
+  for(const delta of [{revision:1},{number:'NEX-BAD'},{date:'2000-01-01'},{grossCents:9},{totalCents:420000},
+    {sources:[rateSrc,recSrc]},{sources:[rateSrc,{...podSrc,revision:1},recSrc]},
+    {sources:[{...rateSrc,sha256:'d'.repeat(64)},podSrc,recSrc]},{receipts:[broker]},
+    {receipts:[{...broker,treatment:'reimburse'}]},{receipts:[broker,broker]}]){
+    assert.equal((await claim({...packet,...delta})).status,'stale',JSON.stringify(delta));
+  }
+  await exec('reset role; update rr_lease_private.step2b_pod_decisions set set_as_final=false');
+  await service();
+  assert.equal((await claim(packet)).status,'stale');
+  await exec('reset role; update rr_lease_private.step2b_pod_decisions set set_as_final=true');
+  await service();
+  const first=await claim({...packet,receipts:[broker],totalCents:packet.freightCents});
+  assert.equal(first.status,'claimed');
+  assert.equal((await claim({...packet,revision:2})).status,'sending');
+  assert.equal(await finish(randomUUID(),'accepted'),false);
+  await user(owner);
+  assert.equal(await resolve(first.claim_id,false),false);
+  await assert.rejects(()=>mark('invoiced',0),/already submitted/);
+  await assert.rejects(()=>mark('invoiced',0,otherLoad),/already submitted/);
+  await exec('reset role');
+  await assert.rejects(()=>exec(`insert into public.rr_lease_factoring values('${load}','NEX-00123')`),/already submitted/);
+  await assert.rejects(()=>exec(`insert into rr_lease_private.invoice_requests values('${load}',gen_random_uuid(),'sending')`),/already submitted/);
+  await service();
+  assert.equal(await finish(first.claim_id,'review'),true);
+  assert.equal((await claim(packet)).status,'review');
+  await user(admin);
+  assert.equal((await status()).claim_id,null);
+  assert.equal(await resolve(first.claim_id,false),false);
+  await user(owner);
+  assert.equal((await status()).claim_id,first.claim_id);
+  assert.equal(await resolve(first.claim_id,false,'ok'),false);
+  assert.equal(await resolve(first.claim_id,false),true);
+  assert.equal((await billing()).status,'none');
+  await service();
+  assert.equal(await finish(first.claim_id,'accepted'),false);
+  const local='local-'+randomUUID();
+  const second=await claim({...packet,sources:[rateSrc,podSrc,{...recSrc,id:local}],receipts:[{...packet.receipts[0],docId:local}]});
+  assert.equal(second.status,'claimed');
+  assert.equal(await finish(second.claim_id,'retry'),true);
+  // Simulate loss of the final callback after an accepted provider request.
+  await exec('begin');
+  const lost=await claim(packet);
+  assert.equal(lost.status,'claimed');
+  await exec("reset role; update rr_lease_private.company_packet_attempts set claimed_at=now()-interval '6 minutes' where status='sending'");
+  await user(owner);
+  assert.equal((await status()).status,'review');
+  assert.equal((await status()).claim_id,lost.claim_id);
+  assert.equal(await resolve(lost.claim_id,true),true);
+  assert.equal((await billing()).status,'invoiced');
+  assert.equal(await resolve(lost.claim_id,false),false);
+  await exec('rollback');
+  await service();
+  const job=await claim(packet);
+  assert.equal(job.status,'claimed');
+  assert.equal(await finish(job.claim_id,'accepted'),true);
+  assert.equal(await finish(job.claim_id,'retry'),false);
+  assert.equal((await claim({...packet,revision:1})).status,'accepted');
+  await user(owner);
+  assert.equal((await status()).total_cents,439715);
+  assert.equal((await billing()).status,'invoiced');
+  assert.equal((await billing()).invoice_total_cents,439715);
+  assert.equal((await mark('paid',1)).status,'paid');
+  assert.equal((await mark('invoiced',2)).source,'outlook');
+  await assert.rejects(()=>mark('none',3),/Unsupported/);
+  await exec('reset role');
+  assert.equal(+await value(`gross_cents from public.rr_lease_loads where id='${load}'`),420000);
+  assert.equal(+await value('amount_cents from rr_lease_private.current_company_billing'),439715);
+  assert.equal(+await value("extra_cents from rr_lease_private.company_packet_attempts where status='accepted'"),14715);
+  assert.equal(await value('count(*)::int from public.rr_lease_factoring'),0);
+  // The original dispatch amount is insufficient for this invoice.
+  const funding=amount=>exec(`reset role; insert into public.rr_lease_factoring_events
+    (load_id,operator_id,carrier_user_id,invoice_reference,amount_cents,event_type,review_status)
+    values ('${load}','${operator}','${owner}','NEX-00123',${amount},'FUNDING','VERIFIED')`);
+  await funding(420000);
+  await user(owner);
+  assert.equal((await billing()).status,'invoiced');
+  await funding(439715);
+  await user(owner);
+  assert.equal((await billing()).status,'paid');
+  assert.equal((await billing()).source,'funding');
+  assert.equal((await billing()).can_edit,false);
+  console.log('Invoice packet SQL checks passed');
+}finally{await db.close();}

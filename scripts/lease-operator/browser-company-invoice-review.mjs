@@ -103,7 +103,7 @@ async function scenario(browser,width,nativeShare){
     await page.getByText('Load documents',{exact:true}).waitFor();
     assert.deepEqual(reads,[],'Opening a trip must not fetch any original.');
 
-    await button(/^Invoice$/).tap();
+    await button(/^Generate invoice$/).tap();
     await button('Check').waitFor();await page.getByText('0 of 3 verified',{exact:true}).waitFor();
     assert.equal(await button(/^Open POD file /).count(),4);
     assert.equal(await button(/^Open POD file . for delivery 3$/).count(),2);

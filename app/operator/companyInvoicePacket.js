@@ -8,9 +8,55 @@ const text=value=>String(value??'').replace(/\s+/g,' ').trim();
 const calendarDay=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&
   Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
 
+// Work only in integer cents. The office can correct a particular invoice
+// without changing the approved trip rate or the driver's settlement.
+function invoiceAmounts(charges,load,documents,proofs){
+  if(charges===undefined)charges={freightCents:load.gross_cents,receipts:[]};
+  const {freightCents,confirmedOverride,lumperIncluded,receipts}=charges||{};
+  if(!Number.isSafeInteger(freightCents)||freightCents<=0||
+    (freightCents!==load.gross_cents&&confirmedOverride!==true))
+    throw Error('Confirm the freight amount against the rate confirmation.');
+  if(!Array.isArray(receipts))throw Error('Check the lumper receipts.');
+  const ids=new Set(),refs=new Set(),attachments=[],items=[];
+  let extraCents=0;
+  for(const row of receipts){
+    const {docId,payer,treatment,cents,reference}=row||{};
+    if(!docId||ids.has(docId))throw Error('Choose each receipt only once.');
+    ids.add(docId);
+    if(!Number.isSafeInteger(cents)||cents<=0||
+       !(payer==='broker'&&treatment==='records'||payer==='carrier'&&['included','reimburse'].includes(treatment)))
+      throw Error('Check the receipt amount and who paid the lumper.');
+    if(treatment==='reimburse'){
+      if(lumperIncluded!==false)throw Error('Confirm the lumper is separate from the rate before adding a reimbursement.');
+      extraCents+=cents;
+    }
+    if(reference!=null&&typeof reference!=='string')throw Error('Check the receipt reference.');
+    const ref=reference?.trim()||'';
+    if(ref){
+      const key=ref.toUpperCase().replace(/[^A-Z0-9]/g,'');
+      if(!key||!/^[ -~]{1,64}$/.test(ref))throw Error('Check the receipt reference.');
+      if(refs.has(key))throw Error('This receipt number appears twice.');
+      refs.add(key);
+    }
+    // Only an already approved proof can serve both purposes. Send it once,
+    // in stop order. Never treat an unreviewed POD as a separate receipt.
+    const embedded=proofs.some(d=>d.kind==='pod'&&d.id===docId);
+    if(!embedded){
+      const matches=documents.filter(d=>d.id===docId);
+      if(matches.length!==1||!['supporting','expense'].includes(matches[0].kind)||matches[0].rejected_at)
+        throw Error('Choose a current receipt or a verified POD from this load.');
+      attachments.push(matches[0]);
+    }
+    items.push({reference:ref,treatment,cents,embedded});
+  }
+  const totalCents=freightCents+extraCents;
+  if(!Number.isSafeInteger(totalCents))throw Error('Check the invoice total.');
+  return {freightCents,extraCents,totalCents,items,attachments};
+}
+
 // The draft RPC proves rate approval and coverage. The fresh detail read supplies
 // original hashes, final proof and the actual delivery date for this same load.
-function selectEvidence({draft,load,billing,ratecon,documents,date}){
+function selectEvidence({draft,load,billing,ratecon,documents,date,charges}){
   if(!canPrepareDraft(draft,billing)||billing.invoice_number||load?.id!==draft.load_id||
     load.load_type!=='FREIGHT'||load.billing_channel!=='FIRSTLINE_FACTORED'||load.cancelled_at||
     !['delivered','closed'].includes(load.status)||load.load_number!==draft.load_number||
@@ -40,6 +86,9 @@ function selectEvidence({draft,load,billing,ratecon,documents,date}){
       throw Error('Review each signed POD and its delivery before creating the packet.');
     selected.push(doc);
   }
+  const podCount=selected.length-1;
+  const amounts=invoiceAmounts(charges,load,documents,selected);
+  selected.push(...amounts.attachments);
   const ids=new Set(),hashes=new Set();
   for(const doc of selected){
     if(!doc.id||ids.has(doc.id)||doc.load_id!==load.id||!Number.isSafeInteger(doc.byte_size)||
@@ -48,12 +97,12 @@ function selectEvidence({draft,load,billing,ratecon,documents,date}){
     ids.add(doc.id);
     hashes.add(doc.sha256);
   }
-  return selected;
+  return {selected,amounts,podCount};
 }
 
-async function addInvoice(pdf,load,number,date){
+async function addInvoice(pdf,load,number,date,{freightCents,extraCents,totalCents,items}){
   const regular=await pdf.embedFont(StandardFonts.Helvetica),bold=await pdf.embedFont(StandardFonts.HelveticaBold);
-  const page=pdf.addPage([612,792]);
+  let page=pdf.addPage([612,792]);
   const ink=rgb(.07,.12,.2),subtle=rgb(.26,.33,.43),blue=rgb(.1,.30,.61),rule=rgb(.82,.86,.91);
   function write(value,x,y,size=11,font=regular,color=ink){
     if(y<50||x+font.widthOfTextAtSize(value,size)>565)
@@ -75,6 +124,11 @@ async function addInvoice(pdf,load,number,date){
     return y-size-5;
   }
   function divider(y){page.drawLine({start:{x:48,y},end:{x:564,y},color:rule,thickness:1});}
+  function amount(cents,right,y,size=11,font=regular,color=ink,width=250){
+    const value=usd.format(cents/100);
+    if(font.widthOfTextAtSize(value,size)>width)throw Error('Check the size of the invoice amount.');
+    write(value,right-font.widthOfTextAtSize(value,size),y,size,font,color);
+  }
   write('NARTA EXPRESS LLC',48,730,20,bold);
   write('FREIGHT INVOICE',455,732,11,bold,blue);
   write('MC 871792   /   USDOT 2513324   /   nartaexpress@hotmail.com',48,709,10,regular,subtle);
@@ -89,12 +143,45 @@ async function addInvoice(pdf,load,number,date){
   }
   if(y<234)throw Error('Review the addresses before creating a one-page invoice.');
   divider(y);
-  write('Transportation and approved charges per attached rate confirmation',48,y-29,11);
+  write('Freight and approved charges',62,y-24,11);
+  amount(freightCents,550,y-24,11,bold);
+  if(extraCents){
+    y-=20;
+    write('Lumper reimbursement',62,y-24,11);
+    amount(extraCents,550,y-24,11,bold);
+  }
   page.drawRectangle({x:48,y:y-102,width:516,height:48,color:rgb(.93,.96,1)});
   write('TOTAL DUE  /  USD',62,y-83,11,bold,blue);
-  const total=usd.format(load.gross_cents/100);
-  write(total,550-bold.widthOfTextAtSize(total,19),y-85,19,bold,blue);
+  amount(totalCents,550,y-85,19,bold,blue);
   write('Remit to FirstLine Funding Group according to the Notice of Assignment on file.',48,y-134,11);
+  y-=178;
+  // Keep the full amount due on page one even for a long list of receipts.
+  for(const [index,item] of items.entries()){
+    const continuation=y<116;
+    if(continuation){
+      page=pdf.addPage([612,792]);
+      write('NARTA EXPRESS LLC',48,730,16,bold);
+      y=split('Invoice '+number+' / Lumper detail',48,704,516,bold,12)-25;
+    }
+    if(!index||continuation){
+      write('LUMPER RECEIPTS',48,y,10,bold,blue);
+      write('PAID',402,y,9,bold,subtle);
+      write('ADDED',516,y,9,bold,subtle);
+      divider(y-10);
+      y-=30;
+    }
+    const description={records:'Broker paid / Records only',included:'Carrier paid / Included in freight',
+      reimburse:'Carrier paid / Reimbursement requested'}[item.treatment];
+    write((index+1)+'. '+description,48,y,10,bold);
+    amount(item.cents,425,y,10,regular,ink,108);
+    amount(item.treatment==='reimburse'?item.cents:0,550,y,10,bold,blue,108);
+    // A long identifier is never silently shortened.
+    const detail=(item.embedded?'In signed POD':'Receipt attached')+(item.reference?' / '+item.reference:'');
+    const size=Math.min(9,500/regular.widthOfTextAtSize(detail,1));
+    write(detail,60,y-15,size,regular,subtle);
+    divider(y-24);
+    y-=43;
+  }
 }
 
 // Use the browser's orientation-aware image decoder for camera photos.
@@ -126,15 +213,16 @@ async function addPhoto(pdf,file){
 // returns a reviewed, checksum-verified scan revision only when one was chosen.
 export async function buildCompanyInvoicePacket(input){
   const {load,readFile,date}=input;
-  const evidence=selectEvidence(input);
+  const {selected,amounts,podCount}=selectEvidence(input);
   const number='NEX-'+load.load_number;
   const subject='Narta Express LLC | Invoice '+number+' | Load '+load.load_number;
   const pdf=await PDFDocument.create();
   pdf.setTitle(subject);
   pdf.setAuthor('Narta Express LLC');
-  await addInvoice(pdf,load,number,date);
+  pdf.setSubject('Invoice '+number+' | '+date+' | USD cents '+amounts.totalCents);
+  await addInvoice(pdf,load,number,date,amounts);
   const included=new Set(),correctedIds=[];
-  for(const doc of evidence){
+  for(const doc of selected){
     const {file,corrected,revision}=await readFile(doc);
     if(!file?.size||typeof corrected!=='boolean'||!Number.isSafeInteger(revision)||revision<0||
       (corrected?(!revision||file.type!=='application/pdf'):(doc.byte_size!==file.size||file.type!==doc.mime_type)))
@@ -153,5 +241,6 @@ export async function buildCompanyInvoicePacket(input){
     }else await addPhoto(pdf,file);
   }
   const file=new File([await pdf.save()],number+'.pdf',{type:'application/pdf'});
-  return {file,number,pageCount:pdf.getPageCount(),subject,recipient,correctedIds};
+  return {file,number,pageCount:pdf.getPageCount(),subject,recipient,correctedIds,
+    totalCents:amounts.totalCents,extraCents:amounts.extraCents,podCount};
 }

@@ -5,7 +5,7 @@ import {usePortalClient} from './PortalSession.jsx';
 import {loadOriginal,rows,usd,appointment} from './portalData.js';
 import {rpc,api,docFields,useRead} from './Step3Workspace.jsx';
 import CompanyDocumentViewer,{namedOriginal,companyDocument} from './CompanyDocumentViewer.jsx';
-import InvoicePacket from './InvoicePacket.jsx';
+import InvoiceWizard,{RateEvidence} from './InvoiceWizard.jsx';
 import {invoiceReview} from './officeInvoices.js';
 import {invoiceSteps,invoiceDay} from './invoiceSteps.js';
 import css from './invoiceReview.module.css';
@@ -92,7 +92,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     try{
       const blob=isRate?await loadOriginal(client,doc):await onOpenOriginal(id);
       const original=namedOriginal(blob,doc.file_name);
-      const viewer=preview||originalOnly?{file:original}:await companyDocument(client,{id},original);
+      const viewer=preview||originalOnly?{file:original}:await companyDocument(client,{id,kind:isRate?'ratecon':'pod'},original);
       setFile({...viewer,shownId:id});
       select(id);
       if(!viewer.corrected)setSeen(old=>new Set([...old,id]));
@@ -116,17 +116,21 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     draft.deliveries?.covered?.some(s=>s.delivery===total&&s.document_id===load.final_pod_id)&&
     !route.some(s=>s.terminalWorkflow&&!s.doneAt);
   return <div className={css.body} data-operator-update-pending={busy||undefined}>
+    {!ready&&<>
     <div className={css.hero}>
-      <div><small>{recorded?'Invoice':'Freight total'}</small><strong>{amount>0?usd(amount):'Check rate'}</strong></div>
+      <div><small>{recorded?'Invoice':'Freight total'}</small><strong>{amount>0?usd(draft.officeBilling?.invoice_total_cents??amount):'Check rate'}</strong></div>
       <span data-tone={recorded?'blue':ready?'green':'amber'}>{recorded?label:ready?'Ready':blocked?'Check billing':'In review'}</span>
     </div>
     <p className={css.driver}>{draft.driver_name}{number&&' · '+number}</p>
     {recorded&&<p className={css.note}>Invoice already recorded.{phase==='correction'?' Review the new file separately.':''}</p>}
+    </>}
     {source.error&&<p role="alert">{source.error}</p>}
     {error&&<p role="alert">{error}</p>}
     {blocked&&!recorded&&!preview&&<p className={css.notice}>Refresh to verify billing. Check Sent Items before preparing this invoice.</p>}
-    {ready&&!dirty&&<InvoicePacket key={version} client={client} draft={draft} load={load} documents={documents} ratecon={ratecon} onRefresh={onRefresh}/>}
-    {!ready&&!recorded&&!blocked&&model.hint&&<div className={css.notice}>{model.hint}</div>}
+    {ready&&<InvoiceWizard key={version} onView={show} client={client} draft={draft} load={load} documents={documents} ratecon={ratecon} onRefresh={onRefresh}/>}
+    {!ready&&<>
+    {work&&ratecon&&<RateEvidence key={version} client={client} ratecon={ratecon} load={load}/>}
+    {!recorded&&!blocked&&model.hint&&<div className={css.notice}>{model.hint}</div>}
     {load&&<div className={css.rate}>
       <Marker checked={rate||recorded}>$</Marker>
       <div><b>Rate confirmation</b><small>{recorded?'On file':rate?'Rate verified':amount>0?'Match '+usd(amount)+' to the signed rate':'Check the broker amount'}</small></div>
@@ -175,6 +179,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     </form>}
     {!recorded&&Boolean(children)&&<details className={css.more}><summary>Draft &amp; review details</summary>
       {children}{(draft.blocking_reasons||[]).map(r=><p key={r}>{r}</p>)}</details>}
+    </>}
     {file&&<CompanyDocumentViewer {...file} onChange={()=>setDirty(true)} onClose={()=>{
       setFile(null);if(dirty){bump(v=>v+1);setDirty(false);}
       requestAnimationFrame(()=>opener.current?.focus());

@@ -130,7 +130,7 @@ async function scenario(browser,width,nativeShare){
     await button('Download '+docs[2].file_name).tap();
     await page.getByRole('alert').filter({hasText:/differs from the original/}).waitFor();
     assert.deepEqual(saved,[docs[0].file_name,docs[1].file_name,docs[0].file_name],'Corrupt data must never download.');
-    await button(/^Invoice$/).tap();
+    await button(/^Generate invoice$/).tap();
     const originals=button(/^Open POD file /);
     await viewer(originals.first(),docs[0],'draft-pdf');
     await viewer(originals.last(),docs[1],'draft-image');

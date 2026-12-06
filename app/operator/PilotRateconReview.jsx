@@ -5,7 +5,7 @@ import {driverSharedDocuments,loadOriginal} from './portalData.js';
 import {enablePdfPinchZoom} from './pdfPinchZoom.js';
 import styles from './operator.module.css';
 
-export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading = "Rate confirmation", driverPreview=false, toolbarAction, renderToolbar, keepPinchZoom=false}) {
+export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading = "Rate confirmation", driverPreview=false, toolbarAction, renderToolbar, keepPinchZoom=false, initialPage=1}) {
   const dialog = useRef(null);
   const pages = useRef(null);
   const title = useId();
@@ -62,6 +62,10 @@ export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading
         await page.render({canvasContext: canvas.getContext('2d'), viewport}).promise;
         if (!active) return;
         container.append(canvas);
+        // Include the following page in layout so a short corrected page can be centered.
+        if (initialPage > 1 && n === Math.min(initialPage+1,pdf.numPages)) {
+          container.children[initialPage-1]?.scrollIntoView({block:'center',behavior:'instant'});
+        }
         page.cleanup();
       }
       if (active) {
@@ -79,12 +83,12 @@ export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading
       active = false;
       if (task) void task.destroy().catch(() => {});
     };
-  }, [client, doc, attempt, onReviewed, driverPreview]);
+  }, [client, doc, attempt, onReviewed, driverPreview, initialPage]);
 
   return <dialog ref={dialog} className={styles.pdfDialog} aria-labelledby={title}
     onCancel={event => { event.preventDefault(); onClose(); }}>
     <header className={styles.pdfToolbar}>
-      {renderToolbar ? renderToolbar({title, enlarged, toggleZoom}) : <>
+      {renderToolbar ? renderToolbar({title, enlarged, toggleZoom, pages}) : <>
       <h3 id={title}>{heading}</h3>
       <div className={styles.pdfActions}>
         {toolbarAction}

@@ -55,7 +55,7 @@ function InvoiceRequest({load,trip,draft,onInvoice,tracking,billing}){
     {mainAction&&<button className={css.send} type="button" onClick={()=>onInvoice(load.id)}>
       <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
         <path d="M5 3h14v18l-3-2-4 2-4-2-3 2zM8 8h8M8 12h8M8 16h5"/>
-      </svg>Invoice
+      </svg>Generate invoice
     </button>}
     {showDraft&&<small>{draft.deliveries.total}/{draft.deliveries.total} deliveries verified · Ready to review</small>}
     <details className={css.moreInvoice} open={(!mainAction||!['eligible','retry'].includes(status))||undefined}>

@@ -1,17 +1,17 @@
 'use client';
 
 import React,{useEffect,useRef,useState} from 'react';
-import {loadOriginal,rows,usd} from './portalData.js';
+import {rows,usd} from './portalData.js';
 import {chicagoDay} from './financials.js';
 import {readBillingIds} from './companyBilling.js';
 import {canPrepareDraft} from './officeInvoices.js';
-import {getCompanyScan} from './companyScanStore.js';
-import CompanyDocumentViewer,{namedOriginal,downloadOriginal} from './CompanyDocumentViewer.jsx';
+import {invoiceSource,sendInvoice,canStart,packetStatus,mailLimit} from './invoiceWizard.js';
+import CompanyDocumentViewer,{downloadOriginal} from './CompanyDocumentViewer.jsx';
 import CompanyBilling from './CompanyBilling.jsx';
 import css from './invoicePacket.module.css';
 
 const fields=['id','status','gross_cents','broker_name','load_number','billing_channel','load_type',
-  'actual_delivery_date','final_pod_id','pickup_address','delivery_address'];
+  'actual_delivery_date','final_pod_id','pickup_address','delivery_address','cancelled_at'];
 const snapshot=load=>fields.map(key=>load[key]??null);
 const identity=doc=>[doc.id,doc.load_id,doc.kind,doc.sha256,doc.byte_size,doc.mime_type,doc.is_ready,doc.is_current];
 const evidence=draft=>[draft.draft_id,draft.updated_at,draft.gross_cents,draft.broker_name,draft.load_number,
@@ -27,9 +27,11 @@ async function checkCurrent(client,load,draft,packet){
     client.rpc('rr_lease_pod_invoice_drafts',{p_after_load_id:null,p_limit:1,p_load_id:id}),
     client.from('rr_lease_loads').select(fields.join(',')).eq('id',id).single(),
     rows(client.from('rr_lease_documents').select('id,load_id,kind,sha256,byte_size,mime_type,is_ready,is_current')
-      .eq('load_id',id).eq('is_current',true).in('kind',['ratecon','pod','invoice'])),
+      .eq('load_id',id).eq('is_current',true).in('kind',['ratecon','pod','invoice','supporting','expense'])),
   ]);
   const next=fresh.data?.[0];
+  const prior=await packetStatus(client,id);
+  if(!canStart(prior))throw Error(changed);
   if(fresh.error||trip.error||!trip.data||!same(snapshot(load),snapshot(trip.data))||
     !canPrepareDraft(next,billing)||next.load_id!==id||!same(evidence(next),evidence(draft))||
     billing.revision!==draft.officeBilling.revision||billing.invoice_number||
@@ -37,8 +39,10 @@ async function checkCurrent(client,load,draft,packet){
     packet.date!==chicagoDay())throw Error(changed);
   for(let i=0;i<packet.sources.length;i+=4){
     await Promise.all(packet.sources.slice(i,i+4).map(async({doc,revision})=>{
+      if(doc.localFile)return;
       const current=available.find(d=>d.id===doc.id);
       if(!current||!same(identity(current),identity(doc)))throw Error(changed);
+      if(doc.kind==='expense')return;
       const answer=await client.rpc('rr_company_scan_read',{p_document_id:doc.id});
       if(answer.error||answer.data?.revision!==revision)throw Error(changed);
     }));
@@ -52,11 +56,15 @@ export default function InvoicePacket(props){
   return <Packet key={key} {...props}/>;
 }
 
-function Packet({client,draft,load,ratecon,documents,onRefresh}){
+function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,owner,onBack}){
   const [packet,setPacket]=useState(null),[problem,setProblem]=useState(''),[notice,setNotice]=useState('');
   const [viewing,setViewing]=useState(false),[viewed,setViewed]=useState(false),[reviewed,setReviewed]=useState(false);
   const [busy,setBusy]=useState(false),[shared,setShared]=useState(false),[downloaded,setDownloaded]=useState(false);
   const [retryTap,setRetryTap]=useState(false),[recorded,setRecorded]=useState(false);
+  const [confirm,setConfirm]=useState(false),[outcome,setOutcome]=useState('');
+  const [original,setOriginal]=useState(null),[optimizing,compress]=useState(false);
+  const optimization=useRef(null);
+  useEffect(()=>()=>optimization.current?.abort(),[]);
   const live=useRef(false),lock=useRef(false),checkedUntil=useRef(0),preview=useRef(null);
   useEffect(()=>{
     let active=true;
@@ -64,11 +72,12 @@ function Packet({client,draft,load,ratecon,documents,onRefresh}){
     async function prepare(){
       const {buildCompanyInvoicePacket}=await import('./companyInvoicePacket.js');
       const sources=[],date=chicagoDay();
-      const result=await buildCompanyInvoicePacket({load,draft,billing:draft.officeBilling,ratecon,documents,date,
+      const result=await buildCompanyInvoicePacket({load,draft,billing:draft.officeBilling,ratecon,documents,date,charges,
         readFile:async doc=>{
           if(!active)throw Error('Closed');
-          const original=namedOriginal(await loadOriginal(client,doc),doc.file_name);
-          const current=await getCompanyScan(client,doc,original);
+          const current=await invoiceSource(client,doc);
+          const seen=checked.find(row=>row.doc.id===doc.id);
+          if(seen&&current.revision!==seen.revision)throw Error(changed);
           sources.push({doc,revision:current.revision});
           return current;
         }});
@@ -83,12 +92,56 @@ function Packet({client,draft,load,ratecon,documents,onRefresh}){
     return ()=>{active=false;live.current=false;document.removeEventListener('visibilitychange',invalidate);};
   },[client]);
 
+  const edit=<button type="button" disabled={busy} onClick={onBack}>Edit charges</button>;
+  if(['accepted','review','sending','invoiced'].includes(outcome))return <section className={css.packet} aria-live="polite">
+    <strong data-tone={outcome==='accepted'?'green':'amber'}>{outcome==='accepted'?'Accepted by Outlook':outcome==='invoiced'?'Invoice on file':'Check Hotmail Sent Items'}</strong>
+    <span>{packet.number} · {usd(packet.totalCents)}</span>
+    <small>{outcome==='accepted'?'Submitted to '+packet.recipient:outcome==='invoiced'?'Check the recorded invoice.':'Submission uncertain. Check before sending again.'}</small>
+    <button type="button" onClick={onRefresh}>Refresh invoice</button>
+  </section>;
   if(recorded)return <strong role="status">Invoiced</strong>;
-  if(problem)return <div className={css.packet}><p role="alert">{problem}</p>
+  if(problem)return <div className={css.packet}><p role="alert">{problem}</p>{edit}
     <button type="button" onClick={()=>onRefresh?.()}>Refresh invoice</button></div>;
   if(!packet)return <p role="status">Preparing invoice and documents…</p>;
   const repairs=packet.correctedIds.length;
-  const allowed=!busy&&!shared&&(!repairs||reviewed);
+  const needsReview=repairs>0||Boolean(original);
+  const allowed=!busy&&!shared&&(!needsReview||reviewed);
+  const direct=owner&&packet.file.size<=mailLimit;
+  function changePdf(file){
+    let shareable=false;
+    try{shareable=Boolean(navigator.share&&navigator.canShare?.({files:[file]}));}catch{}
+    setPacket(current=>({...current,file,shareable}));
+    setViewed(false);setReviewed(false);setDownloaded(false);setConfirm(false);
+    setRetryTap(false);checkedUntil.current=0;setNotice('');
+  }
+  async function optimize(){
+    if(lock.current||original)return;
+    const controller=new AbortController();
+    optimization.current=controller;
+    lock.current=true;setBusy(true);compress(true);setNotice('');
+    try{
+      const {compactInvoicePacket}=await import('./compactInvoicePacket.js');
+      const file=await compactInvoicePacket(packet.file,{signal:controller.signal});
+      if(!live.current||controller.signal.aborted)return;
+      if(file.size>mailLimit){setNotice('Still too large for direct sending. Share or download the full PDF.');return;}
+      setOriginal(packet.file);changePdf(file);
+    }catch{if(live.current&&!controller.signal.aborted)setNotice('Could not reduce this PDF safely. The full PDF is available below.');}
+    finally{optimization.current=null;lock.current=false;setBusy(false);compress(false);}
+  }
+  async function submit(){
+    if(!confirm||!viewed||!allowed||!direct||lock.current)return;
+    lock.current=true;setBusy(true);setNotice('');
+    try{
+      await checkCurrent(client,load,draft,packet);
+      if(!live.current||document.hidden)return;
+      const result=await sendInvoice(client,load,draft,packet,charges);
+      if(!live.current)return;
+      setOutcome(result);
+      if(['retry','unavailable'].includes(result))setNotice('Outlook did not accept the message. Check your connection or use email below.');
+      if(['invalid','denied','stale'].includes(result))setProblem('Invoice could not be sent. Refresh and check the latest documents and billing access.');
+    }catch{if(live.current)setProblem(changed);}
+    finally{lock.current=false;setBusy(false);setConfirm(false);}
+  }
   const compose='mailto:'+packet.recipient+'?subject='+encodeURIComponent(packet.subject)+'&body='+
     encodeURIComponent('Please find the invoice, rate confirmation and signed delivery documents attached.\n\nNarta Express LLC');
 
@@ -136,20 +189,42 @@ function Packet({client,draft,load,ratecon,documents,onRefresh}){
   }
 
   return <section className={css.packet} aria-label="Invoice packet" data-operator-update-pending={busy||undefined}>
-    <div className={css.heading}><strong>{packet.number}</strong><strong>{usd(load.gross_cents)}</strong></div>
-    <small>1 PDF · {packet.pageCount} pages · {packet.sources.length-1} POD {packet.sources.length===2?'file':'files'}</small>
+    <div className={css.heading}><strong>{packet.number}</strong><strong>{usd(packet.totalCents)}</strong></div>
+    <div className={css.line}><span>Freight</span><b>{usd(charges.freightCents)}</b></div>
+    {charges.receipts.map((r,i)=><div key={r.docId} className={css.line}>
+      <span>Lumper {i+1} · {r.payer==='broker'?'Broker paid':r.treatment==='included'?'In rate':'We paid'}</span>
+      <b>+{usd(r.treatment==='reimburse'?r.cents:0)}</b>
+    </div>)}
+    <small>1 PDF · {packet.pageCount} pages · Rate con · {packet.podCount} POD {packet.podCount===1?'file':'files'}{charges.receipts.length?' · '+charges.receipts.length+' receipt'+(charges.receipts.length===1?'':'s'):''}</small>
     <div className={css.line}><span>{packet.recipient}</span>
       <button type="button" aria-label="Copy FirstLine email address" onClick={()=>copy(packet.recipient,'Email address copied.')}>Copy</button>
     </div>
-    <button type="button" ref={preview} onClick={()=>setViewing(true)}>Preview invoice &amp; documents</button>
+    {original&&<div className={css.line}><small>Optimized for email · All {packet.pageCount} pages</small>
+      <button type="button" disabled={busy||shared} onClick={()=>{changePdf(original);setOriginal(null);}}>Use original size</button></div>}
+    <button type="button" ref={preview} disabled={busy} onClick={()=>setViewing(true)}>Preview invoice &amp; documents</button>
     {viewing&&<CompanyDocumentViewer previewOnly file={packet.file} onClose={()=>{
       setViewing(false);setViewed(true);requestAnimationFrame(()=>preview.current?.focus());
     }}/>}
-    {repairs>0&&!shared&&<label className={css.review}>
+    {needsReview&&!shared&&<label className={css.review}>
       <input type="checkbox" disabled={!viewed||busy} checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>
-      {viewed?'I checked the corrected pages.':'Preview the PDF to check '+repairs+' corrected '+(repairs===1?'file.':'files.')}
+      {original?(viewed?'I checked the optimized PDF for legibility.':'Preview and check the optimized pages.'):
+        viewed?'I checked the corrected pages.':'Preview the PDF to check '+repairs+' corrected '+(repairs===1?'file.':'files.')}
     </label>}
-    {!shared&&<>
+    {!shared&&direct&&(confirm?<div className={css.confirm}>
+      <b>Send {usd(packet.totalCents)} to FirstLine?</b>
+      <small>From nartaexpress@hotmail.com to {packet.recipient}. Check Sent Items first to avoid a duplicate.</small>
+      <button type="button" className={css.main} disabled={!allowed} onClick={submit}>{busy?'Submitting…':'Confirm send'}</button>
+      <button type="button" disabled={busy} onClick={()=>setConfirm(false)}>Cancel</button>
+    </div>:<>
+      {!viewed&&<small>Preview all pages before sending.</small>}
+      <button className={css.main} type="button" disabled={!allowed||!viewed} onClick={()=>setConfirm(true)}>Send invoice</button>
+    </>)}
+    {!shared&&!confirm&&<>
+      {edit}
+      {!direct&&<small>{owner?'This PDF is over 2.75 MB. Optimize the scanned pages or share the full PDF below.':'Direct sending is available to the owner.'}</small>}
+      {owner&&!direct&&(optimizing?<button type="button" onClick={()=>optimization.current?.abort()}>Optimizing… Cancel</button>:
+        <button type="button" className={css.main} disabled={busy} onClick={optimize}>Optimize for email</button>)}
+      <details open={!direct||undefined}><summary>Share or download PDF</summary>
       <small>Check Sent Items for {packet.number} first. Use your Narta Hotmail account.</small>
       {packet.shareable&&<button type="button" className={css.main} disabled={!allowed} onClick={()=>handoff('share')}>
         {busy?'Checking…':retryTap?'Share PDF':'Share PDF to email'}</button>}
@@ -158,9 +233,10 @@ function Packet({client,draft,load,ratecon,documents,onRefresh}){
         <button type="button" onClick={()=>copy(packet.subject,'Subject copied.')}>Copy subject</button>
       </div>
       {downloaded&&<button type="button" disabled={!allowed} onClick={()=>handoff('compose')}>Open email · Attach PDF manually</button>}
+      </details>
     </>}
     {notice&&<small role="status">{notice}</small>}
-    {!busy&&draft.officeBilling.can_edit&&<details open={shared||undefined}><summary>Already sent?</summary>
+    {!confirm&&!busy&&packet.totalCents===load.gross_cents&&draft.officeBilling.can_edit&&<details open={shared||undefined}><summary>Already sent?</summary>
       <CompanyBilling load={load} billing={draft.officeBilling} onSaved={()=>{setRecorded(true);onRefresh?.();}}/>
     </details>}
   </section>;

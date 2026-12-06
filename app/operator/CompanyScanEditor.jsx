@@ -5,6 +5,7 @@ import ReviewScreenV3 from '../../source/src/modules/scan/v3/ReviewScreenV3.jsx'
 import {scannerEngineV3} from '../../source/src/modules/scan/v3/ScannerEngineV3.js';
 import {decodeImageFileV3,imageDataToFileV3} from '../../source/src/modules/scan/v3/imageUtilsV3.js';
 import {finalizePodCrop,findPodEdges,preparePodCrop} from './podPageClient.js';
+import {protectPrintedMargins} from './podPageBoundary.js';
 import {buildScanCopy,openScanPages} from './companyScanPages.js';
 import {MAX_SCAN_BYTES} from './companyScanStore.js';
 import css from './companyScanEditor.module.css';
@@ -34,7 +35,46 @@ async function monochrome(file){
   return imageDataToFileV3(image,'grey-page.jpg',.97);
 }
 
-export default function CompanyScanEditor({file,original,corrected,onSave,onClose}){
+function PageTile({source,index,active,edit,onSelect,disabled}){
+  const ref=useRef(null);
+  const [thumbnail,setThumbnail]=useState('');
+  const edited=useUrl(edit?.thumbnail);
+  useEffect(()=>{
+    if(active)ref.current.scrollIntoView({block:'nearest',inline:'center',behavior:'instant'});
+  },[active]);
+  useEffect(()=>{
+    if(edited)return;
+    const tile=ref.current;
+    let visible=false,alive=true;
+    function show(inside){
+      visible=inside;
+      if(!visible){setThumbnail('');return;}
+      const wanted=()=>alive&&visible;
+      source.thumbnail(index,wanted).then(url=>{
+        if(url&&wanted())setThumbnail(url);
+      }).catch(()=>{}); // Page numbers stay usable if a thumbnail cannot render.
+    }
+    const observer=new IntersectionObserver(([entry])=>show(entry.isIntersecting),
+      {root:tile.parentElement,rootMargin:'0px 60px'});
+    observer.observe(tile);
+    return ()=>{alive=false;observer.disconnect();};
+  },[source,index,edited]);
+  return <button ref={ref} type="button" disabled={disabled} aria-pressed={active}
+    aria-label={'Select page '+(index+1)+(edit?', edited':'')} onClick={()=>onSelect(index)}>
+    {(edited||thumbnail)&&<img src={edited||thumbnail} alt=""/>}
+    <span data-edited={!!edit}>{edit?'✓ ':''}{index+1}</span>
+  </button>;
+}
+
+async function suggest(session,kind){
+  const corners=await findPodEdges(session,kind).catch(()=>null);
+  if(!corners)return null;
+  if(kind==='pod'&&protectPrintedMargins(session.workingImage,{corners,review:false}).review)return null;
+  return corners;
+}
+
+export default function CompanyScanEditor({file,original,corrected,onSave,onClose,initialPage=1,kind}){
+  const purpose=['pod','bol'].includes(kind)?kind:'document';
   const dialog=useRef(null),work=useRef(false);
   const [pages,setPages]=useState(null),[index,setIndex]=useState(0),[photo,setPhoto]=useState(null);
   const [edits,setEdits]=useState(new Map()),[crop,setCrop]=useState(null);
@@ -51,12 +91,14 @@ export default function CompanyScanEditor({file,original,corrected,onSave,onClos
       if(!active)return source.close();
       opened=source;
       setPages(source);
-      const first=await source.page(0);
+      const start=Math.min(Math.max(initialPage-1,0),source.count-1);
+      setIndex(start);
+      const first=await source.page(start);
       if(active)setPhoto(first);
     }).catch(err=>{if(active)setError(err.message||'Could not open this document.');})
       .finally(()=>{if(active)setBusy('');});
     return ()=>{active=false;void opened?.close();element.close();};
-  },[file]);
+  },[file,initialPage]);
 
   async function run(label,action){
     if(work.current)return;
@@ -71,7 +113,7 @@ export default function CompanyScanEditor({file,original,corrected,onSave,onClos
     if(crop){setCrop(null);setError('');return;}
     if(restore)return setRestore(false);
     if(zoom)return setZoom(false);
-    if(!edits.size||window.confirm('Discard your unsaved page edits?'))onClose();
+    if(!edits.size||window.confirm('Discard your unsaved page edits?'))onClose(index+1);
   }
 
   function select(i){
@@ -82,13 +124,14 @@ export default function CompanyScanEditor({file,original,corrected,onSave,onClos
     });
   }
 
-  function adjust(){
-    void run(edit?.framed?'Opening edges…':'Finding paper edges…',async()=>{
+  function adjust(detect){
+    void run(detect?'Finding paper edges…':'Opening corners…',async()=>{
       const prepared=await preparePodCrop(photo,edit?.rotation||0,edit?.corners||full);
-      // Suggest a crop once. Only 'Use page' applies it. A second visit
-      // always starts with the four corners the reviewer already accepted.
-      const suggestion=edit?.framed?null:await findPodEdges(prepared,'document').catch(()=>null);
-      setCrop(suggestion?{...prepared,corners:suggestion}:prepared);
+      // Always start from the original pixels. Manual mode keeps the last accepted
+      // corners, while AI proposals stay adjustable until the reviewer accepts.
+      const corners=detect&&await suggest(prepared,purpose);
+      if(detect&&!corners)setError('No clear outline. Drag the corners around the page and include the signature.');
+      setCrop(corners?{...prepared,corners}:prepared);
     });
   }
 
@@ -96,9 +139,11 @@ export default function CompanyScanEditor({file,original,corrected,onSave,onClos
     const rotation=session?.rotation??edit?.rotation??0;
     const points=corners||edit?.corners||full;
     void run('Cleaning shadows and straightening…',async()=>{
-      const result=await finalizePodCrop(session||{originalFile:photo,rotation},points,'document');
+      const result=await finalizePodCrop(session||{originalFile:photo,rotation},points,purpose);
       const preview=grey?await monochrome(result.displayFile):result.displayFile;
-      setEdits(new Map(edits).set(index,{preview,corners:points,rotation,grey,framed:!!session||edit?.framed}));
+      const thumbnail=count>1?await decodeImageFileV3(preview,{maxDimension:148})
+        .then(image=>imageDataToFileV3(image,'thumb.jpg',.83)).catch(()=>null):null;
+      setEdits(new Map(edits).set(index,{preview,thumbnail,corners:points,rotation,grey}));
       setCrop(null);setBefore(false);setZoom(false);
     });
   }
@@ -108,7 +153,7 @@ export default function CompanyScanEditor({file,original,corrected,onSave,onClos
       const next=await buildScanCopy(file,count,edits);
       if(next.size>MAX_SCAN_BYTES)throw Error('The corrected PDF exceeds '+(MAX_SCAN_BYTES/1048576)+' MB. Undo some edits and try again.');
       setBusy('Uploading complete PDF…');
-      await onSave(next);
+      await onSave(next,index+1);
     });
   }
 
@@ -118,7 +163,7 @@ export default function CompanyScanEditor({file,original,corrected,onSave,onClos
       processing={!!busy} status={busy} error={error} onRetake={leave}
       onDone={corners=>apply(edit?.grey,crop,corners)}
       onFindEdges={()=>run('Finding paper edges…',async()=>{
-        const corners=await findPodEdges(crop,'document');
+        const corners=await suggest(crop,purpose);
         if(!corners)throw Error('Drag the four corners around the page. Keep all text and signatures inside.');
         setCrop({...crop,corners});
       })}
@@ -134,7 +179,7 @@ export default function CompanyScanEditor({file,original,corrected,onSave,onClos
         <p>The driver’s original will replace the corrected copy for this load. Any unsaved edits will be discarded.</p>
         <a href={backup} download={original.name}>Download original</a>
         <button type="button" className={css.primary} disabled={!!busy}
-          onClick={()=>run('Restoring…',()=>onSave(null))}>Confirm restore</button>
+          onClick={()=>run('Restoring…',()=>onSave(null,index+1))}>Confirm restore</button>
         <button type="button" disabled={!!busy} onClick={leave}>Keep corrected copy</button>
         {error&&<p role="alert">{error}</p>}{busy&&<p role="status">{busy}</p>}
       </section>:<>
@@ -142,28 +187,32 @@ export default function CompanyScanEditor({file,original,corrected,onSave,onClos
           {url&&<button type="button" disabled={!!busy} aria-label={zoom?'Fit page':'Zoom page'} onClick={()=>setZoom(!zoom)}>
             <img alt={pageName(index)+(edit&&!before?' after edit':' before edit')} src={url}/>
           </button>}
+          {edit&&!busy&&!zoom&&<em data-after={!before}>{before?'Before':'Edited preview'}</em>}
           {busy&&<span role="status">{busy}</span>}
         </div>
         {error&&<p role="alert">{error}</p>}
         {!zoom&&<footer>
-          {count>1&&<div className={css.strip} aria-label="Document pages">
-            {Array.from({length:count},(_,i)=><button type="button" key={i} disabled={!!busy}
-              aria-label={'Select page '+(i+1)+(edits.has(i)?', edited':'')} aria-pressed={index===i} onClick={()=>select(i)}>
-              {edits.has(i)&&<span aria-hidden="true">✓ </span>}{i+1}</button>)}
+          {count>1&&<div className={css.strip} role="group" aria-label="Document pages">
+            {Array.from({length:count},(_,i)=><PageTile key={i} index={i} source={pages} active={index===i}
+              edit={edits.get(i)} disabled={!!busy} onSelect={select}/>)}
           </div>}
           {photo&&<>
             <div className={css.actions}>
+              <button type="button" className={css.detect} disabled={!!busy} onClick={()=>adjust(true)}>
+                <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M3 8V3h5m8 0h5v5M3 16v5h5m8 0h5v-5M7 9l9-2 1 9-10 1z"/>
+                </svg>AI edges</button>
+              <button type="button" disabled={!!busy} onClick={()=>adjust(false)}>Crop &amp; rotate</button>
               <button type="button" disabled={!!busy} data-mode={edit&&!edit.grey?'selected':undefined} onClick={()=>apply(false)}>Enhance</button>
               <button type="button" disabled={!!busy} data-mode={edit?.grey?'selected':undefined} onClick={()=>apply(true)}>B&amp;W</button>
-              <button type="button" disabled={!!busy} onClick={adjust}>Crop &amp; rotate</button>
             </div>
             {edit?<div className={css.compare}>
               <button type="button" disabled={!!busy} onClick={()=>setBefore(!before)}>{before?'Show edited':'Show before'}</button>
               <button type="button" disabled={!!busy} onClick={()=>{
                 const next=new Map(edits);next.delete(index);setEdits(next);setBefore(false);setError('');
               }}>Undo page</button>
-            </div>:<p>Pick a page to clean up. Check the edges and signature.</p>}
-            {edits.size>0&&<><p>{edits.size} edited · {count} {count===1?'page':'pages'} saved together · Original kept</p>
+            </div>:<p>Check all four corners and keep the signature in view.</p>}
+            {edits.size>0&&<><p>{edits.size} edited · {count} {count===1?'page':'pages'} in PDF · Original kept</p>
               <button type="button" disabled={!!busy||before} className={css.primary} onClick={upload}>Upload &amp; Replace</button></>}
           </>}
           {corrected&&<button type="button" className={css.backup} disabled={!!busy}

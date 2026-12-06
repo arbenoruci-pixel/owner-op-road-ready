@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {PDFDocument} from 'pdf-lib';
+import {PDFDocument,decodePDFRawStream} from 'pdf-lib';
 import {buildCompanyInvoicePacket as build} from '../../app/operator/companyInvoicePacket.js';
 
 async function sample(width,count=1){
@@ -10,7 +10,7 @@ async function sample(width,count=1){
   return new File([await pdf.save()],'evidence.pdf',{type:'application/pdf'});
 }
 
-async function fixture(){
+async function fixture(extra=[]){
   const files=new Map();
   const load={id:'L1',load_type:'FREIGHT',billing_channel:'FIRSTLINE_FACTORED',status:'delivered',
     broker_name:'Example Freight',load_number:'EX-005',gross_cents:325000,actual_delivery_date:'2026-11-23',
@@ -25,6 +25,7 @@ async function fixture(){
   const documents=await Promise.all([row('P3','pod',530,2),row('P1','pod',510),row('P2','pod',520),row('X','pod',540)]);
   const notifications=documents.map(doc=>({document_id:doc.id,sha256:doc.sha256,addendum:false,
     review_status:doc.id==='X'?'REJECTED':'APPROVED',verified_for_billing:doc.id!=='X'}));
+  for(const args of extra)documents.push(await row(...args));
   const draft={draft_id:'D',load_id:load.id,load_number:load.load_number,broker_name:load.broker_name,
     gross_cents:load.gross_cents,status:'ready',blocking_reasons:[],notifications,
     deliveries:{total:3,covered:[3,1,2].map(delivery=>({delivery,document_id:'P'+delivery})),missing:[]}};
@@ -48,6 +49,7 @@ test('one invoice, complete rate con, and only approved stop evidence in deliver
   assert.equal(result.file.type,'application/pdf');
   assert.equal(result.subject,'Narta Express LLC | Invoice NEX-EX-005 | Load EX-005');
   assert.deepEqual(result.correctedIds,[]);
+  assert.deepEqual([result.totalCents,result.extraCents,result.podCount],[325000,0,3]);
   assert.deepEqual(await widths(result),[612,400,401,510,520,530,531]);
 });
 
@@ -92,4 +94,86 @@ test('rejects a changed hash, unversioned replacement or repeated working copy',
   await assert.rejects(build({...input,ratecon:{...input.ratecon,sha256:'a'.repeat(64)}}),/changed/);
   await assert.rejects(build({...input,readFile:async()=>({...other,revision:0})}),/version/);
   await assert.rejects(build({...input,readFile:async()=>other}),/twice/);
+});
+
+// Read the rendered invoice text, independently of the JavaScript totals.
+function invoiceText(pdf,index=0){
+  const stream=pdf.getPage(index).node.Contents().lookup(0);
+  const data=Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1');
+  return Array.from(data.matchAll(/<([a-f0-9]+)> Tj/gi),m=>Buffer.from(m[1],'hex').toString('latin1')).join('\n');
+}
+const broker={docId:'B',payer:'broker',treatment:'records',cents:14715,reference:'AB-123'};
+const carrier={docId:'C',payer:'carrier',treatment:'reimburse',cents:29500,reference:'REF-207'};
+const charges=receipts=>({freightCents:325000,lumperIncluded:false,confirmedOverride:false,receipts});
+
+test('a broker-paid lumper goes to the factor for records at zero extra cost',async()=>{
+  const input=await fixture([['B','supporting',562],['other','supporting',565]]);
+  const out=await build({...input,charges:charges([broker])});
+  assert.deepEqual(await widths(out),[612,400,401,510,520,530,531,562]);
+  assert.deepEqual([out.totalCents,out.extraCents,out.podCount],[325000,0,3]);
+  const pdf=await PDFDocument.load(await out.file.arrayBuffer());
+  assert.equal(pdf.getSubject(),'Invoice NEX-EX-005 | 2026-11-24 | USD cents 325000');
+  const lines=invoiceText(pdf);
+  assert.ok(lines.includes('Broker paid / Records only\n$147.15\n$0.00\nReceipt attached / AB-123'));
+  assert.ok(lines.includes('TOTAL DUE  /  USD\n$3,250.00'));
+  assert.ok(!lines.includes('Lumper reimbursement'));
+});
+
+test('adds carrier-paid amount once, includes complete receipt file and does not re-attach a POD',async()=>{
+  const input=await fixture([['C','expense',550,2],['B','supporting',560]]);
+  const embedded={docId:'P3',payer:'carrier',treatment:'included',cents:5500};
+  const out=await build({...input,charges:charges([carrier,broker,embedded])});
+  assert.deepEqual([out.totalCents,out.extraCents,out.podCount],[354500,29500,3]);
+  assert.deepEqual(await widths(out),[612,400,401,510,520,530,531,550,551,560]);
+  const pdf=await PDFDocument.load(await out.file.arrayBuffer());
+  const lines=invoiceText(pdf);
+  assert.ok(lines.includes('Lumper reimbursement\n$295.00\nTOTAL DUE  /  USD\n$3,545.00'));
+  assert.ok(lines.includes('Carrier paid / Included in freight\n$55.00\n$0.00\nIn signed POD'));
+  assert.deepEqual([input.load.gross_cents,input.draft.gross_cents],[325000,325000]);
+});
+
+test('a confirmed correction changes the invoice only and an included lumper contributes zero',async()=>{
+  const input=await fixture([['C','supporting',550]]);
+  const correction={...charges([{...carrier,treatment:'included'}]),lumperIncluded:true,freightCents:335400};
+  await assert.rejects(build({...input,charges:correction}),/Confirm the freight/);
+  const out=await build({...input,charges:{...correction,confirmedOverride:true}});
+  assert.deepEqual([out.totalCents,out.extraCents,input.load.gross_cents,input.draft.gross_cents],[335400,0,325000,325000]);
+  const pdf=await PDFDocument.load(await out.file.arrayBuffer());
+  assert.ok(invoiceText(pdf).includes('TOTAL DUE  /  USD\n$3,354.00'));
+});
+
+test('blocks missing or invalid payer decisions, duplicate receipts and stale sources before file reads',async()=>{
+  for(const change of [
+    i=>i.charges.receipts[0].payer='unknown',i=>i.charges.receipts[0].treatment='reimburse',
+    i=>i.charges.receipts[1].treatment='records',i=>i.charges.lumperIncluded=true,
+    i=>delete i.charges.lumperIncluded,i=>i.charges.receipts[1].cents=0,
+    i=>i.charges.receipts[0].cents=-30,i=>i.charges.receipts[0].cents=1.5,
+    i=>i.charges.receipts[1].cents=Number.MAX_SAFE_INTEGER,i=>i.charges.freightCents=0,
+    i=>i.charges.receipts[1].reference='aB 123',i=>i.charges.receipts[0].reference='--',
+    i=>i.charges.receipts[1].docId='B',i=>i.charges.receipts[1].docId='X',
+    i=>i.charges.receipts[1].docId='missing',i=>i.charges.receipts[1].docId='R',
+    i=>i.documents.at(-1).load_id='other',i=>i.documents.at(-1).is_current=false,
+    i=>i.documents.at(-1).is_ready=false,i=>i.documents.at(-1).kind='fuel',
+    i=>i.documents.at(-1).sha256=i.documents.at(-2).sha256,i=>i.documents.at(-1).sha256=i.ratecon.sha256,
+  ]){
+    const input=await fixture([['B','supporting',560],['C','expense',550]]);
+    input.charges=charges([{...broker},{...carrier}]);
+    change(input);
+    let reads=0;
+    await assert.rejects(build({...input,readFile:()=>{reads++;throw Error();}}),String(change));
+    assert.equal(reads,0,String(change));
+  }
+});
+
+test('keeps the total on the first sheet and paginates long lists of receipts',async()=>{
+  const rows=Array.from({length:25},(_,i)=>['C'+i,'supporting',560+i]);
+  const input=await fixture(rows);
+  const receipts=rows.map(([docId],i)=>({...carrier,docId,cents:1001,reference:'R-'+i}));
+  const out=await build({...input,charges:charges(receipts)});
+  const pdf=await PDFDocument.load(await out.file.arrayBuffer());
+  const coverCount=pdf.getPageCount()-rows.length-6;
+  assert.ok(coverCount>1);
+  assert.ok(invoiceText(pdf).includes('TOTAL DUE  /  USD\n$3,500.25'));
+  assert.ok(invoiceText(pdf,coverCount-1).includes('Receipt attached / R-24'));
+  assert.deepEqual((await widths(out)).slice(coverCount),[400,401,510,520,530,531,...rows.map(row=>row[2])]);
 });

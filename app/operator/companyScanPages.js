@@ -9,25 +9,43 @@ export async function openScanPages(file) {
   let pdf;
   try { pdf = await task.promise; }
   catch { await close(); throw Error('Could not open this PDF in the scanner.'); }
+  async function render(index,tiny=false) {
+    const page=await pdf.getPage(index+1);
+    const canvas=document.createElement('canvas');
+    try{
+      const size=page.getViewport({scale:1});
+      const edge=Math.max(size.width,size.height);
+      const viewport=page.getViewport({scale:tiny?148/edge:Math.min(3.5,2600/edge)});
+      canvas.width=Math.ceil(viewport.width);
+      canvas.height=Math.ceil(viewport.height);
+      const canvasContext=canvas.getContext('2d',{alpha:false});
+      await page.render({canvasContext,viewport}).promise;
+      if(tiny)return canvas.toDataURL('image/jpeg',.83);
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
+      if(!blob?.size)throw Error('Could not open this page. Try again.');
+      return new File([blob],'Page-'+(index+1)+'.png',{type:blob.type});
+    }finally{
+      canvas.width=canvas.height=1;
+      page.cleanup();
+    }
+  }
+  // Thumbnails are disposable, local previews. Serialize page decodes to
+  // avoid a burst of high-resolution image allocations on long driver PDFs.
+  let queue=Promise.resolve();
+  const cache=new Map();
   return {
-    count:pdf.numPages, close,
-    async page(index) {
-      const page = await pdf.getPage(index + 1);
-      const canvas = document.createElement('canvas');
-      try {
-        const size = page.getViewport({scale:1});
-        const viewport = page.getViewport({scale:Math.min(3.5,2600/Math.max(size.width,size.height))});
-        canvas.width = Math.ceil(viewport.width);
-        canvas.height = Math.ceil(viewport.height);
-        const canvasContext = canvas.getContext('2d',{alpha:false});
-        await page.render({canvasContext,viewport}).promise;
-        const blob = await new Promise(resolve => canvas.toBlob(resolve,'image/png'));
-        if (!blob?.size) throw Error('Could not open this page. Try again.');
-        return new File([blob],'Page-'+(index+1)+'.png',{type:blob.type});
-      } finally {
-        canvas.width = canvas.height = 1;
-        page.cleanup();
-      }
+    count:pdf.numPages, close, page:index=>render(index),
+    thumbnail(index,visible){
+      const result=queue.then(async()=>{
+        if(!visible())return null;
+        if(!cache.has(index)){
+          cache.set(index,await render(index,true));
+          if(cache.size>64)cache.delete(cache.keys().next().value);
+        }
+        return cache.get(index);
+      });
+      queue=result.catch(()=>{});
+      return result;
     },
   };
 }

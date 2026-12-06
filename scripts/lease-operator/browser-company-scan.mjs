@@ -17,6 +17,11 @@ const pdf=await PDFDocument.create();
 for(let i=1;i<=3;i++){
   const p=pdf.addPage([350,480]);
   p.drawRectangle({x:0,y:0,width:350,height:480,color:i===2?rgb(.72,.74,.79):rgb(1,1,1)});
+  // A photographed form with a darker border, entirely synthetic.
+  if(i===2){
+    p.drawRectangle({x:0,y:0,width:350,height:480,color:rgb(.12,.14,.17)});
+    p.drawRectangle({x:20,y:26,width:310,height:428,color:rgb(.88,.9,.94)});
+  }
   p.drawText('Receiving copy   /   Page '+i,{x:24,y:437,size:18});
   p.drawText('Delivery received',{x:24,y:270,size:12});
   p.drawLine({start:{x:24,y:80},end:{x:300,y:80}});
@@ -82,9 +87,31 @@ try{
     await page.getByRole('button',{name:/Load #7314/}).tap();
     await tap('POD Delivery.pdf');
     await page.getByRole('img',{name:'Page 3 of 3'}).waitFor();
+    const middle=page.getByRole('img',{name:'Page 2 of 3'});
+    await middle.evaluate(canvas=>canvas.scrollIntoView({block:'center',behavior:'instant'}));
+    await button('AI Scan').getByText('Page 2',{exact:true}).waitFor();
+    await screenshot('current-page');
     await tap('AI Scan');
-    await tap('Select page 2');
     await page.getByRole('img',{name:'Page 2 before edit'}).waitFor();
+    assert.equal(await button('Select page 2').getAttribute('aria-pressed'),'true');
+    for(let i=1;i<=3;i++)await button('Select page '+i).locator('img').waitFor();
+    await screenshot('pages');
+    await tap('AI edges');
+    const outline=page.locator('[data-road-ready-scanner-review] polygon');
+    await outline.waitFor();
+    const width=await outline.evaluate(p=>p.getBBox().width);
+    assert.ok(width>200);
+    await screenshot('ai-edges');
+    await tap('Full page');
+    await page.waitForFunction(w=>document.querySelector('[data-road-ready-scanner-review] polygon').getBBox().width>w, width+10);
+    await tap('Find edges with AI');
+    await page.waitForFunction(w=>Math.abs(document.querySelector('[data-road-ready-scanner-review] polygon').getBBox().width-w)<2,width);
+    const corner=button('Top left');
+    const start=await corner.locator('circle').last().getAttribute('cx');
+    await corner.press('ArrowRight');
+    assert.notEqual(await corner.locator('circle').last().getAttribute('cx'),start);
+    await tap('Use page');
+    await page.getByRole('img',{name:'Page 2 after edit'}).waitFor();
     await tap('Enhance');
     await tap('Show before');
     assert.ok(await button('Upload & Replace').isDisabled());
@@ -104,10 +131,11 @@ try{
     await page.getByText(/Corrected copy saved/).waitFor();
     await page.getByRole('img',{name:'Page 3 of 3'}).waitFor();
     assert.equal(revision,1);
+    await button('AI Scan').getByText('Page 2',{exact:true}).waitFor();
     const replacement=await PDFDocument.load(copy);
     assert.equal(replacement.getPageCount(),3);
     assert.equal(replacement.getPage(0).getWidth(),350);
-    assert.equal(replacement.getPage(1).getWidth(),480);
+    assert.ok(Math.abs(replacement.getPage(1).getWidth()-480)<.001);
     assert.equal(replacement.getPage(2).getWidth(),350);
     await tap('Close');
     const [download]=await Promise.all([page.waitForEvent('download'),tap('Download Delivery.pdf')]);

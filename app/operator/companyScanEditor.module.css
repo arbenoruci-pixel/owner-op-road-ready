@@ -25,11 +25,27 @@
 .preview[data-zoom] img { height:auto; }
 .preview span { position:absolute; inset:0; display:grid; place-items:center; background:#080c14c9; font-size:15px; font-weight:700; }
 .layout > footer { padding-bottom:max(10px,env(safe-area-inset-bottom)); display:grid; gap:7px; grid-template-columns:minmax(0,1fr); }
-.strip { display:flex; gap:6px; overflow-x:auto; padding-bottom:2px; }
-.editor .strip button { min-width:44px; flex:none; transition:none; }
-.strip span { color:#6bf0bf; }
+.strip { display:flex; gap:8px; overflow-x:auto; padding:1px 0 3px; overscroll-behavior-inline:contain; }
+.strip img { display:block; width:100%; height:100%; object-fit:contain; border-radius:4px; }
+.strip span { position:absolute; bottom:2px; left:2px; min-width:21px; line-height:19px;
+  padding-inline:3px; border-radius:5px; font-size:12px; color:#fff; background:#101c2fea; }
+.strip span[data-edited=true] { background:#0a5c43; color:#cafff0; }
+.editor .preview em { position:absolute; left:12px; top:10px; padding:4px 9px; border-radius:12px; font-size:12px;
+  font-style:normal; font-weight:750; background:#18202ef0; color:#fff; pointer-events:none; }
+.editor .preview em[data-after=true] { background:#0b493eea; color:#93ffdc; }
+.editor .strip button { position:relative; width:55px; height:67px; padding:3px; flex:none; transition:none; border-width:2px; }
 .editor .strip button[aria-pressed=true] { color:#fff; background:#214e8a; border-color:#7ab7ff; }
-.actions, .compare { display:grid; grid-template-columns:1fr .75fr 1.3fr; gap:6px; }
+.actions, .compare { display:grid; grid-template-columns:1.2fr 1fr 1fr .66fr; gap:5px; }
+.editor .actions button.detect { display:flex; gap:4px; align-items:center; justify-content:center; color:#adffe4; background:#0c483c; border-color:#37be99; }
+.editor .actions button.detect svg { flex:none; }
+@media(max-width:365px) {
+  .editor .actions button { font-size:13px; }
+  .editor .actions button.detect svg { display:none; }
+}
+@media(max-height:700px) {
+  .editor .strip button { width:47px; height:54px; }
+  .layout > footer { gap:5px; }
+}
 .editor .actions button { padding-inline:4px; }
 .editor .actions button[data-mode=selected] { color:#76efc8; background:#0c3e36; border-color:#289678; }
 .compare { grid-template-columns:1fr 1fr; }

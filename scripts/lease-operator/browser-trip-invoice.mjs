@@ -205,7 +205,7 @@ async function scenario(browser,mode,width){
       assert.match(await progress.innerText(),/Invoiced .*INV-7314/i);
     }
     else{
-      await progress.getByRole('button',{name:'Invoice',exact:true}).waitFor();
+      await progress.getByRole('button',{name:'Generate invoice',exact:true}).waitFor();
       await progress.getByText('Email the office',{exact:true}).click();
       await request.waitFor();
       await progress.getByRole('link',{name:'Download draft PDF'}).waitFor();

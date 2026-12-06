@@ -63,7 +63,7 @@ function BillingCard({load,billing,onSaved}){
       <span className={css.badge} data-status={status} role="status">{labels[status]}</span>
     </div>
     <div className={css.summary}>
-      <strong>{usd(load.gross_cents)}</strong>
+      <strong>{usd(billing.invoice_total_cents??load.gross_cents)}</strong>
       {number&&<span>#{number.replace(/^#/,'')}</span>}
       {date&&<span>{date}</span>}
     </div>

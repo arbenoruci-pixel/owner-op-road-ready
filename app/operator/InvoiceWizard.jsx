@@ -1,0 +1,254 @@
+'use client';
+
+import {useEffect,useMemo,useRef,useState} from 'react';
+import {usd} from './portalData.js';
+import CompanyDocumentViewer from './CompanyDocumentViewer.jsx';
+import InvoicePacket from './InvoicePacket.jsx';
+import {attachedReceipt,decimal,importReceipt,invoiceCents,invoiceSource,packetStatus,canStart} from './invoiceWizard.js';
+import css from './invoiceWizard.module.css';
+
+function useReading(client,doc,load,kind){
+  const [result,set]=useState(null);
+  useEffect(()=>{
+    if(!doc)return;
+    const controller=new AbortController(),signal=controller.signal;
+    (async()=>{
+      const [{readInvoiceDocument},source]=await Promise.all([import('./companyInvoiceReader.js'),invoiceSource(client,doc)]);
+      const reading=await readInvoiceDocument(source.file,kind,{loadNumber:load.load_number,embedded:doc.kind==='pod',signal});
+      if(!signal.aborted)set({...reading,id:doc.id,revision:source.revision,corrected:source.corrected});
+    })().catch(()=>{if(!signal.aborted)set({id:doc.id,error:true,reason:'Could not open the document. Check the file and try again.'});});
+    return ()=>controller.abort();
+  },[client,doc,kind,load.load_number]);
+  return result?.id===doc?.id?result:null;
+}
+
+function Evidence({result,amount}){
+  if(!result)return <small role="status">Reading document…</small>;
+  if(!result.cents)return <small data-tone="amber">{result.reason||'Check the amount on the original.'}</small>;
+  return <small data-tone={amount&&amount!==result.cents?'amber':'green'}>
+    {result.source==='ocr'?'Scan':'PDF'} · Page {result.page} · {result.label} · {usd(result.cents)}
+  </small>;
+}
+export function RateEvidence({client,ratecon,load}){
+  const result=useReading(client,ratecon,load,'ratecon');
+  return <Evidence result={result} amount={load.gross_cents}/>;
+}
+
+function Steps({step}){
+  return <ol className={css.steps} aria-label="Invoice steps">{['Rate & PODs','Lumper','Review'].map((title,i)=>
+    <li key={title} aria-current={step===i+1?'step':undefined} data-done={step>i+1}>
+      <span>{step>i+1?'✓':i+1}</span>{title}
+    </li>)}</ol>;
+}
+
+const blank=doc=>({doc,amount:'',payer:'',included:false,reference:'',read:null});
+function Receipt({client,load,row,update,remove,open,locked}){
+  const {doc,read,payer}=row;
+  const result=useReading(client,read?null:doc,load,'lumper');
+  useEffect(()=>{
+    if(result&&!read)update({read:result,amount:decimal(result.cents),reference:result.receiptReference||''});
+  },[result,read]);
+  const included=locked||row.included;
+  return <div className={css.receipt}>
+    <div className={css.row}>
+      <button type="button" className={css.filename} onClick={()=>open(doc)}>{doc.file_name} ↗</button>
+      <button type="button" className={css.remove} aria-label={'Remove receipt '+doc.file_name} onClick={remove}>×</button>
+    </div>
+    {doc.kind==='pod'&&<small>Already attached with this POD</small>}
+    <Evidence result={read}/>
+    <label>Receipt total ($)<input inputMode="decimal" autoComplete="off" placeholder="0.00" value={row.amount}
+      disabled={!read} onChange={e=>update({amount:e.target.value})}/></label>
+    {row.reference&&<small>Receipt #{row.reference}</small>}
+    <b>Who paid the lumper?</b>
+    <div className={css.choices}>
+      <button type="button" aria-pressed={payer==='broker'} onClick={()=>update({payer:'broker',included:false})}>Broker paid</button>
+      <button type="button" aria-pressed={payer==='carrier'} onClick={()=>update({payer:'carrier'})}>We paid</button>
+    </div>
+    {payer==='carrier'&&<label className={css.check}>
+      <input type="checkbox" checked={included} disabled={locked} onChange={e=>update({included:e.target.checked})}/>
+      Already in the freight rate
+    </label>}
+    {payer&&<small data-tone="green">{payer==='broker'?'Receipt only · +$0.00':included?'Included in rate · +$0.00':
+      invoiceCents(row.amount)?'Reimburse · +'+usd(invoiceCents(row.amount)):'Enter the amount paid'}</small>}
+  </div>;
+}
+
+function SubmissionStatus({client,load,result,onRefresh,recheck}){
+  const [decision,choose]=useState(''),[reference,note]=useState('');
+  const [busy,working]=useState(false),[problem,warn]=useState('');
+  const lock=useRef(false);
+  const review=result.status==='review'&&result.owner===true&&result.claim_id;
+  const valid=review&&['sent','declined'].includes(decision)&&reference.trim().length>=8;
+  async function save(){
+    if(lock.current||!valid)return;
+    lock.current=true;working(true);warn('');
+    try{
+      const {data,error}=await client.rpc('rr_company_packet_reconcile',{
+        p_load_id:load.id,p_claim_id:result.claim_id,p_sent:decision==='sent',p_reference:reference.trim()
+      });
+      if(error||data!==true)throw Error();
+      recheck();onRefresh();
+    }catch{warn('Could not record this result. Refresh and check the invoice.');}
+    finally{lock.current=false;working(false);}
+  }
+  return <div className={css.wrap} data-operator-update-pending={busy||undefined}>
+    <b>{result.status==='accepted'?'Already submitted to FirstLine':result.status==='sending'?'Invoice submission in progress':
+      result.status==='review'?'Check Hotmail Sent Items before sending again.':'Could not verify prior submissions.'}</b>
+    {review&&<>
+      <strong>NEX-{load.load_number} · {usd(result.total_cents)}</strong>
+      <small>Check the recipient, invoice number and amount. If the result is uncertain, leave it on hold.</small>
+      <select aria-label="Outlook result" value={decision} disabled={busy} onChange={e=>choose(e.target.value)}>
+        <option value="">On hold</option>
+        <option value="sent">Verified sent · Mark invoiced</option>
+        <option value="declined">Verified failure · Allow retry</option>
+      </select>
+      {decision&&<>
+        <label>Evidence reference<input aria-label="Evidence reference" disabled={busy} maxLength={500} value={reference}
+          placeholder="Message ID or failure details" onChange={e=>note(e.target.value)}/></label>
+        <small>Enter at least 8 characters. Saving this result sends no email.</small>
+        <button type="button" className={css.primary} disabled={!valid||busy} onClick={save}>Save verified result</button>
+      </>}
+      {problem&&<p role="alert">{problem}</p>}
+    </>}
+    <button type="button" disabled={busy} onClick={()=>{recheck();onRefresh();}}>Refresh invoice</button>
+  </div>;
+}
+
+export default function InvoiceWizard({client,draft,load,ratecon,documents,onRefresh,onView}){
+  const [step,go]=useState(1),[amount,setAmount]=useState(null),[confirmed,confirm]=useState(false);
+  const [result,status]=useState(null),[problem,error]=useState(''),[preview,view]=useState(null);
+  const [adding,setAdding]=useState(false),[noLumper,skip]=useState(false);
+  const [search,setSearch]=useState(''),scan=useRef(null);
+  useEffect(()=>()=>scan.current?.abort(),[]);
+  const heading=useRef(null),picker=useRef(null);
+  const [tick,reload]=useState(0);
+  const rate=useReading(client,canStart(result)?ratecon:null,load,'ratecon');
+  const eligible=useMemo(()=>documents.filter(d=>['supporting','expense'].includes(d.kind)||
+    (d.kind==='pod'&&draft.deliveries.covered.some(p=>p.document_id===d.id))),[documents,draft]);
+  const [items,set]=useState(()=>eligible.filter(attachedReceipt).map(blank));
+  useEffect(()=>{
+    let live=true;
+    packetStatus(client,load.id).then(value=>{if(live)status(value);}).catch(()=>{if(live)status({status:'unknown'});});
+    return ()=>{live=false;};
+  },[client,load.id,tick]);
+  function move(n){
+    error('');go(n);
+    requestAnimationFrame(()=>heading.current?.scrollIntoView({block:'start'}));
+  }
+  function add(doc){
+    error('');skip(false);
+    set(rows=>rows.some(r=>r.doc.id===doc.id)?rows:[...rows,blank(doc)]);
+  }
+  async function upload(event){
+    const files=Array.from(event.currentTarget.files||[]);
+    event.currentTarget.value='';
+    setAdding(true);error('');
+    try{
+      const hashes=new Set(items.map(r=>r.doc.sha256));
+      for(const file of files){
+        const doc=await importReceipt(file,load);
+        if(hashes.has(doc.sha256))throw Error('This receipt is already selected.');
+        hashes.add(doc.sha256);
+        const match=documents.find(d=>d.sha256===doc.sha256);
+        if(match&&!eligible.includes(match))throw Error('This file is already on the load. Check its document type first.');
+        add(match||doc);
+      }
+    }catch(e){error(e.message||'Could not import that receipt.');}
+    finally{setAdding(false);}
+  }
+  async function findReceipts(){
+    if(adding||scan.current)return;
+    const controller=new AbortController(),{signal}=controller;
+    scan.current=controller;
+    setAdding(true);error('');
+    let found=0,unread=0;
+    try{
+      const {readInvoiceDocument}=await import('./companyInvoiceReader.js');
+      for(const [i,doc] of choices.entries()){
+        signal.throwIfAborted();
+        setSearch('Checking file '+(i+1)+' of '+choices.length+'…');
+        try{
+          const source=await invoiceSource(client,doc);
+          const read=await readInvoiceDocument(source.file,'lumper',{signal,embedded:true});
+          signal.throwIfAborted();
+          if(!read.cents&&!read.receiptReference){
+            if(read.reason!=='Identify the receipt page in the POD.')unread++;
+            continue;
+          }
+          const row={...blank(doc),amount:decimal(read.cents),reference:read.receiptReference||'',
+            read:{...read,revision:source.revision}};
+          set(current=>current.some(item=>item.doc.id===doc.id)?current:[...current,row]);
+          skip(false);found++;
+        }catch{signal.throwIfAborted();unread++;}
+      }
+      setSearch((found?'Check each suggested receipt.':'No clear receipt found. Choose a file manually if needed.')+
+        (unread?' Check '+unread+' unclear '+(unread===1?'file.':'files.'):''));
+    }catch{setSearch(signal.aborted?'Search stopped.':'Choose the receipt manually.');}
+    finally{scan.current=null;setAdding(false);}
+  }
+  const text=amount??decimal(rate?.cents||load.gross_cents);
+  const freightCents=invoiceCents(text);
+  const check=rate&&(!rate.cents||freightCents!==rate.cents||freightCents!==load.gross_cents||rate.source==='ocr');
+  const attachments=items.map(r=>r.doc).filter(d=>d.localFile);
+  const choices=eligible.filter(d=>!items.some(r=>r.doc.id===d.id));
+  const receipts=items.map(r=>({docId:r.doc.id,payer:r.payer,cents:invoiceCents(r.amount),
+    treatment:r.payer==='broker'?'records':r.included||rate?.lumperIncluded?'included':'reimburse',reference:r.reference||null}));
+  const extra=receipts.reduce((sum,r)=>sum+(r.treatment==='reimburse'&&r.payer==='carrier'?r.cents||0:0),0);
+  const valid=(items.length>0||noLumper)&&receipts.every((r,i)=>r.cents&&r.payer&&items[i].read&&!items[i].read.error);
+  const charges={freightCents,receipts,confirmedOverride:confirmed,lumperIncluded:Boolean(rate?.lumperIncluded)};
+  const checked=[{doc:ratecon,revision:rate?.revision},...items.map(r=>({doc:r.doc,revision:r.read?.revision}))];
+  if(!result)return <p role="status">Checking previous invoices…</p>;
+  if(!canStart(result))return <SubmissionStatus {...{client,load,result,onRefresh}} recheck={()=>{status(null);reload(n=>n+1);}}/>;
+  return <section className={css.wrap} aria-label="Generate invoice" ref={heading} data-operator-update-pending="true">
+    <Steps step={step}/>
+    {step===1&&<>
+      <div className={css.row}><h4>Freight rate</h4><button type="button" className={css.link} onClick={e=>onView(e,ratecon,true)}>View rate con ↗</button></div>
+      <label>Invoice freight ($)<input className={css.money} inputMode="decimal" disabled={!rate||rate.error||rate.loadMismatch}
+        value={rate?text:''} placeholder="Reading rate…" onChange={e=>{setAmount(e.target.value);confirm(false);}}/></label>
+      <Evidence result={rate} amount={load.gross_cents}/>
+      {rate?.loadMismatch&&<p role="alert">Load number mismatch. Check the rate confirmation for #{load.load_number}.</p>}
+      {check&&!rate.error&&!rate.loadMismatch&&<>
+        <small data-tone="amber">Approved load rate · {usd(load.gross_cents)}. Any edit applies to this invoice only.</small>
+        <label className={css.check}><input type="checkbox" checked={confirmed} onChange={e=>confirm(e.target.checked)}/>I checked the freight amount against the signed rate con.</label>
+      </>}
+      {rate?.lumperIncluded&&<small data-tone="amber">Lumper found in rate. Receipts will add $0.00.</small>}
+      <div className={css.proofs}>
+        <div className={css.row}><b>Signed PODs</b><strong data-tone="green">✓ {draft.deliveries.total}/{draft.deliveries.total}</strong></div>
+        {[...draft.deliveries.covered].sort((a,b)=>a.delivery-b.delivery).map(s=>{
+          const doc=draft.notifications.find(d=>d.document_id===s.document_id);
+          return <button type="button" className={css.proof} key={s.delivery} disabled={!doc} onClick={e=>onView(e,doc)}>
+            <span>Delivery {s.delivery}</span><span>View &amp; fix ›</span></button>;
+        })}
+      </div>
+      <button type="button" className={css.primary} disabled={!rate||rate.error||rate.loadMismatch||!freightCents||(check&&!confirmed)} onClick={()=>move(2)}>Continue to lumper</button>
+    </>}
+    {step===2&&<>
+      <div className={css.row}><h4>Lumper receipts</h4><button type="button" aria-pressed={noLumper} onClick={()=>{set([]);skip(true);error('');setSearch('');}} disabled={adding}>No lumper</button></div>
+      {rate.lumperIncluded&&<small data-tone="amber">Lumper found in rate. Attach for records only.</small>}
+      {items.map(row=><Receipt key={row.doc.id} {...{client,load,row}} locked={rate.lumperIncluded}
+        update={changes=>set(rows=>rows.map(r=>r.doc.id===row.doc.id?{...r,...changes}:r))}
+        remove={()=>{error('');set(rows=>rows.filter(r=>r.doc.id!==row.doc.id));}}
+        open={async doc=>{try{view((await invoiceSource(client,doc)).file);}catch{error('Could not open the receipt.');}}}/>)}
+      <details className={css.more} open={items.length===0||adding||undefined}>
+      <summary>{items.length?'+ Add another receipt':'Find or import a receipt'}</summary>
+      {choices.length>0&&!scan.current&&<button type="button" className={css.link} disabled={adding} onClick={findReceipts}>Find receipts in PODs &amp; files</button>}
+      {search&&<small role="status">{search}</small>}
+      {scan.current&&<button type="button" onClick={()=>scan.current?.abort()}>Stop search</button>}
+      {choices.length>0&&<select aria-label="Choose receipt on load" value="" disabled={adding} onChange={e=>{const d=choices.find(x=>x.id===e.target.value);if(d)add(d);}}>
+        <option value="">+ Choose from load or POD</option>
+        {choices.map(d=><option key={d.id} value={d.id}>{d.kind==='pod'?'Inside POD · ':''}{d.file_name}</option>)}
+      </select>}
+      <input type="file" hidden ref={picker} aria-label="Import receipts" multiple accept="application/pdf,image/jpeg,image/png,image/webp" onChange={upload}/>
+      <button type="button" disabled={adding} onClick={()=>picker.current.click()}>{adding&&!scan.current?'Reading…':'+ Import receipt'}</button>
+      </details>
+      {attachments.length>0&&<small>Imported files are included in this invoice only.</small>}
+      {problem&&<div role="alert">{problem} <button type="button" onClick={()=>error('')}>Dismiss</button></div>}
+      <div className={css.row}><b>Invoice total</b><strong className={css.total}>{usd(freightCents+extra)}</strong></div>
+      <div className={css.buttons}><button type="button" disabled={adding} onClick={()=>move(1)}>Back</button>
+        <button type="button" className={css.primary} disabled={!valid||adding||!!problem} onClick={()=>move(3)}>Build invoice</button></div>
+      {preview&&<CompanyDocumentViewer previewOnly file={preview} onClose={()=>view(null)}/>}
+    </>}
+    {step===3&&<InvoicePacket {...{client,draft,load,ratecon,onRefresh,charges,checked}} documents={[...documents,...attachments]}
+      owner={result.owner===true} onBack={()=>move(2)}/>}
+  </section>;
+}

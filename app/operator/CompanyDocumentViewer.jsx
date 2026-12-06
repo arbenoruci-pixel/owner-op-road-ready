@@ -45,12 +45,45 @@ export async function companyDocument(client,source,original){
   return {...current,client,source,original};
 }
 
-function Toolbar({file,url,onClose,title,toggleZoom,enlarged,onScan,corrected,notice,previewOnly}){
+// Choose the page nearest the middle of the reading area, including at 2× zoom.
+// The editor reopens the verified file at full resolution, never these canvases.
+function visiblePage(surface){
+  if(!surface?.children.length)return 1;
+  const viewport=surface.parentElement.getBoundingClientRect();
+  const middle=(viewport.top+viewport.bottom)/2;
+  let best=1, distance=Infinity;
+  for(let i=0;i<surface.children.length;i++){
+    const box=surface.children[i].getBoundingClientRect();
+    const gap=Math.max(box.top-middle,middle-box.bottom,0);
+    if(gap<distance){distance=gap;best=i+1;}
+    if(box.bottom>=middle)break;
+  }
+  return best;
+}
+
+function Toolbar({file,url,onClose,title,toggleZoom,enlarged,onScan,corrected,notice,previewOnly,pages}){
+  const [number,setNumber]=useState(null);
+  useEffect(()=>{
+    const surface=pages?.current;
+    if(!surface||!onScan)return;
+    const scroller=surface.parentElement;
+    let frame;
+    const update=()=>{
+      cancelAnimationFrame(frame);
+      frame=requestAnimationFrame(()=>setNumber(surface.children.length>1?visiblePage(surface):null));
+    };
+    const observer=new ResizeObserver(update);
+    observer.observe(surface);
+    observer.observe(scroller);
+    scroller.addEventListener('scroll',update,{passive:true});
+    update();
+    return ()=>{observer.disconnect();scroller.removeEventListener('scroll',update);cancelAnimationFrame(frame);};
+  },[pages,onScan]);
   const [opening,setOpening]=useState(false);
   const [scanError,setScanError]=useState('');
   async function scan(){
     setOpening(true);setScanError('');
-    try{await onScan();}
+    try{await onScan(visiblePage(pages?.current));}
     catch{setScanError('Could not open the scanner. Check your connection and try again.');}
     finally{setOpening(false);}
   }
@@ -73,8 +106,9 @@ function Toolbar({file,url,onClose,title,toggleZoom,enlarged,onScan,corrected,no
     </div>
     <div>
       {!previewOnly&&url&&<a href={url} download={file.name}><DownloadIcon/>Download</a>}
-      {onScan&&<button type="button" className={css.scan} disabled={opening} onClick={scan}>
-        {opening?'Opening…':'AI Scan'}</button>}
+      {onScan&&<button type="button" className={css.scan} aria-label="AI Scan" disabled={opening} onClick={scan}>
+        {opening?'Opening…':'AI Scan'}
+        {!opening&&number&&<small>Page {number}</small>}</button>}
       {!previewOnly&&canShare&&!failed&&<button type="button" onClick={share}>Share</button>}
       {toggleZoom&&<button type="button" onClick={toggleZoom}>{enlarged?'Fit width':'Zoom 2×'}</button>}
     </div>
@@ -87,26 +121,28 @@ function Toolbar({file,url,onClose,title,toggleZoom,enlarged,onScan,corrected,no
 export default function CompanyDocumentViewer({file,client,source,original,revision,corrected,onClose,onChange,previewOnly=false}){
   const [current,setCurrent]=useState({file,revision,corrected});
   const [Editor,setEditor]=useState(null);
-  async function save(next){
+  const [page,setPage]=useState(1);
+  async function save(next,number){
     const saved=await saveCompanyScan(client,source,current.revision,next);
+    setPage(number);
     setCurrent({file:next||original,revision:saved,corrected:Boolean(next),
       notice:next?'Corrected copy saved · Original kept in AI Scan':'Original restored'});
     setEditor(null);
     onChange?.();
   }
-  async function edit(){
+  async function edit(number){
     if(process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER==='true'){
       const {default:Editor}=await import('./CompanyScanEditor.jsx');
-      setEditor(()=>Editor);
+      setPage(number);setEditor(()=>Editor);
     }
   }
   if(Editor)return <Editor file={current.file} original={original} corrected={current.corrected} onSave={save}
-    onClose={()=>setEditor(null)}/>;
-  return <DocumentPreview key={current.revision} {...current} onClose={onClose}
+    kind={source.kind||'pod'} initialPage={page} onClose={number=>{setPage(number);setEditor(null);}}/>;
+  return <DocumentPreview key={current.revision} {...current} initialPage={page} onClose={onClose}
     previewOnly={previewOnly} onScan={!previewOnly&&source&&client&&process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER==='true'?edit:null}/>;
 }
 
-function DocumentPreview({file,onClose,onScan,corrected,notice,previewOnly}){
+function DocumentPreview({file,onClose,onScan,corrected,notice,previewOnly,initialPage}){
   const dialog=useRef(null),title=useId();
   const [url,setUrl]=useState('');
   useEffect(()=>{
@@ -116,7 +152,7 @@ function DocumentPreview({file,onClose,onScan,corrected,notice,previewOnly}){
     return ()=>{element?.close();URL.revokeObjectURL(link);};
   },[file]);
   const toolbar=props=><Toolbar {...props} file={file} url={url} onClose={onClose} onScan={onScan} corrected={corrected} notice={notice} previewOnly={previewOnly}/>;
-  if(file.type==='application/pdf')return <PdfDialog keepPinchZoom cachedBlob={file} onClose={onClose} renderToolbar={toolbar}/>;
+  if(file.type==='application/pdf')return <PdfDialog keepPinchZoom initialPage={initialPage} cachedBlob={file} onClose={onClose} renderToolbar={toolbar}/>;
   return <dialog ref={dialog} className={reader.pdfDialog} aria-labelledby={title}
     onCancel={e=>{e.preventDefault();onClose();}}>
     <header className={reader.pdfToolbar}>{toolbar({title})}</header>
