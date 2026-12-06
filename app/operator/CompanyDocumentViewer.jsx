@@ -2,6 +2,7 @@
 
 import React,{useEffect,useId,useMemo,useRef,useState} from 'react';
 import {PdfDialog} from './PilotRateconReview.jsx';
+import {getCompanyScan,saveCompanyScan} from './companyScanStore.js';
 import reader from './operator.module.css';
 import css from './companyDocument.module.css';
 
@@ -37,7 +38,22 @@ export function DownloadIcon(){
   </svg>;
 }
 
-function Toolbar({file,url,onClose,title,toggleZoom,enlarged}){
+export async function companyDocument(client,source,original){
+  if(!client||!source?.id||source.is_current===false||(source.kind&&!['pod','bol','ratecon','supporting'].includes(source.kind))||
+    !(original.type==='application/pdf'||original.type.startsWith('image/')))return {file:original};
+  const current=await getCompanyScan(client,source,original);
+  return {...current,client,source,original};
+}
+
+function Toolbar({file,url,onClose,title,toggleZoom,enlarged,onScan,corrected,notice,previewOnly}){
+  const [opening,setOpening]=useState(false);
+  const [scanError,setScanError]=useState('');
+  async function scan(){
+    setOpening(true);setScanError('');
+    try{await onScan();}
+    catch{setScanError('Could not open the scanner. Check your connection and try again.');}
+    finally{setOpening(false);}
+  }
   const [failed,setFailed]=useState(false);
   const sharing=useRef(false);
   const canShare=useMemo(()=>{
@@ -56,15 +72,41 @@ function Toolbar({file,url,onClose,title,toggleZoom,enlarged}){
       <button type="button" autoFocus onClick={onClose}>Close</button>
     </div>
     <div>
-      {url&&<a href={url} download={file.name}><DownloadIcon/>Download</a>}
-      {canShare&&!failed&&<button type="button" onClick={share}>Share</button>}
+      {!previewOnly&&url&&<a href={url} download={file.name}><DownloadIcon/>Download</a>}
+      {onScan&&<button type="button" className={css.scan} disabled={opening} onClick={scan}>
+        {opening?'Opening…':'AI Scan'}</button>}
+      {!previewOnly&&canShare&&!failed&&<button type="button" onClick={share}>Share</button>}
       {toggleZoom&&<button type="button" onClick={toggleZoom}>{enlarged?'Fit width':'Zoom 2×'}</button>}
     </div>
-    {failed&&<small role="status">Sharing is unavailable. Use Download to save the original.</small>}
+    {(notice||corrected)&&<small className={css.saved} role="status">{notice||'Corrected copy · Original saved in AI Scan'}</small>}
+    {scanError&&<small role="alert">{scanError}</small>}
+    {failed&&<small role="status">Sharing is unavailable. Use Download to save a copy.</small>}
   </div>;
 }
 
-export default function CompanyDocumentViewer({file,onClose}){
+export default function CompanyDocumentViewer({file,client,source,original,revision,corrected,onClose,onChange,previewOnly=false}){
+  const [current,setCurrent]=useState({file,revision,corrected});
+  const [Editor,setEditor]=useState(null);
+  async function save(next){
+    const saved=await saveCompanyScan(client,source,current.revision,next);
+    setCurrent({file:next||original,revision:saved,corrected:Boolean(next),
+      notice:next?'Corrected copy saved · Original kept in AI Scan':'Original restored'});
+    setEditor(null);
+    onChange?.();
+  }
+  async function edit(){
+    if(process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER==='true'){
+      const {default:Editor}=await import('./CompanyScanEditor.jsx');
+      setEditor(()=>Editor);
+    }
+  }
+  if(Editor)return <Editor file={current.file} original={original} corrected={current.corrected} onSave={save}
+    onClose={()=>setEditor(null)}/>;
+  return <DocumentPreview key={current.revision} {...current} onClose={onClose}
+    previewOnly={previewOnly} onScan={!previewOnly&&source&&client&&process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER==='true'?edit:null}/>;
+}
+
+function DocumentPreview({file,onClose,onScan,corrected,notice,previewOnly}){
   const dialog=useRef(null),title=useId();
   const [url,setUrl]=useState('');
   useEffect(()=>{
@@ -73,7 +115,7 @@ export default function CompanyDocumentViewer({file,onClose}){
     element?.showModal();
     return ()=>{element?.close();URL.revokeObjectURL(link);};
   },[file]);
-  const toolbar=props=><Toolbar {...props} file={file} url={url} onClose={onClose}/>;
+  const toolbar=props=><Toolbar {...props} file={file} url={url} onClose={onClose} onScan={onScan} corrected={corrected} notice={notice} previewOnly={previewOnly}/>;
   if(file.type==='application/pdf')return <PdfDialog keepPinchZoom cachedBlob={file} onClose={onClose} renderToolbar={toolbar}/>;
   return <dialog ref={dialog} className={reader.pdfDialog} aria-labelledby={title}
     onCancel={e=>{e.preventDefault();onClose();}}>

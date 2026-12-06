@@ -35,6 +35,7 @@ function InvoiceRequest({load,trip,draft,onInvoice,tracking,billing}){
     check();
     return ()=>{live=false;};
   },[client,load.id,attempt]);
+  const mainAction=draft&&onInvoice&&status!=='invoiced';
   const ready=['eligible','retry'].includes(status)&&trip.completed;
   async function send(){
     if(!ready||lock.current)return;
@@ -51,21 +52,27 @@ function InvoiceRequest({load,trip,draft,onInvoice,tracking,billing}){
     draft.load_number===load.load_number&&draft.broker_name===load.broker_name&&canPrepareDraft(draft,billing);
   const canCheck=['sending','unavailable','uncertain','review'].includes(status);
   return <div className={css.request} data-operator-update-pending={status==='submitting'||undefined}>
+    {mainAction&&<button className={css.send} type="button" onClick={()=>onInvoice(load.id)}>
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+        <path d="M5 3h14v18l-3-2-4 2-4-2-3 2zM8 8h8M8 12h8M8 16h5"/>
+      </svg>Invoice
+    </button>}
+    {showDraft&&<small>{draft.deliveries.total}/{draft.deliveries.total} deliveries verified · Ready to review</small>}
+    <details className={css.moreInvoice} open={(!mainAction||!['eligible','retry'].includes(status))||undefined}>
+    <summary>{status==='invoiced'?'Invoice details':'Email the office'}</summary>
     <div role="status" aria-live="polite">
       {status==='accepted'&&<strong>Invoice requested</strong>}
       {status==='invoiced'&&<strong>{tracking?'Invoice on file':'Invoiced'}{draft?.invoice_number?' · #'+draft.invoice_number.replace(/^#/,''):''}</strong>}
       <p>{status==='submitting'?'Sending request…':messages[status]}</p>
     </div>
-    {showDraft&&<>
-      <strong>Invoice draft · {draft.deliveries.total}/{draft.deliveries.total} deliveries verified</strong>
-      <DraftDocument draft={draft} prepare/>
-    </>}
+    {showDraft&&<DraftDocument draft={draft} prepare/>}
     {(ready||status==='submitting')&&<button className={css.send} type="button" disabled={!ready} onClick={send}>
       <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
         <rect x="2.5" y="4.5" width="19" height="15" rx="3"/><path d="m3 6 9 7 9-7"/>
       </svg>{status==='submitting'?'Requesting…':'Request invoice'}</button>}
     {canCheck&&<button type="button" onClick={()=>recheck(n=>n+1)}>Check status</button>}
-    {draft&&onInvoice&&<button type="button" onClick={()=>onInvoice(load.id)}>{status==='invoiced'?'View invoice record':'Review invoice draft'}</button>}
+    {draft&&onInvoice&&status==='invoiced'&&<button type="button" onClick={()=>onInvoice(load.id)}>View invoice record</button>}
+    </details>
   </div>;
 }
 

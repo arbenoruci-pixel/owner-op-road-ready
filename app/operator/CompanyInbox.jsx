@@ -14,7 +14,6 @@ const paths={
   refresh:<><path d="M20 11a8 8 0 1 0-2.3 6.6M20 5v6h-6"/></>,
   clock:<><circle cx="12" cy="12" r="9"/><path d="M12 6.5V12l4 2"/></>,
   file:<><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6M9 17h4"/></>,
-  check:<path d="m4 12 5 5L20 6"/>,
   warning:<><path d="m10.4 4-8 14a1.6 1.6 0 0 0 1.4 2.4h16.4a1.6 1.6 0 0 0 1.4-2.4l-8-14a1.85 1.85 0 0 0-3.2 0Z"/><path d="M12 9v4m0 3.5v.1"/></>,
   tools:<><path d="M3 7h7m4 0h7M3 17h11m4 0h3"/><circle cx="12" cy="7" r="2.2"/><circle cx="16" cy="17" r="2.2"/></>,
 };
@@ -36,34 +35,26 @@ function inboxDate(value,now){
   return new Intl.DateTimeFormat('en-US',day(date)===day(now)?
     {timeZone,hour:'numeric',minute:'2-digit'}:{timeZone,month:'short',day:'numeric'}).format(date);
 }
-function Driver({d,load,issue,now,onOpen}){
-  const active=d.activeCount>0||Boolean(issue);
+function Driver({d,load,now,onOpen}){
+  const active=Boolean(load&&load.id===d.active?.id);
   const initials=d.name.trim().split(/\s+/).slice(0,2).map(w=>Array.from(w)[0]).join('').toUpperCase();
-  const trip=load&&load.id===(d.active||d.next)?.id;
-  const stop=trip&&d.nextStop;
+  const stop=active&&d.nextStop;
   const upcoming=stop&&(stop.schedule||appointment(stop.at,stop.zone));
-  const miles=trip&&d.mileage;
-  const coverage=trip&&d.coverage;
-  const invoiced=load&&d.invoicedLoads.some(l=>l.id===load.id);
-  const paid=load?.billing?.status==='paid';
-  const description=issue&&issue.loadId===load?.id?issue.title:trip?d.status:load?d.tripStates?.[load.id]?.label||d.status:d.status;
-  const gap=issue?.loadId===load?.id&&['missing-bol','missing-pod'].includes(issue?.kind);
-  const location=gap?issue.detail.split(' · ')[0]:stop?.place||stop?.address||load?.delivery_address;
+  const miles=active&&d.mileage;
+  const coverage=active&&d.coverage;
+  const description=load&&!active?d.tripStates[load.id]?.label:d.status;
+  const location=stop?.place||stop?.address||load?.delivery_address;
   const gross=load?.gross_cents!=null?money(load.gross_cents):null;
   const stamp=inboxDate(load?.updated_at,now);
   const detail=[miles?.miles&&(miles.cityEstimate?'Est. ':'')+miles.miles.toLocaleString('en-US')+(miles.basis==='loaded'?' loaded mi':' mi'),
-    miles?.rate&&miles.rate+'/mi',coverage?.bol===true?'BOL ✓':null,coverage?.total&&coverage.files?'POD '+coverage.verified+'/'+coverage.total+' verified':null,
-    trip&&d.active&&d.next?'Next #'+d.next.load_number:null].filter(Boolean);
+    miles?.rate&&miles.rate+'/mi',coverage?.bol===true?'BOL ✓':null,coverage?.total&&coverage.files?'POD '+coverage.verified+'/'+coverage.total+' verified':null].filter(Boolean);
   return <button type="button" data-testid="today-driver" className={s.driver} data-active={active||undefined} onClick={onOpen}>
     <span className={s.dot} aria-hidden="true"/><span className={s.avatar} aria-hidden="true">{initials}</span>
     <span className={s.lines}>
       <span className={s.name}><b>{d.name}</b>{stamp&&<time dateTime={load.updated_at} title="Last load update · Chicago time">{stamp}</time>}<Icon name="arrow" size={14}/></span>
       {load?<span className={s.subject}><span>Load #{load.load_number} · {load.broker_name}</span>{gross&&<strong>{gross}</strong>}</span>:<span className={s.subject}>{d.operator.company_name}</span>}
       <span className={s.preview}><span>{[description,location].filter(Boolean).join(' · ')}</span>
-        {invoiced?<span className={paid?s.done:s.active}><Icon name="check" size={12}/>{paid?'Paid':'Invoiced'}</span>:<>
-          {!!d.activeCount&&<span className={s.active}>{d.active?'Active':'Upcoming'}</span>}
-          {!!d.invoicedCount&&<span className={s.done}><Icon name="check" size={12}/>{d.invoicedCount} invoiced</span>}
-        </>}
+        {active&&<span className={s.active}>Active</span>}
       </span>
       {upcoming&&<span className={s.appointment}>{stop.kind==='pickup'?'Pickup':'Delivery'} {stop.number} · {upcoming}</span>}
       {detail.length>0&&<span className={s.meta}>{detail.join(' · ')}</span>}
@@ -173,23 +164,23 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
   function back(){setTarget(null);setRetry(n=>n+1);}
   if(['invoice','settlement'].includes(target?.focus))return <section className={s.review}>
     <button type="button" ref={anchor} className={s.back} onClick={back}>‹ Inbox</button>
-    {target.focus==='settlement'?renderSettlement(target):renderInvoice(target.loadId)}
+    {target.focus==='settlement'?renderSettlement(target):renderInvoice(target.loadId,target.operatorId||snapshot.value?.value.loads.find(l=>l.id===target.loadId)?.operator_id)}
   </section>;
   if(target)return <CompanyDirectory viewerId={viewerId} operators={operators} refresh={refresh} onBillingChange={onBillingChange}
-    target={{...target,drafts:snapshot.value?.value.drafts,onInvoice:loadId=>setTarget({focus:'invoice',loadId})}} onExit={back} summary={today?.drivers||[]}/>;
+    target={{...target,drafts:snapshot.value?.value.drafts,onInvoice:loadId=>setTarget({focus:'invoice',loadId,operatorId:target.operatorId})}} onExit={back} summary={today?.drivers||[]}/>;
   const q=compact(query);
   const drivers=today?.drivers||[];
   const rows=drivers.flatMap(d=>{
-    if(filter==='active'&&!d.activeCount||filter==='invoiced'&&!d.invoicedCount)return [];
+    if(filter==='active'&&!d.active)return [];
+    // Only an explicit search may replace the current trip with a historical match.
+    // Alerts have their own shortcuts above and never select the driver's trip.
     const byName=matches(q,d.name,d.operator.company_name);
-    const group=filter==='invoiced'?d.invoicedLoads:filter==='active'?d.loads.filter(l=>!d.tripStates[l.id]?.completed&&(['assigned','picked_up'].includes(l.status)||l.id===d.active?.id)):d.loads;
-    const hits=byName?[]:group.filter(l=>matchLoad(l,q));
-    const match=hits[0];
+    const group=filter==='active'?[d.active]:d.loads;
+    const hits=byName?[]:group.filter(l=>matchLoad(l,q)||d.invoicedLoads.some(i=>i.id===l.id&&matches(q,i.invoice_number)));
+    const match=hits.find(l=>l.id===d.active?.id)||hits[0];
     if(!byName&&!match&&!matches(q,d.nextStop?.place,d.nextStop?.address))return [];
-    const issue=today.issues.find(i=>i.operatorId===d.operatorId);
-    const load=match||(filter==='invoiced'?d.invoicedLoads[0]:d.active||d.next||d.loads.find(l=>l.id===issue?.loadId)||d.last);
-    return [{d,load,issue,match:hits.length===1?match:null}];
-  }).sort((a,b)=>Number(Boolean(b.d.activeCount||b.issue))-Number(Boolean(a.d.activeCount||a.issue))||
+    return [{d,load:match||d.active,match:hits.length===1?match:null}];
+  }).sort((a,b)=>Number(Boolean(b.d.active))-Number(Boolean(a.d.active))||
     (Date.parse(b.load?.updated_at)||0)-(Date.parse(a.load?.updated_at)||0));
   const issues=(today?.issues||[]).filter(i=>{
     if(!q||matches(q,i.driverName,i.title,i.detail,i.loadNumber,'#'+i.loadNumber))return true;
@@ -221,12 +212,12 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     <section aria-label="My Drivers" aria-busy={waiting}>
       <div className={s.sectionHead}><h3>My Drivers</h3>{today&&<span className={s.count}>{rows.length}</span>}</div>
       <div role="group" aria-label="Filter drivers" className={s.filters}>
-        {Object.entries({all:'All Drivers',active:'Active',invoiced:'Invoiced'}).map(([id,label])=>
-          <button type="button" key={id} aria-pressed={filter===id} onClick={()=>setFilter(id)}>{id==='invoiced'&&<Icon name="check" size={14}/>}{label}</button>)}
+        {Object.entries({all:'All Drivers',active:'Active'}).map(([id,label])=>
+          <button type="button" key={id} aria-pressed={filter===id} onClick={()=>setFilter(id)}>{label}</button>)}
       </div>
-      {rows.map(({d,load,issue,match})=><div key={d.operatorId} data-return={d.operatorId}><Driver d={d} load={load} now={now} issue={issue}
+      {rows.map(({d,load,match})=><div key={d.operatorId} data-return={d.operatorId}><Driver d={d} load={load} now={now}
         onOpen={()=>open(d.operatorId,match?{operatorId:d.operatorId,loadId:match.id,focus:'load'}:{operatorId:d.operatorId,focus:'driver'})}/></div>)}
-      {today&&!rows.length&&<p className={s.note}>{!drivers.length?'No drivers assigned.':filter==='invoiced'?'No matching recent invoices.':'No matching drivers.'}</p>}
+      {today&&!rows.length&&<p className={s.note}>{!drivers.length?'No drivers assigned.':'No matching drivers.'}</p>}
       {snapshot.error&&operators.map(o=><button key={o.id} type="button" className={s.fallback} onClick={()=>open(o.id,{operatorId:o.id,focus:'driver'})}>{o.driver_name||o.company_name}<Icon name="arrow"/></button>)}
     </section>
     <div className={s.foot}>{today&&<p>Active and recent loads · Updated {inboxDate(snapshot.value.time,now)} CT</p>}

@@ -2,10 +2,12 @@
 
 import React, {useEffect, useRef, useState} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
-import {loadOriginal,appointment} from './portalData.js';
+import {loadOriginal} from './portalData.js';
 import {rpc, useRead, ReadState, money} from './Step3Workspace.jsx';
 import {PdfDialog} from './PilotRateconReview.jsx';
-import CompanyDocumentViewer,{namedOriginal} from './CompanyDocumentViewer.jsx';
+import InvoiceReview from './InvoiceReview.jsx';
+import invoice from './invoiceReview.module.css';
+import {namedOriginal} from './CompanyDocumentViewer.jsx';
 import {invoiceReview,withOfficeBilling} from './officeInvoices.js';
 import styles from './step3.module.css';
 
@@ -13,11 +15,6 @@ const invoiceStatuses = {
   pending_review:'Pending office review', ready:'Ready for billing review',
   factoring_recorded:'Factoring record on file', correction_review:'Correction needs office review',
 };
-const mailStatuses = {
-  pending:'Queued', processing:'Processing', sending:'Submitting', accepted:'Accepted by Outlook',
-  retry:'Waiting for retry', review:'Check Hotmail before retrying',
-};
-
 export async function readPod(client, id) {
   const name = 'rr_lease_pod_workflow_original';
   const first = await rpc(client, name, {p_document_id:id, p_index:0});
@@ -147,78 +144,34 @@ function MailReconciliation({documentId,onResolve}) {
   </details>;
 }
 
-function DraftCard({draft,preview,focused,onOpenOriginal,onRecordCoverage,renderReview,onResolveMail}) {
-  const [file,setFile] = useState(null);
-  const [loading,setLoading] = useState(null);
-  const [error,setError] = useState('');
-  const opener = useRef(null);
-  const {phase,label,number}=invoiceReview(draft,draft.officeBilling);
+function DraftCard({draft,preview,focused,onOpenOriginal,onRecordCoverage,onRefresh,onResolveMail}) {
+  const {phase,label}=invoiceReview(draft,draft.officeBilling);
   const [expanded,setExpanded]=useState(Boolean(focused));
-  const working = ['ready','pending_review'].includes(draft.status)&&phase!=='recorded';
-  const canPreview=working&&(preview||phase!=='unknown');
-  const reasons = draft.blocking_reasons || [];
-  const docs = draft.notifications || [];
-  async function openOriginal(id, button) {
-    setError(''); setLoading(id);
-    opener.current = button;
-    try {
-      const blob = await onOpenOriginal(id);
-      if (!(blob instanceof Blob)) throw Error('Original unavailable');
-      setFile(namedOriginal(blob,docs.find(d=>d.document_id===id)?.file_name));
-    } catch {setError('Could not open the POD original. Try again.');}
-    finally {setLoading(null);}
-  }
-  return <details className={styles.panel} open={focused || undefined}
-    onToggle={e=>{if(e.target===e.currentTarget)setExpanded(e.currentTarget.open);}}><summary>
-    <span><strong>{draft.broker_name} · {draft.load_number}</strong>
-      <small>{preview?invoiceStatuses[draft.status]||'Office review':label} · {draft.gross_cents == null ? 'Rate pending' : money(draft.gross_cents)}</small></span>
-  </summary><div className={styles.detail}>
-    <dl className={styles.pairs}><div><dt>Bill to</dt><dd>{draft.broker_name}</dd></div>
-      <div><dt>Driver</dt><dd>{draft.driver_name}</dd></div>
-      <div><dt>Approved broker gross</dt><dd>{draft.gross_cents == null ? 'Pending rate verification' : money(draft.gross_cents)}</dd></div>
-      {number && <div><dt>Invoice on file</dt><dd>{number}</dd></div>}
-      {draft.deliveries?.total && <div><dt>Deliveries with verified POD</dt><dd>{draft.deliveries.covered.length} of {draft.deliveries.total}</dd></div>}
-    </dl>
-    {!preview&&phase==='unknown'&&<p role="alert">Refresh to verify billing before preparing a draft.</p>}
-    {phase==='recorded'&&<p>Invoice already recorded. The original delivery documents are below.</p>}
-    {phase!=='recorded'&&reasons.length > 0 && <ul>{reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>}
-    {canPreview&&<DraftDocument draft={draft} preview={preview} prepare={expanded&&phase==='ready'}/>}
-    {docs.length > 0 && <section className={styles.stack}><h3>POD originals</h3>
-      {docs.map(doc => <div className={styles.stack} key={doc.document_id}>
-        <div><strong>{doc.file_name || 'Signed POD'}</strong>
-          <small>{doc.addendum ? 'Post-billing correction · ' : ''}{preview ? 'Test Hotmail' : 'Hotmail'} · {mailStatuses[doc.status] || 'Awaiting status'}</small>
-          {doc.received_at && <small>Received {appointment(doc.received_at,'America/Chicago')}</small>}
-          {doc.reason && <small>{doc.reason}</small>}
-        </div>
-        {onOpenOriginal && <button type="button" disabled={!!loading} onClick={e => openOriginal(doc.document_id,e.currentTarget)}>
-          {loading === doc.document_id ? 'Opening…' : 'View POD original'}
-        </button>}
-        {doc.status === 'review' && onResolveMail && <MailReconciliation documentId={doc.document_id} onResolve={onResolveMail}/>}
-        {doc.review_status && <small>Office review · {doc.review_status}</small>}
-        {working && !doc.addendum && doc.review_status?.toUpperCase() === 'PENDING' && renderReview &&
-          <details className={styles.panel}><summary>Review this POD</summary><div className={styles.detail}>
-            <p>Confirm the load and signed delivery. For a wrong-load POD, reject it and record the reason.</p>
-            {renderReview(doc)}
-          </div></details>}
-        {working && doc.verified_for_billing && !doc.addendum && onRecordCoverage &&
-          <DeliveryCoverage draft={draft} document={doc} onRecord={onRecordCoverage}/>}
-      </div>)}
-    </section>}
-    {file && <CompanyDocumentViewer file={file} onClose={() => {setFile(null);requestAnimationFrame(() => opener.current?.focus());}}/>}
-    {error && <p role="alert">{error}</p>}
-  </div></details>;
+  const working=['ready','pending_review'].includes(draft.status)&&phase!=='recorded';
+  return <details className={invoice.card} open={expanded} onToggle={e=>{
+    if(e.target===e.currentTarget)setExpanded(e.currentTarget.open);
+  }}><summary className={invoice.title}>
+    <span><strong>{draft.broker_name} · #{draft.load_number}</strong>
+      <small>{preview?invoiceStatuses[draft.status]||'Office review':label}{draft.gross_cents>0?' · '+money(draft.gross_cents):''}</small></span>
+  </summary>
+    {expanded&&<InvoiceReview draft={draft} onOpenOriginal={onOpenOriginal} onRefresh={onRefresh} preview={preview}
+      mailAction={onResolveMail?doc=><MailReconciliation documentId={doc.document_id} onResolve={onResolveMail}/>:null}
+      coverageAction={onRecordCoverage?doc=><DeliveryCoverage draft={draft} document={doc} onRecord={onRecordCoverage}/>:null}>
+      {working&&(preview||phase!=='unknown')&&<DraftDocument draft={draft} preview={preview}/>}
+    </InvoiceReview>}
+  </details>;
 }
 
-export function PodInvoiceDrafts({drafts,preview = false,focused = false,onOpenOriginal,onRecordCoverage,renderReview,onResolveMail}) {
-  return <section aria-label="Freight invoice drafts" className={styles.stack}>
-    <h2>Freight invoice drafts</h2>
-    {!drafts.length && <p>{focused ? 'This load has no invoice draft available to this office.' : 'No POD invoice drafts.'}</p>}
-    {drafts.map(draft => <DraftCard key={draft.load_id} draft={draft} preview={preview} focused={focused || drafts.length === 1}
-      onOpenOriginal={onOpenOriginal} onRecordCoverage={onRecordCoverage} renderReview={renderReview} onResolveMail={onResolveMail}/>)}
+export function PodInvoiceDrafts({drafts,preview=false,focused=false,onOpenOriginal,onRecordCoverage,onRefresh,onResolveMail}) {
+  return <section aria-label="Freight invoice drafts" className={invoice.list}>
+    <h2>{focused?'Invoice':'Invoices'}</h2>
+    {!drafts.length&&<p>{focused?'No invoice draft for this load. Check the delivery documents.':'No POD invoice drafts.'}</p>}
+    {drafts.map(draft=><DraftCard key={draft.load_id} draft={draft} preview={preview} focused={focused||drafts.length===1}
+      onOpenOriginal={onOpenOriginal} onRecordCoverage={onRecordCoverage} onRefresh={onRefresh} onResolveMail={onResolveMail}/>)}
   </section>;
 }
 
-export default function CarrierPodInvoiceInbox({refresh,done,loadId,onClear,renderReview}) {
+export default function CarrierPodInvoiceInbox({refresh,done,loadId,onClear,operatorId}) {
   const client = usePortalClient();
   const [cursors,setCursors] = useState([null]);
   const after = cursors.at(-1);
@@ -240,9 +193,10 @@ export default function CarrierPodInvoiceInbox({refresh,done,loadId,onClear,rend
     done();
   };
   return <div className={styles.stack}>
-    {loadId && <button type="button" onClick={onClear}>All invoice drafts</button>}
+
     <ReadState state={state}>{drafts => <>
-      <PodInvoiceDrafts drafts={drafts} focused={!!loadId} onOpenOriginal={loadDocs} onRecordCoverage={record} renderReview={renderReview} onResolveMail={resolveMail}/>
+      <PodInvoiceDrafts drafts={operatorId?drafts.filter(d=>d.load_id===loadId).map(d=>({...d,operatorId})):drafts} focused={!!loadId} onOpenOriginal={loadDocs} onRecordCoverage={record} onRefresh={done} onResolveMail={resolveMail}/>
+      {loadId&&onClear&&<div className={invoice.list}><button className={invoice.index} type="button" onClick={onClear}>All invoices ›</button></div>}
       {!loadId && <div className={styles.row}>
         {cursors.length > 1 && <button type="button" onClick={() => setCursors(c => c.slice(0,-1))}>Previous drafts</button>}
         {drafts.length === 50 && <button type="button" onClick={() => setCursors(c => [...c,drafts.at(-1).load_id])}>More drafts</button>}

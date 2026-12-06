@@ -3,7 +3,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
 import {allRows,appointment,loadFields,loadOriginal,usd} from './portalData.js';
 import {Action,ReadState,docFields,rpc,useRead} from './Step3Workspace.jsx';
-import CompanyDocumentViewer,{DownloadIcon,downloadOriginal,namedOriginal} from './CompanyDocumentViewer.jsx';
+import CompanyDocumentViewer,{DownloadIcon,companyDocument,downloadOriginal,namedOriginal} from './CompanyDocumentViewer.jsx';
 import {readPod} from './PodInvoiceDrafts.jsx';
 import {stopStillOpen} from './stopGuide.js';
 import {sourceKind} from './stopPresentation.js';
@@ -100,9 +100,10 @@ function DocumentButton({doc,caption,officePod=false,tile=false}){
     try{
       const blob=officePod?await readPod(c,doc.id):await loadOriginal(c,doc);
       if(!opener.current)return;
-      const original=namedOriginal(blob,doc.file_name);
-      if(action==='download')downloadOriginal(original);
-      else setFile(original);
+      const opened=await companyDocument(c,doc,namedOriginal(blob,doc.file_name));
+      if(!opener.current)return;
+      if(action==='download')downloadOriginal(opened.file);
+      else setFile(opened);
     }catch(e){setError(e.message||'Could not retrieve the original. Try again.');}
     finally{lock.current=false;setBusy('');}
   }
@@ -121,7 +122,7 @@ function DocumentButton({doc,caption,officePod=false,tile=false}){
       aria-label={'Download '+doc.file_name} onClick={()=>open('download')}>
       <DownloadIcon/>{busy==='download'?'Preparing…':'Download'}</button>}
     {error&&<p role="alert">{error}</p>}
-    {file&&<CompanyDocumentViewer file={file} onClose={close}/>}</div>;
+    {file&&<CompanyDocumentViewer {...file} onClose={close}/>}</div>;
 }
 function MovePod({pod,stop,route,load,onSaved}){
   const c=usePortalClient(),[to,setTo]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false),lock=useRef(false);

@@ -152,6 +152,14 @@ async function scenario(browser,width){
     assert.match(await panel.innerText(),/INV-7314/);
     assert.deepEqual(writes,['invoiced']);
     await back();await checkList('Invoiced');
+    await button('Back to overview').tap();
+    const summary=page.getByTestId('today-driver').filter({hasText:driver.driver_name});
+    await summary.getByText('Active',{exact:true}).waitFor();
+    assert.match(await summary.innerText(),/7826/);
+    assert.doesNotMatch(await summary.innerText(),/7314|invoiced|paid/i);
+    assert.equal(await button('Invoiced').count(),0);
+    await summary.tap();
+    await checkList('Invoiced');
     await row.tap();await button('Mark paid').tap();await button('Cancel').tap();
     assert.deepEqual(writes,['invoiced']);
     if(width===320){

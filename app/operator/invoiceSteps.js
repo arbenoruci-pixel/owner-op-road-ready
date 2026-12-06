@@ -1,0 +1,51 @@
+// A routing hint can place a file in the review tray. Only verified office
+// coverage can turn a delivery green or qualify the file for an invoice.
+export function invoiceSteps(draft,route=[]){
+  const status=draft.deliveries||{};
+  const drops=route.filter(s=>s.kind==='delivery');
+  const validRoute=drops.length>0&&drops.every((s,i)=>s.number===i+1);
+  const count=Number.isInteger(status.total)&&status.total>0&&status.total<=100?status.total:null;
+  const total=count||(validRoute?drops.length:0);
+  const conflict=Boolean(count&&drops.length&&(count!==drops.length||!validRoute));
+  const verified=new Map(),files=new Map(),groups=[];
+  for(let delivery=1;delivery<=total;delivery++){
+    const stop=drops.find(s=>s.number===delivery);
+    const row={delivery,place:stop?.place||'',files:[],verified:false,final:delivery===total};
+    files.set(delivery,row);groups.push(row);
+  }
+  for(const link of status.covered||[]){
+    const row=files.get(link.delivery);
+    if(row&&link.document_id){
+      row.verified=true;
+      verified.set(link.document_id,[...(verified.get(link.document_id)||[]),link.delivery]);
+    }
+  }
+  const loose=[];
+  for(const doc of draft.notifications||[]){
+    const assigned=verified.get(doc.document_id);
+    const linked=drops.filter(s=>s.pods?.some(p=>p.id===doc.document_id));
+    const hinted=Number(doc.file_name?.match(/(?:^|[ _-])delivery[ _-]*(\d{1,3})(?=\D|$)/i)?.[1]);
+    const number=assigned?.[0]||(linked.length===1?linked[0].number:total===1?1:hinted);
+    const group=files.get(number);
+    const entry={...doc,assigned,linked:linked.length===1,number:group?number:null};
+    if(group)group.files.push(entry);
+    else loose.push(entry);
+  }
+  if(loose.length)groups.push({delivery:null,files:loose,place:'',verified:false});
+  const verifiedCount=groups.filter(g=>g.verified).length;
+  const pending=(draft.notifications||[]).filter(d=>!d.addendum&&d.review_status==='PENDING').length;
+  const next=groups.find(g=>!g.verified&&g.files.length&&g.delivery)?.delivery;
+  const missing=groups.find(g=>!g.verified&&!g.files.length)?.delivery;
+  const reasons=draft.blocking_reasons||[];
+  const finalNeeded=reasons.includes('Confirm all delivery stops and the actual delivery date');
+  const rate=Number(draft.gross_cents)>0&&!reasons.some(x=>/verify the current rate|confirm the broker gross/i.test(x));
+  const hint=conflict?'Delivery count changed. Check the route.':!rate?'Check the rate confirmation':
+    next?'Review delivery '+next:missing?'Add POD for delivery '+missing:pending?'Review remaining files':
+    finalNeeded?'Confirm delivery date':reasons[0]||'';
+  return {total,conflict,groups,verifiedCount,pending,rate,finalNeeded,hint,validRoute};
+}
+export function invoiceDay(){
+  const parts=new Intl.DateTimeFormat('en-US',{year:'numeric',month:'2-digit',day:'2-digit',timeZone:'America/Chicago'}).formatToParts(new Date());
+  const fields=Object.fromEntries(parts.map(({type,value})=>[type,value]));
+  return fields.year+'-'+fields.month+'-'+fields.day;
+}

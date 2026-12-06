@@ -331,3 +331,7 @@
   background: var(--blue-bg,var(--btn));
   color: var(--blue-text,var(--accent));
 }
+
+.request .moreInvoice summary { color: var(--accent); min-height: 44px; line-height: 44px; font-size: 14px; font-weight: 650; cursor: pointer; }
+.request .moreInvoice p { font-size: 14px; color: var(--muted); }
+.request .moreInvoice .send { width: 100%; margin-top: 10px; }

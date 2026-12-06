@@ -59,16 +59,16 @@ function html(row,props = {}) {
   }));
 }
 
-test('office identifies pending evidence, missing stop, wrong-load decision and Graph acceptance without delivery claim',() => {
+test('office groups pending files, identifies missing stops and defers approvals until inspection',() => {
   const body = html(base);
-  for (const phrase of ['View draft invoice','$3,200.00','Missing POD for delivery 2 of 2','Review this POD',
-    'Record office decision','View POD original','Accepted by Outlook','wrong-load POD']) assert.ok(body.includes(phrase),phrase);
-  assert.doesNotMatch(body,/Delivered by Outlook/);
+  for (const phrase of ['View draft invoice','$3,200.00','Missing POD for delivery 2 of 2','0 of 2 verified',
+    'Delivery 2 · Final','Open POD file','Unassigned files','POD missing']) assert.ok(body.includes(phrase),phrase);
+  assert.doesNotMatch(body,/Delivered by Outlook|Accepted by Outlook|Record office decision|Approve final POD|Record POD decision/);
 });
 
 test('frozen packets expose addendum and exception without a draft or any recipient-send control',() => {
   const body = html({...base,status:'correction_review',notifications:[{...base.notifications[0],status:'review',addendum:true}]});
-  for (const label of ['Correction needs office review','Post-billing correction','View POD original','Check Hotmail before retrying'])
+  for (const label of ['Correction needs office review','Post-billing correction','Open POD file','Check Hotmail before retrying'])
     assert.ok(body.includes(label),label);
   assert.doesNotMatch(body,/View draft invoice|Record office decision|>Send/);
 });
@@ -86,7 +86,7 @@ test('a stale POD draft cannot re-offer an invoiced or paid load',()=>{
     const body=html({...base,officeBilling:{load_id:base.load_id,status,invoice_number:'INV-MANUAL'}});
     assert.match(body,/Invoice already recorded/);
     assert.match(body,/INV-MANUAL/);
-    assert.match(body,/View POD original/);
+    assert.match(body,/Open POD file/);
     assert.doesNotMatch(body,/View draft invoice|Record office decision|Missing POD for delivery/);
   }
   const unknown=html({...base,officeBilling:null});

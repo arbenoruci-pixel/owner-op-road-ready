@@ -201,6 +201,7 @@ export async function visit(browser, viewport, options = {}) {
         }
         data = url.searchParams.has('kind') ? (options.ratecon?.doc || null) : options.ratecon ? [options.ratecon.doc] : [];
         break;
+      case 'rr_company_scan_read': data={revision:0,corrected:false}; break;
       case 'rr_lease_download_chunk':
         if (options.pickupTools && req.postDataJSON().p_document_id===bolId) {
           assert.equal(req.postDataJSON().p_index,0);

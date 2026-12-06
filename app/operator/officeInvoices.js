@@ -15,7 +15,7 @@ export function invoiceReview(draft,billing){
 export function canPrepareDraft(draft,billing){
   const stops=draft?.deliveries;
   if(!draft?.draft_id||!draft.load_id||draft.status!=='ready'||draft.invoice_number?.trim()||
-    billing?.load_id!==draft.load_id||billing.status!=='none'||
+    billing?.load_id!==draft.load_id||billing.status!=='none'||billing.source==='factoring'||billing.invoice_number||billing.can_edit===false||
     !Number.isSafeInteger(Number(draft.gross_cents))||Number(draft.gross_cents)<=0||
     !draft.broker_name?.trim()||!draft.load_number?.trim()||
     /^(?:TEST-|RR-POD-LIVE-QA-)/i.test(draft.load_number.trim())||

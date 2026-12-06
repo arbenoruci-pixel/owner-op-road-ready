@@ -205,6 +205,8 @@ async function scenario(browser,mode,width){
       assert.match(await progress.innerText(),/Invoiced .*INV-7314/i);
     }
     else{
+      await progress.getByRole('button',{name:'Invoice',exact:true}).waitFor();
+      await progress.getByText('Email the office',{exact:true}).click();
       await request.waitFor();
       await progress.getByRole('link',{name:'Download draft PDF'}).waitFor();
       assert.match(await progress.innerText(),/1\/1 deliveries verified/);
@@ -239,6 +241,8 @@ async function scenario(browser,mode,width){
       if(offline){
         const before=checked.length;
         await button(/^Check status$/i).click();
+        await page.waitForLoadState('networkidle');
+        if(!await request.isVisible())await progress.getByText('Email the office',{exact:true}).click();
         await request.waitFor();
         assert.ok(checked.slice(before).includes(completed));
         assert.deepEqual(submitted,[completed],'A status check cannot resend an uncertain request.');

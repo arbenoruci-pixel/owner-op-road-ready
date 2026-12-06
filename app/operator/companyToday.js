@@ -239,12 +239,13 @@ export function companyToday(data,nowMs=Date.now()){
     const {current,upcoming,planned}=driverItinerary(own,reports,{now:nowMs});
     // A second picked-up trip needs review. Keep the next assignment visible.
     const next=upcoming.find(l=>l.status==='assigned')||planned[0]||null;
-    const shown=current||next;
+    // A future assignment stays in the driver’s load list until its pickup day.
+    const shown=current;
     const {stops=[],coverage=null,nextStop=null}=trips.get(shown?.id)||{};
     const metrics=shown?tripMileage(shown,stops,previous.get(shown.id),data.places):{};
     const miles=metrics.total??metrics.loaded??null;
     const mileage={...metrics,miles,basis:metrics.total==null?'loaded':'all',rate:ratePerMile(shown?.gross_cents,miles)};
-    const status=!current?(data.activeUnavailable?'Check loads':next?.status==='staging'?'Planned':next?'Upcoming':'No active load'):
+    const status=!current?(data.activeUnavailable?'Check loads':'No active load'):
       nextStop?.arrivedAt?'At '+nextStop.kind:current.status==='picked_up'?'In transit':current.status==='delivered'?'At delivery':'Assigned';
     const sorted=own.slice().sort((a,b)=>(Date.parse(b.updated_at)||0)-(Date.parse(a.updated_at)||0));
     const last=sorted.find(l=>reports[l.id].finished)||null;

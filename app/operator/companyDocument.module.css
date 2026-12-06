@@ -47,3 +47,14 @@
 @media (max-width: 360px) {
   .toolbar > div > button, .toolbar > div > a { padding-inline: 6px; font-size: 13px; }
 }
+.toolbar > div > button.scan { background:#123d39; color:#79f3c9; border-color:#25695d; }
+.toolbar .saved { color:#64dfbb; font-size:13px; }
+@media (max-width: 420px) {
+  .toolbar > div:nth-child(2) > :is(a,button) { padding-inline:5px; font-size:13px; }
+}
+@media (max-width: 352px) {
+  .toolbar > div:nth-child(2) > :is(a,button) { flex-basis:45%; }
+}
+.original { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.original > div { flex:1 1 10rem; min-width:0; overflow-wrap:anywhere; }
+.original > button { color:#68edc1; background:#103932; min-height:44px; font-weight:750; }

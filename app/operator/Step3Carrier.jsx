@@ -2,6 +2,7 @@
 import React,{useState,useRef} from 'react';
 import TeamAccess from './TeamAccess.jsx';
 import CompanyInbox from './CompanyInbox.jsx';
+import CompanyOriginalLink from './CompanyOriginalLink.jsx';
 import DriverNotices from './DriverNotices.jsx';
 import DriverPay from './DriverPay.jsx';
 import CarrierPodInvoiceInbox from './PodInvoiceDrafts.jsx';
@@ -109,7 +110,7 @@ function IntakeAssignment({item,operators,loads,settlements,done}){
  </Panel>;
 }
 function RateReview({r,done}){const c=usePortalClient();return <Panel title={r.broker_name+' · '+r.load_number} subtitle="Rate confirmation · independent review">
- <OriginalLink id={r.id} label="Inspect original rate confirmation"/>
+ <CompanyOriginalLink id={r.id} label="Inspect original rate confirmation"/>
  <Submit label="Verify rate and activate load" done={done} run={f=>{const fields={gross_cents:parseUSDCents(val(f,'gross')),pickup_address:val(f,'pickup'),delivery_address:val(f,'delivery'),pickup_number:val(f,'pu')||null,delivery_number:val(f,'del')||null,pickup_at:val(f,'pickupAt')||null,delivery_at:val(f,'deliveryAt')||null,pickup_timezone:val(f,'pickupTz')||null,delivery_timezone:val(f,'deliveryTz')||null,steps:reviewedDriverSteps(f),accessorials:flags(f),broker_rules:Object.fromEntries(['tracking','detention','layover','lumper','podDeadline'].map(k=>[k,val(f,'rule_'+k)]).filter(([,v])=>v))};return rpc(c,'rr_lease_step3_verify_ratecon',{p_document_id:r.id,p_fields:fields,p_previous_ratecon_id:r.previous_ratecon_id||null,p_reason:val(f,'reason')})}}>
  <label>Invoice gross USD<input required name="gross" inputMode="decimal"/></label><label>Pickup address<textarea name="pickup" required/></label><label>Delivery address<textarea name="delivery" required/></label><div className={css.grid}><label>PU #<input name="pu"/></label><label>DEL #<input name="del"/></label></div>
  <p>Appointments: include actual ISO timestamp with explicit offset and IANA timezone; leave blank if unknown.</p><label>Pickup timestamp<input name="pickupAt" placeholder="2026-11-30T08:00:00-06:00"/></label><label>Pickup timezone<input name="pickupTz" placeholder="America/Chicago"/></label><label>Delivery timestamp<input name="deliveryAt"/></label><label>Delivery timezone<input name="deliveryTz"/></label><label>Reviewed dispatch steps<textarea name="steps" required maxLength={2000}/></label>
@@ -130,8 +131,8 @@ function PhonePodDecision({p,done}) {
  const c=usePortalClient();
  return <Submit label="Record POD decision" done={done} run={f=>api(c,'pod/review',{documentId:p.document_id,approve:val(f,'decision')==='approve',setAsFinalPod:f.has('final'),reason:val(f,'reason')})}><label>Decision<select name="decision"><option value="approve">Approve</option><option value="reject">Reject</option></select></label><label className={css.checkbox}><input name="final" type="checkbox"/>This is the final POD (not an intermediate stop)</label>{reasonField}</Submit>;
 }
-function PhoneReview({p,done}){return <Panel title={p.broker_name+' · '+p.load_number} subtitle="Phone POD awaiting review"><OriginalLink id={p.document_id}/><PhonePodDecision p={p} done={done}/></Panel>}
-function AttachmentReview({d,done}){const c=usePortalClient();return <Panel title={d.broker_name+' · '+d.load_number} subtitle={d.kind+' · archived original'}><OriginalLink id={d.id}/><Submit label="Verify original" done={done} run={f=>rpc(c,'rr_lease_step3_verify_attachment',{p_document_id:d.id,p_set_as_final:f.has('final'),p_reason:val(f,'reason')})}>{d.kind==='pod'&&<label className={css.checkbox}><input name="final" type="checkbox"/>Final delivery POD</label>}{reasonField}</Submit></Panel>}
+function PhoneReview({p,done}){return <Panel title={p.broker_name+' · '+p.load_number} subtitle="Phone POD awaiting review"><CompanyOriginalLink id={p.document_id}/><PhonePodDecision p={p} done={done}/></Panel>}
+function AttachmentReview({d,done}){const c=usePortalClient();return <Panel title={d.broker_name+' · '+d.load_number} subtitle={d.kind+' · archived original'}><CompanyOriginalLink id={d.id}/><Submit label="Verify original" done={done} run={f=>rpc(c,'rr_lease_step3_verify_attachment',{p_document_id:d.id,p_set_as_final:f.has('final'),p_reason:val(f,'reason')})}>{d.kind==='pod'&&<label className={css.checkbox}><input name="final" type="checkbox"/>Final delivery POD</label>}{reasonField}</Submit></Panel>}
 function ExpenseReview({a,done}){const c=usePortalClient();return <Panel title={a.description} subtitle={money(a.amount_cents)+' · '+a.paid_by+' · DRAFT'}><OriginalLink wallet id={a.wallet_document_id} operatorId={a.operator_id}/><Submit label="Approve exact receipt · POSTED" done={done} run={f=>rpc(c,'rr_lease_step3_approve_expense',{p_adjustment_id:a.id,p_reason:val(f,'reason')})}>{reasonField}</Submit></Panel>}
 function AmazonReview({a,operators,done}){const c=usePortalClient();return <Panel title={a.amazon_trip_id||a.amazon_block_id||a.amazon_load_id} subtitle={a.report_status+' · '+money(a.amount_cents)+' · '+(a.event_date||'Unknown date')}><p>Confirm exact dispatch assignment using independent evidence. Email signals cannot become payable.</p>{['COMPLETED','PAID','TONU'].includes(a.report_status)?<Submit label="Verify and assign Amazon DIRECT" done={done} run={f=>rpc(c,'rr_lease_step3_assign_amazon',{p_row_id:a.id,p_operator_id:val(f,'operatorId'),p_reason:val(f,'reason')})}><OperatorSelect operators={operators}/>{reasonField}</Submit>:<p>Awaiting official report.</p>}</Panel>}
 function FirstLineReview({e,loads,proofs,done}){const c=usePortalClient(),[proof,setProof]=useState('');const selected=proofs.find(p=>p.archive_id===proof);
@@ -145,7 +146,7 @@ function ComponentReview({l,done}){
 }
 function ComponentForm({l,done}){
  const c=usePortalClient(),docs=useRead(()=>rows(c.from('rr_lease_documents').select(docFields).eq('load_id',l.id).eq('is_current',true).eq('is_ready',true).in('kind',['ratecon','supporting']).order('id')),[c,l.id]);
- return <><ReadState state={docs}>{ds=><><div className={css.stack}>{ds.map(d=><OriginalLink key={d.id} id={d.id} label={d.file_name}/>)}</div><Submit label="Post verified itemized batch" done={done} run={f=>rpc(c,'rr_lease_step3_post_components',{p_load_id:l.id,p_items:categories.filter(k=>val(f,k)!=='').map(k=>({type:k,amountCents:parseUSDCents(val(f,k)),documentId:val(f,'doc_'+k),paidBy:k==='LUMPER_REIMBURSEMENT'?val(f,'payer'):'operator'})),p_reason:val(f,'reason')})}>{categories.map(k=><div className={css.grid} key={k}><label>{k} USD<input name={k} inputMode="decimal"/></label><label>Original proof<select name={'doc_'+k}><option value="">Select original</option>{ds.map(d=><option key={d.id} value={d.id}>{d.file_name}</option>)}</select></label></div>)}<label>Lumper payer<select name="payer"><option value="operator">Driver paid</option><option value="carrier">Carrier advanced</option></select></label>{reasonField}</Submit></>}</ReadState></>;
+ return <><ReadState state={docs}>{ds=><><div className={css.stack}>{ds.map(d=><CompanyOriginalLink key={d.id} id={d.id} label={d.file_name}/>)}</div><Submit label="Post verified itemized batch" done={done} run={f=>rpc(c,'rr_lease_step3_post_components',{p_load_id:l.id,p_items:categories.filter(k=>val(f,k)!=='').map(k=>({type:k,amountCents:parseUSDCents(val(f,k)),documentId:val(f,'doc_'+k),paidBy:k==='LUMPER_REIMBURSEMENT'?val(f,'payer'):'operator'})),p_reason:val(f,'reason')})}>{categories.map(k=><div className={css.grid} key={k}><label>{k} USD<input name={k} inputMode="decimal"/></label><label>Original proof<select name={'doc_'+k}><option value="">Select original</option>{ds.map(d=><option key={d.id} value={d.id}>{d.file_name}</option>)}</select></label></div>)}<label>Lumper payer<select name="payer"><option value="operator">Driver paid</option><option value="carrier">Carrier advanced</option></select></label>{reasonField}</Submit></>}</ReadState></>;
 }
 export function TonuApprovalForm({load,documents,done}){
  const c=usePortalClient();
@@ -164,10 +165,10 @@ function TonuReview({l,done,refresh}){
 }
 function TonuForm({l,done,refresh}){
  const c=usePortalClient(),docs=useRead(()=>rows(c.from('rr_lease_documents').select(docFields).eq('load_id',l.id).eq('is_ready',true).eq('kind','supporting').order('id')),[c,l.id,refresh]);
- return <><ReadState state={docs}>{ds=>ds.length?<><p>Inspect the independent cancellation original first.</p>{ds.map(d=><OriginalLink key={d.id} id={d.id} label={d.file_name}/>)}<TonuApprovalForm load={l} documents={ds} done={done}/></>:<p>File the cancellation attachment as a supporting document through Intake first.</p>}</ReadState></>;
+ return <><ReadState state={docs}>{ds=>ds.length?<><p>Inspect the independent cancellation original first.</p>{ds.map(d=><CompanyOriginalLink key={d.id} id={d.id} label={d.file_name}/>)}<TonuApprovalForm load={l} documents={ds} done={done}/></>:<p>File the cancellation attachment as a supporting document through Intake first.</p>}</ReadState></>;
 }
 
-function Finalize({l,done}){const c=usePortalClient();return <Panel title={l.broker_name+' · '+l.load_number} subtitle="Confirm actual delivery"><OriginalLink id={l.final_pod_id}/><Submit label="Finalize all stops and allocate settlement" done={done} run={f=>{if(!f.has('complete'))throw Error('Confirm every required stop');return rpc(c,'rr_lease_step3_finalize',{p_load_id:l.id,p_delivery_date:val(f,'date'),p_reason:val(f,'reason')})}}><label>Actual delivery date<input type="date" name="date" required/></label><label className={css.checkbox}><input type="checkbox" name="complete" required/>All required stops completed</label>{reasonField}</Submit></Panel>}
+function Finalize({l,done}){const c=usePortalClient();return <Panel title={l.broker_name+' · '+l.load_number} subtitle="Confirm actual delivery"><CompanyOriginalLink id={l.final_pod_id}/><Submit label="Finalize all stops and allocate settlement" done={done} run={f=>{if(!f.has('complete'))throw Error('Confirm every required stop');return rpc(c,'rr_lease_step3_finalize',{p_load_id:l.id,p_delivery_date:val(f,'date'),p_reason:val(f,'reason')})}}><label>Actual delivery date<input type="date" name="date" required/></label><label className={css.checkbox}><input type="checkbox" name="complete" required/>All required stops completed</label>{reasonField}</Submit></Panel>}
 function SettlementControl({s,done,refresh,focused}){
  return <Panel title={s.driver_name+' · '+s.week_start} subtitle="Draft weekly statement" focused={focused}>
    <SettlementForm s={s} done={done} refresh={refresh}/>
@@ -223,8 +224,7 @@ function OfficeTools({operators,ownerId,viewerId=ownerId,refresh,done,podLoadId,
    {[inbox,reports,work,history].some(s=>s.error)&&<button type="button" onClick={done}>Retry office checks</button>}
    <OfficeGroup title="Invoices & PODs" focusKey={podLoadId||openInvoices}
      description={queueSummary([inbox,history],()=>pods.length+' phone PODs · '+finals.length+' deliveries to confirm')}>
-     <CarrierPodInvoiceInbox key={podLoadId || 'all'} refresh={refresh} done={done} loadId={podLoadId} onClear={onClearPodLoad}
-       renderReview={p=><PhonePodDecision p={p} done={done}/>}/>
+     <CarrierPodInvoiceInbox key={podLoadId || 'all'} refresh={refresh} done={done} loadId={podLoadId} onClear={onClearPodLoad}/>
      <ReadState state={inbox}>{()=>pods.length>0&&<>
        <h3>Phone PODs ({pods.length})</h3>
        {pods.map(p=><PhoneReview key={p.document_id} p={p} done={done}/>)}
@@ -332,7 +332,6 @@ export default function CarrierControl(props){
      {props.tools}{team}<OfficeTools key={props.operators.map(o=>o.id).join(',')} {...props} openInvoices={office==='invoices'}/>
    </div>:<CompanyInbox key={JSON.stringify([props.ownerId,...props.operators.map(o=>o.id)])} {...props} team={team} openOffice={showOffice}
      renderSettlement={target=><SettlementReview target={target} refresh={props.refresh} done={props.done}/>}
-     renderInvoice={id=><CarrierPodInvoiceInbox key={id} loadId={id} refresh={props.refresh} done={props.done} onClear={showInvoices}
-       renderReview={p=><PhonePodDecision p={p} done={props.done}/>}/>}/>}
+     renderInvoice={(id,operatorId)=><CarrierPodInvoiceInbox key={id} loadId={id} operatorId={operatorId} refresh={props.refresh} done={props.done} onClear={showInvoices}/>}/>}
  </>;
 }

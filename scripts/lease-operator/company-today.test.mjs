@@ -163,6 +163,23 @@ test('driver cards use actual progress, correct trip miles and show next assigne
   assert.equal(drivers[1].next,null);
 });
 
+test('a future trip and an invoiced past trip never fill an idle driver’s active slot',()=>{
+  const next={...load,id:'future',status:'assigned',pickup_at:'2026-12-09T14:00:00Z'};
+  const prior={...load,status:'assigned'};
+  const {drivers,issues}=view([{...pickup,bolFiles:[]},delivered(1)],{
+    loads:[next,prior],billing:[billingRow()],drafts:[{load_id:prior.id,status:'pending_review'}],
+  });
+  const [driver]=drivers;
+  assert.equal(driver.status,'No active load');
+  assert.equal(driver.active,null);
+  assert.equal(driver.nextStop,null);
+  assert.equal(driver.next.id,next.id);
+  assert.equal(driver.tripStates[next.id].label,'Up next');
+  assert.equal(driver.tripStates[prior.id].label,'Completed');
+  assert.equal(driver.invoicedLoads[0].id,prior.id);
+  assert.deepEqual(issues,[]);
+});
+
 function mock({rows=[load],drafts=[],billing=[],fail=[],docs=[],settlements=[]}={}){
   const calls=[];
   const batches=[];

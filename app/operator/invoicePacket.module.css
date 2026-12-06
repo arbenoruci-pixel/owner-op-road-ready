@@ -1,0 +1,25 @@
+.packet {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 9px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--valid, #41d5a3) 45%, var(--line));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--valid, #41d5a3) 5%, var(--surface));
+  overflow-wrap: anywhere;
+}
+.heading, .line, .buttons {display: flex; align-items: center; justify-content: space-between; gap: 8px}
+.heading {flex-wrap: wrap; font-size: 16px; font-variant-numeric: tabular-nums}
+.heading strong:last-child {color: var(--valid, #65d959); font-size: 19px}
+.packet small, .line {font-size: 13px; line-height: 1.45}
+.packet .line span {user-select: all}
+.packet .line button {flex: none; padding: 5px 8px; color: var(--accent); background: transparent; border: 0}
+.buttons {flex-wrap: wrap}
+.buttons button {flex: 1 1 112px; font-size: 13px}
+.packet button {min-height: 44px; font-size: 14px}
+.packet button.main {background: var(--primary,#285fe8); color: #fff; border-color: transparent; font-size: 15px; font-weight: 750}
+.packet label.review {display: flex; align-items: center; color: var(--warn); gap: 9px; font-size: 14px; min-height: 44px}
+.packet label.review input {flex: none; width: 21px; height: 21px; min-height: 0; margin: 0}
+.packet details > summary {display: flex; justify-content: center; min-height: 44px; padding: 4px 0; align-items: center; font-size: 14px; color: var(--accent); cursor: pointer}
+.packet [role='status'] {color: var(--fg); font-weight: 650}
