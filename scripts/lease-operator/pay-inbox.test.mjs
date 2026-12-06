@@ -74,3 +74,46 @@ test('saved standalone wallet statements keep their own coverage, and never gues
   assert.equal(archive.date,'Archived driver statement');
   assert.deepEqual(archive.openDocument,{walletId:'attached'});
 });
+
+const office = {id:'week-draft',slot_key:'settlement.2026-11-30.freight-office',
+  title:'Draft | Nov 30, 2026 – Dec 6, 2026 | $2,374.88 net'};
+const provisional = {settlement_id:'road-ready',week_start:'2026-11-30',status:'draft',load_count:0,
+  invoice_gross_cents:0,fee_eligible_gross_cents:0,lumper_reimbursement_cents:0,credit_cents:0,
+  estimated_net_cents:-22053,verified_net_cents:0,net_cents:null,negative_balance_cents:22053};
+
+test('a shared office PDF replaces an incomplete draft and opens directly, even without a ledger', () => {
+  for (const ledger of [[],[provisional]]) {
+    const rows = settlementInbox([],ledger,[{id:'fuel',date:'2026-12-01'}],[],[office]);
+    assert.equal(rows.length,1);
+    const [row] = rows;
+    assert.equal(row.status,'Draft from office');
+    assert.equal(row.amount,237488);
+    assert.equal(row.paidDate,undefined);
+    assert.deepEqual(row.statements,[]);
+    assert.deepEqual(row.openDocument,{walletId:office.id});
+    assert.equal(row.walletStatements[0].doc.id,office.id);
+    const [replacement] = settlementInbox([],ledger,[],[],[{...office,id:'revision-2'}]);
+    assert.notEqual(row.version,replacement.version);
+  }
+});
+
+test('issued and paid statements take priority over a draft shared with the same driver', () => {
+  for (const status of ['issued','paid']) {
+    const ledger = {...provisional,status,verified_net_cents:9000,net_cents:9000,negative_balance_cents:0,
+      invoice_gross_cents:10000,fee_eligible_gross_cents:10000,estimated_net_cents:9000};
+    const payments = [{id:ledger.settlement_id,status:'paid',paid_at:new Date(Date.now()-60000).toISOString(),
+      payment_reference:'proof',payment_amount_cents:9000}];
+    const [row] = settlementInbox([],[ledger],[],payments,[office]);
+    assert.equal(row.status,status === 'paid' ? 'Paid' : 'Statement ready');
+    assert.equal(row.amount,9000);
+    assert.deepEqual(row.openDocument,{statementId:'road-ready'});
+    assert.equal(row.walletStatements,undefined);
+  }
+});
+
+test('stale, unready and mismatched office files cannot take over another week', () => {
+  for (const change of [{is_ready:false},{is_current:false},{slot_key:'settlement.2026-11-23.freight-office'},
+    {title:'Draft | Nov 30, 2026 – Dec 6, 2026 | unknown net'},{title:'Draft | Dec 1, 2026 – Dec 6, 2026 | $5.00 net'}]) {
+    assert.deepEqual(settlementInbox([],[],[],[],[{...office,...change}]),[]);
+  }
+});

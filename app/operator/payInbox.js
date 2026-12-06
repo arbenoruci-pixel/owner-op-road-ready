@@ -20,9 +20,23 @@ export function settlementInbox(periods, statements, activity = [], payments = [
   const statementIds = new Set(statements.map(statement => statement.settlement_id));
   for (const doc of originals) {
     const match = /^settlement\.\d{4}-\d{2}-\d{2}\.([a-z\d-]+)$/i.exec(doc.slot_key);
-    if (!match || invoices.has(match[1].toLowerCase()) || statementIds.has(match[1])) continue;
+    if (!match || doc.is_current === false || doc.is_ready === false) continue;
+    const office = match[1].toLowerCase() === 'freight-office';
+    if (!office && (invoices.has(match[1].toLowerCase()) || statementIds.has(match[1]))) continue;
     const info = settlementFileDetails(doc.title);
     const [start,end] = info.period?.split('/') || [];
+    if (office) {
+      // The office sends one complete draft per Monday. The driver's live
+      // ledger may still contain only expenses for that week.
+      if (!start || !doc.id || !isSettlementDraft(doc) || !Number.isSafeInteger(info.netCents) ||
+          start !== weekStart(start) || end !== moveDay(start,6) ||
+          doc.slot_key !== 'settlement.' + start + '.freight-office') continue;
+      const week = group(start);
+      if (week.statements.some(s => s.status !== 'draft')) continue;
+      week.statements = [];
+      (week.walletStatements ||= []).push({doc,start,end,amount:info.netCents,office:true});
+      continue;
+    }
     const row = group(end ? weekStart(end) : 'report-wallet-' + doc.id);
     (row.walletStatements ||= []).push({doc,start,end,amount:info.netCents});
   }
@@ -74,6 +88,11 @@ export function settlementInbox(periods, statements, activity = [], payments = [
       } catch { /* The original statement shows its reconciliation error. */ }
     }
     if (walletPeriod) row.amount = walletPeriod.amount;
+    if (walletPeriod?.office) {
+      row.officeDraft = true;
+      row.status = 'Draft from office';
+      row.openDocument = {walletId:walletPeriod.doc.id};
+    }
     const activityOnly = !relay && !statement && !files.length;
     if (activityOnly) {
       row.source = 'Work & fuel';

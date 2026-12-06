@@ -168,7 +168,7 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
   const errors = <>{work.error && <p role="alert">Could not load all activity weeks. Tap Refresh to try again.</p>}
     {weeks.error && <p role="alert">Could not load RoadReady settlements. Tap Refresh to try again.</p>}
     {relayReports.error && <p role="alert">Could not load Amazon settlements. Tap Refresh to try again.</p>}</>;
-  const reader = document && {back,showDetails,week:active?.date || selectedWeek};
+  const reader = document && {back,showDetails,week:active?.date || selectedWeek,officeDraft:active?.officeDraft};
   if (document?.walletId && active?.openDocument?.walletId === document.walletId) return <DirectPayPdf
     key={operator.id + '/' + document.walletId} operatorId={operator.id} documentId={document.walletId} reader={reader}/>;
   if (selectedWeek) return <div className={css.screen}>

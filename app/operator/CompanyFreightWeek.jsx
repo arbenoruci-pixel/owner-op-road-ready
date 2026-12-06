@@ -4,6 +4,7 @@ import {usePortalClient} from './PortalSession.jsx';
 import {chicagoDay,currentWeek,formatDay,moveDay,weekStart} from './financials.js';
 import {usd} from './portalData.js';
 import {freightWeek} from './freightWeek.js';
+import CompanyWeekDelivery from './CompanyWeekDelivery.jsx';
 import CompanyDocumentViewer from './CompanyDocumentViewer.jsx';
 import s from './freightWeek.module.css';
 
@@ -126,13 +127,14 @@ function Review({client,raw,active,change,setBusy,busy,onSave}){
         if(!v.eligible||v.saved_hash!==v.source_hash||v.revision<raw.revision)throw Error('Refresh to verify the saved draft.');
         onSave(v);adjust({});notice('Draft saved · No payment issued');
       }else{
-        const {buildWeeklyStatement}=await import('./weeklyStatement.js');
+        const {buildWeeklyStatement,buildDriverStatement}=await import('./weeklyStatement.js');
         const fresh=await readWeek(client,raw.operator_id,raw.week_start);
         if(fresh.source_hash!==raw.source_hash||fresh.revision!==raw.revision||fresh.status!=='draft'||!fresh.eligible)
           throw Error('This week changed. Refresh before opening a new PDF.');
         const snapshot=freightWeek(fresh);
         if(active)snapshot.warnings.unshift('Week still open. New deliveries and fuel receipts can change the amount.');
-        const file=await buildWeeklyStatement({...snapshot,status:active||!raw.revision?'Preview':'Draft'});
+        const file=action==='driver'?await buildDriverStatement(snapshot,active):
+          await buildWeeklyStatement({...snapshot,status:active||!raw.revision?'Preview':'Draft'});
         show(file);
       }
     }catch(e){fail(e.message||'Could not check this week. Refresh and try again.');}
@@ -210,10 +212,12 @@ function Review({client,raw,active,change,setBusy,busy,onSave}){
         {dirty&&<button type="button" disabled={busy} onClick={()=>adjust({})}>Discard edits</button>}
         <button type="button" className={s.primary} disabled={busy} onClick={()=>act('save')}>{busy?'Checking…':'Save draft'}</button>
       </div>}
-      {!dirty&&!stale&&hasActivity&&<button type="button" disabled={busy} className={s.primary} onClick={()=>act('preview')}>
+      {!dirty&&!stale&&hasActivity&&<button type="button" disabled={busy} className={raw.revision&&!blocked?s.outline:s.primary} onClick={()=>act('preview')}>
         {busy?'Checking…':blocked||m.netCents<=0?'View statement PDF':'Preview check & statement'}</button>}
       {!hasActivity&&!dirty&&<p>No deliveries or fuel recorded for this week.</p>}
-      <p className={s.caption}>Office draft only. Payments and issued statements stay separate.</p>
+      {!dirty&&!stale&&!blocked&&raw.revision>0&&m.lines.length>0&&<CompanyWeekDelivery key={raw.revision}
+        client={client} raw={raw} m={m} active={active} busy={busy} setBusy={setBusy} preview={()=>act('driver')}/>}
+      <p className={s.caption}>{!raw.revision||dirty||stale?'Save the draft before sharing. ':''}Sharing a draft does not issue a payment.</p>
     </>}
     {pdf&&<CompanyDocumentViewer file={pdf} previewOnly onClose={()=>show(null)}/>}
   </>;

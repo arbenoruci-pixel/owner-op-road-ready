@@ -33,3 +33,12 @@ test('matches an explicit cross-year range, keeps zero and refuses an impossible
   assert.equal(bad.periodEnd,null);
   assert.deepEqual(relayReportsForWeek([cross,bad],'2026-12-28'),[cross]);
 });
+
+test('a shared freight office draft cannot be attached to a Relay invoice', () => {
+  const [period] = relayPayPeriods([
+    {id:'relay',slot_key:'relay.statement.freight-office',title:'Nov 30, 2026 – Dec 6, 2026 | $100.00 net'},
+    {id:'shared',slot_key:'settlement.2026-11-30.freight-office',title:'Draft | Nov 30, 2026 – Dec 6, 2026 | $200.00 net'},
+  ]);
+  assert.equal(period.draft,null);
+  assert.equal(period.netCents,10000);
+});

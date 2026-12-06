@@ -42,6 +42,7 @@ export function PayStatementDialog({file, reader, onDetails}) {
         {canShare ? <button type="button" aria-label="Share PDF" onClick={share}>Share</button> : <SavePdf file={file} heading={reader.week}/>}
       </div>
       <div><button type="button" onClick={onDetails || reader.showDetails}>Week details</button>
+        {reader.officeDraft && canShare && <SavePdf file={file} heading={reader.week}/>}
         <button type="button" onClick={toggleZoom}>{enlarged ? 'Fit width' : 'Zoom 2×'}</button></div>
       {shareFailed && <small role="status">Sharing is unavailable. Use Save to download the PDF.</small>}
     </div>}/>;

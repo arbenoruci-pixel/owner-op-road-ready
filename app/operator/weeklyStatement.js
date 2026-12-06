@@ -212,3 +212,12 @@ export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driv
   const name=clean(payee).replace(/[^\p{L}\p{N}]+/gu,'-').replace(/^-|-$/g,'').slice(0,65);
   return new File([await pdf.save()],'Weekly-Settlement-'+weekStart+'-'+(name||'Operator')+'.pdf',{type:'application/pdf'});
 }
+
+// Keep internal review instructions in Company Control. The driver's copy
+// identifies the estimate and uses exactly the same reconciled line items.
+export function buildDriverStatement(snapshot,open){
+  if(snapshot.blockers.length)throw Error('Resolve the alerts before sharing.');
+  const warnings=[open?'Week still open. New deliveries and fuel receipts can change this estimate.':
+    'Please review this draft and let the office know if you see a difference.'];
+  return buildWeeklyStatement({...snapshot,status:'Draft',warnings});
+}

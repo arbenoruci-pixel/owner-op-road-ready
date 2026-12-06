@@ -48,7 +48,7 @@ function DocumentIcon() {
 
 export function PayInboxRows({rows,seen,openWeek,children,showCount=false}) {
   const today = chicagoDay();
-  const current = rows.find(row => row.start <= today && today <= row.end && row.status === 'Draft');
+  const current = rows.find(row => row.start <= today && today <= row.end && (row.status === 'Draft' || row.officeDraft));
   const history = rows.filter(row => row !== current);
   function rowButton(row, featured = false) {
     const unread = seen[row.key] !== row.version;
@@ -59,12 +59,12 @@ export function PayInboxRows({rows,seen,openWeek,children,showCount=false}) {
     return <button type="button" key={row.key} className={featured ? css.currentDraft : css.inboxRow}
       data-unread={unread} aria-label={[unread && 'Unread',row.date,row.source,status,amount].filter(Boolean).join(', ')}
       aria-haspopup={row.openDocument ? 'dialog' : undefined}
-      onClick={() => openWeek(row,featured ? null : row.openDocument)}>
+      onClick={() => openWeek(row,featured && !row.officeDraft ? null : row.openDocument)}>
       {featured ? <>
-        <span className={css.draftHead}><strong>{row.date}</strong><span>Draft</span></span>
+        <span className={css.draftHead}><strong>{row.date}</strong><span>{row.status}</span></span>
         <span className={css.estimateLabel}>{row.amountLabel || 'Estimated payout'}</span>
         {amount && <strong className={css.draftAmount}>{amount}</strong>}
-        <span className={css.draftFoot}><span>{row.loadCount != null ? row.loadCount + (Number(row.loadCount) === 1 ? ' load' : ' loads') : row.source}</span><span>View breakdown ›</span></span>
+        <span className={css.draftFoot}><span>{row.loadCount != null ? row.loadCount + (Number(row.loadCount) === 1 ? ' load' : ' loads') : row.source}</span><span>{row.officeDraft ? 'View PDF' : 'View breakdown'} ›</span></span>
       </> : <>
         <span className={css.dot} aria-hidden="true">{unread ? '●' : ''}</span>
         <span className={css.rowText}><strong>{row.openDocument && <DocumentIcon/>}{row.date}</strong>

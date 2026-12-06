@@ -53,7 +53,7 @@ export function relayPayPeriods(documents) {
     const report = /^relay\.statement\.([a-z\d-]+)$/i.exec(doc.slot_key);
     const draft = /^settlement\.\d{4}-\d{2}-\d{2}\.([a-z\d-]+)$/i.exec(doc.slot_key);
     if (report) reports.push({report:doc,invoiceId:report[1].toLowerCase()});
-    if (draft) {
+    if (draft && draft[1].toLowerCase() !== 'freight-office') {
       const invoice = draft[1].toLowerCase();
       if (!drafts.has(invoice)) drafts.set(invoice,[]);
       drafts.get(invoice).push(doc);

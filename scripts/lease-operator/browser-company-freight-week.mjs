@@ -1,4 +1,4 @@
-// Local mobile build only. All data and draft saves stay in this test process.
+// Local mobile build only. Drafts, driver delivery and Outlook stay in this test process.
 import assert from 'node:assert/strict';
 import {mkdir} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -35,12 +35,33 @@ function snapshot(start){
 }
 
 async function run(browser,width){
-  const requested=[],saves=[],unexpected=[];
-  let opened=false,record=snapshot(week);
+  const requested=[],saves=[],sends=[],unexpected=[];
+  const email='owen@example.com',retry=width===320,driverId=id(71);
+  const expected={operatorId:driver,week,revision:1,sourceHash:'c'.repeat(64),driverId,email,netCents:237488};
+  let opened=false,record=snapshot(week),status='ready';
   const fixture=await visit(browser,{width,height:width===320?680:844},{profile:'carrier',intercept:async({req,url,route})=>{
     const name=url.pathname.split('/').pop(),q=url.searchParams;
     async function reply(json,headers={}){await route.fulfill({json,headers});return true;}
     if(req.method()==='OPTIONS')return false;
+    if(name==='rr_company_week_delivery'||name==='rr-settlement-send'){
+      assert.ok(opened);
+      assert.equal(record.revision,1,'Only saved weekly records have a delivery status');
+      assert.equal(req.method(),'POST');
+      assert.match(req.headers().authorization||'',/^Bearer /);
+      if(name==='rr_company_week_delivery'){
+        assert.equal(url.pathname,'/rest/v1/rpc/rr_company_week_delivery');
+        assert.deepEqual(req.postDataJSON(),{p_operator_id:driver,p_week:week});
+        const published=status!=='ready',date='2026-12-02T16:00:00Z';
+        return reply({operator_id:driver,week_start:week,source_hash:record.source_hash,revision:record.revision,driver_id:driverId,
+          driver_name:'Owen Reed',email,status,document_id:published?id(91):null,published_at:published?date:null,
+          accepted_at:status==='accepted'?date:null,sent_revision:published?record.revision:null});
+      }
+      assert.equal(url.pathname,'/functions/v1/rr-settlement-send');
+      sends.push(req.postDataJSON());
+      assert.deepEqual(sends.at(-1),expected,'Send the saved selection only, never client-supplied files or messages');
+      status=retry&&sends.length===1?'retry':'accepted';
+      return reply({status});
+    }
     if(name==='rr_company_freight_week'||name==='rr_company_save_freight_week'){
       assert.ok(opened);
       assert.equal(req.method(),'POST');
@@ -136,6 +157,7 @@ async function run(browser,width){
     await button('Apply costs').tap();
     await line('$2,374.88').waitFor();
     assert.equal(await button('Preview check & statement').count(),0);
+    assert.equal(await button('Send to driver').count(),0);
     assert.deepEqual(saves,[]);
     await capture('edits');
     await button('Save draft').tap();
@@ -157,10 +179,42 @@ async function run(browser,width){
     await fits();
     await dialog.getByRole('button',{name:'Close',exact:true}).tap();
     await dialog.waitFor({state:'hidden'});
+    await button('Send to driver').tap();
+    await panel.getByText(email,{exact:false}).first().waitFor();
+    await fits();
+    await capture('confirm');
+    await button('Cancel').tap();
+    await button('Send to driver').tap();
+    assert.deepEqual(sends,[],'Save, preview and cancel never send');
+    const confirm=button('Send to app & email');
+    await confirm.waitFor();
+    // Repeated taps in one task must be guarded even before React paints a busy state.
+    await confirm.evaluate(node=>{node.click();node.click();});
+    if(retry){
+      await button('Retry email').waitFor();
+      await panel.getByText(/In app/i).first().waitFor();
+      assert.deepEqual(sends,[expected]);
+      await button('Retry email').tap();
+      assert.equal(sends.length,1);
+      await button('Retry email only').tap();
+    }
+    const delivered=async()=>{
+      await panel.getByText(/Email accepted/i).first().waitFor();
+      await panel.getByText(/In app/i).first().waitFor();
+      assert.equal(await button('Send to driver').count(),0);
+      assert.equal(await button('Retry email').count(),0);
+      assert.deepEqual(sends,retry?[expected,expected]:[expected]);
+      await fits();
+    };
+    await delivered();
+    await capture('sent');
+    await button('Refresh').tap();
+    await line(charge.reference).waitFor();
+    await delivered();
     assert.equal(saves.length,1);
     assert.deepEqual(unexpected,[]);
     fixture.check();
-    console.log('Passed weekly freight settlement, week navigation, fee, fuel, adjustments, draft save and check preview at '+width+'px');
+    console.log('Passed weekly freight settlement, draft preview, app delivery, email and duplicate protection at '+width+'px');
   }catch(error){
     console.error(await page.locator('body').innerText(),{requested,saves,unexpected});throw error;
   }finally{await fixture.context.close();}

@@ -65,3 +65,13 @@
   .week .actions button {padding:7px 5px;font-size:14px;}
   .week .presets button {font-size:13px;}
 }
+.delivery {display:grid;gap:9px;}
+.delivery:has(h4),.delivery:has(.results) {padding:14px;border:1px solid var(--line);border-radius:15px;background:var(--surface);}
+.week .send {display:block;width:100%;min-height:49px;background:#2460d1;color:white;border:0;font-weight:750;}
+.week .outline {color:var(--accent);background:transparent;}
+.recap,.results {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;}
+.recap {border-block:1px solid var(--line);padding:11px 0;font-size:13px;}
+.recap strong {color:var(--green);font-size:18px;}
+.results b,.results span {border-radius:14px;padding:4px 9px;font-size:13px;color:var(--green);background:color-mix(in srgb,var(--green) 11%,transparent);}
+.week .openWeek,.results span {color:var(--amber,#ffbe61);}
+.results span {background:transparent;}
