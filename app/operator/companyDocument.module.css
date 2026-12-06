@@ -1,0 +1,49 @@
+.toolbar {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+}
+.toolbar > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.toolbar > div:first-child { flex-wrap: nowrap; }
+.toolbar > div > h3 {
+  flex: 1;
+  margin: 0;
+  min-width: 0;
+  font-size: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.toolbar > div > button, .toolbar > div > a {
+  box-sizing: border-box;
+  min-height: 44px;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.25;
+}
+.toolbar > div > a {
+  gap: 6px;
+  text-decoration: none;
+  color: #fff;
+  background: #245ecc;
+  border-color: transparent;
+}
+.toolbar > div:nth-child(2) > :is(a,button) { flex: 1 0 auto; }
+.toolbar > div:first-child > button { border-color: transparent; color: var(--accent); }
+.image { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+@media (max-width: 360px) {
+  .toolbar > div > button, .toolbar > div > a { padding-inline: 6px; font-size: 13px; }
+}

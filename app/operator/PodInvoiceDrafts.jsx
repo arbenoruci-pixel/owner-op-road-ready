@@ -5,6 +5,7 @@ import {usePortalClient} from './PortalSession.jsx';
 import {loadOriginal,appointment} from './portalData.js';
 import {rpc, useRead, ReadState, money} from './Step3Workspace.jsx';
 import {PdfDialog} from './PilotRateconReview.jsx';
+import CompanyDocumentViewer,{namedOriginal} from './CompanyDocumentViewer.jsx';
 import styles from './step3.module.css';
 
 const invoiceStatuses = {
@@ -27,28 +28,8 @@ export async function readPod(client, id) {
       return {data:chunk?.base64};
     },
   };
-  return loadOriginal(source, {...first, id, is_ready:true, storage_backend:'database'}, name);
-}
-
-function AttachmentViewer({file,onClose}) {
-  const dialog = useRef(null);
-  const [url,setUrl] = useState('');
-  useEffect(() => {
-    if (file.type === 'application/pdf') return;
-    const element = dialog.current;
-    const src = URL.createObjectURL(file);
-    setUrl(src);
-    element.showModal();
-    return () => { element.close(); URL.revokeObjectURL(src); };
-  }, [file]);
-  if (file.type === 'application/pdf') return <PdfDialog cachedBlob={file} heading="Signed POD" onClose={onClose}/>;
-  return <dialog ref={dialog} aria-label="POD original" className={styles.panel}
-    style={{maxWidth:'94vw',maxHeight:'94dvh',color:'var(--fg)'}}
-    onCancel={e => { e.preventDefault(); onClose(); }}>
-    <div className={styles.detail}><button type="button" autoFocus onClick={onClose}>Close</button>
-      {url && <img src={url} alt="Original proof of delivery" style={{maxWidth:'100%',height:'auto'}}/>}
-    </div>
-  </dialog>;
+  const blob=await loadOriginal(source, {...first, id, is_ready:true, storage_backend:'database'}, name);
+  return namedOriginal(blob,first.file_name);
 }
 
 function DraftDocument({draft,preview}) {
@@ -169,7 +150,7 @@ function DraftCard({draft,preview,focused,onOpenOriginal,onRecordCoverage,render
     try {
       const blob = await onOpenOriginal(id);
       if (!(blob instanceof Blob)) throw Error('Original unavailable');
-      setFile(blob);
+      setFile(namedOriginal(blob,docs.find(d=>d.document_id===id)?.file_name));
     } catch {setError('Could not open the POD original. Try again.');}
     finally {setLoading(null);}
   }
@@ -207,7 +188,7 @@ function DraftCard({draft,preview,focused,onOpenOriginal,onRecordCoverage,render
           <DeliveryCoverage draft={draft} document={doc} onRecord={onRecordCoverage}/>}
       </div>)}
     </section>}
-    {file && <AttachmentViewer file={file} onClose={() => {setFile(null);requestAnimationFrame(() => opener.current?.focus());}}/>}
+    {file && <CompanyDocumentViewer file={file} onClose={() => {setFile(null);requestAnimationFrame(() => opener.current?.focus());}}/>}
     {error && <p role="alert">{error}</p>}
   </div></details>;
 }

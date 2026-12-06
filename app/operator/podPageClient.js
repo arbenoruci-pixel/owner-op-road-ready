@@ -59,7 +59,7 @@ export async function readLiveFileBoundary(file, capture, purpose = 'document') 
     if (!hasMultipleSheets(image)) return await readCapturedBoundary(file, capture, image, contourFor(purpose), async pixels => {
       const {predictDocCorners} = await import('./docAligner.js');
       return predictDocCorners(pixels);
-    });
+    }, purpose);
   } catch {
     // Keep the full original whenever its four corners cannot be confirmed.
   }

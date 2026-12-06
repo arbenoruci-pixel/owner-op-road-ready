@@ -37,6 +37,32 @@ function page(reason='capture-edges-uncertain', needsReview=true) {
   }}},corners:frame,rotation:0};
 }
 
+test('a confirmed live POD outline cannot discard a printed footer or side margin',async()=>{
+  const width=620, height=800;
+  const file={name:'frame.jpg',size:38081,type:'image/jpeg',lastModified:892};
+  const contour={corners:[{x:.04,y:.04},{x:.90,y:.04},{x:.90,y:.90},{x:.04,y:.90}]};
+  const shown=reviewedDocCorners(contour,width,height);
+  const capture={version:1,file:{...file},width,height,livePageCorners:shown};
+  const image={width,height,data:new Uint8ClampedArray(width*height*4)};
+  const shot=(purpose,physical=contour,model=null,livePageCorners=shown)=>
+    readCapturedBoundary(file,{...capture,livePageCorners},image,()=>physical,async()=>model,purpose);
+  const moved=shown.map(p=>({...p,x:p.x+.06}));
+  for(const side of ['footer','right']){
+    image.data.fill(235);
+    assert.deepEqual(await shot('pod'),{confirmed:shown},'clean margin allows the original automatic crop');
+    // Broken strokes on white paper, outside even the padded outline.
+    for(let offset=30;offset<565;offset+=30){
+      const left=side==='footer'?offset:590,top=side==='footer'?763:offset;
+      for(let y=top;y<top+16;y++)image.data.fill(28,4*(y*width+left),4*(y*width+left+20));
+    }
+    assert.deepEqual(await shot('pod'),{},'keep the full photo without offering a known lossy crop');
+    assert.deepEqual(await shot('pod',contour,null,null),{},'shutter between live readings');
+    assert.deepEqual(await shot('pod',contour,contour,moved),{},'physical and model both fit an internal rule');
+    assert.deepEqual(await shot('pod',null,contour),{},'live overlay and model both fit an internal rule');
+    for(const purpose of ['bol','maintenance','document'])assert.deepEqual(await shot(purpose),{confirmed:shown});
+  }
+});
+
 test('BOL, POD and maintenance receipts show a padded proposal while the PDF source stays full until accepted', async()=>{
   for (const kind of ['bol','pod','maintenance']) {
     const before=page();

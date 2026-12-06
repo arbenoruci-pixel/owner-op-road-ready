@@ -141,3 +141,12 @@
   .cameraStage :global(.scan-camera-shutter-v333) { width: 52px; height: 52px; }
   .cameraStage :global(.scan-camera-recovery-v1104117) { inset: auto 22% calc(max(.25rem, env(safe-area-inset-bottom)) + 4.6rem); gap: .2rem; padding: .35rem; }
 }
+
+.dialog .checkPage {
+  flex: none; min-height: 44px; margin: 0 .65rem .2rem; font-size: .86rem; font-weight: 650;
+  background: #ffebc2; color: #653700; border: 1px solid #e8af46; border-radius: .6rem;
+}
+.dialog .pages button[data-check]::after {
+  content: '!'; position: absolute; top: -3px; left: -3px; width: 17px; line-height: 17px;
+  font-weight: 800; font-size: 13px; border-radius: 50%; background: #ffca61; color: #412600;
+}

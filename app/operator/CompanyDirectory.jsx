@@ -3,9 +3,8 @@ import React,{useEffect,useRef,useState} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
 import {allRows,appointment,loadFields,loadOriginal,usd} from './portalData.js';
 import {Action,ReadState,docFields,rpc,useRead} from './Step3Workspace.jsx';
-import {PdfDialog} from './PilotRateconReview.jsx';
+import CompanyDocumentViewer,{DownloadIcon,downloadOriginal,namedOriginal} from './CompanyDocumentViewer.jsx';
 import {readPod} from './PodInvoiceDrafts.jsx';
-import {FiledOriginalPreview} from './PickupBol.jsx';
 import {stopStillOpen} from './stopGuide.js';
 import {sourceKind} from './stopPresentation.js';
 import {companyLoadDraft,dispatchChanges,loadFieldsEdit,ruleFields,stopFields} from './companyLoadEdit.js';
@@ -90,30 +89,36 @@ function EditLoad({load,route,onSaved,onCancel}) {
     </fieldset></form>;
 }
 function DocumentButton({doc,caption,officePod=false,tile=false}){
-  const c=usePortalClient(),[file,setFile]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
-  const lock=useRef(false);
-  async function open(){
+  const c=usePortalClient(),[file,setFile]=useState(null),[busy,setBusy]=useState(''),[error,setError]=useState('');
+  const lock=useRef(false),opener=useRef(null);
+  async function open(action){
     if(lock.current)return;
-    lock.current=true;setBusy(true);setError('');
-    try{const original=officePod?await readPod(c,doc.id):await loadOriginal(c,doc);setFile(original);}
-    catch(e){setError(e.message);}
-    finally{lock.current=false;setBusy(false);}
+    lock.current=true;setBusy(action);setError('');
+    try{
+      const blob=officePod?await readPod(c,doc.id):await loadOriginal(c,doc);
+      if(!opener.current)return;
+      const original=namedOriginal(blob,doc.file_name);
+      if(action==='download')downloadOriginal(original);
+      else setFile(original);
+    }catch(e){setError(e.message||'Could not retrieve the original. Try again.');}
+    finally{lock.current=false;setBusy('');}
   }
-  const close=()=>setFile(null);
-  return <div><button type="button" className={tile?jump.attachment:css.file} disabled={busy||!doc.is_ready} onClick={open}>
+  function close(){
+    setFile(null);
+    requestAnimationFrame(()=>opener.current?.focus({preventScroll:true}));
+  }
+  return <div className={tile?jump.tile:undefined}><button ref={opener} type="button" aria-haspopup="dialog"
+    className={tile?jump.attachment:css.file} disabled={!!busy||!doc.is_ready} onClick={()=>open('preview')}>
     {tile?<><span data-kind={doc.kind}><PaperIcon/>{kindLabel(doc.kind)}</span>
-      <span>{busy?'Opening…':doc.file_name}</span>
+      <span>{busy==='preview'?'Opening…':doc.file_name}</span>
       {(doc.is_current===false||!doc.is_ready)&&<small>{[doc.is_current===false&&'Prior version',!doc.is_ready&&'Pending'].filter(Boolean).join(' · ')}</small>}</>:
       busy?'Opening…':caption||doc.file_name}
   </button>
+    {tile&&doc.is_ready&&<button type="button" className={jump.download} disabled={!!busy}
+      aria-label={'Download '+doc.file_name} onClick={()=>open('download')}>
+      <DownloadIcon/>{busy==='download'?'Preparing…':'Download'}</button>}
     {error&&<p role="alert">{error}</p>}
-    {file&&(file.type==='application/pdf'?<PdfDialog keepPinchZoom heading={doc.file_name} cachedBlob={file} onClose={close}/>:
-      file.type.startsWith('image/')?<FiledOriginalPreview blob={file} name={doc.file_name} close={close}/>:<FileDownload file={file} name={doc.file_name} close={close}/>)}</div>;
-}
-function FileDownload({file,name,close}){
-  const [url,setUrl]=useState('');
-  useEffect(()=>{const href=URL.createObjectURL(file);setUrl(href);return ()=>URL.revokeObjectURL(href);},[file]);
-  return <div>{url&&<a href={url} download={name}>Save {name}</a>} <button onClick={close}>Close</button></div>;
+    {file&&<CompanyDocumentViewer file={file} onClose={close}/>}</div>;
 }
 function MovePod({pod,stop,route,load,onSaved}){
   const c=usePortalClient(),[to,setTo]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false),lock=useRef(false);

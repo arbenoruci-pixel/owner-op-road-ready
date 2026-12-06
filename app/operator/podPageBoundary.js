@@ -2,7 +2,7 @@ import {isPaperQuad, padPaperQuad} from '../../scripts/scanner-paper/paperQualit
 
 // A nearly framed form can have a printed rule within a few pixels of the
 // photo edge. Only inspect the strips the final, padded crop would discard.
-function protectPrintedMargins(image, geometry) {
+export function protectPrintedMargins(image, geometry) {
   const {width, height, data} = image, {corners} = geometry;
   const frame = [{x:0,y:0}, {x:1,y:0}, {x:1,y:1}, {x:0,y:1}];
   if (!data || !corners.every((p, i) => Math.abs(p.x-frame[i].x) < .12 && Math.abs(p.y-frame[i].y) < .12)) return geometry;

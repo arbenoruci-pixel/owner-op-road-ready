@@ -40,6 +40,10 @@ function PagePhoto({file, alt = ''}) {
   return url ? <img src={url} alt={alt}/> : null;
 }
 
+function checkPage(page) {
+  return Boolean(page.needsReview || page.partialPage || page.hasSuggestedCrop || page.smallPrintReview || page.issue);
+}
+
 function scannedPage(original, result, corners, rotation, smallPrintReview) {
   const manifest = result.metadata.captureManifest;
   const {captureGeometry, suggestedCorners} = manifest.boundary;
@@ -231,6 +235,9 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
 
   const review = view === 'pages' && current;
   const uploading = busy === submitStatus;
+  const flagged = purpose === 'pod' && pages.length > 1
+    ? pages.flatMap((page, i) => checkPage(page) ? [i] : []) : [];
+  const nextFlag = flagged.find(i=>i>selected) ?? flagged[0];
   const canAdd = pages.length < pageLimit;
   const reviewNote = [
     current?.partialPage ? 'Part of the page is outside the photo. Retake to include it, or adjust the visible edges.' :
@@ -305,8 +312,14 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
               Use detected edges
             </button>}
             {reviewNote && <p className={css.note}>{reviewNote}</p>}
+            {flagged.length > 0 && nextFlag !== selected &&
+              <button type="button" className={css.checkPage} disabled={Boolean(busy)}
+                onClick={() => { setError(''); setSelected(nextFlag); }}>
+                Check page {nextFlag + 1}{flagged.length > 1 ? ' · ' + flagged.length + ' pages flagged' : ''}
+              </button>}
             {pages.length > 1 && <div className={css.pages} aria-label="Scanned pages">
-              {pages.map((page, i) => <button type="button" key={i} aria-label={'Select page ' + (i + 1)} aria-pressed={selected === i} disabled={Boolean(busy)} onClick={() => { setError(''); setSelected(i); }}>
+              {pages.map((page, i) => <button type="button" key={i} data-check={flagged.includes(i)||undefined}
+                aria-label={'Select page ' + (i + 1) + (flagged.includes(i) ? ' · Check scan' : '')} aria-pressed={selected === i} disabled={Boolean(busy)} onClick={() => { setError(''); setSelected(i); }}>
                 <PagePhoto file={page.preview}/><span>{i + 1}</span>
               </button>)}
             </div>}

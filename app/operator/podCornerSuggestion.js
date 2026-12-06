@@ -1,4 +1,5 @@
 import {isLongReceipt, isPaperQuad, padPaperQuad} from '../../scripts/scanner-paper/paperQuality.js';
+import {protectPrintedMargins} from './podPageBoundary.js';
 
 export function reviewedDocCorners(candidate, width, height) {
   const points = candidate?.corners;
@@ -46,7 +47,7 @@ export function reviewPhotoContour(image, geometry, contour) {
 // The JPEG is the source of truth at shutter time. A new physical perimeter
 // can recover a page between preview updates. A model-only estimate needs a
 // matching live observation before it can replace pixels in the saved PDF.
-export async function readCapturedBoundary(file, capture, image, detectPaper, predict) {
+export async function readCapturedBoundary(file, capture, image, detectPaper, predict, purpose = 'document') {
   if (capture.version !== 1 || !capture.file ||
       !['name','size','type','lastModified'].every(key => capture.file[key] === file[key]) ||
       !(capture.width > 0 && capture.height > 0) ||
@@ -55,17 +56,23 @@ export async function readCapturedBoundary(file, capture, image, detectPaper, pr
   const {width, height} = image;
   const shown = capture.livePageCorners;
   const agrees = (left, right) => cornersAgree(left, right, width, height);
+  function confirm(corners) {
+    // A printed box can match both readings. If the padded crop would lose
+    // ink, keep the full POD in review and leave the edge editor on the frame.
+    if (purpose === 'pod' && protectPrintedMargins(image, {corners, review:false}).review) return {};
+    return {confirmed:corners};
+  }
   const reading = detectPaper(image,shown);
   const contour = Array.isArray(reading) ? {corners:reading} : reading;
   const physical = reviewedDocCorners(contour, width, height);
   if (physical && partialPage(contour)) return {suggested:physical, clipped:true};
-  if (physical && (!shown || agrees(physical, shown))) return {confirmed:physical};
+  if (physical && (!shown || agrees(physical, shown))) return confirm(physical);
 
   const model = await predict(image);
   const predicted = reviewedDocCorners(model, width, height);
   if (predicted && partialPage(model)) return {suggested:physical || predicted, clipped:!physical};
-  if (predicted && agrees(predicted, physical)) return {confirmed:physical};
-  if (predicted && agrees(predicted, shown)) return {confirmed:predicted};
+  if (predicted && agrees(predicted, physical)) return confirm(physical);
+  if (predicted && agrees(predicted, shown)) return confirm(predicted);
   // Start the optional editor on the fresh measurement. The driver's original
   // photo remains intact if detection failed or two readings disagreed.
   return {suggested:physical || predicted};
