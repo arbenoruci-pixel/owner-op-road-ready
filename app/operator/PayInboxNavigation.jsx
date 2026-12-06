@@ -46,7 +46,7 @@ function DocumentIcon() {
   </svg>;
 }
 
-export function PayInboxRows({rows,seen,openWeek,children}) {
+export function PayInboxRows({rows,seen,openWeek,children,showCount=false}) {
   const today = chicagoDay();
   const current = rows.find(row => row.start <= today && today <= row.end && row.status === 'Draft');
   const history = rows.filter(row => row !== current);
@@ -75,7 +75,7 @@ export function PayInboxRows({rows,seen,openWeek,children}) {
   }
   return <>
     {current && rowButton(current,true)}
-    <h3>Settlements</h3>
+    <h3>Settlements{showCount && ' · '+rows.length}</h3>
     {children}
     <div className={css.inbox}>{history.map(row => rowButton(row))}</div>
   </>;

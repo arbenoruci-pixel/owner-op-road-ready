@@ -307,3 +307,27 @@
 .request strong { display: block; color: var(--green); margin-bottom: 4px; }
 .detail .request button { color: var(--accent); background: transparent; border: 0; padding: 6px; font-size: 14px; }
 .detail .request .send { display: flex; justify-content: center; align-items: center; gap: 8px; color: #fff; background: #245ecc; min-height: 46px; border-radius: 11px; font-size: 15px; font-weight: 650; }
+
+.sections {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.sections button {
+  min-width: 0;
+  padding: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  border-radius: 11px;
+  font-size: 15px;
+  font-weight: 650;
+}
+.sections button[aria-pressed="true"] {
+  background: var(--blue-bg,var(--btn));
+  color: var(--blue-text,var(--accent));
+}

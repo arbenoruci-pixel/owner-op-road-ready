@@ -104,7 +104,7 @@ export default function CompanyOffice({session, renderOwnerTools}) {
             <OwnPay key={operator.id} operator={operator} refresh={refresh} viewerId={session.user.id}/> :
             <DriverPay key={operator.id} operator={operator} refresh={refresh} viewerId={session.user.id} driverPreview/> :
             renderOwnerTools(operator)}
-        </> : <CarrierControl tools={actions} key={office.owner_id} ownerId={office.owner_id} canManageTeam operators={managed} refresh={refresh} done={reload}/>}
+        </> : <CarrierControl viewerId={session.user.id} onSelectOperator={setSelected} tools={actions} key={office.owner_id} ownerId={office.owner_id} canManageTeam operators={managed} refresh={refresh} done={reload}/>}
       </>}
     </div>
   </section>;

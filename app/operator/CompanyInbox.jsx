@@ -80,7 +80,7 @@ function Issue({item,open}){
   </button>;
 }
 
-export default function CompanyInbox({operators,refresh,done,embedded,openOffice,renderInvoice,renderSettlement,tools,team}){
+export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelectOperator,refresh,done,embedded,openOffice,renderInvoice,renderSettlement,tools,team}){
   const client=usePortalClient();
   const [clock,setClock]=useState(()=>Date.now()),[retry,setRetry]=useState(0);
   const [query,setQuery]=useState(''),[filter,setFilter]=useState('all'),[expanded,setExpanded]=useState(false);
@@ -163,6 +163,7 @@ export default function CompanyInbox({operators,refresh,done,embedded,openOffice
   },[target,waiting]);
   function open(id,next){
     returnTo.current={y:window.scrollY,id};
+    if(next.operatorId)onSelectOperator?.(next.operatorId);
     setTarget(next);
   }
   function back(){setTarget(null);setRetry(n=>n+1);}
@@ -170,7 +171,7 @@ export default function CompanyInbox({operators,refresh,done,embedded,openOffice
     <button type="button" ref={anchor} className={s.back} onClick={back}>‹ Inbox</button>
     {target.focus==='settlement'?renderSettlement(target):renderInvoice(target.loadId)}
   </section>;
-  if(target)return <CompanyDirectory operators={operators} refresh={refresh} onBillingChange={onBillingChange}
+  if(target)return <CompanyDirectory viewerId={viewerId} operators={operators} refresh={refresh} onBillingChange={onBillingChange}
     target={{...target,drafts:snapshot.value?.value.drafts,onInvoice:loadId=>setTarget({focus:'invoice',loadId})}} onExit={back} summary={today?.drivers||[]}/>;
   const q=compact(query);
   const drivers=today?.drivers||[];

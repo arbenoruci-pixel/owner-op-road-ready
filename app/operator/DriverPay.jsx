@@ -134,7 +134,7 @@ function Settlement({operator, statement, refresh, driverPreview, reader}) {
 
 export {default as RelaySettlement} from './RelayWeekDetail.jsx';
 
-export default function DriverPay({operator, refresh, driverPreview=false, viewerId}) {
+export default function DriverPay({operator, refresh, driverPreview=false, viewerId, company=false}) {
   const client = usePortalClient();
   const {selectedWeek,seen,openWeek,document,back,showDetails} = usePayInboxNavigation(viewerId,operator.id);
   const weeks = useRead(() => allRows(() => client.from('rr_lease_settlement_totals').select('*')
@@ -151,6 +151,8 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
     .select('id,description,amount_cents,intake_status,wallet_document_id').eq('operator_id', operator.id)
     .eq('paid_by','operator').order('id')), [client, operator.id, refresh]);
   const work = useRead(async () => {
+    // The company list counts statements, not weeks containing only work or fuel.
+    if (company) return [];
     const [loads,receipts] = await Promise.all([
       allRows(() => client.from('rr_lease_loads').select('id,actual_delivery_date').eq('operator_id',operator.id)
         .eq('load_type','FREIGHT').in('status',['delivered','closed']).not('actual_delivery_date','is',null).order('id')),
@@ -159,7 +161,7 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
     ]);
     return [...loads.map(row => ({id:row.id,date:row.actual_delivery_date})),
       ...receipts.map(row => ({id:row.id,date:row.issued_on}))];
-  }, [client, operator.id, refresh]);
+  }, [client, operator.id, refresh, company]);
   const rows = settlementInbox(relayReports.value?.periods || [],weeks.value || [],work.value || [],payments.value || [],relayReports.value?.originals || []);
   const active = rows.find(row => row.key === selectedWeek);
   const loading = (!work.value && !work.error) || (!weeks.value && !weeks.error) || (!relayReports.value && !relayReports.error);
@@ -184,8 +186,8 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
       <summary>Work &amp; fuel</summary><WeeklyActivity operator={operator} week={selectedWeek} refresh={refresh}/>
     </details>}
   </div>;
-  return <div className={css.screen}><h2 className={css.inboxTitle}>Weekly pay</h2>
-    <section><PayInboxRows rows={loading ? [] : rows} seen={seen} openWeek={openWeek}>{errors}
+  return <div className={css.screen}>{!company && <h2 className={css.inboxTitle}>Weekly pay</h2>}
+    <section><PayInboxRows showCount={company && !loading && !weeks.error && !relayReports.error} rows={loading ? [] : rows} seen={seen} openWeek={openWeek}>{errors}
       {loading && <p role="status">Loading pay…</p>}
       {!loading && !rows.length && !work.error && !weeks.error && !relayReports.error && <p>No settlements yet.</p>}
       </PayInboxRows>

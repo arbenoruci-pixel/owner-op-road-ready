@@ -10,6 +10,7 @@ import {sourceKind} from './stopPresentation.js';
 import {companyLoadDraft,dispatchChanges,loadFieldsEdit,ruleFields,stopFields} from './companyLoadEdit.js';
 import CompanyTripProgress from './CompanyTripProgress.jsx';
 import CompanyBilling from './CompanyBilling.jsx';
+import DriverPay from './DriverPay.jsx';
 import {billingLabel,isBilled,readCompanyBilling} from './companyBilling.js';
 import {companyTripStatus,companyTripStops} from './companyTripStatus.js';
 import css from './companyDirectory.module.css';
@@ -246,7 +247,8 @@ function LoadInbox({loads,onOpen,refresh,summary}){
     </button>;
   })}</div>;
 }
-function DriverLoads({operator,refresh,onOpen,inbox=false,summary}){
+function DriverLoads({operator,refresh,onOpen,inbox=false,summary,viewerId}){
+  const [view,setView]=useState(null);
   const c=usePortalClient(),[page,setPage]=useState(0);
   const size=25;
   const state=useRead(async()=>{
@@ -261,18 +263,27 @@ function DriverLoads({operator,refresh,onOpen,inbox=false,summary}){
       next:total===null?data.length===size:(page+1)*size<total};
   },[c,operator.id,refresh,page]);
   const name=driverName(operator);
+  const leased=operator.workspace_kind==='leased'&&Boolean(viewerId);
+  // An Amazon driver may have weekly statements without any dispatched loads.
+  const showPay=leased&&(view==='settlements'||(view===null&&page===0&&state.value?.count===0));
   return <>{inbox?<header className={jump.driver}>
     <div><h3>{name}</h3><small>{operator.company_name}</small></div>
     <span aria-hidden="true">{name.trim().split(/\s+/).slice(0,2).map(n=>Array.from(n)[0]).join('').toUpperCase()}</span>
-  </header>:<h3>{name}</h3>}<ReadState state={state}>{({data,count,partial,next})=><>
+  </header>:<h3>{name}</h3>}
+  {leased&&<div className={jump.sections} role="group" aria-label="Driver records">
+    <button type="button" aria-pressed={!showPay} onClick={()=>setView('loads')}>Loads</button>
+    <button type="button" aria-pressed={showPay} onClick={()=>setView('settlements')}>Settlements</button>
+  </div>}
+  {showPay?<DriverPay key={operator.id} operator={operator} viewerId={viewerId} refresh={refresh} driverPreview company/>:
+  <ReadState state={state}>{({data,count,partial,next})=><>
     <small className={inbox?jump.count:undefined}>{count} {count===1?'load':'loads'}{partial?' on this page':''}</small>
     {inbox?<LoadInbox loads={data} refresh={refresh} onOpen={onOpen} summary={summary}/>:data.map(l=><button key={l.id} className={css.row} onClick={()=>onOpen(l.id)}><strong>#{l.load_number} · {l.broker_name}</strong>
       <span>{l.pickup_address||'Pickup pending'} → {l.delivery_address||'Delivery pending'}</span><small>{stateName(l.status)}</small></button>)}
     {!data.length&&<p>{page?'No more loads.':'No loads assigned.'}</p>}
     {(page>0||next)&&<div className={css.actions}><button disabled={!page} onClick={()=>setPage(p=>p-1)}>Previous</button><button disabled={!next} onClick={()=>setPage(p=>p+1)}>Next</button></div>}
-  </>}</ReadState></>;
+  </>}</ReadState>}</>;
 }
-function OverviewDetail({operator,refresh,target,onExit,summary,onBillingChange}){
+function OverviewDetail({operator,viewerId,refresh,target,onExit,summary,onBillingChange}){
   const [selection,setSelection]=useState(()=>target.focus==='driver'?null:target);
   const loadId=selection?.loadId;
   const section=useRef(null);
@@ -291,20 +302,20 @@ function OverviewDetail({operator,refresh,target,onExit,summary,onBillingChange}
     </nav>
     {!operator?<p role="alert">This driver is no longer available in your company.</p>:
       loadId?<LoadDetail key={loadId} operator={operator} id={loadId} refresh={refresh} summary={summary} onBillingChange={onBillingChange} target={{...selection,drafts:target.drafts,onInvoice:target.onInvoice}}/>:
-      <DriverLoads operator={operator} refresh={refresh} inbox summary={summary} onOpen={id=>setSelection({loadId:id,focus:'load'})}/>}
+      <DriverLoads operator={operator} viewerId={viewerId} refresh={refresh} inbox summary={summary} onOpen={id=>setSelection({loadId:id,focus:'load'})}/>}
   </section>;
 }
-export default function CompanyDirectory({operators,refresh,target,onExit,summary,onBillingChange}){
+export default function CompanyDirectory({operators,viewerId,refresh,target,onExit,summary,onBillingChange}){
   const [driver,setDriver]=useState(null),[load,setLoad]=useState(null);
   if(target){
     const {operatorId,loadId,stopKey,focus,token}=target;
-    return <OverviewDetail onBillingChange={onBillingChange} key={JSON.stringify([operatorId,loadId,stopKey,focus,token])} summary={summary?.find(item=>item.operatorId===operatorId)}
+    return <OverviewDetail viewerId={viewerId} onBillingChange={onBillingChange} key={JSON.stringify([operatorId,loadId,stopKey,focus,token])} summary={summary?.find(item=>item.operatorId===operatorId)}
       operator={operators.find(o=>o.id===operatorId)} refresh={refresh} target={target} onExit={onExit}/>;
   }
   const operator=operators.find(o=>o.id===driver);
   return <section className={css.directory} aria-label="Company driver directory">
     {operator?<><button className={css.back} onClick={()=>load?setLoad(null):setDriver(null)}>‹ {load?'Loads · '+operator.driver_name:'All drivers'}</button>
-      {load?<LoadDetail key={load} operator={operator} id={load} refresh={refresh}/>:<DriverLoads key={driver} operator={operator} refresh={refresh} onOpen={setLoad}/>}</>:
+      {load?<LoadDetail key={load} operator={operator} id={load} refresh={refresh}/>:<DriverLoads key={driver} viewerId={viewerId} operator={operator} refresh={refresh} onOpen={setLoad}/>}</>:
       <><h3>Drivers</h3>{[...operators].sort((a,b)=>(a.driver_name||'').localeCompare(b.driver_name||'')).map(o=>
         <button className={css.row} key={o.id} onClick={()=>{setLoad(null);setDriver(o.id);}}><strong>{o.driver_name||o.company_name}</strong><small>{o.company_name}</small></button>)}</>}
   </section>;

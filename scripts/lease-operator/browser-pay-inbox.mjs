@@ -67,6 +67,11 @@ try {
       case 'rr_lease_open_driver_workspace': data=ownerPortal ? [owner,leasePreview] : [operator];break;
       case 'rr_company_my_offices':data=ownerPortal?[{owner_id:owner.carrier_user_id,role:'owner'}]:[];break;
       case 'rr_company_pending_admin_invites':data=[];break;
+      case 'rr_lease_pod_invoice_drafts':
+        assert.equal(ownerPortal,true);
+        assert.equal(req.method(),'POST');
+        assert.deepEqual(req.postDataJSON(),{p_after_load_id:null,p_limit:100,p_load_id:null});
+        data=[];break;
       case 'rr_company_office_operators':data=ownerPortal?[owner,leasePreview]:[];break;
       case 'rr_lease_operators':
         assert.equal(url.searchParams.get('carrier_user_id'),'eq.'+owner.carrier_user_id);
