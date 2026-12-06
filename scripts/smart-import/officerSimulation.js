@@ -50,7 +50,7 @@ function localDayReview(day,zone,formats) {
     // or missing hour from a map of 0..1440 wall-clock minutes.
     const start=offsetAt(0), end=offsetAt(24);
     if (!start || !end) return missingZone;
-    return start===end ? '' : 'Clock change in '+zone+' ('+start+' → '+end+'). Check elapsed time against the original timestamps.';
+    return start===end ? '' : 'Clock change in '+zone+' ('+start+' → '+end+'). This is the signed day’s time zone. Check elapsed time against the original timestamps.';
   } catch { return missingZone; }
 }
 function inspectDay(book,date,name,formats,previous) {
@@ -83,7 +83,7 @@ function inspectDay(book,date,name,formats,previous) {
     }
     if (row.specialMode && row.specialMode!=='NONE') {
       const mode=['PC','PERSONAL_CONVEYANCE'].includes(row.specialMode) ? 'Personal conveyance' : 'Special duty';
-      return invalid(mode+' · '+minuteLabel(row.startMin)+'–'+minuteLabel(row.endMin)+' · '+day.zone+'. Review this interval separately from standard duty time.');
+      return invalid(mode+' · '+minuteLabel(row.startMin)+'–'+minuteLabel(row.endMin)+' · Signed in '+day.zone+'. Review this interval separately from standard duty time.');
     }
     if (row.startMin>cursor) gaps.push({startMin:cursor,endMin:row.startMin});
     day.exception ||= exceptionText.test([row.note,row.description].join(' '));
@@ -133,7 +133,8 @@ export function runOfficerSimulation({state={},driverId='',truck='',quarter,toda
   const book=driverId===active ? state : state.teamLogbooksByDriverId?.[driverId] || {};
   const named=state.teamDrivers?.find(d=>d.id===driverId)?.name || book.driverProfile?.name || book.driver?.name;
   const name=canonicalName(named), start=indexOf(period.start);
-  const defaultZone=book.homeTerminalTimeZone || state.homeTerminalTimeZone || 'America/New_York';
+  const defaultZone=state.driverTerminalZones?.[driverId]?.zone || book.homeTerminalTimeZone ||
+    state.originalTerminalZone || state.homeTerminalTimeZone || 'America/Chicago';
   const zoneDates=new Map();
   const localDate=zone=>{
     if (!zoneDates.has(zone)) {

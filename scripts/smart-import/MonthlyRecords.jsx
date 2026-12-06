@@ -20,10 +20,11 @@ function Card({title, value, detail, children}) {
 
 export default function MonthlyRecords({state = {}, onBack, onImport, onDocuments, onLog, onWallet, onOpenExistingDay}) {
   const [auditView,setAuditView] = useState('');
-  // This display zone does not change the stored terminal policy or old events.
-  const today = dayInZone('America/Chicago');
-  const [month, setMonth] = useState(today.slice(0, 7));
   const [driverId, setDriverId] = useState(state.activeDriverId || state.teamDrivers?.[0]?.id || 'driver_primary');
+  const zone = state.driverTerminalZones?.[driverId]?.zone || state.originalTerminalZone ||
+    state.homeTerminalTimeZone || state.settings?.homeTerminalTimeZone || 'America/Chicago';
+  const today = dayInZone(zone);
+  const [month, setMonth] = useState(today.slice(0, 7));
   const [business, setBusiness] = useState(() => readBusinessStore()), [owner, setOwner] = useState(() => readOwnerOpsStoreV102());
   const [documents, setDocuments] = useState([]), [loading, setLoading] = useState(true), [error, setError] = useState('');
   useEffect(() => {
