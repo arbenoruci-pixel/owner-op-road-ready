@@ -1,3 +1,5 @@
+import {bolCopy} from './bolCopy.js';
+import {withCopyFields} from './copyFields.js';
 import {normalizeInput,evidenceFor} from './input.js';
 import {describeReaderDocument} from './documentDescription.js';
 import {PROFILES,normalizeValue} from './profiles.js';
@@ -90,6 +92,11 @@ function classifyPage(page) {
   }
   // Same-heading refinements remain local to an observation. A generic
   // receipt may also refine across reads when its receipt number agrees.
+  const copy=bolCopy(page);
+  if(copy&&!votes.length){
+    const [evidence,...supportingEvidence]=copy.evidence.shipperNumber;
+    votes.push({kind:'bol',method:'numbered_shipper_copy',evidence,supportingEvidence});
+  }
   const ratePage=votes.some(vote=>vote.kind==='rate_confirmation');
   const refined=votes.filter(vote=>!(ratePage&&isSertifiStamp(vote))&&!votes.some(other=>other!==vote
     &&(other.evidence.observationId===vote.evidence.observationId
@@ -98,7 +105,7 @@ function classifyPage(page) {
       ||sameRefinedDocument(page,vote,other))));
   const kinds=[...new Set(refined.map(v=>v.kind))];
   const references=Object.fromEntries(PROFILES.map(profile=>{let field=extractField([page],profile.fields[profile.identity]);if(profile.id==='bol')field=corroborateBolReference([page],field);return [profile.id,field.status==='supported'&&field.value!==null?[field.value]:[]];}));
-  return {kind:kinds.length===1?kinds[0]:'unknown',status:kinds.length>1?'conflicting':kinds.length?refined.some(v=>['heading','fuel_transaction'].includes(v.method))?'supported':'needs_review':'unknown',evidence:refined,references};
+  return {...(copy&&kinds.length===1&&['bol','pod'].includes(kinds[0])?{numberedCopy:true}:{}),kind:kinds.length===1?kinds[0]:'unknown',status:kinds.length>1?'conflicting':kinds.length?refined.some(v=>['heading','fuel_transaction'].includes(v.method))?'supported':'needs_review':'unknown',evidence:refined,references};
 }
 
 function makeGroups(pages, identities) {
@@ -121,13 +128,13 @@ function makeGroups(pages, identities) {
     const canJoin=previous&&(previousIdentity?.joinPages!==false||continuation)&&previous.kind!=='unknown'&&identity.status!=='conflicting'&&!conflictingParties&&previous.reference&&matchingReference&&(continuation||identity.kind===previous.kind||identity.kind==='unknown');
     const edge=previous&&packetEdge(signals[indexById.get(previous.pageIds[0])],signals[i-1],signals[i],previous.kind,identity.kind);
     const openContinuation=edge?.join&&identity.status==='unknown'&&previous.identityStatus==='unknown';
-    if(!edge?.block&&(canJoin||openContinuation)){
+    if(!identity.numberedCopy&&!identities[i-1]?.numberedCopy&&!edge?.block&&(canJoin||openContinuation)){
       if(stampOnly)Object.assign(identity,{kind:'unknown',status:'unknown',evidence:[]});
       previous.pageIds.push(page.id);
       if(openContinuation&&edge.review)previous.boundaryReview=true;
       continue;
     }
-    groups.push({id:`document-${groups.length+1}`,kind:identity.kind,role:PROFILES.find(p=>p.id===identity.kind)?.role||'primary',pageIds:[page.id],reference:refs.length===1?refs[0]:null,boundaryReview:i>0&&(identity.kind==='unknown'||!refs.length||identity.kind===previous.kind&&previous.reference===null),identityStatus:refs.length>1?'conflicting':identity.status});
+    groups.push({id:`document-${groups.length+1}`,kind:identity.kind,role:PROFILES.find(p=>p.id===identity.kind)?.role||'primary',pageIds:[page.id],reference:refs.length===1?refs[0]:null,boundaryReview:i>0&&!(identity.numberedCopy&&identities[i-1].numberedCopy)&&(identity.kind==='unknown'||!refs.length||identity.kind===previous.kind&&previous.reference===null),identityStatus:refs.length>1?'conflicting':identity.status});
   }
   return groups;
 }
@@ -149,8 +156,8 @@ function extractField(pages, spec, dateContext=null) {
 export function fieldsForProfile(pages,kind,dateContext=null) {
   const profile=PROFILES.find(p=>p.id===kind);
   const fields=profile?Object.fromEntries(Object.entries(profile.fields).map(([key,spec])=>[key,extractField(pages,spec,dateContext)])):{};
-  if(kind==='bol'){fields.bolNumber=corroborateBolReference(pages,fields.bolNumber);return withBolRowTotals(reconcileBolMeasurements(fields),pages);}
-  return kind==='pod'?withBolRowTotals(fields,pages):fields;
+  if(kind==='bol'){fields.bolNumber=corroborateBolReference(pages,fields.bolNumber);return withCopyFields(withBolRowTotals(reconcileBolMeasurements(fields),pages),pages);}
+  return kind==='pod'?withCopyFields(withBolRowTotals(fields,pages),pages):fields;
 }
 
 export function describeGroups(groups,pages,identities) {
@@ -164,8 +171,10 @@ export function describeGroups(groups,pages,identities) {
       :group.kind==='signing_certificate'?linkedCertificateContext(groupPages,rateContexts):null;
     const fields=fieldsForProfile(groupPages,group.kind,context);
     const checks=group.kind==='invoice'?validateInvoice(fields):group.kind==='unloading_receipt'?validateUnloadingReceipt(fields):group.kind==='bol'?validateBol(groupPages,fields):[];
-    const deliveryReview=group.kind==='bol'&&groupPages.length===1&&fields.bolNumber?.status==='supported'
-      && !group.boundaryReview && shortFormDeliveryNote(groupPages[0]);
+    const copy=fields.shipperNumber?.value&&groupPages.length===1&&bolCopy(groupPages[0]);
+    const deliveryReview=group.kind==='bol'&&groupPages.length===1&&!group.boundaryReview&&
+      (copy?.receiverReview?{reason:'receiver_print',evidence:copy.evidence.receiverReview}:
+        fields.bolNumber?.status==='supported'&&shortFormDeliveryNote(groupPages[0]));
     return {...group,...(deliveryReview?{deliveryReview}:{}),...sourcePageScope(groupPages),label:profile?.label||'Uncategorized document',description:describeReaderDocument(groupPages),fields,checks,requiresReview:true,canAutoFile:false};
   });
 }
