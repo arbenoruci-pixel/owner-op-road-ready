@@ -62,20 +62,23 @@ for(const scenario of (process.env.READER_AUTO_CASES||'automatic,pod,shipment,un
   await page.locator('input[type=file][multiple]').first().setInputFiles({name:'synthetic-auto-bol.png',mimeType:'image/png',buffer:original});
   await page.getByRole('button',{name:'Read document',exact:true}).click();
   if(scenario==='pipeline'){await started;await page.getByText('Reading and checking the original…',{exact:true}).waitFor();assert.equal(await page.getByRole('combobox',{name:'Document type',exact:true}).count(),0,'manual form must wait for the verified reading');}
-  if(['automatic','pod','shipment','unquoted_optional','rate','invoice','unloading','pipeline'].includes(scenario)){
-   await page.getByText(scenario==='shipment'?'FILED TO LOAD · DELIVERY STAMP UNVERIFIED':'READ, CHECKED AND FILED',{exact:true}).waitFor({timeout:60000});
+  if(scenario==='shipment'){
+   await page.getByRole('button',{name:'Confirm signed POD',exact:true}).waitFor({timeout:60000});
+   assert.equal(await page.getByRole('button',{name:'BOL only',exact:true}).isVisible(),true);
+   assert.equal(await page.getByLabel('Document type',{exact:true}).inputValue(),'pod');
+   assert.equal(await page.getByLabel('Document date',{exact:true}).inputValue(),'');
+   assert.match(await page.locator('.scan-file-preview-v105').innerText(),/B-4321/);
+   const store=await page.evaluate(()=>JSON.parse(localStorage.getItem('owner-op-road-ready-business-v1')));
+   assert.equal(store.documents.length,0);
+   assert.deepEqual(store.loads,state.testInstructionStore.loads);
+  }else if(['automatic','pod','unquoted_optional','rate','invoice','unloading','pipeline'].includes(scenario)){
+   await page.getByText('READ, CHECKED AND FILED',{exact:true}).waitFor({timeout:60000});
    const store=await page.evaluate(()=>JSON.parse(localStorage.getItem('owner-op-road-ready-business-v1')));
    assert.equal(store.documents.length,1);const saved=store.documents[0];
    assert.equal(saved.canonicalLoadNo,scenario==='invoice'?'':'9001');assert.equal(saved.documentDate,scenario==='pod'?'2026-11-06':'2026-11-04');assert.equal(saved.type,({pod:'pod',rate:'rate_confirmation',invoice:'other',unloading:'lumper_receipt'})[scenario]||'bol');assert.equal(saved.status,'verified');
    assert.equal(saved.confirmationOrigin,'machine');assert.equal(saved.linkToLogbook,false);assert.equal(saved.automaticFilingV1.origin,'machine');
-   if(['automatic','pod','shipment'].includes(scenario))assert.equal(saved.extracted.readerSourceFieldsV110393.fields.bolNo.value,'B-4321');
+   if(['automatic','pod'].includes(scenario))assert.equal(saved.extracted.readerSourceFieldsV110393.fields.bolNo.value,'B-4321');
    if(scenario==='invoice')assert.equal(saved.folder,'documents');
-   if(scenario==='shipment'){
-    assert.equal(saved.automaticFilingV1.deliveryStatus,'unverified');
-    assert.equal(saved.automaticFilingV1.filingScope,'shipment_document');
-    assert.equal(saved.extracted.readerSourceFieldsV110393.fields.deliveryDate,undefined);
-    assert.deepEqual(store.loads,state.testInstructionStore.loads,'filing BOL must not complete or change the load');
-   }
    if(scenario==='unquoted_optional'){
     assert.equal(saved.extracted.readerSourceFieldsV110393.fields.weight,undefined);
     assert.deepEqual(saved.automaticFilingV1.fieldIssues,[{field:'weight',issue:'value_not_in_quote',passes:[1,2]}]);
@@ -85,7 +88,7 @@ for(const scenario of (process.env.READER_AUTO_CASES||'automatic,pod,shipment,un
    const stored=await page.evaluate(async()=>new Promise((resolve,reject)=>{const r=indexedDB.open('owner-op-road-ready-offline-v1');r.onerror=()=>reject(r.error);r.onsuccess=()=>{const db=r.result,tx=db.transaction(['document_blobs','capture_asset_blobs']),qs=['document_blobs','capture_asset_blobs'].map(t=>tx.objectStore(t).getAll());let count=0;for(const q of qs)q.onsuccess=async()=>{if(++count!==2)return;const rows=[];for(const row of qs.flatMap(q=>q.result)){const blob=row.blob,bytes=blob?.arrayBuffer?await blob.arrayBuffer():blob?.bytes;if(bytes)rows.push(Array.from(new Uint8Array(bytes)));}db.close();resolve(rows);};};}));
    assert.ok(stored.some(b=>Buffer.from(b).equals(original)),'original bytes remain identical');
    await page.reload();assert.equal((await page.evaluate(()=>JSON.parse(localStorage.getItem('owner-op-road-ready-business-v1')))).documents.length,1);
-   if(['shipment','unquoted_optional'].includes(scenario)){
+   if(scenario==='unquoted_optional'){
     await page.getByRole('button',{name:/^Documents/}).first().click();
     const folder=page.getByRole('region',{name:'Smart load folders',exact:true});await folder.waitFor();
     await folder.locator('.rr-smart-card').filter({hasText:'Load 9001'}).click();
@@ -98,7 +101,7 @@ for(const scenario of (process.env.READER_AUTO_CASES||'automatic,pod,shipment,un
   }else{
    await page.getByRole('region',{name:'Automatic reading for Bill of lading'}).waitFor({timeout:60000});
    if(['ambiguous','manual_type'].includes(scenario))await page.getByText('Read and checked automatically',{exact:true}).waitFor();
-   else if(scenario==='unquoted_reference')await page.getByRole('button',{name:'Check unclear details',exact:true}).waitFor();
+   else if(scenario==='unquoted_reference')await page.getByRole('button',{name:'Enter BOL number',exact:true}).waitFor();
    else await page.getByRole('button',{name:'Read again',exact:true}).waitFor();
    const store=await page.evaluate(()=>JSON.parse(localStorage.getItem('owner-op-road-ready-business-v1')));assert.equal(store.documents.length,0);
   }

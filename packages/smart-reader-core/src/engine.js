@@ -1,3 +1,4 @@
+import {ladingNumber} from './ladingNumber.js';
 import {withOrderBolFields,orderBolDeliveryNote} from './orderBol.js';
 import {bolCopy} from './bolCopy.js';
 import {withCopyFields} from './copyFields.js';
@@ -98,6 +99,11 @@ function classifyPage(page) {
     const [evidence,...supportingEvidence]=copy.evidence.shipperNumber;
     votes.push({kind:'bol',method:'numbered_shipper_copy',evidence,supportingEvidence});
   }
+  const lading=!votes.length&&ladingNumber(page);
+  if(lading){
+    const [evidence,...supportingEvidence]=lading.evidence;
+    votes.push({kind:'bol',method:'lading_header',evidence,supportingEvidence});
+  }
   const ratePage=votes.some(vote=>vote.kind==='rate_confirmation');
   const refined=votes.filter(vote=>!(ratePage&&isSertifiStamp(vote))&&!votes.some(other=>other!==vote
     &&(other.evidence.observationId===vote.evidence.observationId
@@ -106,6 +112,7 @@ function classifyPage(page) {
       ||sameRefinedDocument(page,vote,other))));
   const kinds=[...new Set(refined.map(v=>v.kind))];
   const references=Object.fromEntries(PROFILES.map(profile=>{let field=extractField([page],profile.fields[profile.identity]);if(profile.id==='bol')field=corroborateBolReference([page],field);return [profile.id,field.status==='supported'&&field.value!==null?[field.value]:[]];}));
+  if(lading&&!references.bol.length)references.bol=[lading.value];
   return {...(copy&&kinds.length===1&&['bol','pod'].includes(kinds[0])?{numberedCopy:true}:{}),kind:kinds.length===1?kinds[0]:'unknown',status:kinds.length>1?'conflicting':kinds.length?refined.some(v=>['heading','fuel_transaction'].includes(v.method))?'supported':'needs_review':'unknown',evidence:refined,references};
 }
 
@@ -157,6 +164,11 @@ function extractField(pages, spec, dateContext=null) {
 export function fieldsForProfile(pages,kind,dateContext=null) {
   const profile=PROFILES.find(p=>p.id===kind);
   const fields=profile?Object.fromEntries(Object.entries(profile.fields).map(([key,spec])=>[key,extractField(pages,spec,dateContext)])):{};
+  if(['bol','pod'].includes(kind)&&pages.length===1&&fields.bolNumber.status==='missing'){
+    const header=ladingNumber(pages[0]);
+    if(header)fields.bolNumber={...fields.bolNumber,status:'supported',value:header.value,candidates:header.candidates,
+      issues:[],supportMethod:'lading_header'};
+  }
   if(kind==='bol'){fields.bolNumber=corroborateBolReference(pages,fields.bolNumber);return withOrderBolFields(withCopyFields(withBolRowTotals(reconcileBolMeasurements(fields),pages),pages),pages);}
   return kind==='pod'?withOrderBolFields(withCopyFields(withBolRowTotals(fields,pages),pages),pages):fields;
 }

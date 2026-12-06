@@ -11,7 +11,7 @@ const initial=()=>({engine:'owned-smart-reader',engineVersion:'test',documentId:
 const context={groupId:'g1',pageId:'p1',sourceImageId:'doc:p1:original',imageHash:'a'.repeat(64),originalHash:'b'.repeat(64),expectedRevision:0,year:2026};
 const response=()=>({...reconcileSmartReadings(read(),read()),imageHash:context.imageHash,model:'example/vision',checkedAt:'2026-11-09T00:00:00Z'});
 const candidates=[{id:'load-one',loadNo:'BROKER-100',aliases:[{kind:'bol_number',value:'SH045061'}]}];
-test('BOL/POD disagreement files the agreed shipment while leaving delivery unverified',async()=>{
+test('BOL/POD disagreement suggests POD and requires a decision on the original',async()=>{
  const {scanWithSourceFields}=await import('../../packages/smart-reader-core/src/scanFields.js');
  const {automaticPayloadMatches}=await import('../../lib/reader-ai/automatic.js');
  const first=read(),second=read();first.delivery='uncertain';second.kind='pod';second.delivery='receiver_stamped';
@@ -20,19 +20,19 @@ test('BOL/POD disagreement files the agreed shipment while leaving delivery unve
  assert.deepEqual(checked.issues,['document_type_uncertain','delivery_acknowledgement_uncertain']);
  assert.deepEqual(checked.unresolved,['deliveryDate']);
  const before=initial(),result=applyAutomaticReading(before,checked,context);
- assert.equal(result.automaticReading.ready,true);
- assert.equal(result.automaticReading.kind,'bol');
+ assert.equal(result.automaticReading.ready,false);
+ assert.equal(result.automaticReading.kind,'pod');
  assert.equal(result.automaticReading.deliveryStatus,'unverified');
  assert.equal(result.automaticReading.filingScope,'shipment_document');
- assert.equal(result.automaticReading.date,'2026-11-04');
+ assert.equal(result.automaticReading.date,'');
  assert.equal(result.documents[0].fields.bolNumber.value,'SH045061');
- assert.equal(automaticFolder(result,candidates).loadNo,'BROKER-100');
- const analysis={},projected=scanWithSourceFields(analysis,{analysis,result},'bol');
- assert.equal(automaticPayloadMatches(result,projected,'bol'),true);
+ assert.equal(automaticFolder(result,candidates),null);
+ const analysis={},projected=scanWithSourceFields(analysis,{analysis,result},'pod');
+ assert.equal(automaticPayloadMatches(result,projected,'pod'),false);
  assert.equal(projected.fields.deliveryDate,undefined);
  assert.equal(before.documents[0].fields.bolNumber.value,null);
  const reversed=applyAutomaticReading(initial(),{...response(),...reconcileSmartReadings(second,first)},context);
- assert.equal(reversed.automaticReading.kind,'bol');assert.equal(reversed.automaticReading.ready,true);
+ assert.equal(reversed.automaticReading.kind,'pod');assert.equal(reversed.automaticReading.ready,false);
  assert.equal(reversed.automaticReading.deliveryStatus,'unverified');
 });
 test('clear source becomes machine-confirmed fields and identifies exactly one existing folder',()=>{
@@ -145,19 +145,24 @@ test('shipment fallback requires both readable pages to agree on every shipment 
   assert.equal(result.automaticReading.ready,false);assert.equal(automaticFolder(result,candidates),null);
  }
 });
-test('uncertain delivery keeps verified shipping identity without upgrading to POD',()=>{
+test('two POD reads keep their type and require a verified receipt date before filing',()=>{
  for(const date of [undefined,'02/30/26','11/06/26']){
   const first=read(),second=read();first.kind=second.kind='pod';first.delivery=second.delivery='receiver_stamped';
   if(date)for(const r of [first,second])r.fields.push({field:'deliveryDate',value:date,quote:'Received '+date,location:'bottom',clear:true});
   const result=applyAutomaticReading(initial(),{...response(),...reconcileSmartReadings(first,second)},context);
-  assert.equal(result.automaticReading.ready,true);
-  assert.equal(result.automaticReading.kind,date==='11/06/26'?'pod':'bol');
+  assert.equal(result.automaticReading.ready,date==='11/06/26');
+  assert.equal(result.automaticReading.kind,'pod');
   assert.equal(result.automaticReading.deliveryStatus,date==='11/06/26'?undefined:'unverified');
-  assert.equal(result.automaticReading.date,date==='11/06/26'?'2026-11-06':'2026-11-04');
+  assert.equal(result.automaticReading.date,date==='11/06/26'?'2026-11-06':'');
+  assert.equal(result.documents[0].fields.documentDate.value,'2026-11-04');
+  if(date!=='11/06/26'){
+    assert.equal(result.automaticReading.needsDeliveryReview,true);
+    assert.equal(automaticFolder(result,candidates),null);
+  }
  }
  const first=read(),second=read();second.delivery='uncertain';
  const result=applyAutomaticReading(initial(),{...response(),...reconcileSmartReadings(first,second)},context);
- assert.equal(result.automaticReading.ready,true);assert.equal(result.automaticReading.kind,'bol');
+ assert.equal(result.automaticReading.ready,false);assert.equal(result.automaticReading.kind,'pod');
  assert.equal(result.automaticReading.deliveryStatus,'unverified');
  assert.equal(automaticFolder(result,[...candidates,{...candidates[0],id:'another',loadNo:'BROKER-200'}]),null);
 });
@@ -165,8 +170,7 @@ test('uncertain delivery keeps verified shipping identity without upgrading to P
 test('source-verified BOL is ready in its folder without a human confirmation or POD claim',async()=>{
  const {folderChecklist}=await import('../smart-folders/core.js');
  const {scanWithSourceFields}=await import('../../packages/smart-reader-core/src/scanFields.js');
- const second=read();second.kind='pod';second.delivery='receiver_stamped';
- const result=applyAutomaticReading(initial(),{...response(),...reconcileSmartReadings(read(),second)},context);
+ const result=applyAutomaticReading(initial(),response(),context);
  const analysis={},projected=scanWithSourceFields(analysis,{analysis,result},'bol');
  const doc={id:'saved',type:'bol',canonicalLoadNo:'BROKER-100',extracted:projected.fields,automaticFilingV1:{...result.automaticReading,confirmationOrigin:'machine',loadNo:'BROKER-100'}};
  const check=d=>folderChecklist({reference:'BROKER-100',source:{},logs:[],documents:[d]},[{kind:'bol',status:'review',sources:[{doc:d}]}]);

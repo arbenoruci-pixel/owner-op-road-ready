@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readDocument,textObservation} from '../../packages/smart-reader-core/src/index.js';
+import {applyAutomaticReading} from '../../lib/reader-ai/automatic.js';
+import {reconcileSmartReadings} from '../../lib/reader-ai/smartReading.js';
 import {confirmDeliveryChoice} from '../../lib/reader-ai/deliveryReview.js';
 import {confirmBolChoice} from '../../lib/reader-ai/bolChoices.js';
 import {confirmPageField} from '../../packages/smart-reader-core/src/recovery.js';
@@ -154,6 +156,63 @@ test('a chosen BOL stays in review without the exact OCR, original and human cor
     const input=structuredClone(original),field=input.readerResult.documents[0].fields.bolNumber;
     const obs=input.readerResult.pages[0].observations.find(o=>o.id===field.correction.evidence.observationId);
     change(input,field,obs);
+    assert.ok(folderReviewReason(input),String(change));
+  }
+});
+
+function visualPodScenario(){
+  const original={id:'original',source:'source-image',sourceImageId,lines:[]};
+  const result=readDocument({documentId,pages:[{id:pageId,number:1,observations:[original]}]});
+  const ctx={groupId:result.documents[0].id,pageId,sourceImageId,expectedRevision:0,year:2026,
+    imageHash:'a'.repeat(64),originalHash:'b'.repeat(64)};
+  const values={bolNumber:'SYN-4721',shipper:'Test Warehouse',consignee:'Test Outlet',poNumber:'PO-8899',
+    documentDate:'10/13/2026',carrier:'Test Freight',trailerNumber:'117',deliveryDate:'10/14/2026'};
+  const pass=i=>({kind:'pod',quality:'readable',mixed:false,delivery:'receiver_signed',
+    fields:Object.entries(values).map(([field,value])=>({field,value,location:'top',clear:true,
+      quote:field==='bolNumber'?'Lading No.'+(i?'\n':'   ')+value:field==='deliveryDate'&&!i?'Received':field+' '+value}))});
+  const reading={...reconcileSmartReadings(pass(0),pass(1)),imageHash:ctx.imageHash};
+  const pending=applyAutomaticReading(result,reading,ctx);
+  const input=scenario();
+  input.analysis.fields={bolNo:values.bolNumber};
+  input.readerResult=confirmDeliveryChoice(pending,{...ctx,documentId,expectedRevision:pending.reviewRevision,
+    kind:'pod',deliveryDate:date,userConfirmed:true});
+  return input;
+}
+
+test('two matching visual BOL labels can identify one folder after human POD and delivery date confirmation',()=>{
+  const input=visualPodScenario(),before=structuredClone(input);
+  assert.equal(folderReviewReason(input),'');
+  assert.deepEqual(input,before);
+  assert.equal(input.readerResult.automaticReading.ready,false);
+  assert.equal(input.readerResult.documents[0].fields.bolNumber.correction.origin,'machine');
+  assert.equal(input.readerResult.documents[0].fields.deliveryDate.correction.origin,'human');
+  input.folderCandidate.aliases=[];input.folderCandidate.stops=[{bolNumber:'SYN-4721'}];
+  assert.equal(folderReviewReason(input),'');
+});
+
+test('a visually read BOL cannot override a missing source, date, human decision or conflicting folder',()=>{
+  const original=visualPodScenario();
+  for (const change of [
+    (p,c)=>{delete p.needsDeliveryReview;},
+    p=>{p.kind='bol';},p=>{p.filingType='bol';},p=>{p.reportedKind='invoice';},
+    p=>{p.method='ocr';},p=>{p.passes=1;},p=>{p.origin='human';},p=>{p.ready=true;},
+    p=>{p.pageId='foreign';},p=>{delete p.groupId;},p=>{delete p.documentId;},
+    p=>{p.imageHash='f'.repeat(64);},p=>{p.originalHash='f'.repeat(64);},
+    p=>{p.revision++;},p=>{p.unresolved.push('bolNumber');},p=>{p.issues.push('mixed_documents');},
+    (p,c)=>{c.value='SYN-4921';},(p,c)=>{c.rawValue='SYN-4921';},(p,c)=>{c.confirmed=false;},
+    (p,c)=>{c.sourcePage.sourceImageId='foreign';},(p,c)=>{c.sourcePage.originalHash=p.originalHash='';},
+    (p,c)=>{c.visualQuotes.pop();},(p,c)=>{c.visualQuotes[0]='Lading No. SYN-47219';},
+    (p,c)=>{c.visualQuotes[1]='Order No. SYN-4721';},(p,c)=>{c.visualQuotes[1]='SYN-4721';},
+    (p,c,g)=>{g.typeCorrection.origin='machine';},(p,c,g)=>{g.typeCorrection.delivery='pickup_only';},
+    (p,c,g)=>{g.fields.deliveryDate.correction.origin='machine';},(p,c,g)=>{delete g.reference;},
+    (p,c,g)=>{g.fields.bolNumber.candidates=[{value:'SYN-4722'}];},
+    (p,c,g,i)=>{i.readerResult.pages[0].observations=[];},(p,c,g,i)=>{i.documentDate='2026-10-13';},
+    (p,c,g,i)=>{i.analysis.fields.loadNo='OTHER-1902';},(p,c,g,i)=>{i.analysis.fields.bolNo='SYN-47210';},
+    (p,c,g,i)=>{i.folderCandidates.push({...i.folderCandidate,loadNo:'LOAD-4502'});},
+    (p,c,g,i)=>{i.folderCandidate.aliases[0].kind='po_number';},
+  ]){
+    const input=structuredClone(original),group=input.readerResult.documents[0];
+    change(input.readerResult.automaticReading,group.fields.bolNumber.correction,group,input);
     assert.ok(folderReviewReason(input),String(change));
   }
 });

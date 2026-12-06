@@ -79,8 +79,37 @@ function printedBolChoice(documentId,page,candidate,ref) {
   });
 }
 
+// Two image reads can establish the shipment number independently of a
+// missing delivery date. The caller still requires a human POD decision and
+// delivery date on the same original and an unambiguous folder match.
+function machineBolReference(result,group,page,onPage) {
+  const proof=result.automaticReading,{correction:c,value,issues,candidates}=group.fields.bolNumber;
+  const source=c?.sourcePage;
+  if (proof?.needsDeliveryReview!==true || proof.ready!==false || proof.origin!=='machine' ||
+      proof.kind!=='pod' || proof.filingType!=='pod' || !['bol','pod'].includes(proof.reportedKind) ||
+      proof.filingScope!=='shipment_document' || proof.deliveryStatus!=='unverified' ||
+      proof.method!=='two_independent_image_reads' || proof.passes!==2 ||
+      proof.documentId!==result.documentId || proof.groupId!==group.id || proof.pageId!==page.id ||
+      !onPage(source) || source.boxScope!=='page' || source.sourceImageId!==proof.sourceImageId ||
+      !/^[a-f0-9]{64}$/.test(proof.originalHash) || proof.originalHash!==source.originalHash ||
+      !/^[a-f0-9]{64}$/.test(proof.imageHash) || proof.imageHash!==source.imageHash ||
+      !Number.isInteger(proof.revision) || proof.revision<1 || !(result.reviewRevision>=proof.revision+2) ||
+      !value || issues?.length || group.reference!==value || c.method!==proof.method ||
+      c.confirmed!==true || c.documentId!==result.documentId || c.groupId!==group.id ||
+      c.field!=='bolNumber' || c.rawValue!==value || c.value!==value ||
+      candidates?.some(candidate=>candidate.value && normalize(candidate.value)!==normalize(value)) ||
+      !Array.isArray(c.visualQuotes) || c.visualQuotes.length!==2) return '';
+  const label=/^(?:(?:BILL\s+OF\s+)?LADING|BOL|B\/L)\s*(?:NO\.?|NUMBER|#|:)\s*[:#]?\s*$/i;
+  return c.visualQuotes.every(quote=>{
+    if (typeof quote!=='string') return false;
+    const text=quote.trim();
+    return text.endsWith(value) && label.test(text.slice(0,-value.length));
+  }) ? normalize(value) : '';
+}
+
 function confirmedBolReference(result,group,page,onPage) {
   const field=group.fields.bolNumber,{correction,candidates,value}=field;
+  if (correction?.origin==='machine') return machineBolReference(result,group,page,onPage);
   if (!value || field.issues?.length || group.reference!==value || correction?.origin!=='human' ||
       correction.confirmed!==true || correction.documentId!==result.documentId || correction.groupId!==group.id ||
       correction.field!=='bolNumber' || correction.rawValue!==value || correction.value!==value ||
@@ -99,6 +128,28 @@ function confirmedBolReference(result,group,page,onPage) {
     }
   }
   return selected && choices.size>=2 && choices.size<=4 ? normalize(value) : '';
+}
+
+// Re-check the exact split header on two source images when visual
+// checking was unavailable. Each number needs its own adjacent label.
+function splitHeaderReference(page,field){
+  if(field?.supportMethod!=='lading_header'||field.status!=='supported'||field.issues?.length||
+     !/^\d{6,20}$/.test(field.value)||field.candidates?.length!==1)return '';
+  const [candidate]=field.candidates;
+  if(candidate.value!==field.value)return '';
+  const sources=new Set();
+  for(const e of candidate.evidence||[]){
+    const read=page.observations.find(o=>o.id===e.observationId&&o.sourceImageId===e.sourceImageId);
+    const number=read?.lines.find(l=>l.id===e.lineId);
+    if(!number?.box||!read.sourceImageId||number.text!==field.value||e.pageId!==page.id||number.confidence<.85||
+        e.quote!==number.text||e.start!==0||e.end!==number.text.length)continue;
+    const labels=read.lines.filter(l=>l.box&&l.box.y<.18&&l.box.x>.5&&/^Lading No\.?:?$/i.test(l.text));
+    const [label]=labels;
+    if(labels.length===1&&label.confidence>=.85&&label.box.x+label.box.width<=number.box.x&&
+       Math.abs(label.box.y-number.box.y)<.009&&candidate.labelEvidence?.some(r=>r.observationId===read.id&&r.lineId===label.id&&r.quote===label.text))
+      sources.add(read.sourceImageId);
+  }
+  return sources.size>=2?field.value:'';
 }
 
 function reviewedPodMatches(result,folder,candidates,date,raw,folderNumbers) {
@@ -125,7 +176,7 @@ function reviewedPodMatches(result,folder,candidates,date,raw,folderNumbers) {
       new Date(date).toISOString().slice(0,10)!==date || (folder.deliveryDate && folder.deliveryDate!==date)) return false;
 
   const bol=bolNumber?.status==='confirmed' ? confirmedBolReference(result,group,page,onPage) :
-    printedReference(page,bolNumber,/^\s*(?:BOL|B\/L|BILL OF LADING)\s*(?:NO\.?|NUMBER|#|:)\s*[:#]?\s*$/i);
+    splitHeaderReference(page,bolNumber)||printedReference(page,bolNumber,/^\s*(?:BOL|B\/L|BILL OF LADING)\s*(?:NO\.?|NUMBER|#|:)\s*[:#]?\s*$/i);
   if (bol.length<4 || !/\d/.test(bol) || normalize(group.reference)!==bol || folder.shipmentAmbiguous ||
       folder.brokerIdentityConflict || (raw?.bolNo && normalize(raw.bolNo)!==bol)) return false;
   const matches=candidates.filter(c=>
