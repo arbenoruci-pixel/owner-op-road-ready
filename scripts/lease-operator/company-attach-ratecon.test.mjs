@@ -83,6 +83,8 @@ try{
   `);
   await exec(await read('20261206234500_company_invoice_review'));
   await exec(await read('20261207020000_company_attach_ratecon'));
+  await exec('alter table rr_lease_private.current_company_billing add column actor uuid');
+  await exec(await read('20261207040000_invoice_rate_owner_scope'));
   const before=await snapshot();
   const signature='public.rr_company_attach_ratecon(uuid,text,bigint,integer,text,text,text)';
   for(const role of ['anon','service_role','authenticated'])

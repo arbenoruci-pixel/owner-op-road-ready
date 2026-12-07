@@ -25,6 +25,9 @@ async function fixtureFile(n,kind,lines){
 const approved=await fixtureFile(501,'pod',['Signed delivery receipt','Load #007314']);
 const pending=await fixtureFile(502,'pod',['Earlier delivery copy','Load #007314']);
 const rate=await fixtureFile(503,'ratecon',['Rate confirmation','Lakeview Freight','Load #007314','Total Carrier Pay $1,250.00']);
+// A broker reference without the word "Load" requires a human identity check.
+const manual=await fixtureFile(506,'ratecon',['Rate confirmation','Lakeview Freight','Reference 007314','Total Carrier Pay $1,250.00']);
+manual.doc.file_name='semail.pdf';
 const wrong=await fixtureFile(504,'ratecon',['Rate confirmation','Lakeview Freight','Load #007315','Total Carrier Pay $1,250.00']);
 const invoice=await fixtureFile(505,'invoice',['Invoice NEX-007314','Load #007314','Total $1,250.00']);
 const readOnly=new Set(['rr_company_my_offices','rr_lease_open_driver_workspace','rr_driver_notices',
@@ -37,6 +40,8 @@ async function scenario(browser,width,existing=false){
   const {page,stops}=office;
   page.setDefaultTimeout(15000);
   const docs=[approved,pending],writes=[],unexpected=[];
+  const selectedRate=existing==='manual'?manual:rate;
+  let readBack=false,staleRead=existing==='stale';
   const coverage=[{delivery:1,document_id:approved.doc.id}];
   const draft={load_id:load.id,load_number:load.load_number,broker_name:load.broker_name,driver_name:'Fixture driver',
     draft_id:id(620),status:'pending_review',updated_at:stamp,gross_cents:null,invoice_number:null,
@@ -73,7 +78,12 @@ async function scenario(browser,width,existing=false){
     if(req.method()==='GET'&&name==='rr_lease_documents'){
       assert.ok(url.searchParams.get('load_id')?.includes(load.id));
       const kinds=url.searchParams.get('kind');
-      return reply(docs.map(f=>f.doc).filter(d=>!kinds||kinds.includes(d.kind)));
+      const results=docs.map(f=>f.doc).filter(d=>!kinds||kinds.includes(d.kind));
+      if(results.some(d=>d.id===selectedRate.doc.id)){
+        if(staleRead)return reply(results.map(d=>d.id===selectedRate.doc.id?{...d,sha256:wrong.doc.sha256}:d));
+        readBack=true;
+      }
+      return reply(results);
     }
     if(name==='rr_lease_driver_route')return reply([{...stops[0],doneAt:stamp},{...stops[1],doneAt:stamp,
       pods:[approved,pending].map(({doc})=>({id:doc.id,name:doc.file_name,attachedAt:stamp,original:true}))}]);
@@ -90,11 +100,11 @@ async function scenario(browser,width,existing=false){
       assert.equal(req.method(),'POST');
       assert.match(req.headers().authorization||'',/^Bearer /);
       assert.deepEqual(req.postDataJSON(),{p_load_id:load.id,p_load_number:load.load_number,p_gross_cents:load.gross_cents,
-        p_total:1,p_file_name:rate.doc.file_name,p_sha256:rate.doc.sha256,p_base64:rate.bytes.toString('base64')});
+        p_total:1,p_file_name:selectedRate.doc.file_name,p_sha256:selectedRate.doc.sha256,p_base64:selectedRate.bytes.toString('base64')});
       assert.equal(docs.length,2,'Never replace an existing document.');
       writes.push(name);
-      docs.push(rate);
-      return reply(rate.doc.id);
+      docs.push(selectedRate);
+      return reply(selectedRate.doc.id);
     }
     if(name==='rr_lease_download_chunk'||name==='rr_lease_pod_workflow_original'){
       const body=req.postDataJSON(),f=docs.find(f=>f.doc.id===body.p_document_id);
@@ -104,7 +114,7 @@ async function scenario(browser,width,existing=false){
       return reply(name==='rr_lease_download_chunk'?base64:{...f.doc,base64});
     }
     if(name==='rr_company_confirm_rate'){
-      assert.deepEqual(req.postDataJSON(),{p_load_id:load.id,p_document_id:rate.doc.id,p_sha256:rate.doc.sha256,
+      assert.deepEqual(req.postDataJSON(),{p_load_id:load.id,p_document_id:selectedRate.doc.id,p_sha256:selectedRate.doc.sha256,
         p_gross_cents:load.gross_cents,p_total:1});
       writes.push(name);
       draft.gross_cents=load.gross_cents;
@@ -163,12 +173,47 @@ async function scenario(browser,width,existing=false){
     await page.getByText('Load number mismatch. Choose the rate confirmation for #'+load.load_number+'.',{exact:true}).waitFor();
     assert.equal(await page.getByRole('button',{name:'Attach rate con',exact:true,disabled:false}).count(),0);
     assert.deepEqual(writes,[],'A mismatched file must never be uploaded.');
-    await choose(rate);
-    await button('Attach rate con').waitFor();
+    await choose(selectedRate);
+    await page.getByText('PDF selected',{exact:true}).waitFor();
+    await page.getByRole('status').filter({hasText:/Not saved yet.*Attach rate con/i}).waitFor();
+    await page.getByText(selectedRate.doc.file_name,{exact:true}).first().waitFor();
+    assert.equal(await page.getByText('Missing PDF',{exact:true}).count(),0);
+    assert.equal(await page.getByText(/Missing rate confirmation\./).count(),0);
+    const attach=button('Attach rate con');
+    await attach.waitFor();
+    if(existing==='manual'){
+      assert.ok(await attach.isDisabled(),'Unverified broker references require review');
+      await page.getByText(/Check the box above to enable Attach rate con/).waitFor();
+      await tap('Preview rate con');
+      const reader=page.getByRole('dialog');
+      await reader.getByRole('img',{name:/Page 1 of 1/}).waitFor();
+      await reader.getByRole('button',{name:'Close',exact:true}).tap();
+      await reader.waitFor({state:'hidden'});
+      const review=page.getByRole('checkbox',{name:/I checked the load number and rate/i});
+      assert.equal(await review.isChecked(),false,'Opening the preview must not confirm the manual check');
+      assert.ok(await attach.isDisabled());
+      await review.check();
+    }
     await fits();
     assert.deepEqual(writes,[],'Picking the correct file does not confirm attachment.');
-    await tap('Attach rate con');
+    assert.ok(await attach.isEnabled());
+    await attach.evaluate(node=>{node.click();node.click();});
+    const saved=page.getByRole('status').filter({hasText:'Saved · Rate confirmation · #'+load.load_number});
+    if(staleRead){
+      await page.getByRole('alert').filter({hasText:/Could not confirm the saved PDF/}).waitFor();
+      assert.equal(await saved.count(),0);
+      for(const action of ['Add rate con','Attach rate con','Check'])assert.equal(await button(action).count(),0);
+      assert.deepEqual(writes,['rr_company_attach_ratecon']);
+      staleRead=false;
+      await tap('Check again');
+    }
+    await saved.getByText('Saved',{exact:true}).waitFor();
     await button('Check').waitFor();
+    assert.ok(readBack,'The selected rate must be on file before the rate can be checked');
+    await saved.getByText(selectedRate.doc.file_name,{exact:true}).waitFor();
+    assert.equal(await page.getByText('Rate verified',{exact:true}).count(),0);
+    assert.equal(await page.getByText('PDF selected',{exact:true}).count(),0);
+    assert.equal(await button('Attach rate con').count(),0);
     assert.deepEqual(writes,['rr_company_attach_ratecon'],'Attaching a file must not approve it.');
     assert.equal(await button('Add rate con').count(),0);
     await tap('Check');
@@ -198,6 +243,8 @@ async function scenario(browser,width,existing=false){
 const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
 try{
   for(const width of [375,320])await scenario(browser,width);
+  await scenario(browser,320,'manual');
+  await scenario(browser,375,'stale');
   await scenario(browser,375,'unlisted');
   await scenario(browser,375,'filed');
   await scenario(browser,320,'no-draft');

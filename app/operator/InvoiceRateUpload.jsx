@@ -8,7 +8,7 @@ import {usd} from './portalData.js';
 import css from './invoiceReview.module.css';
 
 // Filing the original and confirming the agreed rate are separate decisions.
-export default function InvoiceRateUpload({client,load,total,onAttached}){
+export default function InvoiceRateUpload({client,load,total,onAttached,onStage}){
   const picker=useRef(null),lock=useRef(false),reading=useRef(null);
   const [access,setAccess]=useState('checking'),[busy,working]=useState(''),[problem,warn]=useState('');
   const [choice,choose]=useState(null),[preview,view]=useState(false),[confirmed,check]=useState(false);
@@ -19,6 +19,10 @@ export default function InvoiceRateUpload({client,load,total,onAttached}){
     }).catch(()=>{if(live)setAccess('check');});
     return ()=>{live=false;reading.current?.abort();};
   },[client,load.id]);
+  useEffect(()=>{
+    onStage(busy|| (choice?'PDF selected':''));
+    return ()=>onStage('');
+  },[busy,choice,onStage]);
   function clear(){choose(null);check(false);warn('');}
   async function select(e){
     const file=e.currentTarget.files?.[0];
@@ -51,20 +55,23 @@ export default function InvoiceRateUpload({client,load,total,onAttached}){
   }
   async function attach(){
     if(!choice||access!=='ready'||lock.current||(choice.manual&&!confirmed))return;
-    lock.current=true;working('Attaching PDF…');warn('');
+    lock.current=true;working('Saving PDF…');warn('');
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),60000);
     try{
       const bytes=new Uint8Array(await choice.file.arrayBuffer()),parts=[];
       for(let i=0;i<bytes.length;i+=16384)parts.push(String.fromCharCode(...bytes.subarray(i,i+16384)));
       const {data,error}=await client.rpc('rr_company_attach_ratecon',{p_load_id:load.id,p_load_number:load.load_number,
-        p_gross_cents:load.gross_cents,p_total:total,p_file_name:choice.file.name,p_sha256:choice.hash,p_base64:btoa(parts.join(''))});
+        p_gross_cents:load.gross_cents,p_total:total,p_file_name:choice.file.name,p_sha256:choice.hash,p_base64:btoa(parts.join(''))}).abortSignal(controller.signal);
       if(error||typeof data!=='string'||!/^[a-f0-9-]{36}$/.test(data)){
         if(error?.code==='42501')throw Error('Open this load as the carrier owner.');
         if(error?.code==='22023'||error?.code==='40001')throw Error(error.message);
         throw Error('Could not verify the attachment. Refresh this load before trying again.');
       }
-      onAttached();
+      working('Checking saved PDF…');
+      onAttached(data,choice.hash);
     }catch(err){warn(err.message||'Refresh and check the load documents.');}
-    finally{lock.current=false;working('');}
+    finally{clearTimeout(timeout);lock.current=false;working('');}
   }
   if(access!=='ready')return <small role="status">{access==='checking'?'Checking invoice status…':
     access==='owner'?'The carrier owner can attach this signed PDF.':'Refresh and check the previous submission before attaching a PDF.'}</small>;
@@ -79,7 +86,8 @@ export default function InvoiceRateUpload({client,load,total,onAttached}){
         I checked the load number and rate on this signed PDF.
       </label>}
       <button type="button" className={css.primary} disabled={!!busy||(choice.manual&&!confirmed)} onClick={attach}>Attach rate con</button>
-      <small>After attaching, open the original to confirm the rate.</small>
+      {!busy&&<small>{choice.manual&&!confirmed?'Check the box above to enable Attach rate con.':
+        'Tap Attach rate con to save this PDF to the load.'}</small>}
       {preview&&<CompanyDocumentViewer previewOnly file={choice.file} onClose={()=>view(false)}/>}
     </>}
     <button type="button" className={choice?'':css.primary} disabled={!!busy} onClick={()=>picker.current?.click()}>
