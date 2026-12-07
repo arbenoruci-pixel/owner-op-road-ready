@@ -2,6 +2,7 @@
 
 import React, {useEffect, useState} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
+import {SavedRelayLoads} from './RelayImport.jsx';
 import {money} from './Step3Workspace.jsx';
 import PayPdfViewer, {loadPayPdf} from './PayPdfViewer.jsx';
 import {isSettlementDraft} from './relayPayPeriod.js';
@@ -34,6 +35,7 @@ function RelayDetail({period, operatorId}) {
   const rows = [];
   if (gross != null) rows.push(['Gross', gross]);
   if (breakdown) rows.push([breakdown.feeLabel, breakdown.fee], ['Insurance', breakdown.insurance], ['ELD', breakdown.eld]);
+  if (breakdown?.recovery) rows.push(['Duplicate payment recovery', breakdown.recovery]);
   return <section className={css.detail} aria-label="Amazon Relay settlement">
     <p className={css.source}>Amazon Relay</p>
     {net != null && <div className={css.hero}>
@@ -45,6 +47,7 @@ function RelayDetail({period, operatorId}) {
       <div key={label}><dt>{label}</dt><dd>{money(amount).replace(/^-/, '−')}</dd></div>
     )}</dl>}
     {draft && <PayPdfViewer operatorId={operatorId} documentId={draft.id} cachedBlob={blob} className={css.primary}/>}
+    <SavedRelayLoads operatorId={operatorId} period={period}/>
     <PayPdfViewer operatorId={operatorId} documentId={report.id}
       label="Open Amazon report" heading="Amazon report" className={draft ? css.secondary : css.primary}/>
   </section>;

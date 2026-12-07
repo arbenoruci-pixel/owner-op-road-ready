@@ -20,3 +20,14 @@ test('skips mismatched invoices, inconsistent totals and unsupported layouts', (
     [...text,'Gross invoice'],text.map(x=>x==='$0.00'?'not known':x)])
     assert.equal(relayDraftBreakdown(items(changed),period),null);
 });
+test('counts a separately labeled duplicate payment recovery exactly once', () => {
+  const lines = [...text];
+  lines[2] = '$0.00';
+  lines.splice(-1,0,'Duplicate payment recovery','-$620.00');
+  const zero = {...period,netCents:0};
+  assert.equal(relayDraftBreakdown(items(lines),zero).recovery,-62000);
+  for (const changed of [...['$620.00', '-$619.99', ''].map(amount => lines.map(x => x === '-$620.00' ? amount : x)),
+    [...lines,'Duplicate payment recovery','-$620.00']]) {
+    assert.equal(relayDraftBreakdown(items(changed),zero),null);
+  }
+});

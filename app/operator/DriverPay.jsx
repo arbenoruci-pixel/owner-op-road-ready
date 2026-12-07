@@ -12,6 +12,7 @@ import WeekSummaryPdf from './WeekSummaryPdf.jsx';
 import detailCss from './relayWeekDetail.module.css';
 import {PayInboxRows, usePayInboxNavigation, useRelayPayPeriods} from './PayInboxNavigation.jsx';
 import {settlementInbox} from './payInbox.js';
+import RelayImport from './RelayImport.jsx';
 import RelayWeekDetail from './RelayWeekDetail.jsx';
 import {WalletProof} from './OperatorWallet.jsx';
 import css from './payWallet.module.css';
@@ -142,7 +143,8 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
   const payments = useRead(() => allRows(() => client.from('rr_lease_settlements')
     .select('id,status,paid_at,payment_reference,payment_amount_cents').eq('operator_id', operator.id)
     .eq('status','paid').order('id')), [client, operator.id, refresh]);
-  const relayReports = useRelayPayPeriods(client,operator.id,refresh);
+  const [importRevision,bumpImport] = React.useReducer(n=>n+1,0);
+  const relayReports = useRelayPayPeriods(client,operator.id,refresh+'-'+importRevision);
   const transfers = useRead(() => allRows(() => client.from('rr_lease_wallet_documents')
     .select('id,title,issued_on').eq('operator_id', operator.id).eq('category', 'expense_receipt')
     .like('slot_key', 'payment.%').eq('is_current', true).eq('is_ready', true)
@@ -187,6 +189,9 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
     </details>}
   </div>;
   return <div className={css.screen}>{!company && <h2 className={css.inboxTitle}>Weekly pay</h2>}
+    {company && viewerId && viewerId===operator.carrier_user_id && operator.workspace_kind==='leased' &&
+      (relayReports.value?.periods.length>0 || importRevision>0) &&
+      <RelayImport key={operator.id} operator={operator} onSaved={bumpImport}/>}
     <section><PayInboxRows showCount={company && !loading && !weeks.error && !relayReports.error} rows={loading ? [] : rows} seen={seen} openWeek={openWeek}>{errors}
       {loading && <p role="status">Loading pay…</p>}
       {!loading && !rows.length && !work.error && !weeks.error && !relayReports.error && <p>No settlements yet.</p>}
