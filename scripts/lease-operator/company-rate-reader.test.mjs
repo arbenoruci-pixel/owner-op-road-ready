@@ -111,3 +111,74 @@ test('an unreadable scanned region below selectable text is disclosed without lo
   const out=await readCompanyRate(new File([await pdf.save()],'hybrid.pdf',{type:'application/pdf'}));
   assert.match(out.pageText[0],/TEST-1234/);assert.ok(out.warnings.some(w=>w.includes('Page 1')));
 });
+
+const numbered=(n,kind,place,street,city,ref,hours)=>[
+  kind+' (Stop '+n+')',place,kind.split(' ')[0]+' References:',street,'Instructions:',city,
+  'Pickup/Delivery Number: '+ref,'Expected Date: 01/10/2027','Shipping/Receiving Hours: '+hours,'Appointment Required: No','Shipment Information',
+];
+const route=[
+  'Carrier Rate and Load Confirmation','Fixture Freight, Inc. (Global Default)','10 Test Rd','Chicago, IL 60601',
+  'Sample Agent','(312) 555-0112 (phone)','agent@example.test','Load Number: 001234',
+  'Carrier: Fixture Carrier LLC','Contact: carrier@example.test','Cargo Value: USD 95,000.00','Customer Reference Number: 1188',
+  ...numbered(1,'Shipper Pickup','First Mill','1 Main St','Chicago, IL US 60601','0010','07:00-14:00'),
+  ...numbered(2,'Shipper Pickup','Second Mill','2 North Ave','Racine, WI US 53403','0011','09:00-16:00'),
+  ...numbered(3,'Consignee Delivery','Example Motors','3 Lake Dr','Madison, WI US 53703','R-13','10:00-17:00'),
+];
+const fees=['Carrier Fees','Description','Cost','Net Freight Charges','USD 2,225.10','Total Cost','USD 2,225.10'];
+const termsPage=['RATE CONFIRMATION AGREEMENT FOR FIXTURE FREIGHT, INC.',
+  'POD & backup docs must be submitted to pod@example.test within 18 hours or a deduction will be','taken from the carrier rate.',
+  'The rate includes loading,','detention, storage, and other charges.',
+  'To collect detention carrier must notify dispatch within 90 minutes of','arrival and document delays on the BOL.',
+  'Check calls must be made by 10 AM.','Failure to maintain tracking may result in a $50 fee.'];
+const pageOf=lines=>({observations:[textObservation(lines.join('\n'),{source:'pdf-text-layer'})]});
+const parseCombined=(first=route,second=fees)=>parseCompanyRatePages([pageOf(first),pageOf([...second,...termsPage])]);
+
+test('combined carrier confirmation reads numbered pickups and the separate carrier fee table in a signed packet',async()=>{
+  let y=.02;
+  const cells=route.map(text=>{
+    const right=/References:|^Instructions:|^Pickup\/Delivery Number:/.test(text);
+    if(!right)y+=.026;
+    return {text,box:{x:right ? .52 : .06,y,width:.4}};
+  });
+  const v=await readCompanyRate(await pdfFile([cells,[...fees,...termsPage],['Payments','billing@example.test'],
+    ['Certificate of Completion','Rate Confirmation ID: 901999','signer@example.test']]));
+  assert.equal(v.identifiedRate,true);assert.equal(v.loadNumber,'001234');assert.equal(v.broker,'Fixture Freight, Inc.');
+  assert.equal(v.brokerEmail,'agent@example.test');assert.equal(v.brokerPhone,'(312) 555-0112');
+  assert.equal(v.gross,'2225.10');assert.equal(v.pickup,'1 Main St, Chicago, IL 60601');assert.equal(v.pickupPlace,'First Mill');
+  assert.equal(v.pu,'0010');assert.equal(v.del,'R-13');assert.equal(v.delivery,'3 Lake Dr, Madison, WI 53703');
+  assert.equal(v.deliveryPlace,'Example Motors');assert.match(v.deliveryWindow,/10:00-17:00/);
+  assert.equal(v.pickupAt,'');assert.equal(v.deliveryAt,'');assert.equal(v.pickupTz,'');
+  assert.deepEqual(v.extraStops,[{kind:'pickup',place:'Second Mill',address:'2 North Ave, Racine, WI 53403',
+    reference:'0011',schedule:'01/10/2027 · 09:00-16:00 · Appointment Required: No',detail:''}]);
+  assert.match(v.detention,/90 minutes of arrival.*BOL\./);assert.doesNotMatch(v.detention,/storage/);
+  assert.match(v.podDeadline,/18 hours.*carrier rate\./);assert.match(v.tracking,/\$50/);assert.match(v.steps,/10 AM/);
+});
+
+test('combined layout keeps unverified totals, contacts and out-of-order stops out of the draft',()=>{
+  assert.equal(parseCombined(route,['Total Cost','USD 95,000.00']).gross,'');
+  for(const title of ['Customer Fees','Customer Rate','Customer Billing','Service Summary'])
+    assert.equal(parseCombined(route,[...fees.slice(0,5),title,'Total Cost','USD 95,000.00']).gross,'');
+  assert.equal(parseCombined(route,[...fees,'Total Carrier Pay $1000.00']).gross,'');
+  assert.equal(parseCombined(route,fees.map(s=>s.replace('USD','CAD'))).gross,'');
+  assert.equal(parseCombined(route.filter(s=>!s.includes('agent@'))).brokerEmail,'');
+  assert.equal(parseCombined(route.map(s=>s.replace('agent@','billing@'))).brokerEmail,'');
+  assert.equal(parseCombined(route.map(s=>s.replace('Fixture Freight','Another Company'))).broker,'');
+  const reversed=parseCombined(route.map(s=>s.replace('Shipper Pickup (Stop 1)','Consignee Delivery (Stop 1)')));
+  assert.equal(reversed.pickup,'');assert.equal(reversed.delivery,'');
+  const missing=parseCombined(route.map(s=>s.replace('Stop 2','Stop 4')));
+  assert.equal(missing.extraStops.length,0);assert.equal(missing.pickup,'');assert.match(missing.warnings.join(' '),/stop numbers/);
+  for(const extra of [['BILL OF LADING'],['INVOICE # 9012'],['Load Number: 004400'],['Rate Confirmation','Load # ABC-102']]){
+    const bad=parseCombined([...route,...extra]);assert.equal(bad.invalidDocument,true);assert.equal(bad.identifiedRate,false);
+  }
+});
+
+test('the same route observed twice on a hybrid PDF is shown once, with OCR-only identity conflicts flagged',()=>{
+  const first=pageOf(route);
+  const duplicate=textObservation(route.join('\n'),{id:'scan',source:'existing-phone-ocr'});
+  for(const line of duplicate.lines)line.confidence=.96;
+  first.observations.push(duplicate);
+  const packet=()=>parseCompanyRatePages([first,pageOf([...fees,...termsPage])]);
+  const result=packet();assert.equal(result.extraStops.length,1);assert.equal(result.loadNumber,'001234');assert.equal(result.gross,'2225.10');
+  duplicate.lines.find(l=>l.text.startsWith('Load Number')).text='Load Number: 9999';
+  assert.equal(packet().invalidDocument,true);
+});
