@@ -172,15 +172,15 @@ function ActionIcon({mail = false}) {
   </svg>;
 }
 
-function ArrivalEmailSheet({client, load, route, stop, label, at, synced, open, close, status, automaticBrokerNotice}) {
+function ArrivalEmailSheet({client, load, route, stop, label, at, synced, open, close, status}) {
   const dialog = useRef(null);
   const facility = stop.kind === 'pickup' ? 'Shipper' : 'Receiver';
   const assigned = brokerEmail(load);
   const listedFacility = facilityEmail(stop);
-  const [recipientRole, setRecipientRole] = useState(automaticBrokerNotice ? 'facility' : 'broker');
+  const [recipientRole, setRecipientRole] = useState('broker');
   const [enteredAddress, setEnteredAddress] = useState(null);
   const facilityAddress = enteredAddress ?? listedFacility;
-  const isBroker = !automaticBrokerNotice && recipientRole === 'broker';
+  const isBroker = !listedFacility || recipientRole === 'broker';
   const draft = arrivalEmail(load, stop, label, at, isBroker ? assigned : facilityAddress);
   const pods = arrivalPods(route || [stop], stop, isBroker ? 'broker' : 'facility');
   // Office mail uses the verified route stop. The navigation address shown
@@ -207,10 +207,10 @@ function ArrivalEmailSheet({client, load, route, stop, label, at, synced, open, 
         <span>{label} · {stopArrivalTime(at, stop.zone)}</span>
         {status && <small role="status">{status}</small>}
       </div>
-      <div role="group" aria-label="Email recipient" className={css.recipientChoice}>
-        {!automaticBrokerNotice && <button type="button" aria-pressed={isBroker} onClick={() => setRecipientRole('broker')}>Assigned broker</button>}
+      {listedFacility && <div role="group" aria-label="Email recipient" className={css.recipientChoice}>
+        <button type="button" aria-pressed={isBroker} onClick={() => setRecipientRole('broker')}>Assigned broker</button>
         <button type="button" aria-pressed={!isBroker} onClick={() => setRecipientRole('facility')}>{facility}</button>
-      </div>
+      </div>}
       {isBroker ? assigned && <p className={css.recipientAddress}>To: {assigned}</p>
         : <label>{facility} email
           <input type="email" autoCapitalize="none" autoCorrect="off" spellCheck={false}
@@ -256,7 +256,7 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
   const arrivedAt = stop.arrivedAt || pending?.arrivedAt || saved?.arrivedAt;
   const notice = stop.officeNotice || pending?.officeNotice || saved?.officeNotice;
   const reportedAt = arrivedAt || pending?.reportedAt;
-  const showEmail = Boolean(reportedAt && !stop.arrivalNeedsReview && pending?.state !== 'review');
+  const arrivalReady = Boolean(reportedAt && !stop.arrivalNeedsReview && pending?.state !== 'review');
   const officeStatus = arrivedAt ? noticeStatus[notice] : pending?.state === 'review' ? pending.reason :
     pending?.durable === false ? 'Keep RoadReady open. This phone could not save the arrival for later sync.' :
       pending?.state === 'local' ? 'Saved on this phone · dispatch not yet notified.' : 'Saved on this phone · dispatch confirmation pending.';
@@ -308,14 +308,17 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
   const useTerminal = Boolean(Object.hasOwn(stop,'terminalRules') && !stop.arrivalNeedsReview && (reportedAt || available));
   const brokerNotice = stop.brokerArrivalNotice || saved?.brokerArrivalNotice || pending?.brokerArrivalNotice;
   const brokerStatus = ({queued:'Broker arrival email queued.',submitted:'Broker arrival email submitted.',review:'Broker arrival email needs office review.',missing:brokerEmail(load)?'Broker email was missing at arrival. A contact is now available.':'Broker email missing · ask dispatch.'})[brokerNotice];
-  const automaticBrokerNotice = Boolean(brokerNotice || pending?.autoBrokerArrival);
+  const facilityNotice = stop.facilityArrivalNotice || saved?.facilityArrivalNotice || pending?.facilityArrivalNotice;
+  const facilityStatus = ({queued:'queued.',submitted:'submitted.',review:'needs office review.'})[facilityNotice];
+  // Current arrivals use the server queue. Keep the manual draft for older office-only receipts.
+  const manualArrival = arrivalReady && !brokerNotice && !facilityNotice && !pending?.autoBrokerArrival && !stop.autoBrokerArrivalEnabled;
   const arrivalDetails=<>
-    {showEmail && <>
+    {manualArrival && <>
       <button type="button" className={css.emailAction} ref={mailLauncher} disabled={readOnly} aria-haspopup="dialog" onClick={() => setMailOpen(true)}>
-        <ActionIcon mail/> {automaticBrokerNotice ? 'Email '+facility : 'Email arrival update'}
+        <ActionIcon mail/> Email arrival update
       </button>
       {!readOnly && <ArrivalEmailSheet client={client} load={load} route={route} stop={stop} label={label}
-        at={reportedAt} synced={Boolean(arrivedAt)} open={mailOpen} close={closeEmail} status={officeStatus} automaticBrokerNotice={automaticBrokerNotice}/>}
+        at={reportedAt} synced={Boolean(arrivedAt)} open={mailOpen} close={closeEmail} status={officeStatus}/>}
     </>}
     {pickupWizard ? pickupContacts : quickTools}
     {reportedAt && !useTerminal && finish}
@@ -323,6 +326,7 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
       <strong>{arrivedAt ? 'Arrived' : 'Arrival reported'} · {stopArrivalTime(reportedAt, stop.zone)}</strong>
       {officeStatus && <small>{officeStatus}</small>}
       {brokerStatus && <small>{brokerStatus}</small>}
+      {facilityStatus && <small>{stop.kind === 'pickup' ? 'Shipper' : 'Receiver'} arrival email {facilityStatus}</small>}
     </div>}
   </>;
   if (!reportedAt && !available && !items.length && !stop.arrivalNeedsReview) return <>{quickTools}{finish}</>;
@@ -357,7 +361,7 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
       <InstructionActions item={priority} load={load} stop={stop} readOnly={readOnly}/>
     </section>}
     <div className={css.stopFollowUp}>
-      {showEmail && !readOnly && canArrive && !stop.doneAt && !stop.terminalProgress?.handledAt && !stop.pods?.length && <DetentionReminder
+      {arrivalReady && !readOnly && canArrive && !stop.doneAt && !stop.terminalProgress?.handledAt && !stop.pods?.length && <DetentionReminder
         load={load} stop={stop} label={label} recordedAt={stop.terminalProgress?.checkedInAt || reportedAt} synced={Boolean(arrivedAt)} onCheckInTime={setDetentionCheckIn}/>}
     </div>
     {!reportedAt && !useTerminal && finish}

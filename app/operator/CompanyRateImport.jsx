@@ -1,5 +1,6 @@
 'use client';
 import React,{useEffect,useRef,useState} from 'react';
+import {ArrivalContactGroup} from './ArrivalContactField.jsx';
 import CompanyDocumentViewer from './CompanyDocumentViewer.jsx';
 import {checkRateFile,dispatchDraft,dispatchDrivers,sendRate,stopFromReading,terms,verifyRate,zones} from './companyRateDispatch.js';
 import s from './companyRateImport.module.css';
@@ -9,15 +10,15 @@ function Field({label,name,value,area=false,...props}){
   return <label>{label}<Control name={name} defaultValue={value||''} {...props}/></label>;
 }
 
-function Stop({prefix,stop,title,children}){
+function Stop({prefix,stop,title,children,updateContact}){
   const ref=prefix==='pickup'?'pu':prefix==='delivery'?'del':prefix+'Ref';
   return <div className={s.block}>
     <div className={s.row}><strong>{title}</strong>{children}</div>
     <div className={s.grid}>
-      <Field label="Facility" name={prefix+'Place'} value={stop.place}/>
+      <Field label="Facility" name={prefix+'Place'} value={stop.place} onChange={e=>updateContact(prefix,{place:e.target.value,arrivalNotifyEmail:''})}/>
       <Field label="Reference number" name={ref} value={stop.reference} maxLength={200}/>
     </div>
-    <Field label="Street, city, state and ZIP" name={prefix} value={stop.address} required maxLength={1000}/>
+    <Field label="Street, city, state and ZIP" name={prefix} value={stop.address} required maxLength={1000} onChange={e=>updateContact(prefix,{address:e.target.value,arrivalNotifyEmail:''})}/>
     <Field label="Window as printed" name={prefix+'Window'} value={stop.schedule}/>
     <div className={s.grid}>
       <Field label="Appointment, local time" name={prefix+'At'} type="datetime-local" value={stop.wall}/>
@@ -72,15 +73,22 @@ function PageCheck({client,file,pages,onWorking,disabled}){
 export default function CompanyRateImport({client,operators,ownerId,done}){
   const [file,setFile]=useState(null),[data,setData]=useState(null),[preview,setPreview]=useState(false);
   const [extra,setExtra]=useState([]),[driver,setDriver]=useState(''),[working,setWorking]=useState(false);
+  const [contacts,setContacts]=useState({});
   const [receipt,setReceipt]=useState(null),[confirmed,setConfirmed]=useState(null);
   const [phase,setPhase]=useState(''),[error,setError]=useState('');
   const chooser=useRef(null),next=useRef(0),active=useRef(null),top=useRef(null);
   const drivers=dispatchDrivers(operators,ownerId);
+  const pickup=data&&stopFromReading(data,'pickup'),delivery=data&&stopFromReading(data,'delivery');
+  const contactStops=data&&[{...pickup,key:'pickup'},...extra,{...delivery,key:'delivery'}].map(
+    ({key,kind,address,place})=>({key,kind,address,place,...contacts[key]}));
+  function updateContact(key,patch){
+    setContacts(previous=>({...previous,[key]:{...previous[key],...patch}}));
+  }
   useEffect(()=>()=>active.current?.abort(),[]);
   function reset(){
     active.current?.abort();active.current=null;
     setFile(null);setData(null);setError('');setPhase('');setWorking(false);setDriver('');
-    setExtra([]);setPreview(false);setReceipt(null);setConfirmed(null);
+    setExtra([]);setContacts({});setPreview(false);setReceipt(null);setConfirmed(null);
   }
   function makeStop(stop){return {...stop,key:'extra'+next.current++};}
   async function open(input){
@@ -153,14 +161,16 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
                 <Field name="brokerEmail" label="Broker email" type="email" value={data.brokerEmail}/>
                 <Field name="brokerPhone" label="Broker phone" type="tel" value={data.brokerPhone}/>
               </div>
+              <ArrivalContactGroup stops={contactStops}
+                onChange={(i,value)=>updateContact(contactStops[i].key,{arrivalNotifyEmail:value})}/>
             </div>
-            <Stop prefix="pickup" stop={stopFromReading(data,'pickup')} title="First pickup"/>
-            {extra.map((stop,i)=><Stop key={stop.key} prefix={stop.key} stop={stop} title={'Stop '+(i+2)+' · '+(stop.kind==='pickup'?'Pickup':'Delivery')}>
+            <Stop prefix="pickup" stop={pickup} updateContact={updateContact} title="First pickup"/>
+            {extra.map((stop,i)=><Stop key={stop.key} prefix={stop.key} stop={stop} updateContact={updateContact} title={'Stop '+(i+2)+' · '+(stop.kind==='pickup'?'Pickup':'Delivery')}>
               <button type="button" onClick={()=>setExtra(extra.filter(t=>t.key!==stop.key))}>Remove stop</button>
             </Stop>)}
             <div className={s.row}>{['pickup','delivery'].map(kind=><button type="button" key={kind} disabled={extra.length>=46}
               onClick={()=>setExtra([...extra,makeStop({kind})])}>Add {kind}</button>)}</div>
-            <Stop prefix="delivery" stop={stopFromReading(data,'delivery')} title="Final delivery"/>
+            <Stop prefix="delivery" stop={delivery} updateContact={updateContact} title="Final delivery"/>
             <div className={s.block}>
               <Field name="steps" label="Driver instructions and penalties" area value={data.steps} maxLength={2000}/>
               <Field name="reeferInstructions" label="Temperature and reefer instructions" area value={data.reeferInstructions} maxLength={2000}/>

@@ -1,3 +1,4 @@
+import {arrivalContact} from './arrivalContact.js';
 import {dispatchMileage} from './tripMileage.js';
 import {sourceKind} from './stopPresentation.js';
 import {brokerEmail} from './stopGuide.js';
@@ -16,7 +17,7 @@ export function companyLoadDraft(load,route) {
     mileage:{loaded:clean(mileage.loaded),empty:clean(mileage.empty)},
     ...Object.fromEntries(Object.keys(loadFieldsEdit).map(k=>[k,clean(load[k])])),
     rules:Object.fromEntries(Object.keys(ruleFields).map(k=>[k,clean(rules[k])])),
-    stops:route.map(s=>Object.fromEntries(Object.keys(stopFields).map(k=>[k,clean(s[k])]))),
+    stops:route.map(s=>Object.fromEntries([...Object.keys(stopFields),'arrivalNotifyEmail'].map(k=>[k,clean(s[k])]))),
     notes:(load.steps||[]).map(s=>clean(s?.detail)),
     extra:'',
   };
@@ -46,16 +47,37 @@ export function dispatchChanges(load,route,draft) {
   if(JSON.stringify(draft.stops)!==JSON.stringify(original.stops)){
     const sourceIndexes={pickup:[],delivery:[]};
     steps.forEach((s,i)=>{const kind=sourceKind(s);if(kind)sourceIndexes[kind].push(i);});
+    const routeChanged=draft.stops.some((row,i)=>Object.keys(stopFields).some(k=>row[k]!==original.stops[i][k]));
     let prepend,append;
     const lastDrop=route.filter(s=>s.kind==='delivery').at(-1);
     route.forEach((stop,i)=>{
       const fields=draft.stops[i], kind=stop.kind;
       const idx=sourceIndexes[kind][stop.number-1], source=steps[idx]||{};
+      const label=(kind==='pickup'?'Pickup':'Delivery')+' '+stop.number;
+      const emailChanged=fields.arrivalNotifyEmail!==original.stops[i].arrivalNotifyEmail;
+      const email=emailChanged?arrivalContact(fields.arrivalNotifyEmail,label):source.arrivalNotifyEmail;
+      // An email-only edit must leave all other stops and their original instructions intact.
+      if(!routeChanged){
+        if(!emailChanged)return;
+        if(idx!==undefined){
+          steps[idx]={...source};
+          if(email)steps[idx].arrivalNotifyEmail=email;
+          else delete steps[idx].arrivalNotifyEmail;
+          return;
+        }
+        if(!fields.address)throw Error('Check the address for '+label+'.');
+        const contact={kind,title:label,address:fields.address,detail:fields.address,arrivalNotifyEmail:email};
+        if(kind==='pickup')prepend=contact;
+        else append=contact;
+        return;
+      }
       const duplicate=stop.address!=null && route.some(other=>other!==stop && other.kind===kind && other.address?.toLowerCase()===stop.address.toLowerCase());
       const identity=source.id || ((stop.address?.trim()||stop.place||'pending')+(duplicate?':'+[stop.place,stop.reference,stop.schedule,stop.at].filter(x=>x!=null).join('|'):''));
-      const record={...source,kind,id:identity,title:source.title || (kind==='pickup'?'Pickup':'Delivery')+' '+stop.number,
+      const record={...source,kind,id:identity,title:source.title || label,
         address:fields.address,place:fields.place,detail:fields.note,reference:fields.reference,schedule:fields.schedule,
         at:fields.at||null,zone:fields.zone||null};
+      if(email)record.arrivalNotifyEmail=email;
+      else delete record.arrivalNotifyEmail;
       if(fields.address!==original.stops[i].address) for(const key of ['street','city','state','zip'])delete record[key];
       if(fields.at && fields.at!==original.stops[i].at && (!/(Z|[+-]\d\d:\d\d)$/i.test(fields.at)||!Number.isFinite(Date.parse(fields.at))))throw Error('Enter the appointment with its UTC offset or Z.');
       if(idx!==undefined)steps[idx]=record;

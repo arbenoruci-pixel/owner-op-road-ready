@@ -1,4 +1,5 @@
 // Shared form-to-RPC contract for UI and signed-session integration tests.
+import {arrivalContact} from './arrivalContact.js';
 import { parseUSDCents } from '../../lib/rr-lease/intake-contract.js';
 import { base64Bytes } from './dotCache.js';
 const val=(f,k)=>String(f.get(k)??'').trim();
@@ -7,6 +8,13 @@ async function call(client,name,args){const {data,error}=await client.rpc(name,a
 export function reviewedDriverSteps(form) {
   const steps = [{title: 'Reviewed dispatch instructions', detail: val(form, 'steps')}];
   for (const [phase, title] of [['pickup', 'Pickup instructions'], ['delivery', 'Delivery instructions']]) {
+    const stopLabel = phase === 'pickup' ? 'Pickup 1' : 'Delivery 1';
+    const arrivalNotifyEmail = arrivalContact(form.get(phase + 'ArrivalNotifyEmail'), stopLabel);
+    if (arrivalNotifyEmail) {
+      const address = val(form, phase);
+      if (!address) throw Error('Check the address for ' + stopLabel + '.');
+      steps.push({kind: phase, title: stopLabel, address, detail: address, arrivalNotifyEmail});
+    }
     const detail = val(form, phase + 'Instructions');
     if (detail) steps.push({title, detail, appliesTo: phase});
     const notice = val(form, phase + 'DetentionNoticeMinutes');

@@ -69,7 +69,7 @@ export function arrivalQueue({userId, operatorId, client, storage, online, now =
       const {data:route, error} = await client.rpc('rr_lease_driver_route', {p_load_id:entry.loadId});
       if (!active || error || !Array.isArray(route)) return;
       const stop = route.find(s => s.key === entry.stopKey);
-      if (stop?.arrivedAt) { confirmed(key, {arrivedAt:stop.arrivedAt, officeNotice:stop.officeNotice, brokerArrivalNotice:stop.brokerArrivalNotice}); return; }
+      if (stop?.arrivedAt) { confirmed(key, {arrivedAt:stop.arrivedAt, officeNotice:stop.officeNotice, brokerArrivalNotice:stop.brokerArrivalNotice, facilityArrivalNotice:stop.facilityArrivalNotice}); return; }
       if (!stop || stop.doneAt || stop.pods?.length || stop.arrivalEnabled === false || stop.arrivalNeedsReview) {
         save({...entry, state:'review', reason:'The stop changed or closed. Confirm your arrival with dispatch.'});
         return;

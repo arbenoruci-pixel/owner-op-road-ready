@@ -1,5 +1,6 @@
 'use client';
 import React,{useEffect,useRef,useState} from 'react';
+import {ArrivalContactGroup} from './ArrivalContactField.jsx';
 import {usePortalClient} from './PortalSession.jsx';
 import {allRows,appointment,loadFields,loadOriginal,usd} from './portalData.js';
 import {Action,ReadState,docFields,rpc,useRead} from './Step3Workspace.jsx';
@@ -62,6 +63,10 @@ function EditLoad({load,route,onSaved,onCancel}) {
   const field=(label,value,set,options={})=><label key={label}>{label}
     {options.long?<textarea rows={3} value={value} onChange={e=>set(e.target.value)}/>:
       <input value={value} type={options.type||'text'} required={options.required} onChange={e=>set(e.target.value)}/>}</label>;
+  function setStop(i,key,value){
+    change({...draft,stops:draft.stops.map((row,j)=>j!==i?row:
+      {...row,[key]:value,...((key==='place'||key==='address')&&!route[i].arrivedAt&&!route[i].doneAt?{arrivalNotifyEmail:''}:{})})});
+  }
   async function save(e){
     e.preventDefault();if(lock.current)return;
     lock.current=true;setBusy(true);setError('');
@@ -81,10 +86,14 @@ function EditLoad({load,route,onSaved,onCancel}) {
             value={draft.mileage[k]} placeholder="Auto estimate" onChange={e=>change({...draft,mileage:{...draft.mileage,[k]:e.target.value}})}/></label>)}
       </details>
       <details><summary>Broker contact and requirements</summary>
-        {Object.entries(ruleFields).map(([k,label])=>field(label,draft.rules[k],v=>change({...draft,rules:{...draft.rules,[k]:v}}),{type:k==='brokerEmail'?'email':'text',long:!k.startsWith('broker')}))}
+        {Object.entries(ruleFields).map(([k,label])=><React.Fragment key={k}>
+          {field(label,draft.rules[k],v=>change({...draft,rules:{...draft.rules,[k]:v}}),{type:k==='brokerEmail'?'email':'text',long:!k.startsWith('broker')})}
+          {k==='brokerPhone'&&<ArrivalContactGroup stops={route.map((stop,i)=>({...stop,...draft.stops[i]}))}
+            onChange={(i,v)=>setStop(i,'arrivalNotifyEmail',v)}/>}
+        </React.Fragment>)}
       </details>
       {route.map((stop,i)=><details key={stop.key}><summary>{stopName(stop)} · {stop.place||stop.address||'Address pending'}</summary>
-        {Object.entries(stopFields).map(([k,label])=>field(label,draft.stops[i][k],v=>change({...draft,stops:draft.stops.map((row,j)=>j===i?{...row,[k]:v}:row)}),{long:k==='note'}))}
+        {Object.entries(stopFields).map(([k,label])=>field(label,draft.stops[i][k],v=>setStop(i,k,v),{long:k==='note'}))}
       </details>)}
       <details><summary>Driver instructions</summary>
         {load.steps.map((s,i)=>!sourceKind(s) && s?.title && !/^broker contact$/i.test(s.title) && field(s.title,draft.notes[i],v=>change({...draft,notes:draft.notes.map((old,j)=>j===i?v:old)}),{long:true}))}

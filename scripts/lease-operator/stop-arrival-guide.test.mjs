@@ -181,3 +181,26 @@ test('a carrier can review the stop without recording arrival or preparing a dri
   assert.match(html, /Driver instructions/);
   assert.doesNotMatch(html, /mailto:|aria-label="Arrival email"/);
 });
+
+test('automatic arrival never offers a separate shipper or receiver action and preserves dispatch, broker and paperwork',()=>{
+  for (const stop of [pickup,delivery]) {
+    const role=stop.kind==='pickup'?'Shipper':'Receiver';
+    const render=props=>renderToStaticMarkup(React.createElement(StopArrivalGuide,{
+      load,stop:{...stop,arrivedAt:'2026-12-02T17:45:00Z',autoBrokerArrivalEnabled:true,officeNotice:'queued',
+        brokerArrivalNotice:'queued',...props},label:role,canArrive:true,
+      quickTools:React.createElement('button',null,'Paperwork'),
+    }));
+    for(const props of [{},{note:role+' email: info@example.test'},{brokerArrivalNotice:'missing'},{brokerArrivalNotice:null}]){
+      const html=render(props);
+      assert.doesNotMatch(html,/Email receiver|Email shipper|Email arrival update|aria-label="Arrival email"|(?:Receiver|Shipper) arrival email/i);
+      assert.match(html,/Dispatch email queued/);
+      assert.match(html,/Paperwork/);
+    }
+    for(const [facilityArrivalNotice,status] of [['queued','queued.'],['submitted','submitted.'],['review','needs office review.']]){
+      const html=render({facilityArrivalNotice,arrivalNotifyEmail:'gate@example.test'});
+      assert.ok(html.includes(role+' arrival email '+status));
+      assert.match(html,/Broker arrival email queued/);
+      assert.doesNotMatch(html,/Email receiver|Email shipper|Email arrival update|gate@example.test/i);
+    }
+  }
+});

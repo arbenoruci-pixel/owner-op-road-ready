@@ -326,7 +326,10 @@ export async function visit(browser, viewport, options = {}) {
         stop.officeNotice = 'queued';
         assert.equal(name==='rr_driver_stop_arrive_notify',Boolean(options.autoBroker),'Only new clients request automatic broker delivery.');
         if (name==='rr_driver_stop_arrive_notify') stop.brokerArrivalNotice=options.broker===false ? 'missing' : 'queued';
-        data = {arrivedAt:stop.arrivedAt,officeNotice:stop.officeNotice,brokerArrivalNotice:stop.brokerArrivalNotice};
+        if (name==='rr_driver_stop_arrive_notify' && stop.arrivalNotifyEmail) stop.facilityArrivalNotice='queued';
+        assert.ok(!Object.hasOwn(body,'recipient') && !Object.hasOwn(body,'arrivalNotifyEmail'),'The driver never chooses an automatic recipient.');
+        data = {arrivedAt:stop.arrivedAt,officeNotice:stop.officeNotice,brokerArrivalNotice:stop.brokerArrivalNotice,
+          facilityArrivalNotice:stop.facilityArrivalNotice};
         break;
       }
       case 'rr_lease_settlements':
@@ -780,18 +783,40 @@ async function arrivalWithPreviousPod(browser, owner, result) {
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
 const browser = await chromium.launch({headless:true, executablePath:process.env.TEST_CHROMIUM_PATH || undefined});
 try {
-  for (const timeEnabled of [true,false]) {
-    const {page,context,arrivals,check} = await visit(browser,{width:390,height:844},{autoBroker:true,facility:true,timeEnabled});
-    await page.getByRole('button',{name:'Arrive at shipper',exact:true}).first().click();
-    await page.getByText('Broker arrival email queued.',{exact:true}).first().waitFor();
-    assert.equal(await page.getByRole('dialog',{name:'Arrival email'}).isVisible(),false);
-    await page.getByRole('button',{name:'Email shipper',exact:true}).first().click();
-    const sheet=page.getByRole('dialog',{name:'Arrival email'});
-    await sheet.waitFor();
-    assert.equal(await sheet.getByRole('button',{name:'Assigned broker'}).count(),0);
-    assert.equal(new URL(await sheet.getByRole('link',{name:'Open in Mail'}).getAttribute('href')).pathname,'shipper@example.test');
-    assert.deepEqual(await page.evaluate(()=>window.fixtureHandoffs||[]),[]);
+  for (const [timeEnabled,facility,requested] of [[true,false,false],[false,true,false],[true,true,true],[false,false,true]]) {
+    const {page,context,arrivals,check} = await visit(browser,{width:390,height:844},{
+      autoBroker:true,facility,timeEnabled,multiStop:true,
+      configureStops(stops) {
+        if (requested) stops[0].arrivalNotifyEmail='first-shipper@example.test';
+        if (requested) stops[1].arrivalNotifyEmail='first-receiver@example.test';
+        // A different receiver always has an opted-in contact. It must never affect this delivery.
+        stops[2].arrivalNotifyEmail='another-receiver@example.test';
+        stops[1].terminalRules={sendDocument:false,awaitBrokerOk:false};
+      },
+    });
+    const timeline=page.getByRole('list',{name:'Route stops'});
+    const shipper=timeline.getByRole('listitem').filter({hasText:pickup.place});
+    const receiver=timeline.getByRole('listitem').filter({hasText:delivery.place});
+    async function verifyArrival(row,role) {
+      await row.getByText('Dispatch email queued.',{exact:true}).waitFor();
+      await row.getByText('Broker arrival email queued.',{exact:true}).waitFor();
+      assert.equal(await row.getByText(role+' arrival email queued.',{exact:true}).count(),requested ? 1 : 0);
+      assert.equal(await row.getByRole('button',{name:/^Email (shipper|receiver|arrival update)$/i}).count(),0);
+      assert.equal(await page.getByRole('dialog',{name:'Arrival email'}).count(),0);
+      assert.deepEqual(await page.evaluate(()=>window.fixtureHandoffs||[]),[]);
+    }
+    await shipper.getByRole('button',{name:'Arrive at shipper',exact:true}).tap();
+    await verifyArrival(shipper,'Shipper');
     assert.equal(arrivals(),1);
+    await shipper.getByRole('button',{name:'Complete pickup',exact:true}).tap();
+    await receiver.getByRole('button',{name:'Arrive at receiver',exact:true}).tap();
+    await verifyArrival(receiver,'Receiver');
+    await receiver.getByRole('button',{name:'Confirm check-in',exact:true}).waitFor();
+    await receiver.getByRole('button',{name:'Add POD',exact:true}).waitFor();
+    assert.equal(new URL(await receiver.getByRole('link',{name:'Email broker',exact:true}).getAttribute('href')).pathname,'assigned@example.test');
+    await page.reload();
+    await verifyArrival(receiver,'Receiver');
+    assert.equal(arrivals(),2,'Reloading a recorded stop must not queue another email.');
     check(); await context.close();
   }
   await arrivalWithPreviousPod(browser,false,'accepted');
@@ -815,14 +840,10 @@ try {
     assert.match(mail.searchParams.get('body'),/Fixture Cold Storage/);
     const box = await open.boundingBox();
     assert.ok(box && box.y >= 0 && box.y + box.height <= viewport.height,'Draft action is visible on phone.');
-    await draft.getByRole('button',{name:'Shipper',exact:true}).click();
-    assert.equal(await draft.getByRole('button',{name:'Open in Mail'}).isDisabled(),true);
-    await draft.getByRole('textbox',{name:'Shipper email'}).fill('dock@example.test');
-    assert.equal(new URL(await open.getAttribute('href')).pathname,'dock@example.test');
+    assert.equal(await draft.getByRole('button',{name:'Shipper',exact:true}).count(),0);
+    assert.equal(await draft.getByRole('textbox',{name:'Shipper email'}).count(),0);
     await open.click();
-    assert.equal(await page.evaluate(() => new URL(window.fixtureHandoffs.at(-1)).pathname),'dock@example.test');
-    await draft.getByRole('button',{name:'Assigned broker'}).click();
-    assert.equal(new URL(await open.getAttribute('href')).pathname,'assigned@example.test');
+    assert.equal(await page.evaluate(() => new URL(window.fixtureHandoffs.at(-1)).pathname),'assigned@example.test');
     await page.keyboard.press('Escape');
     await draft.waitFor({state:'hidden'});
     const reopen = page.getByRole('button',{name:'Email arrival update',exact:true}).first();

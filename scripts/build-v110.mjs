@@ -274,6 +274,8 @@ steps.push('duty-continuity/preserveOpenOff.mjs','duty-continuity/confirmExtensi
   'shared-duty/guard.test.mjs','duty-continuity/live.test.mjs','duty-continuity/integration.test.mjs','shared-duty/ui.test.mjs',
   'reader-ai/test-rate-clauses.mjs','lease-operator/company-rate-reader.test.mjs','lease-operator/company-rate-ai.test.mjs','lease-operator/company-rate-form.test.mjs',
   'duty-continuity/extension-release.mjs','verify-isolation-locks-v110.mjs');
+steps.push('lease-operator/company-arrival-contacts.test.mjs','lease-operator/pending-stop-arrivals.test.mjs',
+  'lease-operator/pod-office-notice.test.mjs','lease-operator/arrival-contacts-release.mjs','verify-isolation-locks-v110.mjs');
 const runAnchor="function run(command,args=[]){const result=spawnSync(command,args,{stdio:'inherit',shell:false});";
 if(original.split(runAnchor).length!==2)throw new Error('Legacy build runner anchor changed');
 const program=original.replace(runAnchor,"function run(command,args=[]){if(args[0])syncLegacyReleaseAssertions(args[0]);const result=spawnSync(command,args,{stdio:'inherit',shell:false});if(result.status!==0)console.error('Build checkpoint failed:',args[0]||command,'status',result.status,'signal',result.signal);")

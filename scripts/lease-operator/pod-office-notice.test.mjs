@@ -40,6 +40,12 @@ function setup(options = {}) {
           case 'rr_operator_mail_save':
             writes.push(body);
             return Response.json(options.saved !== false);
+          case 'rr_facility_arrival_mail_advance':
+            assert.equal(options.job.notice_kind, 'facility_arrival');
+            assert.equal(body.p_claim, job.claim_id);
+            assert.equal(body.p_arrival, options.job.arrival_id);
+            statuses.push(body.p_status);
+            return Response.json(options.lease !== false);
           case 'rr_broker_arrival_mail_advance':
             assert.equal(options.job.notice_kind, 'broker_arrival');
             assert.equal(body.p_claim, job.claim_id);
@@ -215,3 +221,29 @@ test('office POD preserves deployed attachment, private-link fallback, and expli
   assert.deepEqual(badCopy.statuses,['review']);
   assert.equal(badCopy.messages.length,0);
 });
+
+for (const kind of ['pickup','delivery']) {
+  test('one private text-only arrival for the requested '+kind+' contact',async()=>{
+    const recipient='gate@example.invalid';
+    const requestJob={notice_kind:'facility_arrival',arrival_id:job.document_id,recipient,
+      stop_kind:kind,stop:{number:4,place:'Synthetic dock',zone:'America/Chicago'},
+      reported_at:'2026-11-26T21:15:00Z'};
+    const state=setup({job:requestJob});
+    assert.equal((await handleOfficeNotice(req(),state.deps)).status,204);
+    assert.deepEqual(state.statuses,['sending','accepted']);
+    assert.equal(state.messages.length,1);
+    const [{message}]=state.messages;
+    assert.deepEqual(Object.keys(message).sort(),['body','subject','toRecipients']);
+    assert.deepEqual(message.toRecipients,[{emailAddress:{address:recipient}}]);
+    assert.equal(message.body.contentType,'Text');
+    assert.ok(message.subject.includes(kind+' 4'));
+    assert.match(message.body.content,/Synthetic dock.*3:15 PM CST/);
+    assert.ok(message.body.content.includes('RR-FACILITY-ARRIVAL-'+job.document_id));
+    for (const privateValue of [portal,office,job.driver,'Fixture Broker','podInvoice']) assert.ok(!message.body.content.includes(privateValue));
+    for (const override of [{lease:false},{job:{...requestJob,recipient:office}},{job:{...requestJob,recipient:'a@example.invalid,b@example.invalid'}}]) {
+      const blocked=setup({job:requestJob,...override});
+      await handleOfficeNotice(req(),blocked.deps);
+      assert.equal(blocked.messages.length,0);
+    }
+  });
+}

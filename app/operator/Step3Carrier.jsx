@@ -1,4 +1,5 @@
 'use client';
+import ArrivalContactField from './ArrivalContactField.jsx';
 import CompanyRateImport from './CompanyRateImport.jsx';
 import React,{useState,useRef} from 'react';
 import TeamAccess from './TeamAccess.jsx';
@@ -111,15 +112,19 @@ function IntakeAssignment({item,operators,loads,settlements,done}){
    </Submit>
  </Panel>;
 }
-function RateReview({r,done}){const c=usePortalClient();return <Panel title={r.broker_name+' · '+r.load_number} subtitle="Rate confirmation · independent review">
+function RateReview({r,done}){const c=usePortalClient();
+ const [shipper,setShipper]=useState(''),[receiver,setReceiver]=useState('');
+ return <Panel title={r.broker_name+' · '+r.load_number} subtitle="Rate confirmation · independent review">
  <CompanyOriginalLink id={r.id} label="Inspect original rate confirmation"/>
  <Submit label="Verify rate and activate load" done={done} run={f=>{const fields={gross_cents:parseUSDCents(val(f,'gross')),pickup_address:val(f,'pickup'),delivery_address:val(f,'delivery'),pickup_number:val(f,'pu')||null,delivery_number:val(f,'del')||null,pickup_at:val(f,'pickupAt')||null,delivery_at:val(f,'deliveryAt')||null,pickup_timezone:val(f,'pickupTz')||null,delivery_timezone:val(f,'deliveryTz')||null,steps:reviewedDriverSteps(f),accessorials:flags(f),broker_rules:Object.fromEntries(['tracking','detention','layover','lumper','podDeadline'].map(k=>[k,val(f,'rule_'+k)]).filter(([,v])=>v))};return rpc(c,'rr_lease_step3_verify_ratecon',{p_document_id:r.id,p_fields:fields,p_previous_ratecon_id:r.previous_ratecon_id||null,p_reason:val(f,'reason')})}}>
- <label>Invoice gross USD<input required name="gross" inputMode="decimal"/></label><label>Pickup address<textarea name="pickup" required/></label><label>Delivery address<textarea name="delivery" required/></label><div className={css.grid}><label>PU #<input name="pu"/></label><label>DEL #<input name="del"/></label></div>
+ <label>Invoice gross USD<input required name="gross" inputMode="decimal"/></label><label>Pickup address<textarea name="pickup" required onChange={()=>setShipper('')}/></label><label>Delivery address<textarea name="delivery" required onChange={()=>setReceiver('')}/></label><div className={css.grid}><label>PU #<input name="pu"/></label><label>DEL #<input name="del"/></label></div>
  <p>Appointments: include actual ISO timestamp with explicit offset and IANA timezone; leave blank if unknown.</p><label>Pickup timestamp<input name="pickupAt" placeholder="2026-11-30T08:00:00-06:00"/></label><label>Pickup timezone<input name="pickupTz" placeholder="America/Chicago"/></label><label>Delivery timestamp<input name="deliveryAt"/></label><label>Delivery timezone<input name="deliveryTz"/></label><label>Reviewed dispatch steps<textarea name="steps" required maxLength={2000}/></label>
  <details><summary>Broker contact and special requirements</summary><div className={css.stack}>
  <p>Copy the broker contact and instructions from the verified load paperwork.</p>
  <label>Broker email<input type="email" name="brokerEmail" maxLength={254}/></label>
  <label>Broker phone<input type="tel" name="brokerPhone" maxLength={50}/></label>
+ <ArrivalContactField kind="pickup" name="pickupArrivalNotifyEmail" value={shipper} onChange={setShipper}/>
+ <ArrivalContactField kind="delivery" name="deliveryArrivalNotifyEmail" value={receiver} onChange={setReceiver}/>
  <label>Instructions for every pickup<textarea name="pickupInstructions" maxLength={2000}/></label>
  <label>Instructions for every delivery<textarea name="deliveryInstructions" maxLength={2000}/></label>
  <fieldset><legend>When to notify the broker about a delay</legend>

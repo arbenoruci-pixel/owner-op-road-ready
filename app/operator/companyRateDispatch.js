@@ -1,3 +1,4 @@
+import {arrivalContact} from './arrivalContact.js';
 import {parseUSDCents} from '../../lib/rr-lease/intake-contract.js';
 import {base64Bytes} from './dotCache.js';
 import {sha256} from './driverRecordUpload.js';
@@ -30,6 +31,7 @@ export function stopFromReading(data,kind) {
 function stop(form,prefix,kind,number){
   const address=value(form,prefix),place=value(form,prefix+'Place'),schedule=value(form,prefix+'Window');
   const label=(kind==='pickup'?'Pickup ':'Delivery ')+number;
+  const arrivalNotifyEmail=arrivalContact(form.get(prefix+'ArrivalNotifyEmail'),label);
   const reference=value(form,prefix==='pickup'?'pu':prefix==='delivery'?'del':prefix+'Ref');
   const zone=value(form,prefix+'Tz'),wall=value(form,prefix+'At');
   if(!address||address.length>1000)throw Error('Check the address for '+label+'.');
@@ -41,7 +43,7 @@ function stop(form,prefix,kind,number){
     at=instants[0];
   }
   return {kind,title:label,address,place,schedule,reference,at,zone:zone||null,
-    detail:value(form,prefix+'Instructions')||address};
+    ...(arrivalNotifyEmail?{arrivalNotifyEmail}:{}),detail:value(form,prefix+'Instructions')||address};
 }
 export function dispatchDraft(f,operators,ownerId,extraStops=[]){
   const operatorId=value(f,'operatorId'),driver=dispatchDrivers(operators,ownerId).find(o=>o.id===operatorId);

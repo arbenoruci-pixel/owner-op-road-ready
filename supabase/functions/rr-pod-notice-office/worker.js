@@ -11,8 +11,9 @@ function field(value) {
 }
 
 function notification(job) {
-  const brokerArrival = job.notice_kind === 'broker_arrival';
-  const arrival = job.notice_kind === 'arrival' || brokerArrival;
+  const facilityArrival = job.notice_kind === 'facility_arrival';
+  const externalArrival = facilityArrival || job.notice_kind === 'broker_arrival';
+  const arrival = job.notice_kind === 'arrival' || externalArrival;
   if (job.carrier_user_id !== carrierId || !uuid.test(job.load_id) || !uuid.test(arrival ? job.arrival_id : job.document_id)) {
     throw Error('Invalid office notice claim');
   }
@@ -34,11 +35,11 @@ function notification(job) {
     }
     const reported = job.reported_at == null ? received : new Date(job.reported_at);
     if (!Number.isFinite(reported.valueOf()) || reported > received) throw Error('Invalid reported arrival time');
-    if (brokerArrival) {
+    if (externalArrival) {
       const recipient = job.recipient;
       if (typeof recipient !== 'string' || recipient !== recipient.trim() || recipient.length > 254 ||
           !/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(recipient) || recipient === office) {
-        throw Error('Invalid broker arrival recipient');
+        throw Error('Invalid external arrival recipient');
       }
       const label = kind + ' ' + number;
       const location = [field(job.stop.place), field(job.stop.address)].filter(Boolean).join(', ');
@@ -56,7 +57,7 @@ function notification(job) {
         toRecipients: [{emailAddress: {address:recipient}}],
         body: {contentType:'Text', content:[
           'Hello,', '', `Our driver arrived at ${label}${location ? ' at ' + location : ''} on ${time} for load #${load}.`,
-          '', 'Thank you,', 'Narta Express LLC', '', `Reference: RR-BROKER-ARRIVAL-${job.arrival_id}`,
+          '', 'Thank you,', 'Narta Express LLC', '', `Reference: RR-${facilityArrival ? 'FACILITY' : 'BROKER'}-ARRIVAL-${job.arrival_id}`,
         ].join('\n')},
       };
     }
@@ -89,9 +90,11 @@ function notification(job) {
 
 async function deliver(job, call, getToken, deps) {
   const {request} = deps;
-  const brokerArrival = job.notice_kind === 'broker_arrival';
-  const arrival = job.notice_kind === 'arrival' || brokerArrival;
-  const advance = brokerArrival ? 'rr_broker_arrival_mail_advance' : arrival ? 'rr_office_arrival_mail_advance' : 'rr_office_pod_mail_advance';
+  const facilityArrival = job.notice_kind === 'facility_arrival';
+  const externalArrival = facilityArrival || job.notice_kind === 'broker_arrival';
+  const arrival = job.notice_kind === 'arrival' || externalArrival;
+  const advance = facilityArrival ? 'rr_facility_arrival_mail_advance' :
+    externalArrival ? 'rr_broker_arrival_mail_advance' : arrival ? 'rr_office_arrival_mail_advance' : 'rr_office_pod_mail_advance';
   const mark = (status, reason = null) => call(advance, {
     ...(arrival ? {p_arrival:job.arrival_id} : {p_document:job.document_id}),
     p_claim:job.claim_id, p_status:status, p_reason:reason,

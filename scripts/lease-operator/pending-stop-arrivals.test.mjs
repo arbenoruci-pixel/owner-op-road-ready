@@ -89,3 +89,16 @@ test('offline broker delivery follows the client that captured the first tap acr
     assert.equal(f.calls[1].args.p_reported_at,at);
   }
 });
+
+test('a reconnect restores facility status without keeping addresses locally or replaying a queued email',async()=>{
+  const f=fixture();f.online=true;f.response=Error('connection lost after commit');
+  const queue=f.queue();queue.start();queue.capture('L','p',true);await queue.retry();
+  f.route=[{key:'p',arrivedAt:at,officeNotice:'submitted',brokerArrivalNotice:'queued',
+    facilityArrivalNotice:'submitted',arrivalNotifyEmail:'dock@example.test'}];
+  await queue.retry();await queue.retry();
+  const entry=queue.snapshot()[queue.lookup('L','p')];
+  assert.equal(entry.facilityArrivalNotice,'submitted');
+  assert.equal(entry.arrivalNotifyEmail,undefined);
+  assert.equal(f.storage.length,0);
+  assert.equal(f.calls.filter(c=>c.name==='rr_driver_stop_arrive_notify').length,1);
+});
