@@ -269,6 +269,10 @@ steps.push('lease-operator/invoice-button-release.mjs','verify-isolation-locks-v
 steps.push('lease-operator/generate-settlement-release.mjs','verify-isolation-locks-v110.mjs');
 steps.push('lease-operator/rate-save-status-release.mjs','verify-isolation-locks-v110.mjs');
 steps.push('lease-operator/relay-import-release.mjs','verify-isolation-locks-v110.mjs');
+steps.push('duty-continuity/preserveOpenOff.mjs','duty-continuity/confirmExtension.mjs','duty-continuity/statusIntervals.mjs',
+  'duty-continuity/preserveOpenOff.test.mjs','duty-continuity/confirmExtension.test.mjs','duty-continuity/statusIntervals.test.mjs',
+  'shared-duty/guard.test.mjs','duty-continuity/live.test.mjs','duty-continuity/integration.test.mjs','shared-duty/ui.test.mjs',
+  'duty-continuity/extension-release.mjs','verify-isolation-locks-v110.mjs');
 const runAnchor="function run(command,args=[]){const result=spawnSync(command,args,{stdio:'inherit',shell:false});";
 if(original.split(runAnchor).length!==2)throw new Error('Legacy build runner anchor changed');
 const program=original.replace(runAnchor,"function run(command,args=[]){if(args[0])syncLegacyReleaseAssertions(args[0]);const result=spawnSync(command,args,{stdio:'inherit',shell:false});if(result.status!==0)console.error('Build checkpoint failed:',args[0]||command,'status',result.status,'signal',result.signal);")
