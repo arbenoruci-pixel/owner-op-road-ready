@@ -39,7 +39,7 @@ try{
     source_kind text,entry_type text,amount_cents bigint,fee_bps int,paid_by text,driver_effect_cents bigint,carrier_effect_cents bigint,
     status text,description text,source_reference text,source_wallet_document_id uuid,reversal_of_id uuid);
   create table public.rr_lease_cost_reviews(settlement_id uuid,kind text,outcome text);
-  create table public.rr_lease_wallet_documents(id uuid,operator_id uuid,category text,issued_on date,title text,file_name text,
+  create table public.rr_lease_wallet_documents(id uuid primary key,operator_id uuid,category text,issued_on date,title text,file_name text,
     sha256 text,is_ready boolean,is_current boolean);
   create table rr_lease_private.weekly_cost_schedules(operator_id uuid,kind text,paid_by text,
     weekly_cents bigint,first_week date,last_week date);
@@ -102,6 +102,31 @@ try{
   assert.deepEqual(await fetchWeek(),first);
   assert.equal((await save(first,[one],33300)).revision,1);
   await assert.rejects(save(initial,[one],33300),/changed/);
+  await run('reset role');
+  await run(await read('20261207030000_freight_fuel_deferrals'));
+  assert.equal(await value("select has_table_privilege('authenticated','rr_lease_private.freight_fuel_deferrals','insert')"),false);
+  await as(owner);
+  assert.deepEqual(await fetchWeek(),first,'unchanged purchase weeks preserve saved hashes');
+  await run('reset role;begin');
+  const sunday=randomUUID(),future=randomUUID();
+  await admin(`insert into public.rr_lease_settlements values('${future}','${operator}','draft','${next}');
+    insert into public.rr_lease_wallet_documents values('${sunday}','${operator}','fuel_receipt','2026-12-06','Sunday','Fuel.pdf',repeat('f',64),true,true);
+    insert into public.rr_lease_ledger_entries(operator_id,settlement_id,entry_type,paid_by,status,source_wallet_document_id,amount_cents,
+      driver_effect_cents,source_reference) values('${operator}','${future}','FUEL','carrier','DRAFT','${sunday}',-20000,-20000,'sunday');
+  `);
+  assert.equal((await fetchWeek()).receipts.length,2,'ordinary Sunday purchases remain in the purchase week');
+  await admin(`insert into rr_lease_private.freight_fuel_deferrals(receipt_id,operator_id,purchased_on,week_start,reason)
+    values('${sunday}','${operator}','2026-12-06','${next}','Owner request')`);
+  assert.deepEqual(await fetchWeek(),first,'the previous draft and hash stay intact');
+  const carry=await fetchWeek(next);
+  assert.deepEqual(carry.receipts.map(r=>[r.id,r.issued_on,r.deferred_to]),[[sunday,'2026-12-06',next]]);
+  assert.equal(carry.ledger[0].purchased_on,'2026-12-06');
+  const {freightWeek}=await import('../../app/operator/freightWeek.js');
+  assert.equal(freightWeek(carry).fuelCents,20000);
+  assert.deepEqual(freightWeek(carry).blockers,[]);
+  assert.equal((await fetchWeek('2026-12-14')).receipts.length,0);
+  await run('rollback');
+  await as(owner);
   const upcoming=await fetchWeek(next);
   assert.equal(upcoming.schedules[0].weekly_cents,33300);
   assert.deepEqual(upcoming.extras,[]);

@@ -156,3 +156,21 @@ test('a contract or another workflow cannot be overwritten in the weekly planner
   assert.ok(freightWeek(base({extras:[extra(300,'weekly/0001')]})).blockers.length);
   assert.ok(freightWeek(base({reviews:[{kind:'fuel',outcome:'deferred'}]})).blockers.length);
 });
+
+test('authorized carry is counted once in the following week with its actual purchase date',()=>{
+  const day='2026-12-06',next='2026-12-07';
+  const r={...receipt('sun',day),deferred_to:next};
+  const charge=fuel('sun',12567,{purchased_on:day});
+  const raw=base({week_start:next,receipts:[r,receipt('mon',next)],ledger:[charge,fuel('mon',200)]});
+  const m=freightWeek(raw);
+  assert.deepEqual(m.blockers,[]);
+  assert.deepEqual([m.fuelCount,m.fuelCents,m.netCents],[2,12767,-12767]);
+  assert.deepEqual(m.lines.map(l=>l.date),[day,next]);
+  assert.match(m.lines[0].label,/carried forward/);
+  for(const changes of [{week_start:week},{receipts:[receipt('sun',day)]},{receipts:[{...r,issued_on:'2026-11-29'}]},
+    {ledger:[{...charge,purchased_on:next}]},{ledger:[charge,{...charge,id:'second'}]}]){
+    const failed=freightWeek({...raw,receipts:[r],ledger:[charge],...changes});
+    assert.ok(failed.blockers.length);
+    assert.ok(failed.fuelCents<=12567);
+  }
+});

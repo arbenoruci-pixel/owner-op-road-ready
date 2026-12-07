@@ -45,10 +45,16 @@ function Weekly({operator,initialWeek,children}){
   const [pending,setPending]=useState(true),[error,setError]=useState(''),[raw,setRaw]=useState(null);
   const [retry,reload]=useState(0),[changed,change]=useState(false),[busy,setBusy]=useState(false);
   useEffect(()=>{
-    const update=()=>tick(new Date());
-    const interval=setInterval(update,60000);
+    // Align the display with the next minute, including Monday midnight CT.
+    let timer;
+    const update=()=>{
+      clearTimeout(timer);
+      tick(new Date());
+      timer=setTimeout(update,60000-Date.now()%60000);
+    };
+    update();
     document.addEventListener('visibilitychange',update);
-    return ()=>{clearInterval(interval);document.removeEventListener('visibilitychange',update);};
+    return ()=>{clearTimeout(timer);document.removeEventListener('visibilitychange',update);};
   },[]);
   useEffect(()=>{
     let live=true;
@@ -107,36 +113,57 @@ function Review({client,raw,active,change,setBusy,busy,onSave}){
   const scheduled=raw.schedules;
   const stale=raw.saved_hash&&raw.source_hash!==raw.saved_hash;
   const blocked=m.blockers.length>0;
-  const hasActivity=Boolean(m.loadCount||m.fuelCount||extras.length||raw.ledger.length||raw.revision);
+  const activity=Boolean(m.loadCount||m.fuelCount||extras.length||raw.ledger.some(e=>e.status!=='VOID'));
+  const hasActivity=activity||Boolean(raw.revision);
   function adjust(next){
     edit(next);change(Boolean(Object.keys(next).length));setModal('');notice('');fail('');
   }
   function editor(next){setModal(next);fail('');notice('');}
+  async function checkedWeek(expected){
+    const fresh=await readWeek(client,expected.operator_id,expected.week_start);
+    if(fresh.source_hash!==expected.source_hash||fresh.revision!==expected.revision||fresh.status!=='draft'||!fresh.eligible)
+      throw Error('This week changed. Refresh and review the updated amounts.');
+    return fresh;
+  }
+  async function saveDraft(source){
+    const {data,error}=await client.rpc('rr_company_save_freight_week',{
+      p_operator_id:source.operator_id,p_week:source.week_start,p_revision:source.revision,p_source_hash:source.source_hash,
+      p_extras:extras,p_insurance_cents:edits.insuranceCents??null,p_eld_cents:edits.eldCents??null,
+    });
+    if(error)throw Error(({40001:'The week changed. Refresh before saving.',23505:'This reference was used before. Check the original charge.'})[error.code]||
+      (error.code==='22023'?error.message:'Could not confirm the save. Refresh this week before retrying.'));
+    const v=validate(data,source.operator_id,source.week_start);
+    if(!v.eligible||v.status!=='draft'||v.saved_hash!==v.source_hash||!v.revision||v.revision<source.revision)
+      throw Error('Refresh to verify the saved draft.');
+    onSave(v);adjust({});notice('Draft saved · No payment issued');
+    return v;
+  }
   async function act(action){
-    if(locked.current)return;
+    const generate=action==='generate';
+    if(locked.current||busy||generate&&(dirty||blocked||!activity))return;
     locked.current=true;setBusy(true);fail('');notice('');
     try{
       if(action==='save'){
-        const {data,error}=await client.rpc('rr_company_save_freight_week',{
-          p_operator_id:raw.operator_id,p_week:raw.week_start,p_revision:raw.revision,p_source_hash:raw.source_hash,
-          p_extras:extras,p_insurance_cents:edits.insuranceCents??null,p_eld_cents:edits.eldCents??null,
-        });
-        if(error)throw Error(({40001:'The week changed. Refresh before saving.',23505:'This reference was used before. Check the original charge.'})[error.code]||
-          (error.code==='22023'?error.message:'Could not confirm the save. Refresh this week before retrying.'));
-        const v=validate(data,raw.operator_id,raw.week_start);
-        if(!v.eligible||v.saved_hash!==v.source_hash||v.revision<raw.revision)throw Error('Refresh to verify the saved draft.');
-        onSave(v);adjust({});notice('Draft saved · No payment issued');
-      }else{
-        const {buildWeeklyStatement,buildDriverStatement}=await import('./weeklyStatement.js');
-        const fresh=await readWeek(client,raw.operator_id,raw.week_start);
-        if(fresh.source_hash!==raw.source_hash||fresh.revision!==raw.revision||fresh.status!=='draft'||!fresh.eligible)
-          throw Error('This week changed. Refresh before opening a new PDF.');
-        const snapshot=freightWeek(fresh);
-        if(active)snapshot.warnings.unshift('Week still open. New deliveries and fuel receipts can change the amount.');
-        const file=action==='driver'?await buildDriverStatement(snapshot,active):
-          await buildWeeklyStatement({...snapshot,status:active||!raw.revision?'Preview':'Draft'});
-        show(file);
+        await saveDraft(raw);
+        return;
       }
+      const {buildWeeklyStatement,buildDriverStatement}=await import('./weeklyStatement.js');
+      let fresh=await checkedWeek(raw);
+      const open=fresh.week_start>=currentWeek();
+      // A tap labelled as an open-week preview must never save, even at rollover.
+      if(generate&&active!==open)throw Error('The week rolled over. Refresh to review the cutoff.');
+      if(generate&&!open&&(!fresh.revision||fresh.saved_hash!==fresh.source_hash)){
+        if(freightWeek(fresh).blockers.length)throw Error('Review the settlement holds before generating.');
+        const saved=await saveDraft(fresh);
+        fresh=await checkedWeek(saved);
+        if(fresh.saved_hash!==fresh.source_hash)throw Error('Refresh to verify the saved draft.');
+      }
+      const snapshot=freightWeek(fresh);
+      if(generate&&snapshot.blockers.length)throw Error('Review the settlement holds before generating.');
+      if(open)snapshot.warnings.unshift('Week still open. New deliveries and fuel receipts can change the amount.');
+      const file=action==='driver'?await buildDriverStatement(snapshot,open):
+        await buildWeeklyStatement({...snapshot,status:open||!fresh.revision?'Preview':'Draft'});
+      show(file);
     }catch(e){fail(e.message||'Could not check this week. Refresh and try again.');}
     finally{locked.current=false;setBusy(false);}
   }
@@ -148,6 +175,13 @@ function Review({client,raw,active,change,setBusy,busy,onSave}){
       <p>{m.payee} · {date(m.statementDate)}</p>
       <p>{active?'Closes':'Closed'} Monday at 12:00 AM CT{m.netCents<=0?' · No check due':''}</p>
     </div>
+    {!modal&&<>
+      <button type="button" className={s.primary} disabled={busy||dirty||blocked||!activity} onClick={()=>act('generate')}>
+        Generate settlement</button>
+      {activity&&!blocked&&<p className={s.caption}>{dirty?'Save or discard edits before generating.':
+        active?'Preview only until Monday at 12:00 AM Chicago time.':'Opens the draft PDF. Changes are saved without sending or paying.'}</p>}
+      {error&&<p role="alert">{error}</p>}
+    </>}
     {(blocked||m.warnings.length>0)&&<details className={s.alerts} open={blocked||undefined}>
       <summary>{blocked?'Check on hold':'Review before paying'} · {m.blockers.length+m.warnings.length}</summary>
       {[...m.blockers,...m.warnings].map((w,i)=><p key={i}>{w}</p>)}
@@ -206,7 +240,7 @@ function Review({client,raw,active,change,setBusy,busy,onSave}){
     </section>
     {m.extrasCents>0&&<Records title="Extra deductions" lines={entries('deduction').filter(x=>x.label!=='ELD'||!['Weekly','Already recorded'].includes(x.detail))} total={cost(m.extrasCents)}/>}
     {m.creditsCents>0&&<Records title="Credits" lines={entries('credit')} positive total={'+'+usd(m.creditsCents)}/>}
-    {error&&<p role="alert">{error}</p>}{note&&<p className={s.saved} role="status">{note}</p>}
+    {modal&&error&&<p role="alert">{error}</p>}{note&&<p className={s.saved} role="status">{note}</p>}
     {!modal&&<>
       {(dirty||stale||!raw.revision&&hasActivity)&&<div className={s.actions}>
         {dirty&&<button type="button" disabled={busy} onClick={()=>adjust({})}>Discard edits</button>}

@@ -47,7 +47,12 @@ export function freightWeek(raw,edits={}){
   for(const r of sources('receipts')){
     if(r.is_current===false)continue;
     if(!validDay(r.issued_on)){blocks.add('Check the date on each fuel receipt.');continue;}
-    if(!thisWeek(r.issued_on))continue;
+    // A documented one-week carry keeps the actual purchase date on all statements.
+    if(r.deferred_to!=null){
+      if(r.deferred_to!==weekStart||monday(r.issued_on)!==moveDay(weekStart,-7)){
+        blocks.add('Check the authorized week for this fuel receipt.');continue;
+      }
+    }else if(!thisWeek(r.issued_on))continue;
     if(!r.id||!r.is_ready){blocks.add('Review the incomplete fuel receipt.');continue;}
     if(receipts.has(r.id)||r.sha256&&seenFiles.has(r.sha256)){blocks.add('Check duplicate fuel receipts.');continue;}
     receipts.set(r.id,r);
@@ -155,7 +160,8 @@ export function freightWeek(raw,edits={}){
     const detail=e.description||e.source_reference||'Ledger adjustment';
     if(type==='FUEL'||(type==='CREDIT'||type==='REVERSAL')&&(receipt||e.ref.startsWith('mudflap:'))){
       const refund=e.effect>0;
-      if(!thisWeek(day)||receipt&&receipt.issued_on!==day){
+      const carried=receipt?.deferred_to===weekStart;
+      if((!thisWeek(day)&&!carried)||receipt&&receipt.issued_on!==day){
         blocks.add('Check the purchase week of each fuel receipt.');continue;
       }
       if(!refund){
@@ -176,7 +182,7 @@ export function freightWeek(raw,edits={}){
         add('credit',day,'Fuel refund',detail,e.effect);
       }else{
         fuelCents-=e.effect;
-        add('fuel',day,'Fuel',detail,e.effect);
+        add('fuel',day,carried?'Fuel · carried forward':'Fuel',detail,e.effect);
       }
       continue;
     }

@@ -75,7 +75,7 @@ async function run(browser,width){
       saves.push(args);
       const hash='c'.repeat(64);
       record={...record,revision:1,source_hash:hash,saved_hash:hash,extras:args.p_extras,
-        schedules:record.schedules.map(x=>x.kind==='insurance'?{...x,weekly_cents:args.p_insurance_cents}:x)};
+        schedules:record.schedules.map(x=>x.kind==='insurance'&&args.p_insurance_cents!=null?{...x,weekly_cents:args.p_insurance_cents}:x)};
       return reply(record);
     }
     if(!['GET','HEAD'].includes(req.method())&&!(req.method()==='POST'&&url.pathname.includes('/rpc/')&&reads.has(name))){
@@ -96,6 +96,7 @@ async function run(browser,width){
   const button=name=>panel.getByRole('button',{name,exact:true});
   const line=value=>panel.getByText(value,{exact:true});
   const date=panel.getByLabel('Choose a day in the settlement week');
+  const generate=button('Generate settlement');
   async function capture(step){
     const folder=process.env.COMPANY_SCREENSHOTS;
     if(!folder)return;
@@ -126,6 +127,7 @@ async function run(browser,width){
     await button('Previous week').tap();
     await line('No deliveries or fuel recorded for this week.').waitFor();
     assert.equal(await date.inputValue(),'2026-11-16');
+    assert.ok(await generate.isDisabled(),'A week without activity cannot generate a settlement');
     await button('Next week').tap();
     await line('$2,445.18').waitFor();
     await button('This week').tap();
@@ -135,6 +137,38 @@ async function run(browser,width){
     await button('Last week').tap();
     await line('$2,445.18').waitFor();
     assert.deepEqual(requested,[week,'2026-11-16',week,'2026-11-30',week]);
+    const dialog=page.getByRole('dialog');
+    async function generatePdf(firstSave=false){
+      const reads=requested.length;
+      await generate.evaluate(node=>{node.click();node.click();});
+      await dialog.getByRole('img',{name:/Page 1 of \d+/}).waitFor();
+      await dialog.getByRole('button',{name:'Close',exact:true}).tap();
+      await dialog.waitFor({state:'hidden'});
+      assert.deepEqual(requested.slice(reads),firstSave?[week,week]:[week],'Recheck once before generation and once after any save');
+      assert.deepEqual(sends,[]);
+    }
+    if(width===375){
+      await generatePdf(true);
+      assert.deepEqual(saves,[{p_operator_id:driver,p_week:week,p_revision:0,p_source_hash:'a'.repeat(64),
+        p_extras:[],p_insurance_cents:null,p_eld_cents:null}]);
+      await line('$2,445.18').waitFor();
+      await generatePdf();
+      assert.equal(saves.length,1);
+      assert.deepEqual(unexpected,[]);
+      fixture.check();
+      console.log('Passed generation, checked save and duplicate prevention at '+width+'px');
+      return;
+    }
+    // Sunday 11:59:59 PM Chicago, then Monday midnight on the same page.
+    await page.clock.setFixedTime(new Date('2026-11-30T05:59:59Z'));
+    await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+    await panel.getByText(/Preview only until Monday/).waitFor();
+    await generatePdf();
+    assert.deepEqual(saves,[],'Generating an open week only previews it');
+    await page.clock.setFixedTime(new Date('2026-11-30T06:00:00Z'));
+    await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+    await panel.getByText(/Closed Monday/).waitFor();
+    assert.equal(await button('Last week').getAttribute('aria-pressed'),'true');
     for(const [name,cost,detail] of [['Carrier fee','−$256.80','Carrier fee · 8%'],['Fuel','−$220.53','Diesel receipt 01']]){
       const row=panel.locator('summary').filter({hasText:name});
       assert.ok((await row.innerText()).includes(cost));
@@ -157,6 +191,7 @@ async function run(browser,width){
     await button('Apply costs').tap();
     await line('$2,374.88').waitFor();
     assert.equal(await button('Preview check & statement').count(),0);
+    assert.ok(await generate.isDisabled(),'Review unsaved edits first');
     assert.equal(await button('Send to driver').count(),0);
     assert.deepEqual(saves,[]);
     await capture('edits');
@@ -168,9 +203,10 @@ async function run(browser,width){
     await line('$2,374.88').waitFor();
     await line(charge.reference).waitFor();
     await fits();
+    await generatePdf();
+    assert.equal(saves.length,1,'Generating a saved draft must not create a second revision');
     const beforePreview=requested.length;
     await button('Preview check & statement').tap();
-    const dialog=page.getByRole('dialog');
     await dialog.getByRole('img',{name:/Page 1 of \d+/}).waitFor();
     await dialog.getByText('Weekly-Settlement-2026-11-23-Fixture-Freight.pdf',{exact:true}).waitFor();
     assert.deepEqual(requested.slice(beforePreview),[week],'Preview must recheck saved amounts');
@@ -220,4 +256,4 @@ async function run(browser,width){
   }finally{await fixture.context.close();}
 }
 const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
-try{for(const width of [390,320])await run(browser,width);}finally{await browser.close();}
+try{for(const width of [390,320,375])await run(browser,width);}finally{await browser.close();}
