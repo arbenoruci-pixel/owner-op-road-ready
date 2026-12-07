@@ -1,0 +1,42 @@
+.tool {
+  --ink:var(--mail-text,var(--fg));--soft:var(--mail-muted,var(--muted));
+  --edge:var(--mail-line,var(--line));--paper:var(--mail-field,var(--surface));
+  --blue:var(--mail-blue,var(--accent));
+  margin:6px var(--pad,0px) 12px;color:var(--ink);min-width:0;overflow-wrap:anywhere;
+}
+.tool * {box-sizing:border-box}
+.tool input[hidden] {display:none}
+.tool button,.tool select,.tool input:not([type=checkbox]),.tool textarea {
+  font:inherit;font-size:16px;line-height:1.4;min-width:0;max-width:100%;min-height:44px;
+  border-radius:10px;border:1px solid var(--edge);padding:9px 10px;
+  color:var(--ink);background:var(--mail-bg,var(--bg));
+}
+.tool.tool button {color:var(--blue);cursor:pointer;font-size:15px;font-weight:650}
+.tool button:disabled {opacity:.55;cursor:default}
+.tool button.launch {display:flex;gap:14px;text-align:left;align-items:center;width:100%;padding:12px 15px;
+  font-size:16px;border-radius:14px;color:var(--blue);background:var(--mail-blue-bg,var(--btn));border-color:var(--mail-blue-edge,var(--edge))}
+.launch svg {flex-shrink:0}
+.tool small,.tool p {color:var(--soft);margin:0;font-size:14px;line-height:1.45;font-weight:450}
+.tool small {display:block;font-size:13px;margin-top:2px}
+.panel,.tool fieldset,.block {min-width:0;display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+.panel {padding:14px;border:1px solid var(--edge);background:var(--paper);border-radius:15px}
+.tool fieldset {margin:0;padding:0;border:none}
+.block {padding:14px 0 4px;border-top:1px solid var(--edge);gap:10px}
+.tool .row {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.row span {min-width:0;flex:1 1 160px;font-size:14px}
+.grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr));gap:10px}
+.tool label {display:grid;gap:5px;font-size:14px;font-weight:600;min-width:0}
+.tool label>input:not([type=checkbox]),.tool label>select,.tool textarea {width:100%;font-weight:400;appearance:none;box-shadow:none}
+.tool label>select {appearance:auto}
+.tool textarea {resize:vertical;min-height:68px}
+.tool label.clause {display:flex;align-items:center;min-height:44px;gap:8px}
+.clause input {width:20px;height:20px;margin:0}
+.tool summary {color:var(--blue);cursor:pointer;font-weight:600;padding:11px 0}
+.tool details>div {margin-bottom:10px}
+.tool pre {overflow-wrap:anywhere;white-space:pre-wrap;max-height:260px;overflow:auto;font:400 14px/1.5 ui-monospace,monospace}
+.tool .warning,.tool .success,.evidence {margin-block:6px;padding:10px 12px;border-radius:9px;font-size:14px;background:var(--mail-bg,var(--bg));border-left:3px solid currentColor}
+.tool .warning,.tool .warning p {color:var(--mail-gold,var(--fg))}
+.warning p+p {margin-top:6px}
+.tool .success {color:var(--mail-green,var(--fg));background:var(--mail-green-bg,var(--surface))}
+.evidence {border-color:var(--blue)}
+.tool button.primary {background:#1959bf;color:#fff;border:none;border-radius:12px;font-size:16px;min-height:50px;width:100%}

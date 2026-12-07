@@ -272,6 +272,7 @@ steps.push('lease-operator/relay-import-release.mjs','verify-isolation-locks-v11
 steps.push('duty-continuity/preserveOpenOff.mjs','duty-continuity/confirmExtension.mjs','duty-continuity/statusIntervals.mjs',
   'duty-continuity/preserveOpenOff.test.mjs','duty-continuity/rollover.test.mjs','duty-continuity/confirmExtension.test.mjs','duty-continuity/statusIntervals.test.mjs',
   'shared-duty/guard.test.mjs','duty-continuity/live.test.mjs','duty-continuity/integration.test.mjs','shared-duty/ui.test.mjs',
+  'reader-ai/test-rate-clauses.mjs','lease-operator/company-rate-reader.test.mjs','lease-operator/company-rate-ai.test.mjs','lease-operator/company-rate-form.test.mjs',
   'duty-continuity/extension-release.mjs','verify-isolation-locks-v110.mjs');
 const runAnchor="function run(command,args=[]){const result=spawnSync(command,args,{stdio:'inherit',shell:false});";
 if(original.split(runAnchor).length!==2)throw new Error('Legacy build runner anchor changed');

@@ -1,4 +1,5 @@
 'use client';
+import CompanyRateImport from './CompanyRateImport.jsx';
 import React,{useState,useRef} from 'react';
 import TeamAccess from './TeamAccess.jsx';
 import CompanyInbox from './CompanyInbox.jsx';
@@ -237,6 +238,7 @@ function OfficeTools({operators,ownerId,viewerId=ownerId,refresh,done,podLoadId,
    </OfficeGroup>
    <OfficeGroup title="Documents & dispatch"
      description={queueSummary([inbox,work],()=>intake.length+' in intake · '+rates.length+' rates · '+attachments.length+' attachments')}>
+    <CompanyRateImport key={ownerId} client={c} operators={operators} ownerId={ownerId} done={done}/>
      <ReadState state={inbox}>{()=><>
        <h3>Intake ({intake.length})</h3>
        {intake.length>0&&<ReadState state={history}>{()=>intake.map(i=>
