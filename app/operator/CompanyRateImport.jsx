@@ -1,0 +1,193 @@
+'use client';
+import React,{useEffect,useRef,useState} from 'react';
+import CompanyDocumentViewer from './CompanyDocumentViewer.jsx';
+import {checkRateFile,dispatchDraft,dispatchDrivers,sendRate,stopFromReading,terms,verifyRate,zones} from './companyRateDispatch.js';
+import s from './companyRateImport.module.css';
+
+function Field({label,name,value,area=false,...props}){
+  const Control=area?'textarea':'input';
+  return <label>{label}<Control name={name} defaultValue={value||''} {...props}/></label>;
+}
+
+function Stop({prefix,stop,title,children}){
+  const ref=prefix==='pickup'?'pu':prefix==='delivery'?'del':prefix+'Ref';
+  return <div className={s.block}>
+    <div className={s.row}><strong>{title}</strong>{children}</div>
+    <div className={s.grid}>
+      <Field label="Facility" name={prefix+'Place'} value={stop.place}/>
+      <Field label="Reference number" name={ref} value={stop.reference} maxLength={200}/>
+    </div>
+    <Field label="Street, city, state and ZIP" name={prefix} value={stop.address} required maxLength={1000}/>
+    <Field label="Window as printed" name={prefix+'Window'} value={stop.schedule}/>
+    <div className={s.grid}>
+      <Field label="Appointment, local time" name={prefix+'At'} type="datetime-local" value={stop.wall}/>
+      <label>Time zone<select name={prefix+'Tz'} defaultValue={stop.zone||''}>
+        <option value="">Choose if scheduled</option>
+        {stop.zone&&!Object.hasOwn(zones,stop.zone)&&<option value={stop.zone}>{stop.zone}</option>}
+        {Object.entries(zones).map(([id,name])=><option key={id} value={id}>{name}</option>)}
+      </select></label>
+    </div>
+    <Field label="Stop instructions" area name={prefix+'Instructions'} value={stop.detail} maxLength={2000}/>
+  </div>;
+}
+
+function PageCheck({client,file,pages,onWorking,disabled}){
+  const [page,setPage]=useState(1),[checks,setChecks]=useState({}),[busy,setBusy]=useState(false);
+  const active=useRef(null),result=checks[page];
+  useEffect(()=>()=>active.current?.abort(),[]);
+  async function check(){
+    if(disabled||active.current||result?.suggestions?.length)return;
+    const controller=new AbortController();
+    active.current=controller;setBusy(true);onWorking(true);
+    try{
+      const {readRatePageAI}=await import('./companyRateAI.js');
+      const response=await readRatePageAI({client,file,pageNumber:page,text:pages[page-1],signal:controller.signal});
+      if(!controller.signal.aborted)setChecks(previous=>({...previous,[page]:response}));
+    }catch{
+      if(!controller.signal.aborted)setChecks(previous=>({...previous,[page]:{message:'AI unavailable. Review this page in the original PDF.'}}));
+    }finally{
+      if(!controller.signal.aborted){active.current=null;setBusy(false);onWorking(false);}
+    }
+  }
+  if(!pages.length)return null;
+  return <div className={s.block}>
+    <strong>Second opinion</strong>
+    <p>Gemini checks one page at a time, up to four per import. Usage charges may apply. Review suggestions before editing.</p>
+    <div className={s.row}>
+      <select aria-label="Page to check" value={page} disabled={busy} onChange={e=>setPage(Number(e.target.value))}>
+        {pages.map((_,i)=><option key={i} value={i+1}>Page {i+1} of {pages.length}</option>)}
+      </select>
+      <button type="button" disabled={disabled||busy||!!result?.suggestions?.length} onClick={check}>{busy?'Checking…':result?.suggestions?.length?'Page checked':'Check with AI'}</button>
+    </div>
+    <div aria-live="polite">
+      {result?.message&&<p>{result.message}</p>}
+      {result?.suggestions?.map(({key,label,value,quote},i)=><div className={s.evidence} key={key+i}>
+        <strong>{label}{quote!==value?' · '+value:''}</strong><p>Page {page} · “{quote}”</p>
+      </div>)}
+    </div>
+    <details><summary>Text from page {page}</summary><pre>{pages[page-1]}</pre></details>
+  </div>;
+}
+
+export default function CompanyRateImport({client,operators,ownerId,done}){
+  const [file,setFile]=useState(null),[data,setData]=useState(null),[preview,setPreview]=useState(false);
+  const [extra,setExtra]=useState([]),[driver,setDriver]=useState(''),[working,setWorking]=useState(false);
+  const [receipt,setReceipt]=useState(null),[confirmed,setConfirmed]=useState(null);
+  const [phase,setPhase]=useState(''),[error,setError]=useState('');
+  const chooser=useRef(null),next=useRef(0),active=useRef(null),top=useRef(null);
+  const drivers=dispatchDrivers(operators,ownerId);
+  useEffect(()=>()=>active.current?.abort(),[]);
+  function reset(){
+    active.current?.abort();active.current=null;
+    setFile(null);setData(null);setError('');setPhase('');setWorking(false);setDriver('');
+    setExtra([]);setPreview(false);setReceipt(null);setConfirmed(null);
+  }
+  function makeStop(stop){return {...stop,key:'extra'+next.current++};}
+  async function open(input){
+    if(!input||active.current)return;
+    reset();
+    const job=new AbortController(),{signal}=job;
+    active.current=job;setPhase('reading');
+    try{
+      const pdf=await checkRateFile(input);
+      signal.throwIfAborted();setFile(pdf);
+      const {readCompanyRate}=await import('./companyRateReader.js');
+      const reading=await readCompanyRate(pdf,{signal});
+      signal.throwIfAborted();
+      setData(reading);setExtra(reading.extraStops.map(makeStop));
+    }catch(e){
+      if(!signal.aborted){setFile(null);setError(e.message||'Could not open this PDF.');}
+    }finally{if(!signal.aborted){active.current=null;setPhase('');}}
+  }
+  async function assign(form){
+    if(active.current||working||!data||data.invalidDocument||confirmed)return;
+    const job=new AbortController(),{signal}=job;
+    active.current=job;setError('');
+    let saved=receipt;
+    try{
+      if(!saved){
+        const draft=dispatchDraft(new FormData(form),operators,ownerId,extra);
+        setPhase('assigning');
+        saved=await sendRate(client,draft,file,signal);
+        signal.throwIfAborted();setReceipt(saved);
+      }
+      setPhase('verifying');
+      if(!await verifyRate(client,saved,signal))throw Error('Verification incomplete');
+      signal.throwIfAborted();
+      setConfirmed(saved);setData(null);setFile(null);setReceipt(null);setPreview(false);
+      top.current?.scrollIntoView({block:'nearest'});
+    }catch(e){
+      if(!signal.aborted)setError(saved?'Assignment received. Check again to verify the load and PDF without sending twice.':e.message||'Check the driver’s loads before trying again.');
+      return;
+    }finally{if(!signal.aborted){active.current=null;setPhase('');}}
+    done?.();
+  }
+  const pending=!!(file||phase);
+  return <section ref={top} className={s.tool} aria-label="Rate confirmation import" data-operator-update-pending={pending?'true':undefined}>
+    <input ref={chooser} hidden type="file" accept=".pdf,application/pdf" aria-label="Rate confirmation PDF"
+      onChange={e=>{const f=e.target.files?.[0];e.target.value='';open(f);}}/>
+    {confirmed&&<div role="status" className={s.success}>Load #{confirmed.loadNumber} assigned to {confirmed.driverName}. Original PDF verified.</div>}
+    {!pending&&<button type="button" className={s.launch} onClick={()=>chooser.current?.click()}>
+      <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M4 16v4h16v-4M12 15V3m-5 5 5-5 5 5"/></svg>
+      <span>Import rate confirmation<small>Smart Reader · PDF up to 12 MB</small></span>
+    </button>}
+    {pending&&<div className={s.panel}>
+      <div className={s.row}><strong>Smart Reader</strong>
+        <button type="button" disabled={!!phase&&phase!=='reading'} onClick={reset}>{receipt?'Close':'Cancel'}</button>
+      </div>
+      {file&&<div className={s.row}><span>{file.name}</span><button type="button" onClick={()=>setPreview(true)}>Open original PDF</button></div>}
+      {phase==='reading'&&<p role="status">Reading the rate confirmation on this device…</p>}
+      {data?.warnings.length>0&&<div className={s.warning} role="status">{data.warnings.map((w,i)=><p key={i}>{w}</p>)}</div>}
+      {data&&!data.invalidDocument&&!receipt&&<>
+        <p>Compare the details with the original. Check each stop, rate and appointment before assigning.</p>
+        {data.identifiedRate&&<PageCheck client={client} file={file} pages={data.pageText} onWorking={setWorking} disabled={!!phase}/>}
+        <form onSubmit={e=>e.preventDefault()}>
+          <fieldset disabled={!!phase}>
+            <div className={s.block}>
+              <strong>Load details</strong>
+              <Field name="broker" label="Broker" value={data.broker} maxLength={200} required/>
+              <div className={s.grid}>
+                <Field name="loadNumber" label="Load number" value={data.loadNumber} maxLength={120} required/>
+                <Field name="gross" label="Total carrier rate (USD)" value={data.gross} inputMode="decimal" required/>
+                <Field name="brokerEmail" label="Broker email" type="email" value={data.brokerEmail}/>
+                <Field name="brokerPhone" label="Broker phone" type="tel" value={data.brokerPhone}/>
+              </div>
+            </div>
+            <Stop prefix="pickup" stop={stopFromReading(data,'pickup')} title="First pickup"/>
+            {extra.map((stop,i)=><Stop key={stop.key} prefix={stop.key} stop={stop} title={'Stop '+(i+2)+' · '+(stop.kind==='pickup'?'Pickup':'Delivery')}>
+              <button type="button" onClick={()=>setExtra(extra.filter(t=>t.key!==stop.key))}>Remove stop</button>
+            </Stop>)}
+            <div className={s.row}>{['pickup','delivery'].map(kind=><button type="button" key={kind} disabled={extra.length>=46}
+              onClick={()=>setExtra([...extra,makeStop({kind})])}>Add {kind}</button>)}</div>
+            <Stop prefix="delivery" stop={stopFromReading(data,'delivery')} title="Final delivery"/>
+            <div className={s.block}>
+              <Field name="steps" label="Driver instructions and penalties" area value={data.steps} maxLength={2000}/>
+              <Field name="reeferInstructions" label="Temperature and reefer instructions" area value={data.reeferInstructions} maxLength={2000}/>
+              <details open={Object.keys(terms).some(k=>data[k])}>
+                <summary>Broker requirements</summary>
+                {Object.entries(terms).map(([k,label])=><div key={k}>
+                  <Field name={k} label={label} area value={data[k]} maxLength={2000}/>
+                  {['detention','layover','lumper'].includes(k)&&<label className={s.clause}>
+                    <input type="checkbox" name={k+'Clause'} defaultChecked={!!data[k]}/>{label} clause on file
+                  </label>}
+                </div>)}
+              </details>
+            </div>
+            <label>Assign to<select name="operatorId" required value={driver} onChange={e=>setDriver(e.target.value)}>
+              <option value="">Choose a driver</option>
+              {drivers.map(d=><option key={d.id} value={d.id}>{[d.driver_name,d.company_name].filter(Boolean).join(' · ')}</option>)}
+            </select></label>
+            <p>{drivers.length?'The selected driver will receive the load details and original PDF.':'No active drivers are linked to this company.'}</p>
+            <button type="button" className={s.primary} disabled={!driver||working||!!phase}
+              onClick={e=>{const form=e.currentTarget.form;if(form.reportValidity())assign(form);}}>Assign to driver</button>
+          </fieldset>
+        </form>
+      </>}
+      {phase&&phase!=='reading'&&<p role="status">{phase==='verifying'?'Verifying the load and original PDF…':'Assigning the reviewed load…'}</p>}
+      {receipt&&!phase&&<button type="button" onClick={()=>assign(null)}>Check again</button>}
+    </div>}
+    {error&&<p className={s.warning} role="alert">{error}</p>}
+    {preview&&file&&<CompanyDocumentViewer previewOnly file={file} onClose={()=>setPreview(false)}/>}
+  </section>;
+}

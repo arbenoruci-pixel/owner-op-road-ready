@@ -8,7 +8,7 @@ export function installLiveContinuity(root=process.cwd()) {
   const path = resolve(root,'source/src/app/App.jsx');
   const dest = resolve(root,'source/src/core/timeline/openDutyContinuity.js');
   let app=readFileSync(path,'utf8');
-  const newImport="import {advanceOpenDuty, retainOpenDrivingAtMidnight} from '../core/timeline/openDutyContinuity.js';";
+  const newImport="import {advanceOpenDuty, retainOpenDrivingAtMidnight, preserveLiveTail} from '../core/timeline/openDutyContinuity.js';";
   const copyModule=()=>copyFileSync(new URL('./openDutyContinuity.js',import.meta.url),dest);
   if(app.includes(newImport)) {copyModule();return;}
   function replace(before,after) {
@@ -49,7 +49,8 @@ function reconcileCurrentManualDrivingContinuity(saved = {}, now = new Date()) {
   replace(`  const proposed = normalizeStateLegacyV110(structuredClone(before));
   return reconcileCertificationStatusesV1032(applyRouteRemovals(preserveRecordedDays(before, proposed, localDayKey(new Date(), getHomeTerminalTimeZone(before)))));`,`  const clock = dutyClockForState(before, now);
   const proposed = normalizeStateLegacyV110(structuredClone(before), clock.today);
-  const preserved = reconcileCertificationStatusesV1032(applyRouteRemovals(preserveRecordedDays(before, proposed, clock.today)));
+  const normalized = reconcileCertificationStatusesV1032(applyRouteRemovals(preserveRecordedDays(before, proposed, clock.today)));
+  const preserved = preserveLiveTail(before, normalized, clock.today);
   return retainOpenDrivingAtMidnight(before, preserved, clock);`);
   replace('function normalizeStateLegacyV110(s) {\n  const today = localDayKey();','function normalizeStateLegacyV110(s, today) {');
   replace(`    const base = reconcileCurrentManualDrivingContinuity(s, now, {

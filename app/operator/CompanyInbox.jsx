@@ -1,4 +1,5 @@
 'use client';
+import CompanyRateImport from './CompanyRateImport.jsx';
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
 import {money,useRead} from './Step3Workspace.jsx';
@@ -197,6 +198,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
   return <section className={s.inbox} aria-label="Company inbox" ref={anchor}>
     {linkNotice&&<p role="alert" className={s.note}>{linkNotice}</p>}
     {!embedded&&<div className={s.brand}><h1>MyLoad · Inbox</h1><InboxRefresh onRefresh={done}/></div>}
+    <CompanyRateImport key={ownerId} client={client} operators={operators} ownerId={ownerId} done={done}/>
     <div className={s.search}><Icon name="search"/><input type="search" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck="false"
       aria-label="Search driver, load number, broker or city" placeholder="Search driver, load #, broker or city…" value={query} onChange={e=>setQuery(e.target.value)}/></div>
     <section className={s.attention} aria-label="Needs Attention" aria-busy={waiting}>

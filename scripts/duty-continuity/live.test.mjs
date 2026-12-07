@@ -25,7 +25,11 @@ const clock=compiledFunction('function dutyClockForState(', 'function reconcileC
   {localDayKey:homeTerminalDayKey,homeTerminalMinute,getHomeTerminalTimeZone});
 async function boot(state,at) {
   class FixedDate extends Date { constructor(...args) {super(...(args.length?args:[at]));} }
+  // This fixture runs both before and after the driver-zone installer.
+  const zone=app.includes('const saved = resolveDriverZone(stored);')
+    ? await import('../../source/src/core/time/driverZone.js') : null;
   const load=compiledFunction('async function loadInitial()', 'function sorted(', 'loadInitial',{
+    resolveDriverZone:s=>zone.resolveDriverZone(s,new FixedDate()),
     Date:FixedDate,loadAppSnapshot:async()=>state,APP_STATE_KEY:'test',loadInspectionDaySnapshots:async()=>({}),
     mergeDurableInspectionSnapshots:s=>s,recoverSuspiciousTodayState:async s=>s,
     defaultInitialState:()=>{throw Error('unexpected reset');},advanceOpenDuty,dutyClockForState:clock,preserveRecordedDays,
