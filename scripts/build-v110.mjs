@@ -270,7 +270,7 @@ steps.push('lease-operator/generate-settlement-release.mjs','verify-isolation-lo
 steps.push('lease-operator/rate-save-status-release.mjs','verify-isolation-locks-v110.mjs');
 steps.push('lease-operator/relay-import-release.mjs','verify-isolation-locks-v110.mjs');
 steps.push('duty-continuity/preserveOpenOff.mjs','duty-continuity/confirmExtension.mjs','duty-continuity/statusIntervals.mjs',
-  'duty-continuity/preserveOpenOff.test.mjs','duty-continuity/confirmExtension.test.mjs','duty-continuity/statusIntervals.test.mjs',
+  'duty-continuity/preserveOpenOff.test.mjs','duty-continuity/rollover.test.mjs','duty-continuity/confirmExtension.test.mjs','duty-continuity/statusIntervals.test.mjs',
   'shared-duty/guard.test.mjs','duty-continuity/live.test.mjs','duty-continuity/integration.test.mjs','shared-duty/ui.test.mjs',
   'duty-continuity/extension-release.mjs','verify-isolation-locks-v110.mjs');
 const runAnchor="function run(command,args=[]){const result=spawnSync(command,args,{stdio:'inherit',shell:false});";

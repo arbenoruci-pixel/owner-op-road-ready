@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {readFileSync,writeFileSync} from 'node:fs';
+import {copyFileSync,readFileSync,writeFileSync} from 'node:fs';
 
 function install(path, changes) {
   let source=readFileSync(path,'utf8');
@@ -9,54 +9,63 @@ function install(path, changes) {
   }
   writeFileSync(path,source);
 }
-
-// Only the adjacent, entirely empty part of the driver's chosen interval
-// qualifies. Keep the ordinary coverage guard active for every other minute.
+copyFileSync(new URL('./paperEdit.js',import.meta.url),'source/src/modules/logbook/paperEdit.js');
 const preview = '  return protectedDutyPreview(projected,resultFor(state,command,result,at,before,changes),day,at);';
+const header='export function previewLogbookEditorOverride(state,{day,id,patch={},expected,expectedRows},at=new Date()) {';
 install('source/src/modules/logbook/eventEditingV110.js',[
-  ['previewLogbookEditorOverride(state,{day,id,patch={},expected,expectedRows},',
-   'previewLogbookEditorOverride(state,{day,id,patch={},expected,expectedRows,confirmedExtension},'],
-  [preview,`  const candidate=resultFor(state,command,result,at,before,changes);
+  [header,`import {samePaperSnapshot,paperCoveragePreview} from './paperEdit.js';
+
+export function previewLogbookEditorOverride(state,{day,id,patch={},expected,expectedRows,editDriverId},at=new Date()) {
+  const manual=editDriverId!==undefined;
   const clock=logbookClock(state,at);
-  const owner=activeDutyDriver(state);
-  if (candidate.ok && expectedRows && expected && day===state.activeDay && day<clock.day &&
-      (!before.driverId || before.driverId===owner) &&
-      before.status===after.status && ['OFF','SB','ON'].includes(before.status) &&
-      before.startMin===after.startMin && after.endMin>before.endMin &&
-      !projected.rows.some(row=>active(row) && row.id!==id &&
-        row.startMin<after.endMin && row.endMin>before.startMin)) {
-    const extension={day,id,driverId:owner,status:before.status,startMin:before.endMin,endMin:after.endMin};
-    const confirmed=equal(confirmedExtension,extension);
-    const checked=protectedDutyPreview(projected,candidate,day,at,confirmed ? extension : undefined);
-    if (confirmed && checked.ok) return {...checked,extension};
-    if (!confirmed && !checked.ok &&
-        protectedDutyPreview(projected,candidate,day,at,extension).ok) return {...checked,extension};
-    return checked;
-  }
-  if (confirmedExtension) return {ok:false,error:'The log changed. Review the extension again.'};
-  return protectedDutyPreview(projected,candidate,day,at);`],
+  let continueLive=false;
+  if (manual) {
+    const rows=state.eventsByDay?.[day] || [];
+    const liveId=openDutyEventId(state,day);
+    if (editDriverId!==activeDutyDriver(state) || day!==state.activeDay || !id ||
+        !expected || !equal(expected,expectedRows?.find?.(row=>row?.id===id)) ||
+        !samePaperSnapshot(rows,expectedRows,id,liveId) ||
+        rows.some(row=>active(row) && row.driverId && row.driverId!==editDriverId))
+      return {ok:false,error:'The log changed. Reopen this entry to see the latest times.'};
+    expectedRows=rows;
+    expected=rows.find(row=>row?.id===id);
+    // Midnight ends today's page, not the driver's ongoing session. Never
+    // pre-record future hours. Leave the current writer in charge of the end.
+    if (day===clock.day && id===liveId && patch.endMin===1440) {
+      patch={...patch};
+      delete patch.endMin;
+      continueLive=true;
+    } else if (day>clock.day || (day===clock.day && patch.endMin>clock.minute)) {
+      return {ok:false,error:'Choose an elapsed time. An active status continues automatically.'};
+    }
+    if (day===clock.day && patch.startMin>clock.minute)
+      return {ok:false,error:'Choose a start time that has already passed.'};
+  }`],
+  ['if(!Object.keys(changes).length)return {ok:true,changed:false,events:rows,changedIds:[],neighborIds:[],state};',
+   'if(!Object.keys(changes).length)return {ok:true,changed:false,events:rows,changedIds:[],neighborIds:[],state,continueLive};'],
+  [preview,`  const candidate=resultFor(state,command,result,at,before,changes);
+  if (!manual || !candidate.ok) return protectedDutyPreview(projected,candidate,day,at);
+  const saved=elapsedRows(candidate.state,day,at);
+  const review=paperCoveragePreview(projected.rows,saved.rows,after,active);
+  if (review.error) return {ok:false,error:review.error};
+  return {...candidate,continueLive,paperChanges:review.changes};`],
   ['const entry={kind,targetId:command.id||command.event.id,',
-   'const entry={kind,...(result.extension ? {confirmedExtension:result.extension} : {}),targetId:command.id||command.event.id,'],
+   'const entry={kind,...(result.paperChanges?.length ? {paperChanges:result.paperChanges} : {}),targetId:command.id||command.event.id,'],
 ]);
 install('source/src/app/App.jsx',[
   ['const command = {day:patch.day,id,patch:patch.patch,expected:patch.expected,expectedRows:patch.expectedRows};',
-   'const command = {day:patch.day,id,patch:patch.patch,expected:patch.expected,expectedRows:patch.expectedRows,confirmedExtension:patch.confirmedExtension};'],
+   'const command = {day:patch.day,id,patch:patch.patch,expected:patch.expected,expectedRows:patch.expectedRows,editDriverId:patch.editDriverId};'],
 ]);
 const alert='{previewResultV11023?.ok===false && <p role="alert" className="editor-help-v110 motive-override-help-v11023 blocked">{previewResultV11023.error}</p>}';
 install('source/src/modules/editor/EditEventSheet.jsx',[
-  ['  const previewResultV11023 = rangeErrorV110',`  const [extensionConsent,setExtensionConsent]=useState(null);
-  const consentKey=JSON.stringify([dayV110,event.id,status,start,end,logbookContext.activeDriverId]);
-  const confirmedExtension=extensionConsent?.key===consentKey ? extensionConsent.range : undefined;
-  useEffect(()=>setExtensionConsent(null),[consentKey]);
+  ['  const previewResultV11023 = rangeErrorV110',`  const editDriverId=useMemo(()=>logbookContext.activeDriverId || logbookContext.teamDrivers?.[0]?.id || 'driver_primary',[dayV110,event.id]);
   const previewResultV11023 = rangeErrorV110`],
-  ['expectedRows:initialRowsV11023},clockV110.at);','expectedRows:initialRowsV11023,confirmedExtension},clockV110.at);\n  const extension=previewResultV11023.extension;'],
-  ['expectedRows:initialRowsV11023,patch});','expectedRows:initialRowsV11023,confirmedExtension,patch});'],
-  [alert,`{extension ? <button type="button" aria-pressed={!!confirmedExtension}
-          style={{display:'block',width:'100%',height:'auto',whiteSpace:'normal',textAlign:'left',padding:12,
-            fontSize:16,lineHeight:1.4,fontWeight:700,borderRadius:12,border:'1px solid currentColor',
-            color:confirmedExtension?'#096047':'#15469b',background:confirmedExtension?'#e6f8ef':'#edf4ff'}}
-          onClick={()=>setExtensionConsent(confirmedExtension ? null : {key:consentKey,range:extension})}>
-          {confirmedExtension ? '✓ Confirmed' : 'Confirm'} {statusLabel(extension.status)} · {timeLabel(extension.startMin)} – {extension.endMin===1440?'midnight':timeLabel(extension.endMin)}
-          <span style={{display:'block',fontWeight:500,fontSize:14}}>{confirmedExtension ? 'Save changes to extend this entry.' : 'This time was unrecorded. Tap if your status continued.'}</span>
-        </button> : ${alert.slice(1,-1)}}`],
+  ['expectedRows:initialRowsV11023},clockV110.at);','expectedRows:initialRowsV11023,editDriverId},clockV110.at);'],
+  ['expectedRows:initialRowsV11023,patch});','expectedRows:initialRowsV11023,editDriverId,patch});'],
+  [alert,alert+`
+        {previewResultV11023.continueLive && <p role="status">This status stays active across midnight until you change it. Only elapsed time is logged.</p>}
+        {previewResultV11023.paperChanges?.map(range=><p role="status" key={range.startMin}>
+          {timeLabel(range.startMin)} – {range.endMin===1440?'midnight':timeLabel(range.endMin)}
+          {range.kind==='assigned' ? ' · Save as '+statusLabel(status) : ' · This time will be unrecorded. Review before signing.'}
+        </p>)}`],
 ]);

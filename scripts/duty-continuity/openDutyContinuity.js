@@ -55,7 +55,7 @@ export function getOpenDutyAnchor(state) {
     book.eventsByDay[day].some(event => event?.id===token.eventId && !event.deleted && !event.deletedAt && !event.voided))) return null;
   const rows=realRows(state,day);
   const row=rows?.find(event=>event.id===token.eventId);
-  if (!row || row.status!==token.status || !sources.has(row.source) || row.paperLogEndV110315) return null;
+  if (!row || (row.driverId && row.driverId!==person(state)) || row.status!==token.status || !sources.has(row.source) || row.paperLogEndV110315) return null;
   return {token,day,rows,row,driving};
 }
 function rolloverRow(previous,token,driverId,day,fromDay,endMin) {
@@ -69,11 +69,63 @@ function rolloverRow(previous,token,driverId,day,fromDay,endMin) {
     crossMidnightFromDay:fromDay,crossMidnightFromEventId:previous.id,crossMidnightContinuation:true};
 }
 
+// The old non-driving rollover cloned the whole last row, including a
+// paper end set on the PREVIOUS day. A later cleanup could also change its
+// source. Match the writer, parent and edit trail before resuming this one
+// active session. A closed row or a status label alone is never a session.
+function resumeLegacyCarry(state, today) {
+  const token=state.liveNonDrivingDuty;
+  if (!token || token.status!==state.currentStatus || !['OFF','SB','ON'].includes(token.status) ||
+      !token.eventId?.startsWith?.('live_duty_live_') || token.day>today ||
+      state.gpsTrip?.status==='active' || state.manualDrivingSession?.active ||
+      token.active===false || token.endedAt || (token.driverId && token.driverId!==person(state))) return state;
+  const day=token.day, n=dayNumber(day);
+  if (!Number.isFinite(n) || signatureGuards(state,day)) return state;
+  const prior=keyFor(n-1), current=state.eventsByDay?.[day];
+  if (!Array.isArray(current) || current.length!==1 || state.logbookEditHistoryByDay?.[day]?.length ||
+      signatureGuards(state,prior)) return state;
+  const row=realRows(state,day)?.[0], parent=realRows(state,prior)?.at(-1);
+  const eligible=r=>r && r.status===token.status && (!r.driverId || r.driverId===person(state)) &&
+    !r.explicitEnd && !r.explicitEndLocked && !r.endedAt && !r.manualEnd && !r.manualEndLocked &&
+    !r.manualEndUpdatedAt && (r.specialMode || r.special_mode || 'none')==='none';
+  if (!eligible(row) || !eligible(parent) || row.id!==token.eventId || row.startMin!==0 ||
+      parent.source!=='live_status' || parent.endMin!==1440 ||
+      row.id!=='live_duty_'+parent.id+'_'+day || !/^live_\d+$/.test(parent.id) ||
+      (row.crossMidnightFromDay && row.crossMidnightFromDay!==prior) ||
+      (row.crossMidnightFromEventId && row.crossMidnightFromEventId!==parent.id)) return state;
+  const relabeled=row.status==='OFF' && row.source==='off_duty_midnight_continuation' &&
+    row.crossMidnightFromDay===prior && row.crossMidnightFromEventId===parent.id &&
+    row.crossMidnightContinuation===true && row.logIntegrityVersion==='105.1.0';
+  if (!relabeled && !(row.paperLogEndV110315 && row.source==='live_duty_continuation')) return state;
+  if (row.paperLogEndV110315) {
+    const history=state.logbookEditHistoryByDay?.[prior];
+    const edit=Array.isArray(history) && history.at(-1);
+    const before=edit?.beforeEvents?.find?.(r=>r?.id===parent.id);
+    const after=edit?.afterEvents?.find?.(r=>r?.id===parent.id);
+    if (parent.paperLogEndV110315!==true || edit?.kind!=='edit' || edit.targetId!==parent.id ||
+        !eligible(before) || !eligible(after) || before.paperLogEndV110315 || !(before.endMin<1440) ||
+        before.source!=='live_status' || after.source!==parent.source || after.startMin!==parent.startMin ||
+        after.endMin!==1440 || after.paperLogEndV110315!==true) return state;
+  }
+  // Neither a subsequent change nor a signed or edited day may be bypassed.
+  for (const bucket of ['eventsByDay','signatureByDay','certifyStatus','logbookEditHistoryByDay']) {
+    for (const d of Object.keys(state[bucket]||{})) {
+      if (d>day && d<=today && (state.eventsByDay?.[d]?.length || signatureGuards(state,d) ||
+          state.logbookEditHistoryByDay?.[d]?.length)) return state;
+    }
+  }
+  const continued={...row,source:'live_duty_continuation'};
+  delete continued.paperLogEndV110315;
+  const resumed={...state,eventsByDay:{...state.eventsByDay,[day]:[continued]}};
+  return getOpenDutyAnchor(resumed) ? resumed : state;
+}
+
 // Only an explicit open cursor can advance the driver's clock. The latest
 // status text, the graph, a blank day, or a route alone never supplies one.
 export function advanceOpenDuty(state, {today,minute}) {
   const last=dayNumber(today);
   if (!Number.isFinite(last) || !Number.isInteger(minute) || minute<0 || minute>=1440) return state;
+  state=resumeLegacyCarry(state,today);
   const anchor=getOpenDutyAnchor(state);
   if (!anchor || anchor.day>today) return state;
   const {token,driving}=anchor, first=dayNumber(anchor.day), driverId=person(state);
@@ -120,7 +172,31 @@ export function advanceOpenDuty(state, {today,minute}) {
     ? {manualDrivingSession:{...revised,startDay:pointerDay,active:!ended}}
     : {liveNonDrivingDuty:ended?null:{...revised,day:pointerDay}};
   return {...state,...session,eventsByDay:events,certifyStatus:certification,
-    ...(driving && state.activeDay===anchor.day && state.view==='driveMode' ? {activeDay:pointerDay} : {})};
+    ...(state.activeDay===anchor.day && pointerDay!==anchor.day && !state.sheet && !state.selectMode &&
+      !state.selectedEventId && (state.view==='day' || (driving && state.view==='driveMode')) ? {activeDay:pointerDay} : {})};
+}
+
+// On reload, normalizing adjacent identical statuses may coalesce the
+// current record into an older, closed one. Preserve the original records
+// when the active identity would be lost. The list groups them visually.
+export function preserveLiveTail(source, result, today) {
+  const anchor=getOpenDutyAnchor(source);
+  if (!anchor || anchor.day!==today || anchor.row!==anchor.rows.at(-1) ||
+      person(source)!==person(result) || signatureGuards(source,today) || signatureGuards(result,today) ||
+      result.gpsTrip?.status==='active') return result;
+  const after=getOpenDutyAnchor(result);
+  if (after && after.day===today && after.row.id===anchor.row.id &&
+      after.row.endMin>=anchor.row.endMin && after.row.startMin===anchor.row.startMin) return result;
+  const rows=realRows(result,today);
+  if (!rows || rows.some(r=>r.endMin>anchor.row.endMin ||
+      (r.driverId && r.driverId!==person(source)) || !anchor.rows.some(old=>old.id===r.id))) return result;
+  const merged=rows.at(-1);
+  if (!merged || merged.status!==anchor.row.status || merged.endMin!==anchor.row.endMin ||
+      merged.startMin>anchor.row.startMin) return result;
+  const restored={...result,eventsByDay:{...result.eventsByDay,[today]:source.eventsByDay[today]},
+    currentStatus:source.currentStatus,currentReason:source.currentReason,
+    ...(anchor.driving ? {manualDrivingSession:source.manualDrivingSession} : {liveNonDrivingDuty:source.liveNonDrivingDuty})};
+  return getOpenDutyAnchor(restored) ? restored : result;
 }
 
 // At 00:00 there is no elapsed minute for a new row. Preserve the confirmed

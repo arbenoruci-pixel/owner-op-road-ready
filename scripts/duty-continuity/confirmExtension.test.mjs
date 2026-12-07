@@ -9,55 +9,57 @@ const row={id:'carry',status:'OFF',startMin:0,endMin:833,source:'off_duty_midnig
 const book=(events=[row])=>({activeDay:day,activeDriverId:'driver',currentStatus:'ON',
   homeTerminalTimeZone:'America/Chicago',eventsByDay:{[day]:events},
   logbookEditHistoryByDay:{},signatureByDay:{},certifyStatus:{},routeLegsByDay:{}});
-const edit=(state,endMin=1440)=>({day,id:row.id,expected:structuredClone(state.eventsByDay[day][0]),
-  expectedRows:structuredClone(state.eventsByDay[day]),patch:{endMin}});
+const edit=(state,patch={endMin:1440})=>({day,id:row.id,editDriverId:state.activeDriverId,expected:structuredClone(state.eventsByDay[day][0]),
+  expectedRows:structuredClone(state.eventsByDay[day]),patch});
 
-test('Edit extends 1:53 PM to midnight only after the exact missing interval is confirmed',()=>{
-  const state=book(), original=structuredClone(state), command=edit(state);
-  const pending=preview(state,command,at);
-  assert.equal(pending.ok,false);
-  assert.deepEqual(pending.extension,{day,id:row.id,driverId:'driver',status:'OFF',startMin:833,endMin:1440});
-  assert.equal(save(state,command,at).ok,false);
-  const confirmed={...command,confirmedExtension:pending.extension};
-  const result=save(state,confirmed,at);
-  assert.ok(result.ok,result.error);
-  assert.deepEqual(result.events,preview(state,confirmed,at).events);
-  assert.deepEqual(result.events,[{...row,endMin:1440}]);
+for(const status of ['OFF','D','SB','ON']) for(const edge of ['end','start']) test(status+' '+edge+' extends through missing time with one driver Save',()=>{
+  const first={...row,status,...(edge==='start'?{startMin:833,endMin:1440}:{})};
+  const state=book([first]),original=structuredClone(state),command=edit(state,edge==='start'?{startMin:0}:{endMin:1440});
+  const draft=preview(state,command,at),result=save(state,command,at);
+  assert.ok(draft.ok,draft.error);assert.ok(result.ok,result.error);
+  assert.deepEqual(result.events,draft.events);
+  assert.deepEqual(result.events,[{...first,startMin:0,endMin:1440}]);
   assert.deepEqual(completedDayCoverage(result.state,day).gaps,[]);
   const history=result.state.logbookEditHistoryByDay[day].at(-1);
-  assert.deepEqual(history.confirmedExtension,pending.extension);
-  assert.deepEqual(history.beforeEvents,[row]);
+  assert.deepEqual(history.paperChanges,[{startMin:edge==='start'?0:833,endMin:edge==='start'?833:1440,kind:'assigned'}]);
+  assert.deepEqual(history.beforeEvents,[first]);
   assert.equal(result.state.currentStatus,'ON');
-  assert.equal(save(result.state,confirmed,at).ok,false);
+  assert.equal(save(result.state,command,at).ok,false);
   assert.deepEqual(state,original);
 });
-
-test('consent is scoped to the driver, day, event, status and both endpoints',()=>{
-  const state=book(), command=edit(state), pending=preview(state,command,at);
-  for (const change of [{day:'2026-12-06'},{driverId:'other'},{id:'other'},{status:'SB'},{startMin:832},{endMin:1439}]) {
-    assert.equal(save(state,{...command,confirmedExtension:{...pending.extension,...change}},at).ok,false);
+test('the driver, original row, day and full snapshot must still match on Save',()=>{
+  const state=book(),command=edit(state);
+  for(const change of [{editDriverId:'other'},{day:'2026-12-04'},{id:'other'},{expectedRows:undefined},{expected:undefined},
+    {expected:{...row,endMin:834}},{patch:{endMin:-1}},{patch:{endMin:1500}},{patch:{status:'invalid'}}]) {
+    assert.equal(save(state,{...command,...change},at).ok,false,JSON.stringify(change));
   }
-  const consent={...command,confirmedExtension:pending.extension};
-  assert.equal(save({...state,activeDriverId:'other'},consent,at).ok,false);
-  assert.equal(save(state,consent,new Date('2026-12-05T21:00:00Z')).ok,false);
-  assert.equal(save(state,{...consent,patch:{endMin:1440,status:'SB'}},at).ok,false);
-  assert.equal(save(state,{...consent,expectedRows:undefined},at).ok,false);
+  assert.equal(save({...state,activeDriverId:'other'},command,at).ok,false);
+  assert.equal(save(state,command,new Date('2026-12-05T21:00:00Z')).ok,false);
   const changed=book([row,{...row,id:'later',status:'D',startMin:1000,endMin:1200}]);
-  assert.equal(save(changed,consent,at).ok,false);
-  assert.equal(preview(changed,edit(changed),at).extension,undefined);
+  assert.equal(save(changed,command,at).ok,false);
+  assert.equal(save(state,{...command,editDriverId:undefined},at).ok,false);
 });
-
-test('an interior extension stops at the next event and leaves unrelated gaps untouched',()=>{
+test('the driver can edit status and both times together and see unrecorded time without an Insert detour',()=>{
   const later={id:'activity',status:'D',startMin:900,endMin:1100,source:'manual'};
-  const state=book([row,later]), command=edit(state,900);
-  const {extension}=preview(state,command,at);
-  assert.equal(extension.endMin,900);
-  const result=save(state,{...command,confirmedExtension:extension},at);
+  const state=book([row,later]),command=edit(state,{status:'SB',startMin:60,endMin:900});
+  const result=save(state,command,at);
   assert.ok(result.ok,result.error);
-  assert.deepEqual(result.events,[{...row,endMin:900},later]);
-  assert.deepEqual(completedDayCoverage(result.state,day).gaps,[{startMin:1100,endMin:1440}]);
-  const drive=book([{...row,status:'D'}]);
-  assert.equal(preview(drive,edit(drive),at).extension,undefined);
+  assert.deepEqual(result.events,[{...row,status:'SB',startMin:60,endMin:900},later]);
+  assert.deepEqual(completedDayCoverage(result.state,day).gaps,[{startMin:0,endMin:60},{startMin:1100,endMin:1440}]);
+  assert.deepEqual(result.paperChanges,[{startMin:0,endMin:60,kind:'unrecorded'},{startMin:833,endMin:900,kind:'assigned'}]);
+});
+test('a live tick during Edit preserves the new endpoint but competing edits stop Save',()=>{
+  const event={...row,id:row.id,source:'live_status',paperLogEndV110315:false,startMin:460,endMin:550};
+  const s={...book([event]),currentStatus:'OFF',liveNonDrivingDuty:{day,eventId:event.id,status:'OFF',driverId:'driver'}};
+  const before=edit(s,{startMin:451});
+  const now=new Date(day+'T15:12:00Z');
+  const evolved={...s,eventsByDay:{[day]:[{...event,endMin:552}]}};
+  const result=save(evolved,before,now);
+  assert.ok(result.ok,result.error);
+  assert.equal(result.events[0].endMin,552);
+  assert.equal(result.events[0].startMin,451);
+  evolved.eventsByDay[day][0].note='other edit';
+  assert.equal(save(evolved,before,now).ok,false);
 });
 
 test('opening an old closed OFF leaves its end unchanged and requires a deliberate action',async()=>{
@@ -72,4 +74,27 @@ test('opening an old closed OFF leaves its end unchanged and requires a delibera
   assert.match(html,/save-main[^>]*disabled/);
   assert.doesNotMatch(html,/Confirm OFF DUTY/);
   assert.deepEqual(state,before);
+});
+
+test('stretch OFF over ON, including the whole ON interval, without touching the earlier drive or signed day',()=>{
+  const prior='2026-12-04';
+  const drive={id:'drive',status:'D',startMin:0,endMin:600,source:'manual'};
+  const work={id:'work',status:'ON',startMin:600,endMin:833,source:'manual'};
+  const off={...row,startMin:833,endMin:1440};
+  const state=book([drive,work,off]);
+  state.eventsByDay[prior]=[{...row,id:'history',endMin:1440}];
+  state.signatureByDay[prior]={signed:true,certifiedFingerprint:'preserve'};
+  const original=structuredClone(state);
+  for (const startMin of [720,600]) {
+    const command={...edit(state,{startMin}),expected:off};
+    const result=save(state,command,at);
+    assert.ok(result.ok,result.error);
+    assert.deepEqual(result.events,[drive,...(startMin===600?[]:[{...work,endMin:startMin}]),{...off,startMin}]);
+    assert.deepEqual(result.events,preview(state,command,at).events);
+    assert.deepEqual(result.state.logbookEditHistoryByDay[day][0].beforeEvents,original.eventsByDay[day]);
+    assert.deepEqual(result.state.eventsByDay[prior],original.eventsByDay[prior]);
+    assert.deepEqual(result.state.signatureByDay,original.signatureByDay);
+    assert.deepEqual(completedDayCoverage(result.state,day).gaps,[]);
+    assert.deepEqual(state,original);
+  }
 });
