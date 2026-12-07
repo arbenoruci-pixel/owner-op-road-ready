@@ -73,7 +73,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
   const [date,setDate]=useState('');
   const [uploadStage,setUploadStage]=useState('');
   const [checkingFile,setCheckingFile]=useState(null);
-  const lock=useRef(false),opener=useRef(null);
+  const lock=useRef(false),opener=useRef(null),nextPod=useRef(null),dateField=useRef(null);
   const {phase,label,number}=invoiceReview(draft,draft.officeBilling);
   const recorded=phase==='recorded'||phase==='correction';
   const source=useRead(async()=>preview?{}:{...await sourceData(client,draft.load_id,draft.operatorId),version},[client,draft.load_id,preview,version]);
@@ -131,6 +131,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
   const canFinish=work&&model.finalNeeded&&rate&&verifiedCount===total&&!model.pending&&load.final_pod_id&&
     draft.deliveries?.covered?.some(s=>s.delivery===total&&s.document_id===load.final_pod_id)&&
     !route.some(s=>s.terminalWorkflow&&!s.doneAt);
+  const reviewNext=work&&ratecon&&!duplicateRates&&rate&&model.nextFile&&onOpenOriginal;
   return <div className={css.body} data-operator-update-pending={busy||undefined}>
     {!ready&&<>
     <div className={css.hero}>
@@ -164,7 +165,11 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     {work&&!ratecon&&uploadStage&&<div role="status" className={css.notice}>
       {uploadStage==='PDF selected'?'Not saved yet. Review the PDF, then tap Attach rate con.':uploadStage}
     </div>}
-    {!uncertain&&!recorded&&!filed&&!blocked&&load&&!(work&&!ratecon&&uploadStage)&&<div className={css.notice}>{!safe?'Check the broker, load and delivery count before continuing.':
+    {reviewNext?<button type="button" className={css.primary} disabled={busy}
+      onClick={()=>nextPod.current?.click()}>{model.hint}<span aria-hidden="true"> ›</span></button>:
+      canFinish?<button type="button" className={css.primary} disabled={busy}
+        onClick={()=>{dateField.current?.scrollIntoView({block:'center'});dateField.current?.focus();}}>Review delivery date</button>:
+      !uncertain&&!recorded&&!filed&&!blocked&&load&&!(work&&!ratecon&&uploadStage)&&<div className={css.notice}>{!safe?'Check the broker, load and delivery count before continuing.':
       duplicateRates?'Multiple rate confirmations. Check the latest signed copy in Intake.':
       !ratecon?'Missing rate confirmation. Add the signed PDF for #'+load.load_number+'.':model.hint||'Review the load documents.'}</div>}
     {load&&!uncertain&&<div className={css.rate}>
@@ -184,7 +189,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     <div className={css.proofs}><b>{recorded?'Delivery files':'Signed PODs'}</b><small>{recorded?(draft.notifications||[]).length+((draft.notifications||[]).length===1?' file':' files'):
         total?verifiedCount+' of '+total+' verified':'Check delivery count'}</small></div>
     {!recorded&&total>0&&<div className={css.track} aria-hidden="true">{groups.filter(g=>g.delivery).map(g=><i key={g.delivery} data-ok={g.verified}/>)}</div>}
-    {!recorded&&!filed&&model.pending>0&&<small data-tone="amber">{model.pending} {model.pending===1?'file needs':'files need'} review. Open each pending POD to approve it or reject a duplicate.</small>}
+    {!recorded&&!filed&&model.pending>0&&<small data-tone="amber">{model.pending} {model.pending===1?'file needs':'files need'} review before sending. Open each POD, then close the preview to approve or reject it.</small>}
     {groups.map(g=><div key={g.delivery||'unfiled'} className={css.group}>
       <div className={css.line}><Marker checked={g.verified&&!recorded}>{g.delivery||'?'}</Marker>
         <div><b>{g.delivery?'Delivery '+g.delivery:'Unassigned files'}{g.final&&total>1?' · Final':''}</b>
@@ -196,7 +201,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
         const pending=doc.review_status==='PENDING'&&!doc.addendum;
         const dateText=doc.received_at?appointment(doc.received_at,'America/Chicago'):'';
         return <div key={id} className={css.file}>
-          {onOpenOriginal&&<button type="button" disabled={busy} aria-label={'Open POD file '+(i+1)+' for '+(g.delivery?'delivery '+g.delivery:'review')}
+          {onOpenOriginal&&<button type="button" ref={doc===model.nextFile?nextPod:null} disabled={busy} aria-label={'Open POD file '+(i+1)+' for '+(g.delivery?'delivery '+g.delivery:'review')}
             onClick={e=>show(e,doc)}>
             <span>{g.files.length>1?'File '+(i+1):'View POD'}{dateText&&<small>{dateText}</small>}</span>
             {pending&&<small data-tone="amber">Needs review</small>}
@@ -215,8 +220,8 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     </div>)}
     {canFinish&&<form className={css.finish} onSubmit={e=>{e.preventDefault();if(!date||date>invoiceDay())return;
       save(c=>rpc(c,'rr_lease_step3_finalize',{p_load_id:load.id,p_delivery_date:date,p_reason:'Owner confirmed all '+total+' deliveries and actual delivery date on the signed proofs.'}));}}>
-      <label>Actual delivery date<input type="date" required max={invoiceDay()} value={date} onChange={e=>setDate(e.target.value)}/></label>
-      <small>Confirming all stops adds this load to the driver’s settlement.</small>
+      <label>Actual delivery date<input ref={dateField} type="date" required max={invoiceDay()} value={date} onChange={e=>setDate(e.target.value)}/></label>
+      <small>Confirm all stops to continue to invoice charges. For leased drivers, this also allocates the load to settlement.</small>
       <button className={css.primary} type="submit" disabled={!date||busy}>Confirm delivery &amp; allocate settlement</button>
     </form>}
     {!recorded&&!filed&&Boolean(children)&&<details className={css.more}><summary>Draft &amp; review details</summary>
@@ -224,7 +229,10 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     </>}
     {file&&<CompanyDocumentViewer {...file} onChange={()=>setDirty(true)} onClose={()=>{
       setFile(null);if(dirty){bump(v=>v+1);setDirty(false);}
-      requestAnimationFrame(()=>opener.current?.focus());
+      requestAnimationFrame(()=>{
+        opener.current?.focus();
+        if(opener.current===nextPod.current)nextPod.current?.scrollIntoView({block:'center'});
+      });
     }}/>}
   </div>;
 }

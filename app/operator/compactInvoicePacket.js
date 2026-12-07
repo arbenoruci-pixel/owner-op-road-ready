@@ -4,7 +4,7 @@ const failed='Could not safely reduce this PDF. Use the original packet.';
 const unchanged='This PDF is already compact. Use the original packet.';
 const check=signal=>{if(signal?.aborted)throw new DOMException('Canceled','AbortError');};
 
-async function photoCopy(page,ops,signal){
+async function photoCopy(page,ops,signal,longEdge,quality){
   // Keep every native text layer (including invisible OCR), drawing, form
   // annotation and signature intact. Only plain image sheets are flattened.
   const {fnArray}=await page.getOperatorList();
@@ -14,7 +14,7 @@ async function photoCopy(page,ops,signal){
   check(signal);
   // Render unrotated, then retain the original MediaBox, CropBox and /Rotate.
   const base=page.getViewport({scale:1,rotation:0});
-  const scale=1920/Math.max(base.width,base.height);
+  const scale=longEdge/Math.max(base.width,base.height);
   const viewport=page.getViewport({scale,rotation:0});
   if(!Number.isFinite(scale)||scale<=0||Math.min(viewport.width,viewport.height)<64)return null;
   const canvas=document.createElement('canvas');
@@ -27,20 +27,33 @@ async function photoCopy(page,ops,signal){
     signal?.addEventListener('abort',cancel,{once:true});
     try{await render.promise;}finally{signal?.removeEventListener('abort',cancel);}
     check(signal);
-    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.84));
+    const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));
     if(!blob?.size||blob.type!=='image/jpeg')throw Error(failed);
     return {blob,view:page.view};
   }finally{canvas.width=canvas.height=1;}
 }
 
-export async function compactInvoicePacket(file,{signal}={}){
+export async function compactInvoicePacket(file,{signal,maxBytes=2883584}={}){
   check(signal);
   if(!file?.size||file.type!=='application/pdf')throw Error(failed);
   const [{PDFDocument},pdfjs]=await Promise.all([import('pdf-lib'),import('pdfjs-dist/build/pdf.mjs')]);
   pdfjs.GlobalWorkerOptions.workerSrc=new URL('pdfjs-dist/build/pdf.worker.min.mjs',import.meta.url).toString();
   const source=await PDFDocument.load(await file.arrayBuffer(),{updateMetadata:false});
-  const output=await PDFDocument.create(),count=source.getPageCount();
+  const count=source.getPageCount();
   if(count<2||!source.getTitle()||!source.getAuthor()||!source.getSubject())throw Error(failed);
+  // Try the original quality first. Render each retry from the source, never
+  // from a previous JPEG. Stop at a legibility floor and keep manual sharing.
+  for(const [longEdge,quality] of [[1920,.84],[1600,.76],[1440,.70]]){
+    check(signal);
+    const bytes=await renderCopy({file,source,count,PDFDocument,pdfjs,signal,longEdge,quality});
+    if(bytes.length<=maxBytes&&bytes.length<file.size)
+      return new File([bytes],file.name,{type:'application/pdf'});
+  }
+  throw Error(unchanged);
+}
+
+async function renderCopy({file,source,count,PDFDocument,pdfjs,signal,longEdge,quality}){
+  const output=await PDFDocument.create();
   output.setAuthor(source.getAuthor());
   output.setTitle(source.getTitle());
   output.setSubject(source.getSubject());
@@ -54,7 +67,7 @@ export async function compactInvoicePacket(file,{signal}={}){
       check(signal);
       const page=await pdf.getPage(i+1);
       try{
-        const copy=source.getPage(i).node.Annots()?.size()?null:await photoCopy(page,pdfjs.OPS,signal);
+        const copy=source.getPage(i).node.Annots()?.size()?null:await photoCopy(page,pdfjs.OPS,signal,longEdge,quality);
         if(copy)images.set(i,copy);
         else kept.push(i);
       }finally{page.cleanup();}
@@ -82,7 +95,5 @@ export async function compactInvoicePacket(file,{signal}={}){
   if(output.getPageCount()!==count)throw Error(failed);
   const bytes=await output.save();
   check(signal);
-  if(bytes.length>=file.size||file.size-bytes.length<Math.min(16384,file.size*.01)&&bytes.length>2.75*1024*1024)
-    throw Error(unchanged);
-  return new File([bytes],file.name,{type:'application/pdf'});
+  return bytes;
 }

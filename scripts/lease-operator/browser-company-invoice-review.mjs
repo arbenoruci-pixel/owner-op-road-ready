@@ -109,13 +109,20 @@ async function scenario(browser,width,nativeShare){
     assert.equal(await button(/^Open POD file . for delivery 3$/).count(),2);
     assert.equal(await button(/^Approve /).count(),0);
     assert.equal(await button(/^Confirm /).count(),0);
+    assert.equal(await button('Review delivery 1').count(),0,'Verify the rate before offering the next proof.');
     await inspect(button('Check'));
     await button(/Confirm .*3,900.*3 deliveries/).tap();
     await page.getByText('Rate verified',{exact:true}).waitFor();
     assert.deepEqual(writes,[['rr_company_confirm_rate',{p_load_id:load.id,p_document_id:id(505),p_sha256:docs[4].sha256,p_gross_cents:390000,p_total:3}]]);
-    await inspect(button('Open POD file 1 for delivery 1'));
+    await inspect(button('Review delivery 1'));
+    assert.equal(writes.length,1,'Opening and closing a proof must not approve it.');
+    await button('Approve POD 1').waitFor();
+    await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Open POD file 1 for delivery 1');
+    assert.ok(await button('Approve POD 1').evaluate(b=>b.getBoundingClientRect().bottom<innerHeight-75),
+      'Show the approval above the mobile navigation after closing the preview.');
     await button('Approve POD 1').tap();
     await page.getByText('1 of 3 verified',{exact:true}).waitFor();
+    await button('Review delivery 2').waitFor();
     assert.deepEqual(writes[1],['rr_company_confirm_pod',{p_load_id:load.id,p_document_id:id(501),p_sha256:docs[0].sha256,p_delivery:1,p_total:3,p_previous_document_id:null}]);
     await inspect(button('Open POD file 2 for delivery 3'));
     await button('Approve final POD').waitFor();

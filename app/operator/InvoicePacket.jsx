@@ -58,14 +58,17 @@ export default function InvoicePacket(props){
 
 function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,owner,onBack}){
   const [packet,setPacket]=useState(null),[problem,setProblem]=useState(''),[notice,setNotice]=useState('');
-  const [viewing,setViewing]=useState(false),[viewed,setViewed]=useState(false),[reviewed,setReviewed]=useState(false);
+  const [viewing,setViewing]=useState(null),[viewed,setViewed]=useState(false),[reviewed,setReviewed]=useState(false);
   const [busy,setBusy]=useState(false),[shared,setShared]=useState(false),[downloaded,setDownloaded]=useState(false);
   const [retryTap,setRetryTap]=useState(false),[recorded,setRecorded]=useState(false);
   const [confirm,setConfirm]=useState(false),[outcome,setOutcome]=useState('');
   const [original,setOriginal]=useState(null),[optimizing,compress]=useState(false);
   const optimization=useRef(null);
   useEffect(()=>()=>optimization.current?.abort(),[]);
-  const live=useRef(false),lock=useRef(false),checkedUntil=useRef(0),preview=useRef(null);
+  const live=useRef(false),lock=useRef(false),checkedUntil=useRef(0),preview=useRef(null),decision=useRef(null);
+  useEffect(()=>{
+    if(confirm)decision.current?.scrollIntoView({block:'center'});
+  },[confirm]);
   useEffect(()=>{
     let active=true;
     live.current=true;
@@ -114,18 +117,24 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     setViewed(false);setReviewed(false);setDownloaded(false);setConfirm(false);
     setRetryTap(false);checkedUntil.current=0;setNotice('');
   }
-  async function optimize(){
-    if(lock.current||original)return;
+  async function reviewForSend(){
+    if(!owner||lock.current||shared||viewing)return;
+    if(direct){
+      if(viewed)setConfirm(true);
+      else setViewing('send');
+      return;
+    }
+    if(original)return;
     const controller=new AbortController();
     optimization.current=controller;
     lock.current=true;setBusy(true);compress(true);setNotice('');
     try{
       const {compactInvoicePacket}=await import('./compactInvoicePacket.js');
-      const file=await compactInvoicePacket(packet.file,{signal:controller.signal});
+      const file=await compactInvoicePacket(packet.file,{signal:controller.signal,maxBytes:mailLimit});
       if(!live.current||controller.signal.aborted)return;
       if(file.size>mailLimit){setNotice('Still too large for direct sending. Share or download the full PDF.');return;}
-      setOriginal(packet.file);changePdf(file);
-    }catch{if(live.current&&!controller.signal.aborted)setNotice('Could not reduce this PDF safely. The full PDF is available below.');}
+      setOriginal(packet.file);changePdf(file);setViewing('send');
+    }catch{if(live.current&&!controller.signal.aborted)setNotice('This PDF could not fit the email limit safely. Share or download the full PDF below.');}
     finally{optimization.current=null;lock.current=false;setBusy(false);compress(false);}
   }
   async function submit(){
@@ -201,29 +210,32 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     </div>
     {original&&<div className={css.line}><small>Optimized for email · All {packet.pageCount} pages</small>
       <button type="button" disabled={busy||shared} onClick={()=>{changePdf(original);setOriginal(null);}}>Use original size</button></div>}
-    <button type="button" ref={preview} disabled={busy} onClick={()=>setViewing(true)}>Preview invoice &amp; documents</button>
+    <button type="button" ref={preview} disabled={busy} onClick={()=>setViewing('preview')}>Preview invoice &amp; documents</button>
     {viewing&&<CompanyDocumentViewer previewOnly file={packet.file} onClose={()=>{
-      setViewing(false);setViewed(true);requestAnimationFrame(()=>preview.current?.focus());
+      setViewing(null);setViewed(true);
+      if(viewing==='send'&&direct)setConfirm(true);
+      else requestAnimationFrame(()=>preview.current?.focus());
     }}/>}
     {needsReview&&!shared&&<label className={css.review}>
       <input type="checkbox" disabled={!viewed||busy} checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>
       {original?(viewed?'I checked the optimized PDF for legibility.':'Preview and check the optimized pages.'):
         viewed?'I checked the corrected pages.':'Preview the PDF to check '+repairs+' corrected '+(repairs===1?'file.':'files.')}
     </label>}
-    {!shared&&direct&&(confirm?<div className={css.confirm}>
+    {!shared&&owner&&(confirm&&direct?<div className={css.confirm} ref={decision}>
       <b>Send {usd(packet.totalCents)} to FirstLine?</b>
       <small>From nartaexpress@hotmail.com to {packet.recipient}. Check Sent Items first to avoid a duplicate.</small>
-      <button type="button" className={css.main} disabled={!allowed} onClick={submit}>{busy?'Submitting…':'Confirm send'}</button>
+      <button type="button" className={css.main} disabled={!allowed||!viewed} onClick={submit}>{busy?'Submitting…':'Confirm send'}</button>
       <button type="button" disabled={busy} onClick={()=>setConfirm(false)}>Cancel</button>
     </div>:<>
-      {!viewed&&<small>Preview all pages before sending.</small>}
-      <button className={css.main} type="button" disabled={!allowed||!viewed} onClick={()=>setConfirm(true)}>Send invoice</button>
+      {!direct?<small>The full PDF exceeds 2.75 MB. Send invoice prepares a smaller copy for your review.</small>:
+        !viewed&&<small>Send invoice opens the PDF for review before you confirm.</small>}
+      {optimizing?<button type="button" onClick={()=>optimization.current?.abort()}>Optimizing… Cancel</button>:
+        <button className={css.main} type="button" disabled={busy} onClick={reviewForSend}>Send invoice</button>}
     </>)}
+    {notice&&<small role="status">{notice}</small>}
     {!shared&&!confirm&&<>
       {edit}
-      {!direct&&<small>{owner?'This PDF is over 2.75 MB. Optimize the scanned pages or share the full PDF below.':'Direct sending is available to the owner.'}</small>}
-      {owner&&!direct&&(optimizing?<button type="button" onClick={()=>optimization.current?.abort()}>Optimizing… Cancel</button>:
-        <button type="button" className={css.main} disabled={busy} onClick={optimize}>Optimize for email</button>)}
+      {!owner&&<small>Direct sending is available to the owner.</small>}
       <details open={!direct||undefined}><summary>Share or download PDF</summary>
       <small>Check Sent Items for {packet.number} first. Use your Narta Hotmail account.</small>
       {packet.shareable&&<button type="button" className={css.main} disabled={!allowed} onClick={()=>handoff('share')}>
@@ -235,7 +247,6 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
       {downloaded&&<button type="button" disabled={!allowed} onClick={()=>handoff('compose')}>Open email · Attach PDF manually</button>}
       </details>
     </>}
-    {notice&&<small role="status">{notice}</small>}
     {!confirm&&!busy&&packet.totalCents===load.gross_cents&&draft.officeBilling.can_edit&&<details open={shared||undefined}><summary>Already sent?</summary>
       <CompanyBilling load={load} billing={draft.officeBilling} onSaved={()=>{setRecorded(true);onRefresh?.();}}/>
     </details>}

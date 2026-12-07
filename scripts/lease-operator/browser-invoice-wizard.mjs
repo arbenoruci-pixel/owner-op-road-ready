@@ -7,7 +7,9 @@ import {join} from 'node:path';
 import {PDFDocument} from 'pdf-lib';
 import {visit} from './browser-arrival-email.mjs';
 
-const {chromium}=await import(process.env.PLAYWRIGHT_MODULE||'playwright');
+const playwright=await import(process.env.PLAYWRIGHT_MODULE||'playwright');
+const {chromium}=playwright.default||playwright;
+const mailLimit=2.75*1024*1024;
 const shots=process.env.COMPANY_SCREENSHOTS;
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -25,20 +27,48 @@ async function source(n,kind,file_name,width,lines){
     operator_visible:true,storage_backend:'database',chunk_count:1,revision:1,byte_size:bytes.length,sha256:sha(bytes)};
   return {doc,bytes,width};
 }
-const pod=await source(501,'pod','POD-Delivery-1.pdf',510,['Proof of delivery','Load #7314','Signed by Fixture Receiver']);
+const textPod=await source(501,'pod','POD-Delivery-1.pdf',510,['Proof of delivery','Load #7314','Signed by Fixture Receiver']);
 const rate=await source(502,'ratecon','ratecon.pdf',480,['Rate confirmation','Load #7314','Total Carrier Pay $3,900.00']);
 const amended=await source(504,'ratecon','revised.pdf',480,['Rate confirmation','Load #7314','Total Carrier Pay $4,100.00']);
 const other=await source(505,'ratecon','wrong.pdf',480,['Rate confirmation','Load #8117','Total Carrier Pay $3,900.00']);
 const receipt=await source(503,'supporting','Lumper receipt.pdf',450,
   ['Lumper receipt','Receipt #LM7314','Electronic Payment $147.15','Balance Due $0.00']);
-const proofs=[{delivery:1,document_id:pod.doc.id}];
-const draft={load_id:load.id,load_number:load.load_number,broker_name:load.broker_name,driver_name:'Fixture driver',
-  draft_id:id(620),status:'ready',updated_at:stamp,gross_cents:load.gross_cents,blocking_reasons:[],invoice_number:null,
-  deliveries:{total:1,covered:proofs,assignments:proofs,missing:[]},notifications:[{document_id:pod.doc.id,
-    file_name:pod.doc.file_name,status:'accepted',review_status:'APPROVED',verified_for_billing:true,addendum:false,
-    sha256:pod.doc.sha256,received_at:stamp}]};
+// A camera-quality JPEG with seeded paper grain. Keep it as an image-only
+// sheet so the real compressor can reduce it without flattening native text.
+async function scannedProof(page){
+  const jpeg=await page.evaluate(()=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=2100;canvas.height=2800;
+    const ctx=canvas.getContext('2d',{alpha:false});
+    const paper=ctx.createImageData(canvas.width,canvas.height);
+    let seed=17;
+    for(let p=0;p<paper.data.length;p+=4){
+      seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+      paper.data[p]=paper.data[p+1]=paper.data[p+2]=255-(seed>>>26);
+      paper.data[p+3]=255;
+    }
+    ctx.putImageData(paper,0,0);
+    ctx.font='bold 64px sans-serif';
+    ctx.fillText('Proof of delivery · Fixture Receiver',80,150);
+    return canvas.toDataURL('image/jpeg',.98).split(',')[1];
+  });
+  const pdf=await PDFDocument.create();
+  const photo=await pdf.embedJpg(Buffer.from(jpeg,'base64'));
+  pdf.addPage([textPod.width,720]).drawImage(photo,{width:textPod.width,height:720});
+  const bytes=Buffer.from(await pdf.save());
+  assert.ok(bytes.length>mailLimit,'The original POD alone must exceed the direct email limit.');
+  return {...textPod,bytes,doc:{...textPod.doc,byte_size:bytes.length,sha256:sha(bytes)}};
+}
+function invoiceDraft(pod){
+  const proofs=[{delivery:1,document_id:pod.doc.id}];
+  return {load_id:load.id,load_number:load.load_number,broker_name:load.broker_name,driver_name:'Fixture driver',
+    draft_id:id(620),status:'ready',updated_at:stamp,gross_cents:load.gross_cents,blocking_reasons:[],invoice_number:null,
+    deliveries:{total:1,covered:proofs,assignments:proofs,missing:[]},notifications:[{document_id:pod.doc.id,
+      file_name:pod.doc.file_name,status:'accepted',review_status:'APPROVED',verified_for_billing:true,addendum:false,
+      sha256:pod.doc.sha256,received_at:stamp}]};
+}
 
-async function checkSubmission(body,payer){
+async function checkSubmission(body,payer,pod){
   const withReceipt=['carrier','broker'].includes(payer);
   const sources=withReceipt?[rate,pod,receipt]:[payer==='correction'?amended:rate,pod];
   assert.equal(body.loadId,load.id);
@@ -61,6 +91,10 @@ async function checkSubmission(body,payer){
   const bytes=Buffer.from(body.pdf,'base64');
   assert.equal(bytes.toString('base64'),body.pdf);
   assert.equal(sha(bytes),body.sha256);
+  if(payer==='scan'){
+    assert.ok(bytes.length<=mailLimit&&bytes.length<pod.bytes.length,'Send a smaller email copy within the limit.');
+    assert.equal(sha(pod.bytes),pod.doc.sha256,'The reviewed source stays unchanged.');
+  }
   const packet=await PDFDocument.load(bytes);
   assert.equal(packet.getSubject(),'Invoice NEX-7314 | '+body.date+' | USD cents '+body.totalCents);
   assert.deepEqual(packet.getPages().map(p=>p.getWidth()),[612,...sources.map(s=>s.width)],
@@ -70,6 +104,8 @@ async function checkSubmission(body,payer){
 async function scenario(browser,payer,width){
   const fixture=await visit(browser,{width,height:844},{profile:'carrier'});
   const {page,context,stops}=fixture;
+  const pod=payer==='scan'?await scannedProof(page):textPod;
+  const draft=invoiceDraft(pod);
   const currentRate=payer==='correction'?amended:payer==='mismatch'?other:rate;
   const withReceipt=['broker','carrier','cleared'].includes(payer);
   const selectedReceipt=payer==='cleared'?{...receipt,doc:{...receipt.doc,file_name:'additional-document.pdf'}}:receipt;
@@ -218,18 +254,39 @@ async function scenario(browser,payer,width){
     await button('Preview invoice & documents').waitFor();
     await screenshot('review');
     assert.equal(requests.length,0,'Generating or editing a draft must not send it.');
-    await tap('Preview invoice & documents');
+    const shortcut=payer==='none'||payer==='scan';
+    if(shortcut)assert.ok(await button('Send invoice').isEnabled(),'Send invoice must open review on the first tap.');
+    await tap(shortcut?'Send invoice':'Preview invoice & documents');
     const dialog=page.getByRole('dialog');
     await dialog.getByRole('img',{name:/^Page 1 of /}).first().waitFor({timeout:30000});
+    assert.equal(requests.length,0,'Opening the packet for review must not submit it.');
     await dialog.getByRole('button',{name:'Close',exact:true}).tap();
     await dialog.waitFor({state:'hidden'});
-    await tap('Send invoice');
-    await button('Confirm send').waitFor();
+    if(!shortcut)await tap('Send invoice');
+    const confirm=button('Confirm send');
+    await confirm.waitFor();
     assert.equal(requests.length,0,'Ask for confirmation before sending.');
+    if(payer==='scan'){
+      const checked=page.getByRole('checkbox',{name:'I checked the optimized PDF for legibility.',exact:true});
+      await checked.waitFor();
+      assert.ok(!await checked.isChecked()&&await confirm.isDisabled(),'Require a fresh review of the optimized copy.');
+      await checked.check();
+      assert.ok(await confirm.isEnabled());
+      assert.equal(requests.length,0,'Checking legibility must not send the packet.');
+    }
+    if(payer==='none'){
+      await tap('Cancel');
+      await button('Send invoice').waitFor();
+      assert.equal(await confirm.count(),0);
+      assert.equal(requests.length,0,'Cancel must leave the reviewed packet unsent.');
+      await tap('Send invoice');
+      await confirm.waitFor();
+      assert.equal(requests.length,0,'Returning to confirmation must not send.');
+    }
     await tap('Confirm send');
     await page.getByText(/Accepted by Outlook/).first().waitFor();
     assert.equal(requests.length,1,'One confirmation must submit exactly one packet.');
-    await checkSubmission(requests[0],payer);
+    await checkSubmission(requests[0],payer,pod);
     assert.ok(reads.has(currentRate.doc.id)&&reads.has(pod.doc.id));
     if(withReceipt)assert.ok(reads.has(receipt.doc.id));
     assert.deepEqual(unexpected,[]);
@@ -244,6 +301,6 @@ async function scenario(browser,payer,width){
 if(shots)await mkdir(shots,{recursive:true});
 const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
 try{
-  for(const [payer,width] of [['broker',390],['carrier',375],['none',320],['cleared',390],
+  for(const [payer,width] of [['broker',390],['carrier',375],['none',320],['scan',390],['cleared',390],
     ['correction',390],['mismatch',375],['review',390],['declined',375]])await scenario(browser,payer,width);
 }finally{await browser.close();}

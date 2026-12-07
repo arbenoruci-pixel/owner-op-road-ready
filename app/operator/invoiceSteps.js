@@ -33,16 +33,18 @@ export function invoiceSteps(draft,route=[]){
   }
   if(loose.length)groups.push({delivery:null,files:loose,place:'',verified:false});
   const verifiedCount=groups.filter(g=>g.verified).length;
-  const pending=(draft.notifications||[]).filter(d=>!d.addendum&&d.review_status==='PENDING').length;
-  const next=groups.find(g=>!g.verified&&g.files.length&&g.delivery)?.delivery;
+  const needsReview=d=>!d.addendum&&d.review_status==='PENDING';
+  const pending=(draft.notifications||[]).filter(needsReview).length;
+  const nextGroup=groups.find(g=>!g.verified&&g.delivery&&g.files.some(needsReview));
+  const nextFile=nextGroup?.files.find(needsReview);
   const missing=groups.find(g=>!g.verified&&!g.files.length)?.delivery;
   const reasons=draft.blocking_reasons||[];
   const finalNeeded=reasons.includes('Confirm all delivery stops and the actual delivery date');
   const rate=Number(draft.gross_cents)>0&&!reasons.some(x=>/verify the current rate|confirm the broker gross/i.test(x));
   const hint=conflict?'Delivery count changed. Check the route.':!rate?'Check the rate confirmation':
-    next?'Review delivery '+next:missing?'Add POD for delivery '+missing:pending?'Review remaining files':
+    nextGroup?'Review delivery '+nextGroup.delivery:missing?'Add POD for delivery '+missing:pending?'Review remaining files':
     finalNeeded?'Confirm delivery date':reasons[0]||'';
-  return {total,conflict,groups,verifiedCount,pending,rate,finalNeeded,hint,validRoute};
+  return {total,conflict,groups,verifiedCount,pending,rate,finalNeeded,hint,validRoute,nextFile};
 }
 export function invoiceDay(){
   const parts=new Intl.DateTimeFormat('en-US',{year:'numeric',month:'2-digit',day:'2-digit',timeZone:'America/Chicago'}).formatToParts(new Date());

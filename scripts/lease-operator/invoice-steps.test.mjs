@@ -19,3 +19,15 @@ test('an unverified load amount does not release the rate',()=>{
   assert.equal(invoiceSteps({...draft,gross_cents:null},route).rate,false);
   assert.equal(invoiceSteps({...draft,blocking_reasons:['Verify the current rate confirmation']},route).rate,false);
 });
+test('the next shortcut opens the first pending original for the linked stop only',()=>{
+  const docs=[
+    {document_id:'copy',review_status:'REJECTED',file_name:'POD-Delivery-3.pdf'},
+    {document_id:'extra',review_status:'PENDING',addendum:true,file_name:'POD-Delivery-3.pdf'},
+    {document_id:'3',review_status:'PENDING',file_name:'POD-Delivery-2.pdf'},
+  ];
+  const model=invoiceSteps({...draft,notifications:docs},route);
+  assert.equal(model.hint,'Review delivery 3');
+  assert.equal(model.nextFile.document_id,'3');
+  assert.equal(model.pending,1);
+  assert.equal(invoiceSteps({...draft,notifications:docs.slice(0,2)},route).nextFile,undefined);
+});
