@@ -59,7 +59,7 @@ function scannedPage(original, result, corners, rotation, smallPrintReview) {
   };
 }
 
-export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel, purpose = 'pod', continuousBol = false}) {
+export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel, purpose = 'pod', continuousBol = false, brokerRecipient = ''}) {
   const receipt = purpose === 'maintenance';
   const bol = purpose === 'bol';
   const continuous = bol && continuousBol;
@@ -397,12 +397,14 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
           </footer>
         </>}
         {!failedPhoto && hasWaiting && !busy && <p className={css.note}>{waiting.length} more {waiting.length===1?'page':'pages'} waiting for review.</p>}
+        {review && !failedPhoto && !hasWaiting && !receipt && brokerRecipient &&
+          <p className={css.note} style={{overflowWrap:'anywhere'}}>Email {documentLabel} to <strong>{brokerRecipient}</strong></p>}
         {review && !failedPhoto && <footer className={css.footer}>
           <button type="button" disabled={Boolean(busy)} onClick={adjust}><ScanIcon name="frame"/>Adjust edges</button>
           {canAdd && <button type="button" className={css.primary} disabled={Boolean(busy)} onClick={() => openCamera()}><ScanIcon name="camera"/>Add more</button>}
           {hasWaiting && <button type="button" className={css.primary} disabled={Boolean(busy)} onClick={()=>upload(true)}>Save &amp; review next</button>}
           {bol && !canAdd && !hasWaiting && <button type="button" disabled={Boolean(busy)} onClick={() => upload(true)}>Save &amp; scan more</button>}
-          {!hasWaiting && <button type="button" disabled={Boolean(busy)} className={canAdd ? undefined : css.primary} onClick={() => upload()}>{receipt ? (uploading ? 'Preparing…' : 'Use receipt') : bol ? (uploading ? 'Saving…' : 'Save BOL') : (uploading ? 'Uploading…' : 'Upload POD')}</button>}
+          {!hasWaiting && <button type="button" disabled={Boolean(busy)} className={!canAdd || brokerRecipient ? css.primary : undefined} onClick={() => upload()}>{receipt ? (uploading ? 'Preparing…' : 'Use receipt') : brokerRecipient ? (uploading ? 'Uploading…' : 'Upload & email broker') : bol ? (uploading ? 'Saving…' : 'Save BOL') : (uploading ? 'Uploading…' : 'Upload POD')}</button>}
         </footer>}
       </>}
     </div>}

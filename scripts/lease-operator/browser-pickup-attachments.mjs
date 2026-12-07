@@ -161,11 +161,17 @@ async function journey({office=false,reopened=false}={}) {
       assert.equal(await pickup.getByRole('button',{name:/^Add BOL$|^Email broker$|^Add POD$/}).count(),0);
       if (process.env.QA_SCREEN_DIR) await panel.screenshot({path:process.env.QA_SCREEN_DIR+'/pickup-wizard-1.png'});
       await button(pickup,'Loading done').tap();
-      // A successful load confirmation must expose the uploader immediately, even without a broker email.
+      // Start the camera on the driver's confirmation, even without a broker.
+      // Cancelling or returning from step 1 must not relaunch it or send mail.
+      const scanner=page.getByRole('dialog',{name:'BOL scanner'});
+      await scanner.waitFor();
+      await page.keyboard.press('Escape');
+      await scanner.waitFor({state:'hidden'});
       await button(panel,'Smart Scan').waitFor();
       await button(panel,'Back').tap();
       await button(panel,'Continue to BOL').tap();
       await button(panel,'Smart Scan').waitFor();
+      assert.equal(await scanner.count(),0);
       assert.deepEqual(actions,['handled'],'Returning to step 1 must not retime loading.');
       assert.equal(await choose('BOL').evaluate(el=>el.multiple),true);
       const first=await photo(page,'page-1.png','#f5e663');

@@ -29,7 +29,9 @@ import DriverLoadAlerts, {DriverPhoneAlertSettings} from './DriverLoadAlerts.jsx
 import {detentionFromUrl} from './loadAlerts.js';
 import DriverNotices from './DriverNotices.jsx';
 import DriverPassword from './DriverPassword.jsx';
-import LoadCard from './TrainingLoadCard.jsx';
+import LoadCard,{trainingCardLoadId} from './TrainingLoadCard.jsx';
+import {StopDocumentComposer} from './StopBrokerUpdate.jsx';
+import {deliveryRecipient,emailUploadedPod,pendingDeliveryFiles,podEmailMessage} from './deliveryPodMail.js';
 import RateconDriverTest from './RateconDriverTest.jsx';
 import DotOffline from './Step3Dot.jsx';
 import TruckTools from './Step3Truck.jsx';
@@ -75,10 +77,14 @@ export function OriginalLink({id,operatorId,wallet=false,driverPreview=false,lab
 }
 const podFileTypes = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
 
-function PodUpload({loadId, loadNumber, brokerName, stop, stopLabel, done, addendum=false, needsCorrection=false, transportFile, onFilePicked}) {
+function PodUpload({loadId, loadNumber, brokerName, assignedLoad, stop, stopLabel, done, addendum=false, needsCorrection=false, transportFile, onFilePicked}) {
   const client = usePortalClient();
   const canScan = process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER !== 'false';
   const [file, setFile] = useState(null);
+  const [fromBol,setFromBol]=useState(false);
+  const brokerUpload=assignedLoad && !addendum && !needsCorrection && !client?.demoPickup &&
+    assignedLoad.id!==trainingCardLoadId && stop?.arrivedAt && !stop.doneAt && !stop.arrivalNeedsReview;
+  const recipient=brokerUpload ? deliveryRecipient(assignedLoad,stop) : '';
   const [broker, setBroker] = useState('');
   const [number, setNumber] = useState('');
   const [Scanner, setScanner] = useState(null);
@@ -105,11 +111,12 @@ function PodUpload({loadId, loadNumber, brokerName, stop, stopLabel, done, adden
     target.scrollIntoView({block:'center'});
   }, [error]);
 
-  function selectFile(next) {
+  function selectFile(next,isBol=false) {
     if (!podFileTypes.includes(next.type) || next.size < 1 || next.size > 3 * 1024 * 1024) {
       throw Error('Choose a PDF, JPEG, PNG or WebP file up to 3 MiB.');
     }
     setFile(next);
+    setFromBol(isBol);
     intent.current = null;
     setError('');
     setSent(false);
@@ -159,7 +166,7 @@ function PodUpload({loadId, loadNumber, brokerName, stop, stopLabel, done, adden
     requestAnimationFrame(() => focusTarget.current?.focus());
   }
 
-  async function sendPod(original) {
+  async function sendPod(original, signed=true) {
     if (lock.current) throw Error('An upload is already in progress.');
     lock.current = true;
     setBusy(true);
@@ -187,7 +194,13 @@ function PodUpload({loadId, loadNumber, brokerName, stop, stopLabel, done, adden
           }));
       if (stop && result.stopKey !== stop.key) throw Error('operator_request_failed');
       const receipt = confirmedPodMessage(result, loadId);
-      const message = stop ? receipt + ' · ' + stopLabel : receipt;
+      let message = stop ? receipt + ' · ' + stopLabel : receipt;
+      if (brokerUpload && signed) {
+        // A transport failure cannot undo an acknowledged file. Keep its
+        // receipt and offer manual email recovery, never another upload.
+        const status=recipient ? await trackPodUpload(emailUploadedPod(client,assignedLoad,stop,result,recipient)) : 'missing';
+        message+=' · '+podEmailMessage(status);
+      }
       setSent(true);
       setFile(null);
       intent.current = null;
@@ -203,7 +216,7 @@ function PodUpload({loadId, loadNumber, brokerName, stop, stopLabel, done, adden
   async function submit(event) {
     event.preventDefault();
     if (lock.current || opening || Scanner || !file) return;
-    try { await sendPod(file); }
+    try { await sendPod(file,!fromBol); }
     catch (cause) { setError(cause.message); }
   }
 
@@ -231,22 +244,23 @@ function PodUpload({loadId, loadNumber, brokerName, stop, stopLabel, done, adden
         <div role="status" className={css.podSelection}>
           <small>{busy ? 'Uploading POD' : 'Ready to upload'}</small><strong>{file.name}</strong>
           {loadId && <small>{brokerName} · Load #{loadNumber}{stopLabel && ' · ' + stopLabel}</small>}
+          {recipient && !fromBol && <small style={{overflowWrap:'anywhere'}}>Email signed POD to {recipient}</small>}
         </div>
         <div data-pod-submit="" className={css.podSubmit}>
           {error && <p ref={errorBox} tabIndex={-1} role="alert" className={css.podError}>{error}</p>}
           <button ref={submitButton} className={css.primary} type="submit" disabled={busy || opening}>
-            {busy ? 'Uploading…' : 'Upload POD'}
+            {busy ? 'Uploading…' : recipient && !fromBol ? 'Upload & email broker' : 'Upload POD'}
           </button>
         </div>
         {file.type === 'application/pdf' && <button type="button" ref={viewButton} aria-haspopup="dialog"
           disabled={busy || opening} onClick={() => setViewing(true)}>View PDF</button>}
       </> : <small>PDF, JPEG, PNG or WebP · Up to 3 MiB</small>}
       {!file && transportFile && loadId && <button type="button" className={css.primary} onClick={()=>{
-        try { selectFile(transportFile); onFilePicked(); }
+        try { selectFile(transportFile,true); onFilePicked(); }
         catch (err) { setError(err.message); }
       }}>Use scanned BOL for load #{loadNumber}</button>}
       <div className={css.podSources}>
-        {canScan && <button type="button" className={file ? undefined : css.primary} ref={scanButton} aria-haspopup="dialog"
+        {canScan && <button type="button" className={file ? undefined : css.primary} ref={scanButton} data-scan-signed-pod="" aria-haspopup="dialog"
           disabled={busy || opening} onClick={openScanner}>{opening ? 'Opening scanner…' : 'Scan POD'}</button>}
         <button type="button" ref={chooseButton} disabled={busy || opening} onClick={() => fileInput.current.click()}>Choose file</button>
       </div>
@@ -256,7 +270,7 @@ function PodUpload({loadId, loadNumber, brokerName, stop, stopLabel, done, adden
       setViewing(false);
       requestAnimationFrame(() => viewButton.current?.focus({preventScroll:true}));
     }}/>}
-    {Scanner && <Scanner loadLabel={[loadNumber || number.trim(),stopLabel].filter(Boolean).join(' · ')} onChooseFile={chooseOriginalFromScanner} onCancel={() => closeScanner(scanButton)} onUpload={uploadScan}/>}
+    {Scanner && <Scanner brokerRecipient={recipient} loadLabel={[loadNumber || number.trim(),stopLabel].filter(Boolean).join(' · ')} onChooseFile={chooseOriginalFromScanner} onCancel={() => closeScanner(scanButton)} onUpload={uploadScan}/>}
   </>;
   if (!loadId) return content;
   const panelId = stop ? 'rr-delivery-pod-'+loadId+'-'+stop.key : undefined;
@@ -269,7 +283,7 @@ function PodUpload({loadId, loadNumber, brokerName, stop, stopLabel, done, adden
 function Stop({label,address,at,zone,schedule,reference}){
  return <section className={css.stop}><small>{label}</small><strong>{address||'Address pending'}</strong><p>{schedule||appointment(at,zone)||'Appointment pending'}</p>{reference&&<p>Reference: {reference}</p>}{address&&<a target="_blank" rel="noreferrer" href={'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(address)}>Open in Google Maps</a>}</section>;
 }
-function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=false,personalLayout,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked,completed:inHistory=false,onProgress,displayMode}){
+function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=false,personalLayout,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked,completed:inHistory=false,onProgress,displayMode,reviewDelivery}){
  const [started,setStarted]=useState(false);
  const [startAction,setStartAction]=useState('');
  const [chooseDelivery,setChooseDelivery]=useState(false);
@@ -322,12 +336,12 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
  const pod = canUpload && !driverPreview && <PodUpload loadId={load.id} loadNumber={load.load_number} brokerName={load.broker_name} needsCorrection={rejected} addendum={acceptsAddendum} done={done} transportFile={transportFile} onFilePicked={onFilePicked}/>;
  const deliveries = route.value?.filter(stop=>stop.kind==='delivery') || [];
  const deliveryPaperwork=canUpload || (staged && load.billing_channel==='FIRSTLINE_FACTORED');
- async function showPaperwork(stop) {
+ async function showPaperwork(stop,options) {
    const type=stop.kind==='pickup' ? 'BOL' : 'POD';
    const label=(stop.kind==='pickup' ? 'pickup' : 'delivery')+' '+stop.number;
    if(!await confirmStart('add a '+type+' for '+label))return;
    if(stop.kind==='pickup')setPickupPanel(stop.key);
-   openStopPaperwork(load.id,stop);
+   openStopPaperwork(load.id,stop,options);
  }
  function selectPodDelivery(stop) {
    flushSync(()=>setChooseDelivery(false));
@@ -386,10 +400,14 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
    return <div className={css.stack} id={'rr-detention-'+load.id+'-'+stop.key}>
      {stop.pickupReopened && pickupPanelView}
      {guide && <StopArrivalGuide pickupWizard={pickupWizard} pickupContacts={phoneTools} ratecon={ratecon} key={load.id + ':' + stop.key} readOnly={driverPreview} client={c} route={stops}
-       load={load} stop={{...stop,address:stopPresentation(load,stop,stops).address}} label={label} quickTools={quickTools} completionAction={completion} canFile={hasDocumentTool} openPaperwork={()=>showPaperwork(stop)} canArrive={!completed && (arrivalActive || staged) && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
+       load={load} stop={{...stop,address:stopPresentation(load,stop,stops).address}} label={label} quickTools={quickTools} completionAction={completion} canFile={hasDocumentTool} openPaperwork={options=>showPaperwork(stop,options)} canArrive={!completed && (arrivalActive || staged) && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
        beforeArrival={staged ? ()=>confirmStart('record your arrival at '+label.toLowerCase()+' · '+(stop.place || stop.address || 'this stop')) : undefined}
        recordArrival={() => rpc(c, stop.autoBrokerArrivalEnabled ? 'rr_driver_stop_arrive_notify' : 'rr_lease_driver_stop_arrive', {p_load_id:load.id, p_stop_key:stop.key})}
-       onRecorded={() => setRouteVersion(version => version + 1)}/>}
+       onRecorded={action=>{
+         setRouteVersion(version=>version+1);
+         if(action==='review-pod' && !driverPreview && !acceptsAddendum && !inHistory && load.id!==trainingCardLoadId)
+           reviewDelivery?.({load,route:stops,stop,label});
+       }}/>}
      {!stop.pickupReopened && pickupPanelView}
      {!guide && <>{quickTools}{completion()}</>}
      {!personalLayout && stop.doneAt && <strong className={css.green}>{label} done ✓</strong>}
@@ -397,7 +415,7 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
        {p.original ? <OriginalLink id={p.id} driverPreview={driverPreview} label={(p.rejected ? 'Rejected POD · ' : 'View POD · ') + p.name}/> : <small>{p.name} · Received for review</small>}
      </div>)}
      {personalLayout && !driverPreview && canUpload && stop.kind==='delivery' && <PodUpload loadId={load.id} loadNumber={load.load_number} brokerName={load.broker_name}
-       stop={stop} stopLabel={label} needsCorrection={stop.pods.some(p=>p.rejected) && !stop.pods.some(p=>!p.rejected)}
+       assignedLoad={completed ? null : load} stop={stop} stopLabel={label} needsCorrection={stop.pods.some(p=>p.rejected) && !stop.pods.some(p=>!p.rejected)}
        addendum={acceptsAddendum} done={done} transportFile={transportFile} onFilePicked={onFilePicked}/>}
    </div>;
  }
@@ -459,6 +477,19 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
  }, [c,operator.id,refresh], {keepWhileRefreshing:true});
  const [week,setWeek]=useState(()=>currentWeek());
  const [routeProgress,setRouteProgress]=useState({});
+ // Keep the review outside the route card. The last delivery moves the
+ // whole card to history immediately after completion.
+ const [podReview,setPodReview]=useState(null);
+ const currentReview=!driverPreview && podReview?.load.operator_id===operator.id ? podReview : null;
+ useEffect(()=>{
+   if(!currentReview || currentReview.files || currentReview.failed)return;
+   let active=true;
+   const {load,route,stop}=currentReview;
+   pendingDeliveryFiles(c,load,route,stop).then(files=>{
+     if(active)setPodReview(files.length?{...currentReview,files}:null);
+   }).catch(()=>{if(active)setPodReview({...currentReview,failed:true});});
+   return ()=>{active=false;};
+ },[c,currentReview]);
  const [recentCompletion,setRecentCompletion]=useState(null);
  const observations=useRef({});
  const reportProgress=React.useCallback((load,report) => {
@@ -473,6 +504,12 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
  {transportFile && <aside className={css.podReceipt} data-operator-update-pending="true">
    <div role="status"><strong>Choose the load for this BOL</strong><small>Open Pickup BOL at the matching pickup to use your scan.</small></div>
    <button type="button" onClick={onFilePicked}>Dismiss scan</button>
+ </aside>}
+ {currentReview?.files && <StopDocumentComposer client={c} load={currentReview.load} stop={currentReview.stop} label={currentReview.label}
+   files={currentReview.files} onClose={()=>setPodReview(null)}/>}
+ {currentReview?.failed && <aside className={css.podReceipt}>
+   <p role="alert">POD saved. Open {currentReview.label} to check the broker email status.</p>
+   <button type="button" onClick={()=>setPodReview(null)}>Close</button>
  </aside>}
  {!personalLayout && unassignedUpload}
  <ReadState state={state}>{({loads,pods,openTerminalIds,terminalError})=>{
@@ -497,7 +534,7 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
    return date ? date >= week && date < moveDay(week,7) : personalLayout;
  });
  const card=(load,completed=false,displayMode)=> <LoadDetails initialOpen={!completed && (displayMode==='current' || displayMode==='only-planned' || (!personalLayout && load.id===active[0]?.id))}
-   completed={completed} displayMode={displayMode} onProgress={personalLayout ? reportProgress : undefined}
+   completed={completed} reviewDelivery={setPodReview} displayMode={displayMode} onProgress={personalLayout ? reportProgress : undefined}
    acceptsAddendum={corrections.value?.includes(load.id) || false} key={load.id} load={load} previous={emptyOrigins.get(load.id)}
    transportFile={transportFile} onFilePicked={onFilePicked} pods={pods.filter(p=>p.load_id===load.id)}
    driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={done}/>;

@@ -68,7 +68,16 @@ try {
           assert.equal(stop.kind,'delivery');assert.equal(body.purpose,'delivery_review');
           assert.deepEqual(body.documentIds,stop.pods.map(p=>p.id));
           const id=body.documentIds[0];
-          if (!body.statusOnly) receipts.push({stopKey:stop.key,documentId:id,status:'accepted',kind:'pod',at:now()});
+          // The second delivery has a retryable previous attempt. It must
+          // stay available for deliberate review even after entering history.
+          assert.equal(body.recipient,recipient);
+          if (stop.number===2 && !stop.doneAt) {
+            assert.equal(body.statusOnly,true);data={status:'retry',recipient};break;
+          }
+          if (!body.statusOnly) {
+            assert.ok(!receipts.some(r=>r.documentId===id));
+            receipts.push({stopKey:stop.key,documentId:id,status:'accepted',kind:'pod',at:now()});
+          }
           data={status:receipts.some(r=>r.documentId===id)?'accepted':'ready',recipient};break;
         }
         case 'create-upload':
@@ -89,7 +98,7 @@ try {
   async function btn(name){const b=page.getByRole('button',{name,exact:true}).first();await b.click();}
   await btn('Arrive at shipper');await btn('Confirm check-in');await btn('Loading done');
   const wizard=page.locator('[data-pickup-wizard]');
-  await page.locator('[data-pickup-wizard="2"]').waitFor();
+  await page.getByRole('dialog',{name:'BOL scanner'}).waitFor();
   await page.reload();await page.locator('[data-pickup-wizard="2"]').waitFor();
   assert.equal(await wizard.getByRole('button',{name:'Continue to photos',exact:true}).isEnabled(),false);
   const bol=await PDFDocument.create();
@@ -109,19 +118,26 @@ try {
   let dialog;
   for (let i=1;i<3;i++) {
     await btn('Arrive at receiver');await btn('Confirm check-in');await btn('Confirm unloaded');
-    await page.locator('[data-primary-stop-action]').filter({hasText:'Add signed POD'}).click();
+    const scanner=page.getByRole('dialog',{name:'POD scanner'});
+    await scanner.waitFor();
+    await page.keyboard.press('Escape');
+    await scanner.waitFor({state:'hidden'});
     const panel=page.locator('[id="rr-delivery-pod-'+loadId+'-'+stops[i].key+'"]');
     await panel.getByLabel('Choose signed POD file').setInputFiles({name:'delivery-'+i+'.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4 Fixture signed '+i)});
-    await panel.getByRole('button',{name:'Upload POD'}).click();await page.getByText('signed POD filed',{exact:false}).first().waitFor();
+    await panel.getByRole('button',{name:'Upload & email broker'}).click();await page.getByText('signed POD filed',{exact:false}).first().waitFor();
     assert.equal(stops[i].doneAt,null);
-    if (i===1) {
-      await page.locator('[data-primary-stop-action]').filter({hasText:'Email POD to broker'}).click();dialog=page.getByRole('dialog',{name:'Email POD to broker'});
+    assert.equal(receipts.length,2);
+    assert.equal(receipts[1].documentId,podIds[0]);
+    await btn('Complete delivery '+i);
+    if (i===2) {
+      dialog=page.getByRole('dialog',{name:'Email POD to broker'});
+      await dialog.getByText('delivery-2.pdf',{exact:true}).waitFor();
+      assert.equal(receipts.length,2);
       await dialog.getByRole('button',{name:'Send with POD'}).click();await dialog.getByText(/Submitted to the broker/).waitFor();
       await dialog.getByRole('button',{name:'Close',exact:true}).click();
     }
-    await btn('Complete delivery '+i);
   }
-  assert.equal(receipts.length,2);assert.deepEqual(arr,stops.map(s=>s.key));
+  assert.equal(receipts.length,3);assert.deepEqual(arr,stops.map(s=>s.key));
   assert.equal(confirmations.filter(([,a])=>a==='complete').length,3);
   assert.deepEqual(await page.evaluate(()=>window.fixtureHandoffs || []),[]);
   check();await context.close();console.log('Terminal journey: resumed after refresh, BOL and broker OK, two delivery PODs and completion passed.');

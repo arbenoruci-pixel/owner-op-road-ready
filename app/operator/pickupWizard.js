@@ -76,6 +76,30 @@ function sameSelection(ids,reviewed) {
   return Array.isArray(ids) && ids.length===reviewed.length && ids.every((id,i)=>id===reviewed[i]);
 }
 
+// Only a confirmed, unsent driver pickup may offer email on the scanner's
+// final Upload. A partial packet must resume from the original review.
+export function pickupUploadRecipient({mail,load,stop,handled,done,office,demo}) {
+  if (office || demo || done || !handled || stop.kind!=='pickup' || stop.pickupReopened ||
+    !['ready','retry'].includes(mail.status) || mail.sentParts>0 || !mail.cc ||
+    !mail.recipient || mail.loadNumber!==load.load_number) return '';
+  return mail.recipient;
+}
+
+// Never broaden a scan into the entire saved gallery. Every file in this
+// batch must have been acknowledged for this load before sending any part.
+export async function submitUploadedBols(client,context,batch,progress) {
+  const {load,stop,mail}=context;
+  if (!pickupUploadRecipient(context) || client.demoPickup || !batch.length ||
+      batch.some(d=>!d?.id || d.load_id!==load.id || d.kind!=='bol' || d.attachment_kind!=='bol' || d.is_ready===false)) {
+    return {status:'unavailable',reason:'Review the BOL files and broker before sending.'};
+  }
+  const {files}=selectedPacket(batch,new Set());
+  const result=await submitPickup(client,load.id,stop.key,mail,files,progress);
+  if (result.status==='accepted' && (result.recipient!==mail.recipient || result.cc!==mail.cc ||
+      !sameSelection(result.documentIds,files.map(d=>d.id)))) return {status:'review'};
+  return result;
+}
+
 export async function submitPickup(client,loadId,stopKey,review,files,progress=()=>{}) {
   const documentIds=files.map(d=>d.id);
   const parts=pickupParts(files).length;

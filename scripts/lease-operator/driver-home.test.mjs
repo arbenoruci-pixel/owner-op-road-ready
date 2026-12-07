@@ -21,12 +21,21 @@ function workspace(user, selected = operator, workspacePicker, operators = [sele
     React.createElement(Workspace, {operator:selected, operators, workspacePicker, session:{user:{id:user, email:user+'@example.test'}}})));
 }
 
+// The Training Demo icon is in Profile, outside the four driver tabs.
+function checkDriverNavigation(html) {
+  const tabs=html.match(/<nav[^>]*aria-label="Operator tabs"[^>]*>(.*?)<\/nav>/s)?.[1];
+  assert.ok(tabs);
+  assert.equal((tabs.match(/<button\b/g)||[]).length,4);
+  assert.equal((tabs.match(/<svg[^>]*aria-hidden="true"/g)||[]).length,4);
+  assert.match(html,/<button[^>]*aria-label="Training Demo"[^>]*><svg aria-hidden="true"/);
+}
+
 test('driver settings share one profile', () => {
   const driver = workspace('driver');
   const profile = driver.match(/<details[^>]*><summary[^>]*>Profile<\/summary>(.*?)<\/details>/s)?.[1];
   assert.ok(profile);
   for (const action of ['Refresh', 'Enable load alerts', 'Light mode', 'Sign out']) assert.ok(profile.includes(action));
-  assert.equal((driver.match(/<svg[^>]*aria-hidden="true"/g)||[]).length, 4);
+  checkDriverNavigation(driver);
 });
 
 test('owner opens their own loads in the driver layout with dispatch in Profile', () => {
@@ -39,7 +48,7 @@ test('owner opens their own loads in the driver layout with dispatch in Profile'
   assert.match(profile, />Company control</);
   assert.equal((html.match(/aria-label="Workspace"/g) || []).length, 1);
   assert.match(html, /data-driver-portal="true"/);
-  assert.equal((html.match(/<svg[^>]*aria-hidden="true"/g) || []).length, 4);
+  checkDriverNavigation(html);
   assert.equal((html.match(/Write a driver notice/g) || []).length, 1);
   assert.doesNotMatch(html, /Enable load alerts/);
 });

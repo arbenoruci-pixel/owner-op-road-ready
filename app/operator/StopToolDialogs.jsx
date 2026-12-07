@@ -48,13 +48,17 @@ export function DeliveryPicker({deliveries,select,cancel}) {
   </ToolDialog>;
 }
 
-export function openStopPaperwork(loadId,stop) {
+export function openStopPaperwork(loadId,stop,{scan=false}={}) {
   const panel=document.getElementById((stop.kind==='pickup' ? 'rr-pickup-bol-' : 'rr-delivery-pod-')+loadId+'-'+stop.key);
   if(!panel)return;
   const row=panel.closest('li');
   const stopDisclosure=row?.querySelector(':scope > details');
   if(stopDisclosure && !stopDisclosure.open)stopDisclosure.querySelector(':scope > summary')?.click();
   if(panel.tagName==='DETAILS')panel.open=true;
+  if(scan && stop.kind==='delivery' && panel.tagName==='DETAILS'){
+    const camera=panel.querySelector('[data-scan-signed-pod]');
+    if(camera && !camera.disabled){camera.click();return;}
+  }
   requestAnimationFrame(()=>{
     panel.querySelector('summary,button,input:not([hidden])')?.focus({preventScroll:true});
     panel.scrollIntoView({block:'center'});

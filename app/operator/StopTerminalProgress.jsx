@@ -47,9 +47,11 @@ export default function StopTerminalProgress({client,load,route,stop,label,synce
     lock.current=true;setBusy(true);setError('');
     try {
       const {data,error:failure}=await client.rpc('rr_driver_terminal_step',{p_load_id:load.id,p_stop_key:stop.key,p_action:action});
-      if (failure || !data || data.key!==stop.key) throw Error(failure?.message || 'Refresh this stop and try again.');
-      setImmediate(data);setVerify('');onChanged?.();
-      if (pickup && action==='handled' && canFile) openPaperwork?.();
+      if (failure || !data || data.key!==stop.key || (action==='handled' && !data.terminalProgress?.handledAt) ||
+        (action==='complete' && !data.doneAt)) throw Error(failure?.message || 'Refresh this stop and try again.');
+      setImmediate(data);setVerify('');
+      onChanged?.(action==='complete' && !pickup && (!sent || docs.length>1) ? 'review-pod' : undefined);
+      if (action==='handled' && canFile && (pickup || !docs.length)) openPaperwork?.({scan:!pickup});
     } catch (e) {setError(e.message||'This step could not be saved. Try again.');}
     finally {setBusy(false);lock.current=false;}
   }

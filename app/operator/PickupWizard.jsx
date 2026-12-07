@@ -2,7 +2,7 @@
 
 import React,{useEffect,useRef,useState} from 'react';
 import {pickupOffice,pickupPacketMessage} from '../../supabase/functions/rr-pickup-packet/message.js';
-import {pickupDraft,pickupFiles,pickupKinds,pickupMailStatus,rememberPickup,selectedPacket,submitPickup} from './pickupWizard.js';
+import {pickupDraft,pickupFiles,pickupKinds,pickupMailStatus,pickupUploadRecipient,rememberPickup,selectedPacket,submitPickup,submitUploadedBols} from './pickupWizard.js';
 import {stopArrivalTime} from './stopGuide.js';
 import {loadOriginal} from './portalData.js';
 import {FiledOriginalPreview} from './PickupBol.jsx';
@@ -64,6 +64,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   const [refresh,setRefresh]=useState(0);
   const [busy,setBusy]=useState('');
   const [uploading,setUploading]=useState(false);
+  const [launchScan,setLaunchScan]=useState(false);
   const [confirm,setConfirm]=useState('');
   const [preview,setPreview]=useState(null);
   const [error,setError]=useState('');
@@ -82,6 +83,8 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   const canFinish=!office || reopened;
   const showRelease=approval && !office && (sent || skip);
   const canSend=['ready','retry'].includes(mail.status) && mail.recipient && mail.cc;
+  const uploadContext={mail,load,stop,handled,done,office,demo};
+  const uploadRecipient=pickupUploadRecipient(uploadContext);
   const showReceipt=sent && step===4;
   const checking=mail.status==='checking';
   const stale=waiting(mail.status);
@@ -119,8 +122,9 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     if (summary) rememberPickup(key,null,excluded);
     else if (step>1) rememberPickup(key,step,excluded);
   },[key,step,summary,excluded,demo]);
-  function go(n) {
+  function go(n,scan=false) {
     if (blocked) return;
+    setLaunchScan(scan);
     interacting.current=true;setError('');setConfirm('');setSkip(false);setSummary(false);setStep(n);
     requestAnimationFrame(()=>{
       if (!root.current) return;
@@ -142,8 +146,8 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       return next;
     });
   }
-  async function act(name,run) {
-    if (lock.current || blocked) return;
+  async function act(name,run,finishingScan=false) {
+    if (lock.current || busy || preview || (uploading && !finishingScan)) return;
     lock.current=true;setBusy(name);setError('');
     try { await run(); }
     catch (e) { if (mounted.current) setError(e.message || 'Refresh the pickup and try again.'); }
@@ -180,6 +184,20 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       setMail(result);
       if (result.status==='accepted' && !approval && canFinish) await finish(result);
     });
+  }
+  async function emailUploadedBols(batch) {
+    if (!uploadRecipient || step!==2 || !mounted.current) return;
+    await act('Sending BOL…',async()=>{
+      ++check.current;
+      const ids=new Set(batch.map(d=>d.id));
+      // If a retry is needed, keep the review limited to this upload.
+      setExcluded(new Set(docs.filter(d=>!ids.has(d.id)).map(d=>d.id)));
+      setUploading(false);setStep(4);setMail({status:'sending'});
+      const result=await submitUploadedBols(client,uploadContext,batch,(part,parts)=>{
+        if (mounted.current && parts>1) setBusy('Sending '+part+' of '+parts+'…');
+      });
+      if (mounted.current) setMail(result);
+    },true);
   }
   function nextOrFinish(receipt) {
     if (approval) { setSkip(true);setConfirm(''); }
@@ -235,8 +253,9 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
         </> : <>
           <p>Tap when the freight is on the trailer.</p>
           {primary('Loading done',()=>act('Saving…',async()=>{
-            await record('handled');
-            if (mounted.current) {go(2);onChanged?.();}
+            const saved=await record('handled');
+            if (!saved.terminalProgress?.handledAt) throw Error('Refresh to verify the loading time.');
+            if (mounted.current) {go(2,!demo);onChanged?.();}
           }))}
         </>}
       </>}
@@ -245,6 +264,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
         {reopened && <small>Adding paperwork · Original pickup times saved</small>}
         {fileState==='error' && <div role="alert" className={ui.warn}>Could not load saved files.<button type="button" onClick={reload}>Retry</button></div>}
         <PickupWizardFiles key={step} demoSamples={demo?demoSamples:undefined} kind={step===2?'bol':'photos'} load={load} stop={stop} office={office} docs={docs}
+          launchScan={step===2 && launchScan} brokerRecipient={step===2 ? uploadRecipient : ''} onEmailBols={emailUploadedBols}
           onSaved={savedFile} onBusy={setUploading}
           transportFile={transportFile} onFilePicked={onFilePicked} disabled={!!busy}
           excluded={sent?new Set():excluded} onToggle={sent||partial||stale||(checking && !!handled)?null:toggle}/>
@@ -277,7 +297,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
           <div className={ui.actions}>{back()}{primary(approval?'Continue':'Finish pickup',()=>act('Saving…',()=>nextOrFinish()))}</div>
         </> : <>
           <h4>Review &amp; send</h4>
-          {checking ? <small role="status">Checking addresses…</small> : canSend ? <Routing mail={mail} parts={packet.parts} demo={demo} testMail={testMail}/> : warning}
+          {busy && mail.status==='sending' ? <small role="status">{busy}</small> : checking ? <small role="status">Checking addresses…</small> : canSend ? <Routing mail={mail} parts={packet.parts} demo={demo} testMail={testMail}/> : warning}
           {fileState==='error' ? <button type="button" onClick={reload}>Retry loading files</button> :
             fileState==='loading' ? <small>Checking files…</small> :
             <section className={ui.review} aria-label="Email attachments">
