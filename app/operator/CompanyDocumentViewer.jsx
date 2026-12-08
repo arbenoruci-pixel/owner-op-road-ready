@@ -61,7 +61,7 @@ function visiblePage(surface){
   return best;
 }
 
-function Toolbar({file,url,onClose,title,toggleZoom,enlarged,onScan,corrected,notice,previewOnly,pages}){
+function Toolbar({file,url,onClose,title,toggleZoom,enlarged,onScan,corrected,notice,previewOnly,pages,reviewAction}){
   const [number,setNumber]=useState(null);
   useEffect(()=>{
     const surface=pages?.current;
@@ -112,13 +112,14 @@ function Toolbar({file,url,onClose,title,toggleZoom,enlarged,onScan,corrected,no
       {!previewOnly&&canShare&&!failed&&<button type="button" onClick={share}>Share</button>}
       {toggleZoom&&<button type="button" onClick={toggleZoom}>{enlarged?'Fit width':'Zoom 2×'}</button>}
     </div>
+    {reviewAction&&<div className={css.review}>{reviewAction}</div>}
     {(notice||corrected)&&<small className={css.saved} role="status">{notice||'Corrected copy · Original saved in AI Scan'}</small>}
     {scanError&&<small role="alert">{scanError}</small>}
     {failed&&<small role="status">Sharing is unavailable. Use Download to save a copy.</small>}
   </div>;
 }
 
-export default function CompanyDocumentViewer({file,client,source,original,revision,corrected,onClose,onChange,previewOnly=false}){
+export default function CompanyDocumentViewer({file,client,source,original,revision,corrected,onClose,onChange,previewOnly=false,reviewAction}){
   const [current,setCurrent]=useState({file,revision,corrected});
   const [Editor,setEditor]=useState(null);
   const [page,setPage]=useState(1);
@@ -139,10 +140,10 @@ export default function CompanyDocumentViewer({file,client,source,original,revis
   if(Editor)return <Editor file={current.file} original={original} corrected={current.corrected} onSave={save}
     kind={source.kind||'pod'} initialPage={page} onClose={number=>{setPage(number);setEditor(null);}}/>;
   return <DocumentPreview key={current.revision} {...current} initialPage={page} onClose={onClose}
-    previewOnly={previewOnly} onScan={!previewOnly&&source&&client&&process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER==='true'?edit:null}/>;
+    reviewAction={reviewAction} previewOnly={previewOnly} onScan={!previewOnly&&source&&client&&process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER==='true'?edit:null}/>;
 }
 
-function DocumentPreview({file,onClose,onScan,corrected,notice,previewOnly,initialPage}){
+function DocumentPreview({file,onClose,onScan,corrected,notice,previewOnly,initialPage,reviewAction}){
   const dialog=useRef(null),title=useId();
   const [url,setUrl]=useState('');
   useEffect(()=>{
@@ -151,7 +152,7 @@ function DocumentPreview({file,onClose,onScan,corrected,notice,previewOnly,initi
     element?.showModal();
     return ()=>{element?.close();URL.revokeObjectURL(link);};
   },[file]);
-  const toolbar=props=><Toolbar {...props} file={file} url={url} onClose={onClose} onScan={onScan} corrected={corrected} notice={notice} previewOnly={previewOnly}/>;
+  const toolbar=props=><Toolbar {...props} file={file} url={url} onClose={onClose} onScan={onScan} corrected={corrected} notice={notice} previewOnly={previewOnly} reviewAction={reviewAction}/>;
   if(file.type==='application/pdf')return <PdfDialog keepPinchZoom initialPage={initialPage} cachedBlob={file} onClose={onClose} renderToolbar={toolbar}/>;
   return <dialog ref={dialog} className={reader.pdfDialog} aria-labelledby={title}
     onCancel={e=>{e.preventDefault();onClose();}}>

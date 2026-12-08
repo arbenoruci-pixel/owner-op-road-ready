@@ -46,8 +46,32 @@ export function invoiceSteps(draft,route=[]){
     finalNeeded?'Confirm delivery date':reasons[0]||'';
   return {total,conflict,groups,verifiedCount,pending,rate,finalNeeded,hint,validRoute,nextFile};
 }
-export function invoiceDay(){
-  const parts=new Intl.DateTimeFormat('en-US',{year:'numeric',month:'2-digit',day:'2-digit',timeZone:'America/Chicago'}).formatToParts(new Date());
+function dayAt(instant,timeZone){
+  const parts=new Intl.DateTimeFormat('en-US',{year:'numeric',month:'2-digit',day:'2-digit',timeZone}).formatToParts(instant);
   const fields=Object.fromEntries(parts.map(({type,value})=>[type,value]));
   return fields.year+'-'+fields.month+'-'+fields.day;
+}
+
+export function invoiceDay(){
+  return dayAt(new Date(),'America/Chicago');
+}
+
+// The actual final stop, in receiver time. Never infer a delivery from an
+// appointment, the time a scan arrived, or the device's local calendar.
+export function completedDeliveryDay(route,now=new Date()){
+  const drops=route.filter(s=>s.kind==='delivery');
+  const last=drops.at(-1);
+  if(!last?.zone||!drops.every((s,i)=>s.number===i+1&&s.doneAt)||
+     route.some(s=>s.terminalWorkflow&&!s.doneAt))return '';
+  if(!drops.every(s=>typeof s.doneAt==='string'&&/(Z|[+-]\d{2}:\d{2})$/i.test(s.doneAt)&&
+     Number.isFinite(Date.parse(s.doneAt))&&Date.parse(s.doneAt)<=now.getTime()))return '';
+  try{return dayAt(new Date(last.doneAt),last.zone);}catch{return '';}
+}
+
+export function finalProofsMatch(draft,load,route){
+  const model=invoiceSteps(draft,route);
+  return model.validRoute&&!model.conflict&&model.finalNeeded&&!model.pending&&
+    model.verifiedCount===model.total&&draft.deliveries?.covered?.length===model.total&&
+    Boolean(load.final_pod_id)&&draft.deliveries.covered.some(s=>s.delivery===model.total&&s.document_id===load.final_pod_id)&&
+    !route.some(s=>s.terminalWorkflow&&!s.doneAt);
 }

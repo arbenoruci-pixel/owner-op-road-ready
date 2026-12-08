@@ -1,5 +1,5 @@
 // Isolated mobile regression. visit() restricts navigation to loopback and intercepts account traffic.
-// Delivery is complete in the field. Office review still needs a rate, a second POD decision and a date.
+// Exercise saved rates and missing PDFs, including whether a separate POD or date decision is still required.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {PDFDocument} from 'pdf-lib';
@@ -8,16 +8,16 @@ import {visit} from './browser-arrival-email.mjs';
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE||'playwright');
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
 const stamp=new Date(Date.now()-86400000).toISOString();
-const load={id:id(300),operator_id:id(2),gross_cents:125000,load_number:'007314',broker_name:'Lakeview Freight',
+const baseLoad={id:id(300),operator_id:id(2),gross_cents:125000,load_number:'007314',broker_name:'Lakeview Freight',
   steps:[],broker_rules:{},status:'assigned',load_type:'FREIGHT',billing_channel:'FIRSTLINE_FACTORED',updated_at:stamp,
   final_pod_id:id(501),actual_delivery_date:null,pod_received_at:stamp,cancelled_at:null,
-  pickup_address:'100 Fixture Way, Chicago, IL 60601',delivery_address:'200 Fixture Way, Madison, WI 53703'};
+  pickup_address:'100 Fixture Way, Chicago, IL 60601',delivery_address:'200 Fixture Way, Los Angeles, CA 90012'};
 
 async function fixtureFile(n,kind,lines){
-  const pdf=await PDFDocument.create(),sheet=pdf.addPage([480,720]);
+  const pdf=await PDFDocument.create(),sheet=pdf.addPage([kind==='pod'?510:480,720]);
   lines.forEach((text,i)=>sheet.drawText(text,{x:36,y:650-i*32,size:15}));
   const bytes=Buffer.from(await pdf.save());
-  const doc={id:id(n),load_id:load.id,kind,file_name:kind+'-'+n+'.pdf',mime_type:'application/pdf',
+  const doc={id:id(n),load_id:baseLoad.id,kind,file_name:kind+'-'+n+'.pdf',mime_type:'application/pdf',
     is_current:true,is_ready:true,operator_visible:true,storage_backend:'database',chunk_count:1,revision:1,
     byte_size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
   return {doc,bytes};
@@ -28,6 +28,7 @@ const rate=await fixtureFile(503,'ratecon',['Rate confirmation','Lakeview Freigh
 // A broker reference without the word "Load" requires a human identity check.
 const manual=await fixtureFile(506,'ratecon',['Rate confirmation','Lakeview Freight','Reference 007314','Total Carrier Pay $1,250.00']);
 manual.doc.file_name='semail.pdf';
+const handwritten=await fixtureFile(507,'ratecon',['Rate confirmation','Lakeview Freight','Load #007314','Carrier compensation per agreement']);
 const wrong=await fixtureFile(504,'ratecon',['Rate confirmation','Lakeview Freight','Load #007315','Total Carrier Pay $1,250.00']);
 const invoice=await fixtureFile(505,'invoice',['Invoice NEX-007314','Load #007314','Total $1,250.00']);
 const readOnly=new Set(['rr_company_my_offices','rr_lease_open_driver_workspace','rr_driver_notices',
@@ -39,10 +40,16 @@ async function scenario(browser,width,existing=false){
   const office=await visit(browser,{width,height:width===320?680:812},{profile:'carrier'});
   const {page,stops}=office;
   page.setDefaultTimeout(15000);
-  const savedOnly=existing==='saved'||existing==='changed';
+  const savedOnly=['saved','changed','edit-date','no-zone','last-pod','preview-rate'].includes(existing);
+  const lastPod=existing==='last-pod';
+  const load={...baseLoad,final_pod_id:lastPod?null:baseLoad.final_pod_id};
+  // Just after midnight in Chicago, still the previous evening at the receiver.
+  const doneAt='2025-06-14T06:30:00Z',localDate='2025-06-13',editedDate='2025-06-12';
+  const expectedDate=existing==='edit-date'?editedDate:localDate;
+  const approveRate='Approve rate con · $1,250.00';
   const proofs=savedOnly?[approved]:[approved,pending];
-  const docs=savedOnly?[approved,rate]:[...proofs],writes=[],unexpected=[];
-  const selectedRate=existing==='manual'?manual:rate;
+  const selectedRate=existing==='manual'?manual:existing==='preview-rate'?handwritten:rate;
+  const docs=savedOnly?[approved,selectedRate]:[...proofs],writes=[],unexpected=[];
   let readBack=false,staleRead=existing==='stale';
   const coverage=[{delivery:1,document_id:approved.doc.id}];
   const draft={load_id:load.id,load_number:load.load_number,broker_name:load.broker_name,driver_name:'Fixture driver',
@@ -51,7 +58,12 @@ async function scenario(browser,width,existing=false){
     deliveries:{total:1,covered:coverage,assignments:coverage,missing:[]},
     notifications:proofs.map(({doc},i)=>({document_id:doc.id,file_name:doc.file_name,status:'accepted',addendum:false,
       review_status:i?'PENDING':'APPROVED',verified_for_billing:!i,sha256:doc.sha256,received_at:stamp}))};
-  if(savedOnly)draft.blocking_reasons=draft.blocking_reasons.filter(r=>r!=='Review the pending driver POD');
+  if(lastPod){
+    draft.gross_cents=load.gross_cents;
+    draft.blocking_reasons.shift();
+    draft.deliveries={total:1,covered:[],assignments:[],missing:[1]};
+    Object.assign(draft.notifications[0],{review_status:'PENDING',verified_for_billing:false});
+  }else if(savedOnly)draft.blocking_reasons=draft.blocking_reasons.filter(r=>r!=='Review the pending driver POD');
   // A previously filed invoice can exist before the office marks the billing row.
   const filed=existing==='filed'||existing==='no-draft';
   if(filed)docs.push(invoice);
@@ -88,7 +100,8 @@ async function scenario(browser,width,existing=false){
       }
       return reply(results);
     }
-    if(name==='rr_lease_driver_route')return reply([{...stops[0],doneAt:stamp},{...stops[1],doneAt:stamp,
+    if(name==='rr_lease_driver_route')return reply([{...stops[0],doneAt:'2025-06-12T19:00:00Z'},
+      {...stops[1],address:load.delivery_address,doneAt,zone:existing==='no-zone'?null:'America/Los_Angeles',
       pods:proofs.map(({doc})=>({id:doc.id,name:doc.file_name,attachedAt:stamp,original:true}))}]);
     if(name==='rr_company_billing_status')return reply([{load_id:load.id,status:'none',revision:0,invoice_number:null,
       source:'none',can_edit:true,invoiced_at:null,paid_at:null}]);
@@ -123,6 +136,29 @@ async function scenario(browser,width,existing=false){
       draft.gross_cents=load.gross_cents;
       draft.blocking_reasons.shift();
       return reply(true);
+    }
+    if(name==='rr_company_confirm_pod'&&lastPod){
+      assert.deepEqual(req.postDataJSON(),{p_load_id:load.id,p_document_id:approved.doc.id,p_sha256:approved.doc.sha256,
+        p_delivery:1,p_total:1,p_previous_document_id:null});
+      writes.push(name);
+      Object.assign(draft.notifications[0],{review_status:'APPROVED',verified_for_billing:true});
+      draft.deliveries={total:1,covered:coverage,assignments:coverage,missing:[]};
+      draft.blocking_reasons.shift();
+      load.final_pod_id=approved.doc.id;
+      return reply(true);
+    }
+    if(name==='rr_lease_step3_finalize'){
+      const args=req.postDataJSON();
+      assert.equal(args.p_load_id,load.id);
+      assert.equal(args.p_delivery_date,expectedDate);
+      assert.ok(args.p_reason?.trim());
+      assert.deepEqual(writes,[lastPod?'rr_company_confirm_pod':'rr_company_confirm_rate']);
+      assert.deepEqual(draft.blocking_reasons,['Confirm all delivery stops and the actual delivery date']);
+      assert.equal(load.final_pod_id,approved.doc.id);
+      writes.push(name);
+      Object.assign(load,{status:'delivered',actual_delivery_date:args.p_delivery_date});
+      Object.assign(draft,{status:'ready',blocking_reasons:[]});
+      return reply({settlement_id:id(888),replay:false});
     }
     if(!['GET','HEAD'].includes(req.method())&&!readOnly.has(name)){
       unexpected.push(name);return route.abort();
@@ -159,47 +195,93 @@ async function scenario(browser,width,existing=false){
       await viewer.getByRole('button',{name:'Close',exact:true}).tap();
       await viewer.waitFor({state:'hidden'});
       if(filed)await generate.waitFor();
-      for(const action of ['Add rate con','Build invoice','Send invoice','Request invoice'])assert.equal(await button(action).count(),0);
+      for(const action of ['Add rate con','Update invoice','Send to FirstLine','Request invoice'])assert.equal(await button(action).count(),0);
       assert.deepEqual(writes,[]);
       assert.deepEqual(unexpected,[]);
       office.check();
       console.log('PASS Generate invoice opens the saved PDF safely, '+existing+', '+width+'px.');
       return;
     }
-    await page.getByText('1 of 1 verified',{exact:true}).waitFor();
+    await page.getByText(lastPod?'0 of 1 verified':'1 of 1 verified',{exact:true}).waitFor();
     if(savedOnly){
       assert.equal(await button(/^Open POD file /).count(),1);
-      for(const absent of ['Add rate con','Attach rate con',/^Verify rate/])assert.equal(await button(absent).count(),0);
-      await tap('Review signed PDF');
-      const dialog=page.getByRole('dialog');
-      await dialog.getByRole('img',{name:/Page 1 of 1/}).waitFor();
-      await dialog.getByRole('button',{name:'Close',exact:true}).tap();
-      await dialog.waitFor({state:'hidden'});
-      assert.deepEqual(writes,[],'Viewing an original must never file or approve it.');
-      const verify=button('Verify rate · $1,250.00');
-      await page.waitForFunction(()=>document.activeElement?.textContent==='Verify rate · $1,250.00');
-      await fits();
-      staleRead=existing==='changed';
-      await verify.evaluate(el=>{el.click();el.click();});
+      for(const absent of ['Add rate con','Attach rate con','Send to FirstLine'])
+        assert.equal(await button(absent).count(),0);
+      const date=page.getByLabel('Actual delivery date',{exact:true});
+      if(lastPod){
+        await tap('Review delivery 1');
+        const dialog=page.getByRole('dialog');
+        await dialog.getByRole('img',{name:/Page 1 of 1/}).waitFor();
+        await dialog.getByRole('button',{name:'Close',exact:true}).tap();
+        await dialog.waitFor({state:'hidden'});
+        assert.deepEqual(writes,[],'Viewing a POD must never approve it.');
+        await tap('Approve final POD');
+      }else{
+        const approve=button(approveRate);
+        await approve.waitFor();
+        await button('View').waitFor();
+        if(existing!=='no-zone'){
+          await date.waitFor();
+          assert.equal(await date.inputValue(),localDate,'Use the final receiver date, not UTC or Chicago.');
+        }
+        if(existing==='edit-date')await date.fill(editedDate);
+        await fits();
+        assert.deepEqual(writes,[],'Opening the invoice must not approve it.');
+        staleRead=existing==='changed';
+        if(existing==='saved'){
+          await (await approve.elementHandle()).waitForElementState('enabled');
+          await approve.evaluate(el=>{el.click();el.click();});
+        }else if(existing==='preview-rate'){
+          await approve.tap();
+          const dialog=page.getByRole('dialog');
+          await dialog.getByRole('img',{name:/Page 1 of 1/}).waitFor();
+          assert.deepEqual(writes,[],'A rate without a readable total must first open the original.');
+          await dialog.getByRole('button',{name:approveRate+' · '+localDate,exact:true}).tap();
+          await dialog.waitFor({state:'hidden'});
+        }else await approve.tap();
+      }
       if(staleRead){
         await page.getByRole('alert').filter({hasText:'The load changed. Refresh before approving.'}).waitFor();
         assert.equal(await page.getByText('Rate verified',{exact:true}).count(),0);
         assert.deepEqual(writes,[]);
       }else{
-        await page.getByText('Rate verified',{exact:true}).waitFor();
-        await tap('Review delivery date');
-        await page.getByLabel('Actual delivery date').waitFor();
-        assert.deepEqual(writes,['rr_company_confirm_rate']);
+        if(existing==='no-zone'){
+          await page.getByText('Rate verified',{exact:true}).waitFor();
+          await date.waitFor();
+          assert.equal(await date.inputValue(),'','A missing receiver zone requires a manual date.');
+          assert.deepEqual(writes,['rr_company_confirm_rate']);
+          await date.fill(localDate);
+          await tap('Confirm delivery & allocate settlement');
+        }
+        const packet=page.getByRole('region',{name:'Invoice packet',exact:true});
+        await packet.getByText('NEX-007314',{exact:true}).waitFor();
+        await packet.getByText('$1,250.00',{exact:true}).first().waitFor();
+        await packet.getByText(/1 PDF · 3 pages · Rate con · 1 POD file/).waitFor();
+        await button('Send to FirstLine').waitFor();
+        await button('Edit charges').waitFor();
+        assert.equal(await button('Confirm send').count(),0);
+        assert.deepEqual(writes,[lastPod?'rr_company_confirm_pod':'rr_company_confirm_rate','rr_lease_step3_finalize']);
+        if(existing==='saved'){
+          await tap('Preview invoice & documents');
+          const dialog=page.getByRole('dialog');
+          await dialog.getByRole('img',{name:/Page 3 of 3/}).waitFor();
+          const shapes=await dialog.getByRole('img').evaluateAll(pages=>pages.map(p=>Math.round(p.width*720/p.height)));
+          assert.deepEqual(shapes,[556,480,510],'One invoice page, the signed rate, then the approved POD.');
+          await dialog.getByRole('button',{name:'Close',exact:true}).tap();
+          await dialog.waitFor({state:'hidden'});
+          assert.equal(await button('Confirm send').count(),0);
+          assert.deepEqual(writes,['rr_company_confirm_rate','rr_lease_step3_finalize']);
+        }
+        await fits();
       }
-      assert.equal(await button('Send invoice').count(),0);
-      assert.deepEqual(unexpected,[]);
+      assert.deepEqual(unexpected,[],'Generating and previewing must never send the packet.');
       office.check();
-      console.log('PASS single saved rate, verified POD, '+existing+', '+width+'px.');
+      console.log('PASS single saved rate, '+existing+', '+width+'px.');
       return;
     }
     assert.equal(await button(/^Open POD file /).count(),2);
     await button('Open POD file 2 for delivery 1').getByText('Needs review',{exact:true}).waitFor();
-    assert.equal(await button('Continue to lumper').count(),0);
+    assert.equal(await button('Use reviewed rate').count(),0);
     assert.deepEqual(writes,[]);
     await fits();
     await choose(wrong);
@@ -235,13 +317,13 @@ async function scenario(browser,width,existing=false){
     if(staleRead){
       await page.getByRole('alert').filter({hasText:/Could not confirm the saved PDF/}).waitFor();
       assert.equal(await saved.count(),0);
-      for(const action of ['Add rate con','Attach rate con','Review signed PDF'])assert.equal(await button(action).count(),0);
+      for(const action of ['Add rate con','Attach rate con',approveRate])assert.equal(await button(action).count(),0);
       assert.deepEqual(writes,['rr_company_attach_ratecon']);
       staleRead=false;
       await tap('Check again');
     }
     await saved.getByText('Saved',{exact:true}).waitFor();
-    await button('Review signed PDF').waitFor();
+    await button(approveRate).waitFor();
     assert.ok(readBack,'The selected rate must be on file before the rate can be checked');
     await saved.getByText(selectedRate.doc.file_name,{exact:true}).waitFor();
     assert.equal(await page.getByText('Rate verified',{exact:true}).count(),0);
@@ -249,19 +331,19 @@ async function scenario(browser,width,existing=false){
     assert.equal(await button('Attach rate con').count(),0);
     assert.deepEqual(writes,['rr_company_attach_ratecon'],'Attaching a file must not approve it.');
     assert.equal(await button('Add rate con').count(),0);
-    await tap('Review signed PDF');
+    await tap('View');
     const viewer=page.getByRole('dialog');
     await viewer.getByRole('link',{name:'Download',exact:true}).waitFor();
     await viewer.getByRole('button',{name:'Close',exact:true}).tap();
     await viewer.waitFor({state:'hidden'});
-    await tap('Verify rate · $1,250.00');
+    await tap(approveRate);
     await page.getByText('Rate verified',{exact:true}).waitFor();
     await tap('Open POD file 2 for delivery 1');
     await viewer.getByRole('button',{name:'Close',exact:true}).tap();
     await viewer.waitFor({state:'hidden'});
     await button('Reject').waitFor();
-    assert.equal(await button('Continue to lumper').count(),0);
-    assert.equal(await button('Send invoice').count(),0);
+    assert.equal(await button('Use reviewed rate').count(),0);
+    assert.equal(await button('Send to FirstLine').count(),0);
     assert.deepEqual(writes,['rr_company_attach_ratecon','rr_company_confirm_rate']);
     assert.deepEqual(unexpected,[]);
     await fits();
@@ -278,11 +360,15 @@ try{
   for(const width of [375,320])await scenario(browser,width);
   await scenario(browser,375,'saved');
   await scenario(browser,320,'changed');
+  await scenario(browser,320,'edit-date');
+  await scenario(browser,375,'no-zone');
+  await scenario(browser,375,'last-pod');
   await scenario(browser,320,'manual');
   await scenario(browser,375,'stale');
   await scenario(browser,375,'unlisted');
   await scenario(browser,375,'filed');
   await scenario(browser,320,'no-draft');
   await scenario(browser,375,'late');
+  await scenario(browser,320,'preview-rate');
 }
 finally{await browser.close();}

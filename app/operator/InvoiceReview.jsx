@@ -7,12 +7,12 @@ import {rpc,api,docFields,useRead} from './Step3Workspace.jsx';
 import CompanyDocumentViewer,{namedOriginal,companyDocument} from './CompanyDocumentViewer.jsx';
 import InvoiceRateUpload from './InvoiceRateUpload.jsx';
 import InvoiceWizard,{RateEvidence} from './InvoiceWizard.jsx';
-import {invoiceReview} from './officeInvoices.js';
-import {invoiceSteps,invoiceDay} from './invoiceSteps.js';
+import {invoiceReview,withOfficeBilling} from './officeInvoices.js';
+import {invoiceSteps,invoiceDay,completedDeliveryDay,finalProofsMatch} from './invoiceSteps.js';
 import css from './invoiceReview.module.css';
 
 const detailFields='id,operator_id,status,gross_cents,broker_name,load_number,billing_channel,load_type,actual_delivery_date,final_pod_id,pickup_address,delivery_address,cancelled_at';
-const routeKey=route=>JSON.stringify(route.map(s=>[s.key,s.kind,s.number,s.address,s.terminalWorkflow,Boolean(s.doneAt),s.pods?.map(p=>p.id)]));
+const routeKey=route=>JSON.stringify(route.map(s=>[s.key,s.kind,s.number,s.address,s.terminalWorkflow,s.doneAt,s.zone,s.pods?.map(p=>p.id)]));
 async function sourceData(client,id,operatorId){
   let query=client.from('rr_lease_loads').select(detailFields).eq('id',id);
   if(operatorId)query=query.eq('operator_id',operatorId);
@@ -29,7 +29,7 @@ async function sourceData(client,id,operatorId){
 function Marker({checked,children}){
   return <span className={css.marker} data-checked={checked?'yes':'no'} aria-hidden="true">{checked?'✓':children}</span>;
 }
-function FileDecision({doc,group,model,draft,busy,save}){
+function FileDecision({doc,group,model,draft,busy,save,completion}){
   const [reject,setReject]=useState(false);
   const [reason,setReason]=useState('');
   const [slot,choose]=useState(group.delivery||'');
@@ -37,6 +37,7 @@ function FileDecision({doc,group,model,draft,busy,save}){
   const [replace,setReplace]=useState(false);
   const needsReplace=existing&&existing.document_id!==doc.document_id;
   const final=Number(slot)===model.total;
+  const finish=completion&&slot&&!existing;
   return <div className={css.decision}>
     {reject?<><label>Why is this file unsuitable?
       <select value={reason} onChange={e=>setReason(e.target.value)}>
@@ -53,13 +54,14 @@ function FileDecision({doc,group,model,draft,busy,save}){
         <option value="">Choose delivery</option>{model.groups.filter(g=>g.delivery).map(g=><option key={g.delivery} value={g.delivery}>Delivery {g.delivery}{g.final?' · Final':''}</option>)}
       </select></label>}
       {needsReplace&&<label className={css.check}><input type="checkbox" checked={replace} onChange={e=>setReplace(e.target.checked)}/>Replace proof for delivery {slot}</label>}
+      {finish&&completion}
       <div className={css.actions}>
         <button type="button" className={css.approve} disabled={busy||!slot||!doc.sha256||(needsReplace&&!replace)}
           onClick={()=>save(async client=>{
             const linked=await rpc(client,'rr_company_confirm_pod',{p_load_id:draft.load_id,p_document_id:doc.document_id,
               p_sha256:doc.sha256,p_delivery:Number(slot),p_total:model.total,p_previous_document_id:existing?.document_id||null});
             if(linked!==true)throw Error('Refresh to confirm the delivery.');
-          })}>{busy?'Saving…':(final?'Approve final POD':'Approve POD '+slot)}</button>
+          },finish?{delivery:Number(slot),id:doc.document_id}:null)}>{busy?'Saving…':(final?'Approve final POD':'Approve POD '+slot)}</button>
         <button type="button" className={css.reject} disabled={busy} onClick={()=>setReject(true)}>Reject</button>
       </div>
     </>}
@@ -70,7 +72,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
   const client=usePortalClient();
   const [file,setFile]=useState(null),[selected,select]=useState(''),[error,setError]=useState('');
   const [busy,setBusy]=useState(false),[seen,setSeen]=useState(new Set()),[version,bump]=useState(0);
-  const [date,setDate]=useState('');
+  const [editedDay,setDate]=useState(null),[reading,setReading]=useState(null);
   const [uploadStage,setUploadStage]=useState('');
   const [checkingFile,setCheckingFile]=useState(null);
   const lock=useRef(false),opener=useRef(null),verifyButton=useRef(null),nextPod=useRef(null),dateField=useRef(null);
@@ -94,6 +96,12 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
   const ready=work&&phase==='ready'&&ratecon;
   const needsRate=Boolean(work&&ratecon&&!rate&&!ready);
   const reviewedRate=needsRate&&seen.has(ratecon.id+'|'+ratecon.sha256);
+  const read=ratecon&&reading?.id===ratecon.id&&reading.sha256===ratecon.sha256?reading:null;
+  const conflict=read&&(read.loadMismatch||Boolean(read.cents&&read.cents!==load.gross_cents));
+  const manual=read&&(!read.cents||read.source!=='pdf'||read.corrected);
+  const suggestedDay=completedDeliveryDay(route);
+  const maxDay=invoiceDay();
+  const date=editedDay??(suggestedDay<=maxDay?suggestedDay:'');
   const drops=total+' '+(total===1?'delivery':'deliveries');
   async function viewInvoice(e,doc){
     if(lock.current)return;
@@ -118,22 +126,75 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     }catch(cause){setError(cause.message||'Could not open this file.');}
     finally{lock.current=false;setBusy(false);}
   }
-  async function save(run){
+  function sameSource(now){
+    return routeKey(now.route)===routeKey(route)&&now.load.gross_cents===load.gross_cents&&
+      now.ratecon?.id===ratecon?.id&&now.ratecon?.sha256===ratecon?.sha256&&
+      now.load.load_number===load.load_number&&now.load.broker_name===load.broker_name&&
+      now.load.operator_id===load.operator_id&&now.load.actual_delivery_date===load.actual_delivery_date&&
+      now.load.billing_channel===load.billing_channel&&!now.load.cancelled_at&&
+      !now.documents.some(d=>d.kind==='invoice');
+  }
+  async function finalize(c){
+    return rpc(c,'rr_lease_step3_finalize',{p_load_id:load.id,p_delivery_date:date,
+      p_reason:'Owner confirmed all '+total+' deliveries and actual delivery date on the signed proofs.'});
+  }
+  // Re-read the committed review. A pending POD, changed source, other invoice
+  // or stale proof must never allocate a settlement from an old screen.
+  async function finishApproved(approval){
+    const [now,rows]=await Promise.all([
+      sourceData(client,draft.load_id,draft.operatorId),
+      rpc(client,'rr_lease_pod_invoice_drafts',{p_after_load_id:null,p_limit:1,p_load_id:draft.load_id})
+        .then(items=>withOfficeBilling(client,items)),
+    ]);
+    const fresh=rows[0];
+    const expected=[...(draft.deliveries?.covered||[])];
+    if(approval.id)expected.push({delivery:approval.delivery,document_id:approval.id});
+    if(!sameSource(now)||rows.length!==1||fresh.load_id!==load.id||fresh.draft_id!==draft.draft_id||
+      fresh.gross_cents!==load.gross_cents||fresh.load_number!==load.load_number||fresh.broker_name!==load.broker_name||
+      fresh.status!=='pending_review'||fresh.officeBilling?.status!=='none'||!fresh.officeBilling.can_edit||
+      fresh.officeBilling.revision!==draft.officeBilling.revision||fresh.officeBilling.source==='factoring'||
+      fresh.officeBilling.invoice_number||fresh.invoice_number||fresh.blocking_reasons?.length!==1||
+      !finalProofsMatch(fresh,now.load,now.route)||expected.length!==total||
+      !expected.every(e=>fresh.deliveries.covered.some(s=>s.delivery===e.delivery&&s.document_id===e.document_id)))
+      throw Error('Review the latest delivery and billing details.');
+    await finalize(client);
+  }
+  async function save(run,approval=null){
     if(lock.current||!work)return;
     lock.current=true;setBusy(true);setError('');
+    let saved=false;
     try{
       const now=await sourceData(client,draft.load_id,draft.operatorId);
-      if(routeKey(now.route)!==routeKey(route)||now.load.gross_cents!==load.gross_cents||
-        now.ratecon?.id!==ratecon?.id||now.ratecon?.sha256!==ratecon?.sha256||now.load.final_pod_id!==load.final_pod_id||
-        now.load.load_number!==load.load_number||now.load.broker_name!==load.broker_name)
+      if(!sameSource(now)||now.load.final_pod_id!==load.final_pod_id)
         throw Error('The load changed. Refresh before approving.');
-      await run(client);onRefresh();
-    }catch(e){setError(e.message||'Refresh and check the last decision.');}
-    finally{lock.current=false;setBusy(false);}
+      await run(client);
+      saved=true;
+      if(approval&&date&&date<=maxDay)await finishApproved(approval);
+      onRefresh();
+    }catch(e){
+      if(saved)onRefresh('Approval saved. '+(e.message||'Check the delivery date to finish the invoice.'));
+      else setError(e.message||'Refresh and check the last decision.');
+    }finally{lock.current=false;setBusy(false);}
   }
-  const canFinish=work&&model.finalNeeded&&rate&&verifiedCount===total&&!model.pending&&load.final_pod_id&&
-    draft.deliveries?.covered?.some(s=>s.delivery===total&&s.document_id===load.final_pod_id)&&
-    !route.some(s=>s.terminalWorkflow&&!s.doneAt);
+  const proofsReady=work&&finalProofsMatch(draft,load,route);
+  const canFinish=proofsReady&&rate;
+  const completeWithRate=needsRate&&proofsReady&&suggestedDay&&suggestedDay<=maxDay;
+  const completeWithPod=work&&rate&&ratecon&&suggestedDay&&suggestedDay<=maxDay&&model.finalNeeded&&model.pending===1&&verifiedCount===total-1;
+  function deliveryField(combined){
+    return <div className={css.finish}>
+      <label>Actual delivery date<input ref={dateField} type="date" required max={maxDay} value={date} disabled={busy} onChange={e=>setDate(e.target.value)}/></label>
+      <small>{combined?'Check the date against the signed POD. Approval confirms all stops and prepares the invoice.':'Confirm all stops and the date on the signed POD to prepare the invoice.'} Leased loads are added to settlement.</small>
+    </div>;
+  }
+  function approveRate(e){
+    if(manual&&!reviewedRate)return show(e,ratecon,true,true);
+    setFile(null);
+    return save(async c=>{
+      if(await rpc(c,'rr_company_confirm_rate',{p_load_id:load.id,p_document_id:ratecon.id,p_sha256:ratecon.sha256,p_gross_cents:load.gross_cents,p_total:total})!==true)
+        throw Error('Refresh the invoice to check whether the rate was verified.');
+    },completeWithRate?{}:null);
+  }
+  const approvalDisabled=busy||!read||conflict||!(load?.gross_cents>0)||Boolean(completeWithRate&&(!date||date>maxDay));
   const reviewNext=work&&ratecon&&!duplicateRates&&rate&&model.nextFile&&onOpenOriginal;
   return <div className={css.body} data-operator-update-pending={busy||undefined}>
     {!ready&&<>
@@ -162,9 +223,9 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     {work&&ratecon&&<div className={css.savedFile} data-pending={needsRate||undefined} role="status">
       <div data-tone={rate?'green':'blue'}>{rate&&<span aria-hidden="true">✓ </span>}<b>Saved</b> · Rate confirmation · #{load.load_number}</div>
       <small>{ratecon.file_name}</small>
-      {needsRate&&<small>{reviewedRate?'Verify the amount and delivery count to file this PDF for billing.':'Check the amount and load number on the signed PDF. Close it to verify the rate here.'}</small>}
+      {needsRate&&<small>Check the load number, rate and delivery count before approval.</small>}
     </div>}
-    {work&&ratecon&&<RateEvidence key={version} client={client} ratecon={ratecon} load={load}/>}
+    {work&&ratecon&&<RateEvidence key={version} client={client} ratecon={ratecon} load={load} onRead={setReading}/>}
     {work&&!ratecon&&uploadStage&&<div role="status" className={css.notice}>
       {uploadStage==='PDF selected'?'Not saved yet. Review the PDF, then tap Attach rate con.':uploadStage}
     </div>}
@@ -178,17 +239,19 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     {load&&!uncertain&&<div className={css.rate}>
       <Marker checked={rate||recorded}>$</Marker>
       <div><b>Rate confirmation</b><small>{recorded?'On file':rate?'Rate verified':amount>0?usd(amount)+' · '+drops:'Check the broker amount'}</small></div>
-      {ratecon?(needsRate&&!reviewedRate?null:<button type="button" disabled={busy} onClick={e=>show(e,ratecon,true)}>View</button>):<small>{duplicateRates?'Multiple files':uploadStage||'Missing PDF'}</small>}
+      {ratecon?<button type="button" disabled={busy} onClick={e=>show(e,ratecon,true,needsRate)}>View</button>:<small>{duplicateRates?'Multiple files':uploadStage||'Missing PDF'}</small>}
     </div>}
     {work&&!ratecon&&!duplicateRates&&(!load.pickup_address?.trim()||!load.delivery_address?.trim())&&
       <p role="alert">Add the missing {load.pickup_address?.trim()?'delivery':'pickup'} address in Intake before attaching the PDF.</p>}
     {work&&!ratecon&&!duplicateRates&&load.pickup_address?.trim()&&load.delivery_address?.trim()&&<InvoiceRateUpload key={load.id} client={client} load={load} total={total}
       onStage={setUploadStage} onAttached={(id,hash)=>{setCheckingFile({loadId:load.id,id,hash});bump(v=>v+1);}}/>}
-    {needsRate&&(reviewedRate?
-      <button ref={verifyButton} className={css.primary} type="button" disabled={busy||!(load.gross_cents>0)} onClick={()=>save(async c=>{
-        if(await rpc(c,'rr_company_confirm_rate',{p_load_id:load.id,p_document_id:ratecon.id,p_sha256:ratecon.sha256,p_gross_cents:load.gross_cents,p_total:total})!==true)throw Error('Refresh the invoice to check whether the rate was verified.');
-      })}>{busy?'Checking…':'Verify rate · '+usd(load.gross_cents)}</button>:
-      <button className={css.primary} type="button" disabled={busy} onClick={e=>show(e,ratecon,true,true)}>Review signed PDF</button>)}
+    {needsRate&&<>
+      {conflict&&<p role="alert">{read.loadMismatch?'The load number on this rate con does not match.':'The signed rate differs from the load amount.'} Check the original in Intake before approving.</p>}
+      {!conflict&&manual&&!reviewedRate&&<small data-tone="amber">Open the signed PDF to check the amount. You can approve it inside the preview.</small>}
+      {completeWithRate&&deliveryField(true)}
+      <button ref={verifyButton} className={css.primary} type="button"
+        disabled={approvalDisabled} onClick={approveRate}>{busy?'Saving…':'Approve rate con · '+usd(load.gross_cents)}</button>
+    </>}
     {needsRate&&error&&<p role="alert">{error}</p>}
     <div className={css.proofs}><b>{recorded?'Delivery files':'Signed PODs'}</b><small>{recorded?(draft.notifications||[]).length+((draft.notifications||[]).length===1?' file':' files'):
         total?verifiedCount+' of '+total+' verified':'Check delivery count'}</small></div>
@@ -214,7 +277,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
           {open&&<small className={css.filename}>{doc.file_name}</small>}
           {work&&open&&pending&&(!seen.has(id)?
             <button type="button" onClick={e=>show(e,doc,false,true)}>Check original before approval</button>:
-            <FileDecision doc={doc} group={g} model={model} draft={draft} busy={busy} save={save}/>)}
+            <FileDecision doc={doc} group={g} model={model} draft={draft} busy={busy} save={save} completion={completeWithPod&&deliveryField(true)}/>)}
           {work&&doc.verified_for_billing&&!doc.assigned&&!doc.addendum&&coverageAction?.(doc)}
           {doc.addendum&&<small>Post-billing correction</small>}
           {doc.status==='review'&&<><small>Check Hotmail before retrying</small>{mailAction?.(doc)}</>}
@@ -222,16 +285,19 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
         </div>;
       })}
     </div>)}
-    {canFinish&&<form className={css.finish} onSubmit={e=>{e.preventDefault();if(!date||date>invoiceDay())return;
-      save(c=>rpc(c,'rr_lease_step3_finalize',{p_load_id:load.id,p_delivery_date:date,p_reason:'Owner confirmed all '+total+' deliveries and actual delivery date on the signed proofs.'}));}}>
-      <label>Actual delivery date<input ref={dateField} type="date" required max={invoiceDay()} value={date} onChange={e=>setDate(e.target.value)}/></label>
-      <small>Confirm all stops to continue to invoice charges. For leased drivers, this also allocates the load to settlement.</small>
-      <button className={css.primary} type="submit" disabled={!date||busy}>Confirm delivery &amp; allocate settlement</button>
+    {canFinish&&<form className={css.finish} onSubmit={e=>{e.preventDefault();if(date&&date<=maxDay)save(finalize);}}>
+      {deliveryField(false)}
+      <button className={css.primary} type="submit" disabled={!date||date>maxDay||busy}>Confirm delivery &amp; allocate settlement</button>
     </form>}
     {!recorded&&!filed&&Boolean(children)&&<details className={css.more}><summary>Draft &amp; review details</summary>
       {(rate||preview)?children:<small>Confirm the rate to preview the invoice amount.</small>}{(draft.blocking_reasons||[]).map(r=><p key={r}>{r}</p>)}</details>}
     </>}
-    {file&&<CompanyDocumentViewer {...file} onChange={()=>setDirty(true)} onClose={()=>{
+    {file&&<CompanyDocumentViewer {...file}
+      reviewAction={needsRate&&file.shownId===ratecon.id&&!conflict&&
+        <button type="button" disabled={approvalDisabled} onClick={approveRate}>
+          {read?'Approve rate con · '+usd(load.gross_cents):'Reading rate…'}{completeWithRate&&date?' · '+date:''}
+        </button>}
+      onChange={()=>setDirty(true)} onClose={()=>{
       setFile(null);if(dirty){bump(v=>v+1);setDirty(false);}
       requestAnimationFrame(()=>{
         if(file.shownId===ratecon?.id&&verifyButton.current){

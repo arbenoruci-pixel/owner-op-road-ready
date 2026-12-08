@@ -29,6 +29,7 @@ async function source(n,kind,file_name,width,lines){
 }
 const textPod=await source(501,'pod','POD-Delivery-1.pdf',510,['Proof of delivery','Load #7314','Signed by Fixture Receiver']);
 const rate=await source(502,'ratecon','ratecon.pdf',480,['Rate confirmation','Load #7314','Total Carrier Pay $3,900.00']);
+const manual=await source(506,'ratecon','rate-original.pdf',480,['Rate confirmation','Load #7314','Carrier compensation per agreement']);
 const amended=await source(504,'ratecon','revised.pdf',480,['Rate confirmation','Load #7314','Total Carrier Pay $4,100.00']);
 const other=await source(505,'ratecon','wrong.pdf',480,['Rate confirmation','Load #8117','Total Carrier Pay $3,900.00']);
 const receipt=await source(503,'supporting','Lumper receipt.pdf',450,
@@ -59,6 +60,31 @@ async function scannedProof(page){
   assert.ok(bytes.length>mailLimit,'The original POD alone must exceed the direct email limit.');
   return {...textPod,bytes,doc:{...textPod.doc,byte_size:bytes.length,sha256:sha(bytes)}};
 }
+// Image-only original. The OCR engine is stubbed, the invoice reader, PDF
+// generation, matching and preview use the real application code.
+async function scannedRate(page,conflicting){
+  const image=await page.evaluate(conflict=>{
+    const lines=['Rate confirmation','Load #7314','Total Carrier Pay $3,900.00'];
+    if(conflict)lines.push('Total Carrier Pay $4,900.00');
+    const canvas=document.createElement('canvas');
+    canvas.width=480;canvas.height=720;
+    const ctx=canvas.getContext('2d');
+    ctx.fillStyle='white';ctx.fillRect(0,0,480,720);ctx.fillStyle='black';ctx.font='16px sans-serif';
+    lines.forEach((line,i)=>ctx.fillText(line,12,32+i*32));
+    window.Tesseract={createWorker:async()=>({
+      async setParameters(){},async terminate(){},
+      async recognize(){
+        const rows=lines.map((line,i)=>[5,1,1,1,i+1,1,12,32+i*32,300,16,98,line].join('\t'));
+        return {data:{text:lines.join('\n'),confidence:98,tsv:['header',...rows].join('\n')}};
+      }
+    })};
+    return canvas.toDataURL().split(',')[1];
+  },conflicting);
+  const pdf=await PDFDocument.create(),photo=await pdf.embedPng(Buffer.from(image,'base64'));
+  pdf.addPage([480,720]).drawImage(photo);
+  const bytes=Buffer.from(await pdf.save());
+  return {...rate,bytes,doc:{...rate.doc,byte_size:bytes.length,sha256:sha(bytes)}};
+}
 function invoiceDraft(pod){
   const proofs=[{delivery:1,document_id:pod.doc.id}];
   return {load_id:load.id,load_number:load.load_number,broker_name:load.broker_name,driver_name:'Fixture driver',
@@ -68,9 +94,9 @@ function invoiceDraft(pod){
       sha256:pod.doc.sha256,received_at:stamp}]};
 }
 
-async function checkSubmission(body,payer,pod){
+async function checkSubmission(body,payer,pod,currentRate){
   const withReceipt=['carrier','broker'].includes(payer);
-  const sources=withReceipt?[rate,pod,receipt]:[payer==='correction'?amended:rate,pod];
+  const sources=withReceipt?[currentRate,pod,receipt]:[currentRate,pod];
   assert.equal(body.loadId,load.id);
   assert.equal(body.number,'NEX-7314');
   assert.equal(body.revision,0);
@@ -106,7 +132,8 @@ async function scenario(browser,payer,width){
   const {page,context,stops}=fixture;
   const pod=payer==='scan'?await scannedProof(page):textPod;
   const draft=invoiceDraft(pod);
-  const currentRate=payer==='correction'?amended:payer==='mismatch'?other:rate;
+  const currentRate=payer.startsWith('ocr')?await scannedRate(page,payer==='ocr-conflict'):
+    payer==='correction'?amended:payer==='mismatch'?other:payer==='manual'?manual:rate;
   const withReceipt=['broker','carrier','cleared'].includes(payer);
   const selectedReceipt=payer==='cleared'?{...receipt,doc:{...receipt.doc,file_name:'additional-document.pdf'}}:receipt;
   const files=withReceipt?[pod,currentRate,selectedReceipt]:[pod,currentRate];
@@ -188,8 +215,8 @@ async function scenario(browser,payer,width){
       const result=page.getByLabel('Outlook result',{exact:true});
       const evidence=page.getByLabel('Evidence reference',{exact:true});
       await result.waitFor();
-      assert.equal(await button('Send invoice').count(),0);
-      assert.equal(await button('Continue to lumper').count(),0);
+      assert.equal(await button('Send to FirstLine').count(),0);
+      assert.equal(await button('Use reviewed rate').count(),0);
       await result.selectOption(sent?'sent':'declined');
       await evidence.fill('short');
       assert.ok(await button('Save verified result').isDisabled());
@@ -198,7 +225,7 @@ async function scenario(browser,payer,width){
       const saved=page.waitForResponse(r=>r.url().endsWith('/rpc/rr_company_packet_reconcile')&&r.request().method()==='POST');
       await tap('Save verified result');
       await saved;
-      await (sent?page.getByText('Already submitted to FirstLine',{exact:true}):button('Continue to lumper')).waitFor();
+      await (sent?page.getByText('Already submitted to FirstLine',{exact:true}):button('Send to FirstLine')).waitFor();
       assert.deepEqual(resolutions,[{p_load_id:load.id,p_claim_id:claimId,p_sent:sent,p_reference:reference}]);
       assert.deepEqual(requests,[],'Reconciling an earlier send must not send again.');
       assert.deepEqual(unexpected,[]);
@@ -206,63 +233,88 @@ async function scenario(browser,payer,width){
       console.log('PASS earlier submission locked, verified with evidence and no resend.',payer);
       return;
     }
-    await button('Continue to lumper').waitFor();
     const freight=page.getByLabel('Invoice freight ($)',{exact:true});
+    if(payer==='ocr-conflict'){
+      await page.getByText(/Different carrier totals found/).waitFor();
+      assert.ok(await button('Use reviewed rate').isDisabled());
+      assert.equal(await button('Send to FirstLine').count(),0);
+      assert.deepEqual(requests,[]);
+      assert.deepEqual(unexpected,[]);
+      fixture.check();
+      console.log('PASS conflicting OCR totals require another review.');
+      return;
+    }
     if(payer==='mismatch'){
       await page.getByText(/Load number mismatch/).waitFor();
       assert.ok(await freight.isDisabled());
-      assert.ok(await button('Continue to lumper').isDisabled());
+      assert.ok(await button('Use reviewed rate').isDisabled());
       assert.deepEqual(requests,[]);
       assert.deepEqual(unexpected,[]);
       fixture.check();
       console.log('PASS wrong-load rate con blocked before editing or sending.');
       return;
     }
-    await page.getByText(/PDF · Page 1 · Total Carrier Pay/i).first().waitFor();
-    assert.equal(await freight.inputValue(),payer==='correction'?'4100.00':'3900.00');
     if(payer==='correction'){
+      await page.getByText(/PDF · Page 1 · Total Carrier Pay/i).first().waitFor();
+      assert.equal(await freight.inputValue(),'4100.00');
       const verify=page.getByRole('checkbox',{name:/I checked the freight amount/});
-      assert.ok(await button('Continue to lumper').isDisabled());
+      assert.ok(await button('Use reviewed rate').isDisabled());
+      assert.equal(await button('Send to FirstLine').count(),0);
       await verify.check();
       await freight.fill('4100.01');
       assert.equal(await verify.isChecked(),false,'Changing freight invalidates the prior confirmation.');
-      assert.ok(await button('Continue to lumper').isDisabled());
+      assert.ok(await button('Use reviewed rate').isDisabled());
       await freight.fill('4100.00');
       await verify.check();
+      await screenshot('rate');
+      await tap('Use reviewed rate');
     }
-    await screenshot('rate');
-    await tap('Continue to lumper');
     if(payer==='cleared'){
+      await page.getByText(/No lumper receipt included/).waitFor();
+      await tap('Edit charges');
       assert.equal(await button('We paid').count(),0);
       await tap('Find receipts in PODs & files');
     }
     if(withReceipt){
       await page.getByText(/PDF · Page 1 · Electronic Payment/i).first().waitFor();
       assert.equal(await page.getByLabel('Receipt total ($)',{exact:true}).inputValue(),'147.15');
-      assert.ok(await button('Build invoice').isDisabled(),'Never infer the payer from a paid receipt.');
+      assert.equal(await button('Send to FirstLine').count(),0,'Never infer who paid.');
+      assert.ok(await button('Update invoice').isDisabled());
+      await screenshot('receipt');
+      if(payer==='broker'){
+        await tap('We paid');
+        await button('Edit charges').waitFor();
+        assert.match(await page.locator('body').innerText(),/\$4,047\.15/);
+        await tap('Edit charges');
+      }
+      await tap(payer==='broker'?'Broker paid':payer==='carrier'?'We paid':'No lumper');
+    }else if(payer!=='correction'){
+      await page.getByText(/No lumper receipt included/).waitFor();
+      assert.equal(await freight.count(),0,'A verified matching amount goes straight to the invoice.');
+      assert.equal(await button('No lumper').count(),0);
+      if(payer==='none'){
+        await tap('Edit charges');
+        await tap('Edit freight');
+        assert.equal(await freight.inputValue(),'3900.00');
+        await page.getByText(/PDF · Page 1 · Total Carrier Pay/i).first().waitFor();
+        await freight.fill('3900.01');
+        assert.ok(await button('Use reviewed rate').isDisabled(),'An edited amount requires confirmation.');
+        await freight.fill('3900.00');
+        await tap('Use reviewed rate');
+      }
     }
-    if(payer==='broker'){
-      await tap('We paid');
-      await tap('Build invoice');
-      await button('Edit charges').waitFor();
-      assert.match(await page.locator('body').innerText(),/\$4,047\.15/);
-      await tap('Edit charges');
-    }
-    await tap(payer==='broker'?'Broker paid':payer==='carrier'?'We paid':'No lumper');
-    await screenshot('receipt');
-    await tap('Build invoice');
     await button('Preview invoice & documents').waitFor();
     await screenshot('review');
     assert.equal(requests.length,0,'Generating or editing a draft must not send it.');
     const shortcut=payer==='none'||payer==='scan';
-    if(shortcut)assert.ok(await button('Send invoice').isEnabled(),'Send invoice must open review on the first tap.');
-    await tap(shortcut?'Send invoice':'Preview invoice & documents');
+    if(shortcut)assert.ok(await button('Send to FirstLine').isEnabled(),'Send invoice must open review on the first tap.');
+    await tap(shortcut?'Send to FirstLine':'Preview invoice & documents');
     const dialog=page.getByRole('dialog');
     await dialog.getByRole('img',{name:/^Page 1 of /}).first().waitFor({timeout:30000});
     assert.equal(requests.length,0,'Opening the packet for review must not submit it.');
-    await dialog.getByRole('button',{name:'Close',exact:true}).tap();
+    await dialog.getByRole('button',{name:shortcut?'Continue to confirmation':'Close',exact:true}).tap();
     await dialog.waitFor({state:'hidden'});
-    if(!shortcut)await tap('Send invoice');
+    if(!shortcut)await tap('Send to FirstLine');
     const confirm=button('Confirm send');
     await confirm.waitFor();
     assert.equal(requests.length,0,'Ask for confirmation before sending.');
@@ -276,17 +328,17 @@ async function scenario(browser,payer,width){
     }
     if(payer==='none'){
       await tap('Cancel');
-      await button('Send invoice').waitFor();
+      await button('Send to FirstLine').waitFor();
       assert.equal(await confirm.count(),0);
       assert.equal(requests.length,0,'Cancel must leave the reviewed packet unsent.');
-      await tap('Send invoice');
+      await tap('Send to FirstLine');
       await confirm.waitFor();
       assert.equal(requests.length,0,'Returning to confirmation must not send.');
     }
     await tap('Confirm send');
     await page.getByText(/Accepted by Outlook/).first().waitFor();
     assert.equal(requests.length,1,'One confirmation must submit exactly one packet.');
-    await checkSubmission(requests[0],payer,pod);
+    await checkSubmission(requests[0],payer,pod,currentRate);
     assert.ok(reads.has(currentRate.doc.id)&&reads.has(pod.doc.id));
     if(withReceipt)assert.ok(reads.has(receipt.doc.id));
     assert.deepEqual(unexpected,[]);
@@ -301,6 +353,6 @@ async function scenario(browser,payer,width){
 if(shots)await mkdir(shots,{recursive:true});
 const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
 try{
-  for(const [payer,width] of [['broker',390],['carrier',375],['none',320],['scan',390],['cleared',390],
+  for(const [payer,width] of [['broker',390],['carrier',375],['none',320],['ocr',375],['ocr-conflict',375],['manual',375],['scan',390],['cleared',390],
     ['correction',390],['mismatch',375],['review',390],['declined',375]])await scenario(browser,payer,width);
 }finally{await browser.close();}

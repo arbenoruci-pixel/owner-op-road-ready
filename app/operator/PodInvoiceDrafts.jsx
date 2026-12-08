@@ -162,17 +162,22 @@ function DraftCard({draft,preview,focused,onOpenOriginal,onRecordCoverage,onRefr
   </details>;
 }
 
-export function PodInvoiceDrafts({drafts,preview=false,focused=false,onOpenOriginal,onRecordCoverage,onRefresh,onResolveMail}) {
+export function PodInvoiceDrafts({drafts,preview=false,focused=false,activeLoad,onOpenOriginal,onRecordCoverage,onRefresh,onResolveMail}) {
   return <section aria-label="Freight invoice drafts" className={invoice.list}>
     <h2>{focused?'Invoice':'Invoices'}</h2>
     {!drafts.length&&<p>{focused?'No invoice draft for this load. Check the delivery documents.':'No POD invoice drafts.'}</p>}
-    {drafts.map(draft=><DraftCard key={draft.load_id} draft={draft} preview={preview} focused={focused||drafts.length===1}
-      onOpenOriginal={onOpenOriginal} onRecordCoverage={onRecordCoverage} onRefresh={onRefresh} onResolveMail={onResolveMail}/>)}
+    {drafts.map(draft=><DraftCard key={draft.load_id} draft={draft} preview={preview} focused={focused||drafts.length===1||draft.load_id===activeLoad}
+      onOpenOriginal={onOpenOriginal} onRecordCoverage={onRecordCoverage} onRefresh={onRefresh&&((message)=>onRefresh(message,draft.load_id))} onResolveMail={onResolveMail}/>)}
   </section>;
 }
 
 export default function CarrierPodInvoiceInbox({refresh,done,loadId,onClear,operatorId}) {
   const client = usePortalClient();
+  const [review,setReview]=useState(null);
+  function refreshInvoice(message,id){
+    setReview({id,message:typeof message==='string'?message:''});
+    done();
+  }
   const [cursors,setCursors] = useState([null]);
   const after = cursors.at(-1);
   const state = useRead(() => rpc(client,'rr_lease_pod_invoice_drafts', {
@@ -194,8 +199,9 @@ export default function CarrierPodInvoiceInbox({refresh,done,loadId,onClear,oper
   };
   return <div className={styles.stack}>
 
+    {review?.message&&<p role="alert">{review.message}</p>}
     <ReadState state={state}>{drafts => <>
-      <PodInvoiceDrafts drafts={operatorId?drafts.filter(d=>d.load_id===loadId).map(d=>({...d,operatorId})):drafts} focused={!!loadId} onOpenOriginal={loadDocs} onRecordCoverage={record} onRefresh={done} onResolveMail={resolveMail}/>
+      <PodInvoiceDrafts drafts={operatorId?drafts.filter(d=>d.load_id===loadId).map(d=>({...d,operatorId})):drafts} focused={!!loadId} onOpenOriginal={loadDocs} onRecordCoverage={record} activeLoad={review?.id} onRefresh={refreshInvoice} onResolveMail={resolveMail}/>
       {loadId&&onClear&&<div className={invoice.list}><button className={invoice.index} type="button" onClick={onClear}>All invoices ›</button></div>}
       {!loadId && <div className={styles.row}>
         {cursors.length > 1 && <button type="button" onClick={() => setCursors(c => c.slice(0,-1))}>Previous drafts</button>}

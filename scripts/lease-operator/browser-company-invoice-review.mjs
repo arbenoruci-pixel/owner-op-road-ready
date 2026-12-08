@@ -104,15 +104,15 @@ async function scenario(browser,width,nativeShare){
     assert.deepEqual(reads,[],'Opening a trip must not fetch any original.');
 
     await button(/^Generate invoice$/).tap();
-    await button('Review signed PDF').waitFor();await page.getByText('0 of 3 verified',{exact:true}).waitFor();
+    await button('Approve rate con · $3,900.00').waitFor();await page.getByText('0 of 3 verified',{exact:true}).waitFor();
     assert.equal(await button(/^Open POD file /).count(),4);
     assert.equal(await button(/^Open POD file . for delivery 3$/).count(),2);
-    assert.equal(await button(/^Approve /).count(),0);
-    assert.equal(await button(/^Verify rate/).count(),0);
+    assert.equal(await button(/^Approve (final )?POD/).count(),0);
     assert.equal(await button('Review delivery 1').count(),0,'Verify the rate before offering the next proof.');
-    await inspect(button('Review signed PDF'));
+    await inspect(button('View'));
+    assert.deepEqual(writes,[],'Viewing a saved PDF must not approve it.');
     await page.getByText('$3,900.00 · 3 deliveries',{exact:true}).waitFor();
-    await button('Verify rate · $3,900.00').tap();
+    await button('Approve rate con · $3,900.00').tap();
     await page.getByText('Rate verified',{exact:true}).waitFor();
     assert.deepEqual(writes,[['rr_company_confirm_rate',{p_load_id:load.id,p_document_id:id(505),p_sha256:docs[4].sha256,p_gross_cents:390000,p_total:3}]]);
     await inspect(button('Review delivery 1'));

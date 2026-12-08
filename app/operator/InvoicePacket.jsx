@@ -52,7 +52,7 @@ async function checkCurrent(client,load,draft,packet){
 export default function InvoicePacket(props){
   const {load,draft,ratecon,documents}=props;
   if(!load||!ratecon||!Array.isArray(documents)||!canPrepareDraft(draft,draft?.officeBilling))return null;
-  const key=JSON.stringify([snapshot(load),draft,identity(ratecon),documents.map(identity)]);
+  const key=JSON.stringify([snapshot(load),draft,identity(ratecon),documents.map(identity),props.charges,props.checked.map(s=>s.revision)]);
   return <Packet key={key} {...props}/>;
 }
 
@@ -116,6 +116,11 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     setPacket(current=>({...current,file,shareable}));
     setViewed(false);setReviewed(false);setDownloaded(false);setConfirm(false);
     setRetryTap(false);checkedUntil.current=0;setNotice('');
+  }
+  function closePreview(){
+    setViewing(null);setViewed(true);
+    if(viewing==='send'&&direct)setConfirm(true);
+    else requestAnimationFrame(()=>preview.current?.focus());
   }
   async function reviewForSend(){
     if(!owner||lock.current||shared||viewing)return;
@@ -200,6 +205,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
   return <section className={css.packet} aria-label="Invoice packet" data-operator-update-pending={busy||undefined}>
     <div className={css.heading}><strong>{packet.number}</strong><strong>{usd(packet.totalCents)}</strong></div>
     <div className={css.line}><span>Freight</span><b>{usd(charges.freightCents)}</b></div>
+    {!charges.receipts.length&&<small>No lumper receipt included. Use Edit charges to add one.</small>}
     {charges.receipts.map((r,i)=><div key={r.docId} className={css.line}>
       <span>Lumper {i+1} · {r.payer==='broker'?'Broker paid':r.treatment==='included'?'In rate':'We paid'}</span>
       <b>+{usd(r.treatment==='reimburse'?r.cents:0)}</b>
@@ -211,11 +217,8 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     {original&&<div className={css.line}><small>Optimized for email · All {packet.pageCount} pages</small>
       <button type="button" disabled={busy||shared} onClick={()=>{changePdf(original);setOriginal(null);}}>Use original size</button></div>}
     <button type="button" ref={preview} disabled={busy} onClick={()=>setViewing('preview')}>Preview invoice &amp; documents</button>
-    {viewing&&<CompanyDocumentViewer previewOnly file={packet.file} onClose={()=>{
-      setViewing(null);setViewed(true);
-      if(viewing==='send'&&direct)setConfirm(true);
-      else requestAnimationFrame(()=>preview.current?.focus());
-    }}/>}
+    {viewing&&<CompanyDocumentViewer previewOnly file={packet.file} onClose={closePreview}
+      reviewAction={viewing==='send'&&direct&&<button type="button" onClick={closePreview}>Continue to confirmation</button>}/>}
     {needsReview&&!shared&&<label className={css.review}>
       <input type="checkbox" disabled={!viewed||busy} checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>
       {original?(viewed?'I checked the optimized PDF for legibility.':'Preview and check the optimized pages.'):
@@ -227,10 +230,10 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
       <button type="button" className={css.main} disabled={!allowed||!viewed} onClick={submit}>{busy?'Submitting…':'Confirm send'}</button>
       <button type="button" disabled={busy} onClick={()=>setConfirm(false)}>Cancel</button>
     </div>:<>
-      {!direct?<small>The full PDF exceeds 2.75 MB. Send invoice prepares a smaller copy for your review.</small>:
-        !viewed&&<small>Send invoice opens the PDF for review before you confirm.</small>}
+      {!direct?<small>The full PDF exceeds 2.75 MB. Send to FirstLine prepares a smaller copy for your review.</small>:
+        !viewed&&<small>Review the PDF before you confirm sending.</small>}
       {optimizing?<button type="button" onClick={()=>optimization.current?.abort()}>Optimizing… Cancel</button>:
-        <button className={css.main} type="button" disabled={busy} onClick={reviewForSend}>Send invoice</button>}
+        <button className={css.main} type="button" disabled={busy} onClick={reviewForSend}>Send to FirstLine</button>}
     </>)}
     {notice&&<small role="status">{notice}</small>}
     {!shared&&!confirm&&<>

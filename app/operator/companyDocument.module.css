@@ -60,3 +60,5 @@
 .original > button { color:#68edc1; background:#103932; min-height:44px; font-weight:750; }
 
 .toolbar > div > button.scan small { font-size:11px; font-weight:600; color:#adf8df; }
+
+.toolbar > div.review > button { width:100%; background:#096a54; color:#fff; border:0; }
