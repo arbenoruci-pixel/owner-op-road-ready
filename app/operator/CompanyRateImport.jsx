@@ -38,7 +38,7 @@ function PageCheck({client,ownerId,file,pages,onWorking,disabled}){
   const [page,setPage]=useState(()=>rateReviewPage(pages)),[checks,setChecks]=useState({}),[busy,setBusy]=useState(false);
   const active=useRef(null),result=checks[page];
   const checked=result?.completed===true,lookingUp=result===undefined;
-  // On open or page selection, look for this device’s existing check only.
+  // On open or page selection, look up saved checks without requesting AI.
   // A miss never starts a provider request or locks the dispatch form.
   useEffect(()=>{
     if(!lookingUp||!pages.length)return;
@@ -76,7 +76,7 @@ function PageCheck({client,ownerId,file,pages,onWorking,disabled}){
   if(!pages.length)return null;
   return <div className={s.block}>
     <strong>Second opinion</strong>
-    <p>This device reuses saved checks automatically. You can ask AI to check up to four new pages per import. Charges may apply. Review each suggestion against the PDF.</p>
+    <p>Your office devices share saved checks automatically. You can ask AI to check up to four new pages per import. Charges may apply. Review each suggestion against the PDF.</p>
     <div className={s.row}>
       <select aria-label="Page to check" value={page} disabled={busy} onChange={e=>setPage(Number(e.target.value))}>
         {pages.map((_,i)=><option key={i} value={i+1}>Page {i+1} of {pages.length}</option>)}

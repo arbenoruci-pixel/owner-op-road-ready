@@ -55,7 +55,7 @@ function fixture(){
       prepare:async page=>{renders.push(page.pageNumber);return 'data:image/jpeg;base64,/9j/2Q==';},
       fetcher:async(url,options)=>options.method==='POST'
         ?handlers.POST(new Request('https://example.test'+url,options)):handlers.GET(),
-    }),store);
+    }),{device:store,shared:false});
     return (patch={})=>check({client,ownerId,file:pdf(),text,pageNumber:1,signal:new AbortController().signal,...patch});
   }
   return {rows,calls,gateway,renders,remote,tab};

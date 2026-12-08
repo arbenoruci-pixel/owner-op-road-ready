@@ -1,4 +1,4 @@
-// One review per exact PDF page, office and signed-in user on this device. A layout match alone
+// One review per exact PDF page within an authorized office. A layout match alone
 // can never authorize replay of a previous shipment's suggestions.
 import {deviceRateChecks} from './rateCheckStore.js';
 import {sha256} from './driverRecordUpload.js';
@@ -14,12 +14,18 @@ export const ratePageLabels=Object.freeze({
 const fields=Object.keys(ratePageLabels);
 const digest=text=>sha256(new TextEncoder().encode(text));
 const files=new WeakMap();
-async function pageKey(client,ownerId,file,pageNumber){
+async function pageKeys(client,ownerId,file,pageNumber){
   const {data,error}=await client.auth.getSession();
   const userId=data?.session?.user?.id;
   if(error||!data?.session?.access_token||!userId||!ownerId)throw Error('Missing account');
   if(!files.has(file))files.set(file,file.arrayBuffer().then(sha256).catch(error=>{files.delete(file);throw error;}));
-  return digest(JSON.stringify(['company-rate-page-v1',AI_EXTRACTION_VERSION,ownerId,userId,await files.get(file),pageNumber]));
+  const original=await files.get(file);
+  // Preserve the previous per-user key. Supabase also enforces company access
+  // independently of the office digest supplied by this client.
+  return Promise.all([
+    digest(JSON.stringify(['company-rate-page-v1',AI_EXTRACTION_VERSION,ownerId,userId,original,pageNumber])),
+    digest(JSON.stringify(['company-rate-office-v1',AI_EXTRACTION_VERSION,ownerId,original,pageNumber])),
+  ]);
 }
 
 // Save positions only. Rebuild even a saved review from this copy's own text.
@@ -55,14 +61,61 @@ async function bounded(work,signal){
   signal?.addEventListener('abort',abort,{once:true});
   const timer=setTimeout(abort,4000);
   try{
-    return await withAiAbort(work,controller.signal);
+    return await withAiAbort(()=>work(controller.signal),controller.signal);
   }finally{
     clearTimeout(timer);
     signal?.removeEventListener('abort',abort);
   }
 }
 
-export function createRatePageMemory(readPage,store=deviceRateChecks){
+function officeHistory(client,officeKey,device,text,textHash){
+  async function call(name,params,signal){
+    const {data,error}=await client.rpc(name,{p_key:officeKey,...params}).abortSignal(signal);
+    if(error||data==null)throw Error('Company history unavailable');
+    return data;
+  }
+  const reserve=(claim,signal)=>call('rr_company_rate_check',{p_claim:claim},signal);
+  const save=(token,result,signal)=>call('rr_company_finish_rate_check',{p_token:token,p_result:result},signal);
+  async function remember(key,result){
+    const local=await device.check(key,true);
+    if(local.state==='claimed')await device.finish(key,local.token,result);
+  }
+  return {
+    async check(key,claim,signal){
+      const local=await device.check(key,false).catch(()=>null);
+      signal.throwIfAborted();
+      if(local?.state==='busy')return local;
+      if(local?.state==='ready'){
+        // A pre-upgrade or previously unsynced read can seed the company
+        // record. Rebuild the allowlisted spans before sending anything.
+        const suggestions=unpack(local.result,text,textHash);
+        if(!suggestions)return local;
+        try{
+          const row=await reserve(true,signal);
+          if(row.state==='ready')return row;
+          if(row.state==='claimed'&&row.token){
+            const record=pack({suggestions,omitted:local.result.omitted},text,textHash);
+            if(await save(row.token,record,signal)===true)return local;
+          }
+        }catch{signal.throwIfAborted();}
+        return {...local,localOnly:true};
+      }
+      // Do not call the provider on a miss unless Supabase has granted this
+      // office member the unique reservation for this exact original page.
+      const row=await reserve(claim,signal);
+      if(row.state==='ready'&&unpack(row.result,text,textHash))
+        await remember(key,row.result).catch(()=>{});
+      return row;
+    },
+    async finish(key,token,result,signal){
+      const local=result?remember(key,result).catch(()=>{}):Promise.resolve();
+      const [saved]=await Promise.all([save(token,result,signal),local]);
+      return saved;
+    },
+  };
+}
+
+export function createRatePageMemory(readPage,{device=deviceRateChecks,shared=true}={}){
   return async function check(input){
     const {client,ownerId,file,pageNumber,text,signal,lookupOnly=false}=input;
     signal?.throwIfAborted();
@@ -70,10 +123,11 @@ export function createRatePageMemory(readPage,store=deviceRateChecks){
     if(!file?.size||file.type!=='application/pdf'||!Number.isInteger(pageNumber)||pageNumber<1||
         pageNumber>AI_READER_LIMITS.maxPageNumber||typeof text!=='string'||!text.trim()||text.startsWith('[Unreadable page.'))
       return lookupOnly?null:{...empty,message:'No readable page text to compare. Check the original PDF.'};
-    let key,textHash,entry;
+    let key,officeKey,textHash,entry,store;
     try{
-      [key,textHash]=await bounded(()=>Promise.all([pageKey(client,ownerId,file,pageNumber),digest(text)]),signal);
-      entry=await bounded(()=>store.check(key,!lookupOnly),signal);
+      [[key,officeKey],textHash]=await bounded(()=>Promise.all([pageKeys(client,ownerId,file,pageNumber),digest(text)]),signal);
+      store=shared?officeHistory(client,officeKey,device,text,textHash):device;
+      entry=await bounded(deadline=>store.check(key,!lookupOnly,shared?deadline:undefined),signal);
     }catch{signal?.throwIfAborted();}
     signal?.throwIfAborted();
     if(entry?.state==='ready'){
@@ -82,22 +136,23 @@ export function createRatePageMemory(readPage,store=deviceRateChecks){
       if(!suggestions)message='Already checked. The saved evidence could not be matched on this device. Review the original PDF.';
       else if(!suggestions.length)message+=' No suggestions matched the page text. Review the original PDF.';
       else if(entry.result.omitted)message+=' Unmatched suggestions were omitted.';
+      if(entry.localOnly)message+=' Available on this device. Office sharing is pending.';
       return {...empty,completed:true,reused:true,suggestions:suggestions||[],message};
     }
     if(entry?.state==='busy')return {...empty,busy:true,message:'Another check is in progress. Check for the saved result shortly.'};
     if(lookupOnly)return null;
-    // Fail closed if the device check cannot be reserved. A manual review
+    // Fail closed if the check cannot be reserved. A manual review
     // and the existing assignment flow remain available without a paid call.
     if(entry?.state!=='claimed'||!entry.token)
-      return {...empty,message:'Could not check this device’s history. No AI request was sent. Try again or review the PDF.'};
-    const finish=result=>bounded(()=>store.finish(key,entry.token,result));
+      return {...empty,message:'Could not check company history. No AI request was sent. Try again or review the PDF.'};
+    const finish=result=>bounded(deadline=>store.finish(key,entry.token,result,shared?deadline:undefined));
     let review;
     try{
       review=await readPage(input);
       if(!review.completed)return review;
       // A completed read with zero admissible suggestions is still a read.
       const saved=await finish(pack(review,text,textHash)).catch(()=>false);
-      if(saved!==true)return {...review,message:[review.message,'Check completed. This device could not save it for later.'].filter(Boolean).join(' ')};
+      if(saved!==true)return {...review,message:[review.message,'Check completed. Office sharing could not be confirmed.'].filter(Boolean).join(' ')};
       return review;
     }finally{
       // A cancelled request may still be in flight. Keep its short lease
