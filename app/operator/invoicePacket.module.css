@@ -28,3 +28,4 @@
 .packet button:disabled {opacity:.5}
 .packet .buttons {margin-top:8px}
 .packet .line b {white-space:nowrap;font-variant-numeric:tabular-nums}
+.outcome {display:grid;gap:9px;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}

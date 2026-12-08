@@ -6,6 +6,8 @@ import {loadOriginal,rows,usd,appointment} from './portalData.js';
 import {rpc,api,docFields,useRead} from './Step3Workspace.jsx';
 import CompanyDocumentViewer,{namedOriginal,companyDocument} from './CompanyDocumentViewer.jsx';
 import InvoiceRateUpload from './InvoiceRateUpload.jsx';
+import {deliveryState} from './companyBilling.js';
+import FirstLineDelivery,{deliveryTone} from './FirstLineDelivery.jsx';
 import InvoiceWizard,{RateEvidence} from './InvoiceWizard.jsx';
 import {invoiceReview,withOfficeBilling} from './officeInvoices.js';
 import {invoiceSteps,invoiceDay,completedDeliveryDay,finalProofsMatch} from './invoiceSteps.js';
@@ -78,6 +80,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
   const lock=useRef(false),opener=useRef(null),verifyButton=useRef(null),nextPod=useRef(null),dateField=useRef(null);
   const {phase,label,number}=invoiceReview(draft,draft.officeBilling);
   const recorded=phase==='recorded'||phase==='correction';
+  const delivery=draft.officeBilling?.load_id===draft.load_id&&deliveryState(draft.officeBilling);
   const source=useRead(async()=>preview?{}:{...await sourceData(client,draft.load_id,draft.operatorId),version},[client,draft.load_id,preview,version]);
   const refreshing=!source.error&&source.value?.version!==version;
   const {load,route=[],documents=[],ratecon}=source.value||{};
@@ -200,10 +203,11 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     {!ready&&<>
     <div className={css.hero}>
       <div><small>{recorded?'Invoice':'Freight total'}</small><strong>{amount>0?usd(draft.officeBilling?.invoice_total_cents??amount):'Check rate'}</strong></div>
-      <span data-tone={recorded?'blue':ready?'green':'amber'}>{recorded?label:filed?'PDF on file':blocked?'Check billing':'In review'}</span>
+      <span data-tone={delivery&&phase==='recorded'?deliveryTone(delivery):recorded?'blue':'amber'}>{recorded?label:filed?'PDF on file':blocked?'Check billing':'In review'}</span>
     </div>
     <p className={css.driver}>{draft.driver_name}{number&&' · '+number}</p>
-    {recorded&&<p className={css.note}>Invoice already recorded.{phase==='correction'?' Review the new file separately.':''}</p>}
+    {delivery&&<FirstLineDelivery billing={draft.officeBilling} showTitle={phase==='correction'} onRefresh={preview?undefined:onRefresh}/>}
+    {recorded&&(!delivery||phase==='correction')&&<p className={css.note}>Invoice already recorded.{phase==='correction'?' Review the new file separately.':''}</p>}
     </>}
     {checking&&refreshing&&<p role="status">Checking saved PDF…</p>}
     {source.error&&<p role="alert">{source.error}</p>}
@@ -214,7 +218,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     {error&&!needsRate&&<p role="alert">{error}</p>}
     {blocked&&!recorded&&!preview&&<p className={css.notice}>Refresh to verify billing. Check Sent Items before preparing this invoice.</p>}
     {filed&&<>
-      {!recorded&&<p className={css.notice}>An invoice PDF is already on this load. Check Hotmail Sent Items before updating Billing.</p>}
+      {!recorded&&<p className={css.notice}>An invoice PDF is already on this load. Check Hotmail Sent Items and your inbox for a FirstLine receipt or an Undeliverable notice before updating Billing.</p>}
       {invoices.map(doc=><button className={css.primary} type="button" key={doc.id} disabled={busy}
         onClick={e=>viewInvoice(e,doc)}>{invoices.length===1?'View existing invoice':'View '+doc.file_name}</button>)}
     </>}

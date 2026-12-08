@@ -59,3 +59,6 @@
 }
 .card p, .unavailable { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
 .card p[role="alert"] { color: var(--bad); }
+.badge[data-status="pending"] { color: var(--gold-text,#ffcd7b); background: var(--gold-bg,var(--btn)); }
+.badge[data-status="failed"] { color: var(--bad,#ff9d9c); background: color-mix(in srgb,var(--bad,#ff9d9c) 12%,transparent); }
+.badge[data-status="received"] { color: var(--green,#61dfaf); background: var(--green-bg,#123933); }

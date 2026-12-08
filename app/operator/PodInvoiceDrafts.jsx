@@ -5,6 +5,7 @@ import {usePortalClient} from './PortalSession.jsx';
 import {loadOriginal} from './portalData.js';
 import {rpc, useRead, ReadState, money} from './Step3Workspace.jsx';
 import {PdfDialog} from './PilotRateconReview.jsx';
+import {deliveryState} from './companyBilling.js';
 import InvoiceReview from './InvoiceReview.jsx';
 import invoice from './invoiceReview.module.css';
 import {namedOriginal} from './CompanyDocumentViewer.jsx';
@@ -152,7 +153,7 @@ function DraftCard({draft,preview,focused,onOpenOriginal,onRecordCoverage,onRefr
     if(e.target===e.currentTarget)setExpanded(e.currentTarget.open);
   }}><summary className={invoice.title}>
     <span><strong>{draft.broker_name} · #{draft.load_number}</strong>
-      <small>{preview?invoiceStatuses[draft.status]||'Office review':label}{draft.gross_cents>0?' · '+money(draft.gross_cents):''}</small></span>
+      <small data-delivery={!preview&&phase==='recorded'&&draft.officeBilling?.load_id===draft.load_id?deliveryState(draft.officeBilling):undefined}>{preview?invoiceStatuses[draft.status]||'Office review':label}{draft.gross_cents>0?' · '+money(draft.gross_cents):''}</small></span>
   </summary>
     {expanded&&<InvoiceReview draft={draft} onOpenOriginal={onOpenOriginal} onRefresh={onRefresh} preview={preview}
       mailAction={onResolveMail?doc=><MailReconciliation documentId={doc.document_id} onResolve={onResolveMail}/>:null}

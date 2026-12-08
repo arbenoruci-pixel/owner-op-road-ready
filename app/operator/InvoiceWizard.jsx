@@ -4,6 +4,7 @@ import {useEffect,useMemo,useRef,useState} from 'react';
 import {usd} from './portalData.js';
 import CompanyDocumentViewer from './CompanyDocumentViewer.jsx';
 import InvoicePacket from './InvoicePacket.jsx';
+import FirstLineDelivery from './FirstLineDelivery.jsx';
 import {attachedReceipt,decimal,importReceipt,invoiceCents,invoiceSource,packetStatus,canStart} from './invoiceWizard.js';
 import css from './invoiceWizard.module.css';
 
@@ -103,21 +104,20 @@ function SubmissionStatus({client,load,result,onRefresh,recheck}){
     finally{lock.current=false;working(false);}
   }
   return <div className={css.wrap} data-operator-update-pending={busy||undefined}>
-    <b>{result.status==='accepted'?'Already submitted to FirstLine':result.status==='sending'?'Invoice submission in progress':
-      result.status==='review'?'Check Hotmail Sent Items before sending again.':'Could not verify prior submissions.'}</b>
+    <FirstLineDelivery state={result.status==='accepted'?'pending':result.status}/>
     {review&&<>
       <strong>NEX-{load.load_number} · {usd(result.total_cents)}</strong>
-      <small>Check the recipient, invoice number and amount. If the result is uncertain, leave it on hold.</small>
+      <small>Match the recipient, invoice number and amount in Sent Items. An Undeliverable notice after submission is a delivery failure. Record that separately in Billing.</small>
       <select aria-label="Outlook result" value={decision} disabled={busy} onChange={e=>choose(e.target.value)}>
         <option value="">On hold</option>
-        <option value="sent">Verified sent · Mark invoiced</option>
-        <option value="declined">Verified failure · Allow retry</option>
+        <option value="sent">Outlook accepted the email</option>
+        <option value="declined">Outlook declined before sending</option>
       </select>
       {decision&&<>
         <label>Evidence reference<input aria-label="Evidence reference" disabled={busy} maxLength={500} value={reference}
-          placeholder="Message ID or failure details" onChange={e=>note(e.target.value)}/></label>
-        <small>Enter at least 8 characters. Saving this result sends no email.</small>
-        <button type="button" className={css.primary} disabled={!valid||busy} onClick={save}>Save verified result</button>
+          placeholder="Message ID or time and subject" onChange={e=>note(e.target.value)}/></label>
+        <small>Enter at least 8 characters. Never paste the email body. Saving sends no email.</small>
+        <button type="button" className={css.primary} disabled={!valid||busy} onClick={save}>Save Outlook result</button>
       </>}
       {problem&&<p role="alert">{problem}</p>}
     </>}

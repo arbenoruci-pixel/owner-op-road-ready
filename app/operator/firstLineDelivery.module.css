@@ -1,0 +1,12 @@
+.delivery,.controls {display:grid;gap:8px;grid-template-columns:minmax(0,1fr);min-width:0;overflow-wrap:anywhere}
+.delivery {--tone:var(--ir-amber,var(--gold-text,#ffcd7b));border-left:3px solid var(--tone);padding:10px 12px;background:color-mix(in srgb,var(--tone) 7%,transparent);border-radius:8px;font-size:14px;line-height:1.45}
+.delivery[data-delivery=failed] {--tone:var(--ir-red,var(--bad,#ff9d9c))}
+.delivery[data-delivery=received] {--tone:var(--ir-green,var(--green,#68e6bd))}
+.delivery>strong {color:var(--tone);font-size:16px}
+.delivery a,.delivery summary {color:var(--ir-blue,var(--accent));font-size:14px;font-weight:650;cursor:pointer;min-height:44px;align-content:center}
+.delivery a {display:flex;align-items:center}
+.delivery details {min-width:0}
+.delivery .controls label {display:grid;gap:5px;font-size:13px;min-width:0}
+.delivery .controls :is(input,select,button) {min-width:0;max-width:100%;box-sizing:border-box;width:100%;min-height:44px;padding:8px;border:1px solid var(--ir-line,var(--line));background:var(--ir-low,var(--bg));color:var(--ir-text,var(--fg));border-radius:9px;font-size:16px}
+.delivery .controls button {background:#245ecc;color:white;font-weight:650;font-size:14px}
+.delivery .controls button:disabled {opacity:.5}

@@ -335,3 +335,6 @@
 .request .moreInvoice summary { color: var(--accent); min-height: 44px; line-height: 44px; font-size: 14px; font-weight: 650; cursor: pointer; }
 .request .moreInvoice p { font-size: 14px; color: var(--muted); }
 .request .moreInvoice .send { width: 100%; margin-top: 10px; }
+.detail .status[data-status="pending"] { color: var(--gold-text); background: var(--gold-bg); }
+.detail .status[data-status="failed"] { color: var(--bad); background: color-mix(in srgb,var(--bad) 12%,transparent); }
+.detail .status[data-status="received"] { color: var(--green); background: var(--green-bg); }

@@ -34,13 +34,25 @@ const readOnly=new Set(['rr_company_my_offices','rr_company_office_operators','r
 
 async function scenario(browser,width){
   let billing=empty(completed),rejectOnce=false,hold=null,reads=0;
-  const writes=[],unexpected=[];
+  const writes=[],deliveryWrites=[],unexpected=[];
   const fixture=await visit(browser,{width,height:width===320?680:844},{profile:'carrier'});
   const {page,stops}=fixture;
   await page.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url()),name=url.pathname.split('/').pop(),params=url.searchParams;
     if(req.method()==='OPTIONS')return route.fallback();
     const reply=json=>route.fulfill({json});
+    if(name==='rr_company_confirm_delivery'){
+      const body=req.postDataJSON();
+      assert.equal(req.method(),'POST');
+      assert.equal(billing.canConfirmDelivery,true);
+      assert.equal(body.p_load_id,completed);
+      assert.equal(body.p_revision,billing.revision);
+      deliveryWrites.push(body);
+      if(rejectOnce){rejectOnce=false;return reply(false);}
+      // Evidence is appended to the same submission. Payment and billing revision stay unchanged.
+      billing={...billing,firstlineDelivery:body.p_outcome,canConfirmDelivery:body.p_outcome==='failed'};
+      return reply(true);
+    }
     if(name==='rr_company_mark_billing'){
       assert.equal(req.method(),'POST');
       assert.match(req.headers().authorization||'',/^Bearer /);
@@ -186,7 +198,58 @@ async function scenario(browser,width){
     assert.deepEqual(writes.slice(-2),['invoiced','none']);
     await back();await checkList(null);
     const saved=writes.length;
-    billing={...billing,status:'paid',invoice_number:invoice,source:'funding',can_edit:false,invoiced_at:ago(10),paid_at:ago(2)};
+    billing={...billing,status:'invoiced',invoice_number:invoice,source:'outlook',can_edit:false,
+      invoiced_at:ago(10),firstlineDelivery:'pending',canConfirmDelivery:false};
+    const openBilling=async label=>{
+      await page.goto(origin+'/operator?company=1&invoiceLoad='+completed,{waitUntil:'domcontentloaded'});
+      await chip(label).waitFor();
+    };
+    const evidence=panel.getByText('Record delivery evidence',{exact:true});
+    const result=panel.getByRole('combobox',{name:'FirstLine delivery result'});
+    const ref=panel.getByRole('textbox',{name:'Delivery evidence reference'});
+    const save=button('Save delivery evidence');
+    await openBilling('Waiting for FirstLine');
+    assert.equal(await chip('Waiting for FirstLine').getAttribute('data-status'),'pending');
+    assert.equal(await evidence.count(),0,'Read-only accounts have no evidence controls');
+    assert.equal(await panel.getByRole('link',{name:'Open Hotmail'}).getAttribute('href'),'https://outlook.live.com/mail/0/inbox');
+    assert.deepEqual(deliveryWrites,[]);
+    billing={...billing,canConfirmDelivery:true};
+    await openBilling('Waiting for FirstLine');
+    const ndr='09:00 Undeliverable INV-7314',receipt='09:30 Received INV-7314';
+    if(width===320){
+      rejectOnce=true;
+      await evidence.tap();await result.selectOption('received');await ref.fill(receipt);await save.tap();
+      await panel.getByRole('alert').waitFor();
+      assert.equal(await chip('Received by FirstLine').count(),0);
+      assert.equal(await save.isDisabled(),true);
+      assert.equal(deliveryWrites.length,1);
+      await openBilling('Waiting for FirstLine');
+    }
+    await evidence.tap();await result.selectOption('failed');await ref.fill('  short  ');
+    assert.equal(await save.isDisabled(),true);
+    await ref.fill('  '+ndr+'  ');await snapshot('pending');
+    await save.evaluate(el=>{el.click();el.click();});
+    await chip('Delivery failed').waitFor();
+    assert.equal(await chip('Delivery failed').getAttribute('data-status'),'failed');
+    assert.equal(deliveryWrites.length,width===320?2:1,'One failure record per double tap');
+    assert.deepEqual(deliveryWrites.at(-1),{p_load_id:completed,p_revision:billing.revision,p_outcome:'failed',p_reference:ndr});
+    assert.match(await panel.innerText(),/forward it once/);
+    assert.equal(await panel.getByRole('link',{name:/FirstLine Mobile/}).getAttribute('href'),'https://www.bankeasy.com/firstlinefunding-group/about-us/mobile-app');
+    await back();await checkList('Delivery failed');await row.tap();
+    await evidence.tap();
+    assert.equal(await result.locator('option[value="failed"]').count(),0,'Only a receipt can resolve an existing failure');
+    await result.selectOption('received');await ref.fill(receipt);await save.tap();
+    await chip('Received by FirstLine').waitFor();
+    assert.equal(await chip('Received by FirstLine').getAttribute('data-status'),'received');
+    assert.deepEqual(deliveryWrites.at(-1),{p_load_id:completed,p_revision:billing.revision,p_outcome:'received',p_reference:receipt});
+    assert.equal(await evidence.count(),0);
+    await back();await checkList('Received by FirstLine');
+    await openBilling('Received by FirstLine');
+    assert.equal(await button('Send to FirstLine').count(),0);
+    assert.equal(await chip('Paid').count(),0);
+    assert.equal(deliveryWrites.length,width===320?3:2);
+    billing={...billing,status:'paid',invoice_number:invoice,source:'funding',can_edit:false,
+      invoiced_at:ago(10),paid_at:ago(2),firstlineDelivery:null,canConfirmDelivery:false};
     await page.goto(origin+'/operator?company=1&invoiceLoad='+completed,{waitUntil:'domcontentloaded'});
     await chip('Paid').waitFor();
     assert.equal(await panel.getByRole('button',{name:/correct|undo|mark/i}).count(),0,'Verified funding stays read-only');

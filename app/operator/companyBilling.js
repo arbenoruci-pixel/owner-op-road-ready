@@ -1,7 +1,18 @@
 // Only office-confirmed submissions and payments receive a billing badge.
 // A request, invoice file and completed trip are independent of that evidence.
 export const isBilled=row=>row?.status==='invoiced'||row?.status==='paid';
-export const billingLabel=row=>row?.status==='paid'?'Paid':row?.status==='invoiced'?'Invoiced':'';
+export function deliveryState(row){
+  if(row?.status!=='invoiced')return null;
+  return row.firstlineDelivery??(row.source==='outlook'?'pending':null);
+}
+export function billingLabel(row){
+  if(row?.status==='paid')return 'Paid';
+  if(row?.status!=='invoiced')return '';
+  const delivery=deliveryState(row);
+  if(delivery==='received')return 'Received by FirstLine';
+  if(delivery==='failed')return 'Delivery failed';
+  return delivery==='pending'?'Waiting for FirstLine':'Invoiced';
+}
 export async function readCompanyBilling(client,loads){
   const ids=[...new Set(loads.filter(l=>l.id&&l.load_type==='FREIGHT'&&l.billing_channel==='FIRSTLINE_FACTORED'&&
     !l.cancelled_at&&['assigned','picked_up','delivered','closed'].includes(l.status)).map(l=>l.id))];
@@ -15,6 +26,8 @@ export async function readBillingIds(client,ids){
   const seen=new Set();
   for(const row of data){
     if(!ids.includes(row?.load_id)||seen.has(row.load_id)||!['none','invoiced','paid'].includes(row.status)||
+      (row.firstlineDelivery!=null&&(!['pending','received','failed'].includes(row.firstlineDelivery)||row.status!=='invoiced'))||
+      (row.canConfirmDelivery!=null&&typeof row.canConfirmDelivery!=='boolean')||
       !Number.isSafeInteger(row.revision)||row.revision<0||typeof row.can_edit!=='boolean'){
       throw Error('Could not verify billing status.');
     }

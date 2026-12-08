@@ -35,6 +35,8 @@ try{
       actual_delivery_date date default current_date-1,final_pod_id uuid,updated_at timestamptz default now(),settlement_id uuid);
     create function rr_lease_private.route_stops(public.rr_lease_loads) returns setof jsonb language sql
       as $$select '{"key":"D","kind":"delivery","number":1}'::jsonb$$;
+    create table public.rr_lease_audit_events(operator_id uuid, entity_type text, entity_id uuid,
+      event_type text, actor_id uuid, db_role text, after_data jsonb);
     create table public.rr_lease_factoring(load_id uuid,invoice_no text,amount_cents bigint,status text,
       sent_reference text,sent_at timestamptz,funding_reference text,funded_at timestamptz);
     create table public.rr_lease_factoring_events(id uuid default gen_random_uuid(),load_id uuid,operator_id uuid,carrier_user_id uuid,
@@ -76,6 +78,9 @@ try{
     'o.company_archived_at is null and rr_lease_private.company_access(o.carrier_user_id,auth.uid())'));
   await exec(await read('20261206230000_company_billing_status'));
   await exec(await read('20261207010000_company_packet_send'));
+  await exec(await read('20261208151743_company_delivery_status'));
+  const report=(outcome,rev=1,ref='Hotmail delivery report 10:17')=>
+    value('public.rr_company_confirm_delivery($1,$2,$3,$4)',[load,rev,outcome,ref]);
   const packet={
     number:'NEX-00123',sha256:'f'.repeat(64),date:await value("to_char(now() at time zone 'America/Chicago','YYYY-MM-DD')"),
     grossCents:420000,freightCents:425000,totalCents:439715,revision:0,
@@ -156,8 +161,55 @@ try{
   assert.equal((await status()).total_cents,439715);
   assert.equal((await billing()).status,'invoiced');
   assert.equal((await billing()).invoice_total_cents,439715);
+  assert.equal((await billing()).firstlineDelivery,'pending');
+  assert.equal((await billing()).canConfirmDelivery,true);
+  await user(admin);
+  assert.equal((await billing()).canConfirmDelivery,false);
+  assert.equal(await report('received'),false);
+  await user(other);
+  assert.equal(await report('failed'),false);
+  await service();
+  await assert.rejects(()=>report('received'),/permission denied/);
+  await exec('reset role; set role anon');
+  await assert.rejects(()=>report('received'),/permission denied/);
+  await user(owner);
+  assert.equal(await report('received',0),false);
+  assert.equal(await report('received',1,'no'),false);
+  assert.equal(await report('received',1,'x'.repeat(251)),false);
+  assert.equal(await report('paid'),false);
+  assert.equal(await report('failed'),true);
+  assert.equal(await report('failed'),false);
+  assert.equal((await billing()).firstlineDelivery,'failed');
+  assert.equal((await billing()).canConfirmDelivery,true);
+  await service();
+  assert.equal((await claim({...packet,revision:1})).status,'accepted');
+  // A replacement message has a distinct revision. Its receipt takes priority
+  // and the original bounce must never transfer to the new submission.
+  await exec(`begin; reset role;
+    insert into rr_lease_private.company_billing_events(load_id,revision,carrier_user_id,status,invoice_number,
+      amount_cents,invoiced_at,source,sent_reference)
+    values ('${load}',2,'${owner}','invoiced','NEX-00123',439715,clock_timestamp(),'outlook','message-2')`);
+  await user(owner);
+  assert.equal((await billing()).firstlineDelivery,'pending');
+  assert.equal(await report('failed',1),false);
+  await exec("reset role; update rr_lease_private.company_billing_events set received_at=clock_timestamp(),receipt_reference='confirmed 10:17' where revision=2");
+  await user(owner);
+  assert.equal((await billing()).firstlineDelivery,'received');
+  assert.equal((await billing()).canConfirmDelivery,false);
+  assert.equal(await report('failed',2),false);
+  assert.doesNotMatch(JSON.stringify(await billing()),/confirmed 10:17|message-2/);
+  await exec('rollback');
+  await user(owner);
+  assert.equal(await report('received'),true);
+  assert.equal(await report('received'),false);
+  assert.equal(await report('failed'),false);
+  assert.equal((await billing()).firstlineDelivery,'received');
+  assert.equal((await billing()).paid_at,null);
   assert.equal((await mark('paid',1)).status,'paid');
+  assert.equal((await billing()).firstlineDelivery,null);
+  assert.equal(await report('failed',2),false);
   assert.equal((await mark('invoiced',2)).source,'outlook');
+  assert.equal((await billing()).firstlineDelivery,'received');
   await assert.rejects(()=>mark('none',3),/Unsupported/);
   await exec('reset role');
   assert.equal(+await value(`gross_cents from public.rr_lease_loads where id='${load}'`),420000);

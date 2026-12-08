@@ -15,7 +15,7 @@ import PickupBol from './PickupBol.jsx';
 import PickupWizard from './PickupWizard.jsx';
 import DriverPay from './DriverPay.jsx';
 import CompanyFreightWeek from './CompanyFreightWeek.jsx';
-import {billingLabel,isBilled,readCompanyBilling} from './companyBilling.js';
+import {billingLabel,deliveryState,isBilled,readCompanyBilling} from './companyBilling.js';
 import {companyTripStatus,companyTripStops} from './companyTripStatus.js';
 import css from './companyDirectory.module.css';
 import jump from './companyTarget.module.css';
@@ -266,7 +266,9 @@ function LoadInbox({loads,onOpen,refresh,summary}){
     const row=statuses.get(l.id);
     const prior=invoiced.get(l.id);
     const billed=row?isBilled(row):Boolean(prior);
-    const label=billingLabel(row||prior?.billing)||'Invoiced';
+    const tracked=row||prior?.billing;
+    const label=billingLabel(tracked)||'Invoiced';
+    const delivery=deliveryState(tracked);
     const trip=summary?.tripStates?.[l.id]||companyTripStatus(l,[],{driver:summary,docs:metadata.value});
     // Keep the phone row short. The full invoice reference lives inside Billing.
     const invoiceNo=row||prior?.billing?'':String(prior?.invoice_number||'').trim().replace(/^#/,'');
@@ -277,7 +279,7 @@ function LoadInbox({loads,onOpen,refresh,summary}){
         <span className={jump.line}><strong>Load #{l.load_number} · {l.broker_name}</strong><PickupTime load={l}/><span aria-hidden="true" className={jump.chevron}>›</span></span>
         <span className={jump.line}><span className={jump.route}>{lane(l)}</span>{l.gross_cents!=null&&<b>{amount(l.gross_cents)}</b>}</span>
         <span className={jump.labels}><Status status={trip.key} label={trip.label}/>
-          {billed&&<Status status={label.toLowerCase()} label={label}/>}
+          {billed&&<Status status={delivery||label.toLowerCase()} label={label}/>}
           {billed&&invoiceNo&&<span className={jump.invoice}>#{invoiceNo}</span>}
           {kinds.length>0&&<span className={jump.files}><PaperIcon clip/>{kinds.map(kindLabel).join(' · ')}</span>}</span>
       </span>

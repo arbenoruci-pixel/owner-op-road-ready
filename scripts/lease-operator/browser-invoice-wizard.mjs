@@ -2,7 +2,7 @@
 // No real mailbox, stored document or billing record is used.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdir} from 'node:fs/promises';
+import {mkdir,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {PDFDocument} from 'pdf-lib';
 import {visit} from './browser-arrival-email.mjs';
@@ -143,6 +143,15 @@ async function scenario(browser,payer,width){
   const review=sent||payer==='declined';
   const button=name=>page.getByRole('button',{name,exact:true});
   const tap=name=>button(name).tap();
+  async function waitingForReceipt(){
+    const waiting=page.getByText('Waiting for FirstLine',{exact:true});
+    await waiting.waitFor();
+    assert.equal(await waiting.getAttribute('data-tone'),'amber');
+    assert.equal(await page.getByRole('link',{name:'Open Hotmail',exact:true}).getAttribute('href'),'https://outlook.live.com/mail/0/inbox');
+    assert.match(await waiting.locator('..').innerText(),/FirstLine receipt or an Undeliverable/);
+    for(const action of ['Send to FirstLine','Confirm send','Save delivery evidence'])assert.equal(await button(action).count(),0);
+    await screenshot('waiting-for-receipt');
+  }
   async function screenshot(step){
     const [client,scroll]=await page.evaluate(()=>[document.documentElement.clientWidth,document.documentElement.scrollWidth]);
     assert.ok(scroll<=client+1,'Horizontal overflow at '+step+' on '+width+'px.');
@@ -219,13 +228,14 @@ async function scenario(browser,payer,width){
       assert.equal(await button('Use reviewed rate').count(),0);
       await result.selectOption(sent?'sent':'declined');
       await evidence.fill('short');
-      assert.ok(await button('Save verified result').isDisabled());
+      assert.ok(await button('Save Outlook result').isDisabled());
       await evidence.fill(reference);
       await screenshot('resolve');
       const saved=page.waitForResponse(r=>r.url().endsWith('/rpc/rr_company_packet_reconcile')&&r.request().method()==='POST');
-      await tap('Save verified result');
+      await tap('Save Outlook result');
       await saved;
-      await (sent?page.getByText('Already submitted to FirstLine',{exact:true}):button('Send to FirstLine')).waitFor();
+      if(sent)await waitingForReceipt();
+      else await button('Send to FirstLine').waitFor();
       assert.deepEqual(resolutions,[{p_load_id:load.id,p_claim_id:claimId,p_sent:sent,p_reference:reference}]);
       assert.deepEqual(requests,[],'Reconciling an earlier send must not send again.');
       assert.deepEqual(unexpected,[]);
@@ -334,9 +344,22 @@ async function scenario(browser,payer,width){
       await tap('Send to FirstLine');
       await confirm.waitFor();
       assert.equal(requests.length,0,'Returning to confirmation must not send.');
+      const [download]=await Promise.all([page.waitForEvent('download'),tap('Save PDF for FirstLine Mobile')]);
+      assert.match(download.suggestedFilename(),/7314.*\.pdf$/i);
+      const pdf=await PDFDocument.load(await readFile(await download.path()));
+      assert.match(pdf.getSubject(),/^Invoice NEX-7314 .* USD cents 390000$/);
+      assert.deepEqual(pdf.getPages().map(p=>p.getWidth()),[612,currentRate.width,pod.width]);
+      await page.getByText('Upload in FirstLine Mobile',{exact:true}).waitFor();
+      assert.equal(await confirm.count(),0);
+      assert.equal(await button('Send to FirstLine').count(),0);
+      assert.deepEqual(requests,[],'Saving for Mobile must not submit the invoice.');
+      await tap('I haven’t submitted it · Go back');
+      await tap('Send to FirstLine');
+      await confirm.waitFor();
+      assert.deepEqual(requests,[]);
     }
     await tap('Confirm send');
-    await page.getByText(/Accepted by Outlook/).first().waitFor();
+    await waitingForReceipt();
     assert.equal(requests.length,1,'One confirmation must submit exactly one packet.');
     await checkSubmission(requests[0],payer,pod,currentRate);
     assert.ok(reads.has(currentRate.doc.id)&&reads.has(pod.doc.id));

@@ -2,6 +2,8 @@
 import React,{useRef,useState} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
 import {usd} from './portalData.js';
+import {billingLabel,deliveryState,readBillingIds} from './companyBilling.js';
+import FirstLineDelivery from './FirstLineDelivery.jsx';
 import css from './companyBilling.module.css';
 
 const labels={none:'Not invoiced',invoiced:'Invoiced',paid:'Paid'};
@@ -17,7 +19,7 @@ export default function CompanyBilling({load,billing,onSaved,invoiceFiled=false}
     return <p className={css.unavailable}>Billing status unavailable. Refresh to check again.</p>;
   }
   // A refreshed record invalidates any unfinished confirmation.
-  return <BillingCard key={[load.id,billing.revision,billing.status,billing.source,billing.can_edit].join(':')}
+  return <BillingCard key={[load.id,billing.revision,billing.status,billing.source,billing.can_edit,billing.firstlineDelivery,billing.canConfirmDelivery].join(':')}
     load={load} billing={billing} onSaved={onSaved} invoiceFiled={invoiceFiled}/>;
 }
 
@@ -28,6 +30,12 @@ function BillingCard({load,billing,onSaved,invoiceFiled}){
   const [invoice,setInvoice]=useState(()=>invoiceFormat.test(suggested)?suggested:'');
   const [mode,setMode]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const editable=billing.can_edit===true;
+  const delivery=deliveryState(billing);
+  async function refreshDelivery(){
+    const [fresh]=await readBillingIds(client,[load.id]);
+    if(!fresh)throw Error();
+    onSaved(fresh);
+  }
   const correction=mode==='undo';
   const target=correction?(status==='paid'?'invoiced':'none'):(status==='none'?'invoiced':'paid');
   const enteringNumber=status==='none'&&mode==='advance';
@@ -60,13 +68,14 @@ function BillingCard({load,billing,onSaved,invoiceFiled}){
   return <section className={css.card} aria-label="Billing" data-operator-update-pending={(mode&&!error)||busy?'true':undefined}>
     <div className={css.heading}>
       <h4>Billing</h4>
-      <span className={css.badge} data-status={status} role="status">{invoiceFiled&&status==='none'?'Check submission':labels[status]}</span>
+      <span className={css.badge} data-status={delivery||status} role="status">{invoiceFiled&&status==='none'?'Check submission':billingLabel(billing)||labels[status]}</span>
     </div>
     <div className={css.summary}>
       <strong>{usd(billing.invoice_total_cents??load.gross_cents)}</strong>
       {number&&<span>#{number.replace(/^#/,'')}</span>}
       {date&&<span>{date}</span>}
     </div>
+    {delivery&&!mode&&<FirstLineDelivery billing={billing} showTitle={false} onRefresh={refreshDelivery}/>}
     {invoiceFiled&&status==='none'&&!mode&&<small>Invoice PDF on file. Check Hotmail Sent Items before marking it invoiced.</small>}
     {error?<p role="alert">{error}</p>:!mode?<div className={css.actions}>
       {editable&&status!=='paid'&&<button className={css.main} type="button" onClick={()=>setMode('advance')}>{action}</button>}
@@ -76,6 +85,7 @@ function BillingCard({load,billing,onSaved,invoiceFiled}){
       <button type="button" onClick={()=>setMode('')}>Cancel</button>
     </div>:<div className={css.confirm}>
       <strong>{question}</strong>
+      {enteringNumber&&<p>This records submission. A FirstLine receipt confirms delivery.</p>}
       {enteringNumber&&<label>Invoice number
         <input value={invoice} placeholder="Optional" disabled={busy} maxLength={64} autoCorrect="off"
           spellCheck={false} aria-invalid={invalid} onChange={e=>setInvoice(e.target.value)}/>
