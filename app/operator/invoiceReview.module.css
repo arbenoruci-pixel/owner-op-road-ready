@@ -55,3 +55,4 @@
 .body .savedFile>div{font-size:15px;font-weight:700}
 .body .upload .check{min-height:48px;padding:10px;border:1px solid var(--ir-line);border-radius:10px;cursor:pointer}
 .body .upload .check input{accent-color:var(--ir-green)}
+.body .savedFile[data-pending]{background:var(--ir-low);border-color:var(--ir-line)}

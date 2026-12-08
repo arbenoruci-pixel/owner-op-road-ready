@@ -73,7 +73,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
   const [date,setDate]=useState('');
   const [uploadStage,setUploadStage]=useState('');
   const [checkingFile,setCheckingFile]=useState(null);
-  const lock=useRef(false),opener=useRef(null),nextPod=useRef(null),dateField=useRef(null);
+  const lock=useRef(false),opener=useRef(null),verifyButton=useRef(null),nextPod=useRef(null),dateField=useRef(null);
   const {phase,label,number}=invoiceReview(draft,draft.officeBilling);
   const recorded=phase==='recorded'||phase==='correction';
   const source=useRead(async()=>preview?{}:{...await sourceData(client,draft.load_id,draft.operatorId),version},[client,draft.load_id,preview,version]);
@@ -92,6 +92,9 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
   const duplicateRates=documents.filter(doc=>doc.kind==='ratecon').length>1;
   const work=!uncertain&&!filed&&safe&&!recorded&&!preview&&!blocked&&Boolean(onRefresh);
   const ready=work&&phase==='ready'&&ratecon;
+  const needsRate=Boolean(work&&ratecon&&!rate&&!ready);
+  const reviewedRate=needsRate&&seen.has(ratecon.id+'|'+ratecon.sha256);
+  const drops=total+' '+(total===1?'delivery':'deliveries');
   async function viewInvoice(e,doc){
     if(lock.current)return;
     opener.current=e.currentTarget;lock.current=true;setBusy(true);setError('');
@@ -111,7 +114,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
       const viewer=preview||originalOnly?{file:original}:await companyDocument(client,{id,kind:isRate?'ratecon':'pod'},original);
       setFile({...viewer,shownId:id});
       select(id);
-      if(!viewer.corrected)setSeen(old=>new Set([...old,id]));
+      if(!viewer.corrected)setSeen(old=>new Set([...old,isRate?id+'|'+doc.sha256:id]));
     }catch(cause){setError(cause.message||'Could not open this file.');}
     finally{lock.current=false;setBusy(false);}
   }
@@ -121,7 +124,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     try{
       const now=await sourceData(client,draft.load_id,draft.operatorId);
       if(routeKey(now.route)!==routeKey(route)||now.load.gross_cents!==load.gross_cents||
-        now.ratecon?.id!==ratecon?.id||now.load.final_pod_id!==load.final_pod_id||
+        now.ratecon?.id!==ratecon?.id||now.ratecon?.sha256!==ratecon?.sha256||now.load.final_pod_id!==load.final_pod_id||
         now.load.load_number!==load.load_number||now.load.broker_name!==load.broker_name)
         throw Error('The load changed. Refresh before approving.');
       await run(client);onRefresh();
@@ -147,7 +150,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
       Could not confirm the saved PDF. Check this load before uploading again.
       <button type="button" onClick={()=>bump(v=>v+1)}>Check again</button>
     </div>}
-    {error&&<p role="alert">{error}</p>}
+    {error&&!needsRate&&<p role="alert">{error}</p>}
     {blocked&&!recorded&&!preview&&<p className={css.notice}>Refresh to verify billing. Check Sent Items before preparing this invoice.</p>}
     {filed&&<>
       {!recorded&&<p className={css.notice}>An invoice PDF is already on this load. Check Hotmail Sent Items before updating Billing.</p>}
@@ -156,10 +159,10 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     </>}
     {ready&&<InvoiceWizard key={version} onView={show} client={client} draft={draft} load={load} documents={documents} ratecon={ratecon} onRefresh={onRefresh}/>}
     {!ready&&<>
-    {work&&ratecon&&<div className={css.savedFile} role="status">
-      <div data-tone="green"><span aria-hidden="true">✓ </span><b>Saved</b> · Rate confirmation · #{load.load_number}</div>
+    {work&&ratecon&&<div className={css.savedFile} data-pending={needsRate||undefined} role="status">
+      <div data-tone={rate?'green':'blue'}>{rate&&<span aria-hidden="true">✓ </span>}<b>Saved</b> · Rate confirmation · #{load.load_number}</div>
       <small>{ratecon.file_name}</small>
-      {!rate&&<small>Open Check to verify the rate on the saved PDF.</small>}
+      {needsRate&&<small>{reviewedRate?'Verify the amount and delivery count to file this PDF for billing.':'Check the amount and load number on the signed PDF. Close it to verify the rate here.'}</small>}
     </div>}
     {work&&ratecon&&<RateEvidence key={version} client={client} ratecon={ratecon} load={load}/>}
     {work&&!ratecon&&uploadStage&&<div role="status" className={css.notice}>
@@ -169,23 +172,24 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
       onClick={()=>nextPod.current?.click()}>{model.hint}<span aria-hidden="true"> ›</span></button>:
       canFinish?<button type="button" className={css.primary} disabled={busy}
         onClick={()=>{dateField.current?.scrollIntoView({block:'center'});dateField.current?.focus();}}>Review delivery date</button>:
-      !uncertain&&!recorded&&!filed&&!blocked&&load&&!(work&&!ratecon&&uploadStage)&&<div className={css.notice}>{!safe?'Check the broker, load and delivery count before continuing.':
+      !needsRate&&!uncertain&&!recorded&&!filed&&!blocked&&load&&!(work&&!ratecon&&uploadStage)&&<div className={css.notice}>{!safe?'Check the broker, load and delivery count before continuing.':
       duplicateRates?'Multiple rate confirmations. Check the latest signed copy in Intake.':
       !ratecon?'Missing rate confirmation. Add the signed PDF for #'+load.load_number+'.':model.hint||'Review the load documents.'}</div>}
     {load&&!uncertain&&<div className={css.rate}>
       <Marker checked={rate||recorded}>$</Marker>
-      <div><b>Rate confirmation</b><small>{recorded?'On file':rate?'Rate verified':amount>0?'Match '+usd(amount)+' to the signed rate':'Check the broker amount'}</small></div>
-      {ratecon?<button type="button" disabled={busy} onClick={e=>show(e,ratecon,true)}>{!recorded&&!rate?'Check':'View'}</button>:<small>{duplicateRates?'Multiple files':uploadStage||'Missing PDF'}</small>}
+      <div><b>Rate confirmation</b><small>{recorded?'On file':rate?'Rate verified':amount>0?usd(amount)+' · '+drops:'Check the broker amount'}</small></div>
+      {ratecon?(needsRate&&!reviewedRate?null:<button type="button" disabled={busy} onClick={e=>show(e,ratecon,true)}>View</button>):<small>{duplicateRates?'Multiple files':uploadStage||'Missing PDF'}</small>}
     </div>}
     {work&&!ratecon&&!duplicateRates&&(!load.pickup_address?.trim()||!load.delivery_address?.trim())&&
       <p role="alert">Add the missing {load.pickup_address?.trim()?'delivery':'pickup'} address in Intake before attaching the PDF.</p>}
     {work&&!ratecon&&!duplicateRates&&load.pickup_address?.trim()&&load.delivery_address?.trim()&&<InvoiceRateUpload key={load.id} client={client} load={load} total={total}
       onStage={setUploadStage} onAttached={(id,hash)=>{setCheckingFile({loadId:load.id,id,hash});bump(v=>v+1);}}/>}
-    {work&&ratecon&&!rate&&selected===ratecon.id&&
-      (seen.has(ratecon.id)?<button className={css.primary} type="button" disabled={busy||!amount} onClick={()=>save(async c=>{
-        if(await rpc(c,'rr_company_confirm_rate',{p_load_id:load.id,p_document_id:ratecon.id,p_sha256:ratecon.sha256,p_gross_cents:load.gross_cents,p_total:total})!==true)throw Error('Check the saved rate.');
-      })}>Confirm {usd(load.gross_cents)} · {total} {total===1?'delivery':'deliveries'}</button>:
-        <button type="button" onClick={e=>show(e,ratecon,true,true)}>Check original rate con</button>)}
+    {needsRate&&(reviewedRate?
+      <button ref={verifyButton} className={css.primary} type="button" disabled={busy||!(load.gross_cents>0)} onClick={()=>save(async c=>{
+        if(await rpc(c,'rr_company_confirm_rate',{p_load_id:load.id,p_document_id:ratecon.id,p_sha256:ratecon.sha256,p_gross_cents:load.gross_cents,p_total:total})!==true)throw Error('Refresh the invoice to check whether the rate was verified.');
+      })}>{busy?'Checking…':'Verify rate · '+usd(load.gross_cents)}</button>:
+      <button className={css.primary} type="button" disabled={busy} onClick={e=>show(e,ratecon,true,true)}>Review signed PDF</button>)}
+    {needsRate&&error&&<p role="alert">{error}</p>}
     <div className={css.proofs}><b>{recorded?'Delivery files':'Signed PODs'}</b><small>{recorded?(draft.notifications||[]).length+((draft.notifications||[]).length===1?' file':' files'):
         total?verifiedCount+' of '+total+' verified':'Check delivery count'}</small></div>
     {!recorded&&total>0&&<div className={css.track} aria-hidden="true">{groups.filter(g=>g.delivery).map(g=><i key={g.delivery} data-ok={g.verified}/>)}</div>}
@@ -230,6 +234,11 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     {file&&<CompanyDocumentViewer {...file} onChange={()=>setDirty(true)} onClose={()=>{
       setFile(null);if(dirty){bump(v=>v+1);setDirty(false);}
       requestAnimationFrame(()=>{
+        if(file.shownId===ratecon?.id&&verifyButton.current){
+          verifyButton.current.focus({preventScroll:true});
+          verifyButton.current.scrollIntoView({block:'center'});
+          return;
+        }
         opener.current?.focus();
         if(opener.current===nextPod.current)nextPod.current?.scrollIntoView({block:'center'});
       });

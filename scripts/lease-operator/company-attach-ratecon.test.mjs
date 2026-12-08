@@ -161,4 +161,83 @@ try{
     'rr_lease_private.current_company_billing','rr_lease_private.company_packet_attempts','rr_lease_private.invoice_requests'])
     assert.equal(await value('count(*)::int from '+table),0,table);
   console.log('Passed missing rate attachment, original integrity, duplicate and billing locks, owner approval and dispatch isolation.');
+
+  // Reproduce a dispatched rate PDF saved before invoice filing was available.
+  // All data below is synthetic in this disposable database.
+  await exec(`delete from rr_lease_private.step3_decisions;
+    delete from public.rr_lease_mail_events;
+    update public.rr_lease_documents set operator_visible=true where id='${doc}';
+    alter table rr_lease_private.intake_review add column load_document_id uuid;
+    create table rr_lease_private.step2b_upload_intents(document_id uuid);`);
+  const dispatch=await read('20261207052952_company_rate_dispatch');
+  await exec(section(dispatch,'do $source$','end $source$;',true));
+  await as(owner);
+  await assert.rejects(()=>confirm(doc),/File and verify this rate confirmation in Intake/);
+  await exec('reset role');
+  await exec(await read('20261208135912_company_verify_saved_rate'));
+  for(const role of ['anon','service_role','authenticated'])
+    assert.equal(await value("has_function_privilege($1,$2,'execute')",
+      [role,'public.rr_company_confirm_rate(uuid,uuid,text,bigint,integer)']),role==='authenticated');
+  for(const actor of [driver,outsider,'']){
+    await as(actor);
+    await assert.rejects(()=>confirm(doc),{code:'42501'});
+  }
+  await as(owner);
+  await assert.rejects(()=>confirm(doc,'f'.repeat(64)),/changed or is unavailable/);
+  await assert.rejects(()=>value('public.rr_company_confirm_rate($1,$2,$3,125001,1)',[trip,doc,hash]),/current rate/);
+  await assert.rejects(()=>value('public.rr_company_confirm_rate($1,$2,$3,125000,2)',[trip,doc,hash]),/delivery count/);
+  await assert.rejects(()=>value('public.rr_company_confirm_rate($1,$2,$3,125000,1)',[other,doc,hash]),/changed or is unavailable/);
+  await exec('reset role');
+  const insertEvent=(message,rejected='null')=>`insert into public.rr_lease_mail_events
+      (carrier_user_id,load_id,document_id,sha256,source_kind,evidence,message_id,rejected_at)
+      values ('${owner}','${trip}','${doc}','${hash}','owner_upload','Fixture','${message}',${rejected})`;
+  const twin=randomUUID();
+  for(const [sql,pattern] of [
+    [insertEvent('myload:invoice:'+randomUUID()),/conflicting source/],
+    [insertEvent('myload:dispatch:'+doc,'now()'),/conflicting source/],
+    ['update public.rr_lease_documents set revision=2',/conflicting source/],
+    ['update public.rr_lease_documents set is_current=false',/changed or is unavailable/],
+    [`insert into rr_lease_private.step2b_upload_intents values ('${doc}')`,/conflicting source/],
+    [`insert into rr_lease_private.step2c_archives values(gen_random_uuid(),'${owner}','${hash}')`,/conflicting source/],
+    [`insert into public.rr_lease_documents(id,load_id,kind,file_name,mime_type,byte_size,sha256,storage_path)
+      values ('${twin}','${other}','ratecon','same.pdf','application/pdf',${bytes.length},'${hash}','${office}/${other}/${twin}')`,/conflicting source/],
+    [`insert into rr_lease_private.company_packet_attempts values ('${trip}','${owner}','NEX-00142','sending')`,/submission/],
+    [`insert into public.rr_lease_ledger_entries(load_id,source_kind,status) values ('${trip}','MANUAL','DRAFT')`,/amendments/],
+    [`delete from rr_lease_private.document_chunks where chunk_index=1`,/incomplete or changed/],
+    [`update rr_lease_private.document_chunks set bytes=set_byte(bytes,20,255) where chunk_index=0`,/incomplete or changed/],
+    [`create function public.stop_approval() returns trigger language plpgsql as $$
+       begin raise exception 'decision failed'; end $$;
+       create trigger stop_approval before insert on rr_lease_private.step3_decisions
+       for each row execute function public.stop_approval()`,/decision failed/],
+  ]){
+    await exec('begin; '+sql+'; savepoint attempt');
+    await as(owner);
+    await assert.rejects(()=>confirm(doc),pattern);
+    await exec('rollback to attempt; reset role');
+    assert.equal(await value('count(*)::int from public.rr_lease_mail_events where verified_for_billing'),0);
+    assert.equal(await value('count(*)::int from rr_lease_private.step3_decisions'),0);
+    await exec('rollback');
+  }
+  for(const prefix of ['myload:invoice:','myload:dispatch:','chat:']){
+    await exec('begin; '+insertEvent(prefix+doc));
+    await as(owner);
+    assert.equal(await confirm(doc),true);
+    await exec('reset role');
+    assert.equal(await value('message_id from public.rr_lease_mail_events'),prefix+doc);
+    await exec('rollback');
+  }
+  assert.equal(await value('count(*)::int from public.rr_lease_mail_events'),0);
+  await as(owner);
+  assert.equal(await confirm(doc),true);
+  assert.equal(await confirm(doc),true);
+  await exec('reset role');
+  assert.equal(await value(`count(*)::int from public.rr_lease_mail_events where document_id=$1 and sha256=$2
+    and verified_for_billing and sender_email is null and message_id='myload:filing:'||document_id::text`,[doc,hash]),1);
+  assert.equal(await value("count(*)::int from rr_lease_private.step3_decisions where kind='INVOICE_RATE' and entity_id=$1",[doc]),1);
+  assert.equal(await value('count(*)::int from public.rr_lease_documents'),1);
+  assert.deepEqual(await snapshot(),before);
+  for(const table of ['public.rr_lease_settlements','public.rr_lease_ledger_entries','public.rr_lease_factoring',
+    'rr_lease_private.current_company_billing','rr_lease_private.company_packet_attempts','rr_lease_private.invoice_requests'])
+    assert.equal(await value('count(*)::int from '+table),0,table);
+  console.log('Passed saved rate filing, original byte integrity, provenance, billing conflicts, atomic rollback and exact retry.');
 }finally{await pg.close();}

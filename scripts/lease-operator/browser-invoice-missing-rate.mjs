@@ -39,7 +39,9 @@ async function scenario(browser,width,existing=false){
   const office=await visit(browser,{width,height:width===320?680:812},{profile:'carrier'});
   const {page,stops}=office;
   page.setDefaultTimeout(15000);
-  const docs=[approved,pending],writes=[],unexpected=[];
+  const savedOnly=existing==='saved'||existing==='changed';
+  const proofs=savedOnly?[approved]:[approved,pending];
+  const docs=savedOnly?[approved,rate]:[...proofs],writes=[],unexpected=[];
   const selectedRate=existing==='manual'?manual:rate;
   let readBack=false,staleRead=existing==='stale';
   const coverage=[{delivery:1,document_id:approved.doc.id}];
@@ -47,8 +49,9 @@ async function scenario(browser,width,existing=false){
     draft_id:id(620),status:'pending_review',updated_at:stamp,gross_cents:null,invoice_number:null,
     blocking_reasons:['Verify the current rate confirmation','Review the pending driver POD','Confirm all delivery stops and the actual delivery date'],
     deliveries:{total:1,covered:coverage,assignments:coverage,missing:[]},
-    notifications:docs.map(({doc},i)=>({document_id:doc.id,file_name:doc.file_name,status:'accepted',addendum:false,
+    notifications:proofs.map(({doc},i)=>({document_id:doc.id,file_name:doc.file_name,status:'accepted',addendum:false,
       review_status:i?'PENDING':'APPROVED',verified_for_billing:!i,sha256:doc.sha256,received_at:stamp}))};
+  if(savedOnly)draft.blocking_reasons=draft.blocking_reasons.filter(r=>r!=='Review the pending driver POD');
   // A previously filed invoice can exist before the office marks the billing row.
   const filed=existing==='filed'||existing==='no-draft';
   if(filed)docs.push(invoice);
@@ -86,7 +89,7 @@ async function scenario(browser,width,existing=false){
       return reply(results);
     }
     if(name==='rr_lease_driver_route')return reply([{...stops[0],doneAt:stamp},{...stops[1],doneAt:stamp,
-      pods:[approved,pending].map(({doc})=>({id:doc.id,name:doc.file_name,attachedAt:stamp,original:true}))}]);
+      pods:proofs.map(({doc})=>({id:doc.id,name:doc.file_name,attachedAt:stamp,original:true}))}]);
     if(name==='rr_company_billing_status')return reply([{load_id:load.id,status:'none',revision:0,invoice_number:null,
       source:'none',can_edit:true,invoiced_at:null,paid_at:null}]);
     if(name==='rr_lease_pod_invoice_drafts'){
@@ -164,6 +167,36 @@ async function scenario(browser,width,existing=false){
       return;
     }
     await page.getByText('1 of 1 verified',{exact:true}).waitFor();
+    if(savedOnly){
+      assert.equal(await button(/^Open POD file /).count(),1);
+      for(const absent of ['Add rate con','Attach rate con',/^Verify rate/])assert.equal(await button(absent).count(),0);
+      await tap('Review signed PDF');
+      const dialog=page.getByRole('dialog');
+      await dialog.getByRole('img',{name:/Page 1 of 1/}).waitFor();
+      await dialog.getByRole('button',{name:'Close',exact:true}).tap();
+      await dialog.waitFor({state:'hidden'});
+      assert.deepEqual(writes,[],'Viewing an original must never file or approve it.');
+      const verify=button('Verify rate · $1,250.00');
+      await page.waitForFunction(()=>document.activeElement?.textContent==='Verify rate · $1,250.00');
+      await fits();
+      staleRead=existing==='changed';
+      await verify.evaluate(el=>{el.click();el.click();});
+      if(staleRead){
+        await page.getByRole('alert').filter({hasText:'The load changed. Refresh before approving.'}).waitFor();
+        assert.equal(await page.getByText('Rate verified',{exact:true}).count(),0);
+        assert.deepEqual(writes,[]);
+      }else{
+        await page.getByText('Rate verified',{exact:true}).waitFor();
+        await tap('Review delivery date');
+        await page.getByLabel('Actual delivery date').waitFor();
+        assert.deepEqual(writes,['rr_company_confirm_rate']);
+      }
+      assert.equal(await button('Send invoice').count(),0);
+      assert.deepEqual(unexpected,[]);
+      office.check();
+      console.log('PASS single saved rate, verified POD, '+existing+', '+width+'px.');
+      return;
+    }
     assert.equal(await button(/^Open POD file /).count(),2);
     await button('Open POD file 2 for delivery 1').getByText('Needs review',{exact:true}).waitFor();
     assert.equal(await button('Continue to lumper').count(),0);
@@ -202,13 +235,13 @@ async function scenario(browser,width,existing=false){
     if(staleRead){
       await page.getByRole('alert').filter({hasText:/Could not confirm the saved PDF/}).waitFor();
       assert.equal(await saved.count(),0);
-      for(const action of ['Add rate con','Attach rate con','Check'])assert.equal(await button(action).count(),0);
+      for(const action of ['Add rate con','Attach rate con','Review signed PDF'])assert.equal(await button(action).count(),0);
       assert.deepEqual(writes,['rr_company_attach_ratecon']);
       staleRead=false;
       await tap('Check again');
     }
     await saved.getByText('Saved',{exact:true}).waitFor();
-    await button('Check').waitFor();
+    await button('Review signed PDF').waitFor();
     assert.ok(readBack,'The selected rate must be on file before the rate can be checked');
     await saved.getByText(selectedRate.doc.file_name,{exact:true}).waitFor();
     assert.equal(await page.getByText('Rate verified',{exact:true}).count(),0);
@@ -216,12 +249,12 @@ async function scenario(browser,width,existing=false){
     assert.equal(await button('Attach rate con').count(),0);
     assert.deepEqual(writes,['rr_company_attach_ratecon'],'Attaching a file must not approve it.');
     assert.equal(await button('Add rate con').count(),0);
-    await tap('Check');
+    await tap('Review signed PDF');
     const viewer=page.getByRole('dialog');
     await viewer.getByRole('link',{name:'Download',exact:true}).waitFor();
     await viewer.getByRole('button',{name:'Close',exact:true}).tap();
     await viewer.waitFor({state:'hidden'});
-    await tap('Confirm $1,250.00 · 1 delivery');
+    await tap('Verify rate · $1,250.00');
     await page.getByText('Rate verified',{exact:true}).waitFor();
     await tap('Open POD file 2 for delivery 1');
     await viewer.getByRole('button',{name:'Close',exact:true}).tap();
@@ -243,6 +276,8 @@ async function scenario(browser,width,existing=false){
 const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
 try{
   for(const width of [375,320])await scenario(browser,width);
+  await scenario(browser,375,'saved');
+  await scenario(browser,320,'changed');
   await scenario(browser,320,'manual');
   await scenario(browser,375,'stale');
   await scenario(browser,375,'unlisted');
