@@ -280,6 +280,8 @@ steps.push('lease-operator/combined-rate-release.mjs','verify-isolation-locks-v1
 steps.push('lease-operator/delivery-pod-mail.test.mjs','lease-operator/scan-broker-release.mjs','verify-isolation-locks-v110.mjs');
 steps.push('lease-operator/invoice-proof-release.mjs','verify-isolation-locks-v110.mjs');
 steps.push('lease-operator/scotlynn-rate.test.mjs','lease-operator/in-transit-release.mjs','verify-isolation-locks-v110.mjs');
+steps.push('lease-operator/rate-layout-memory.test.mjs','lease-operator/company-rate-layouts.test.mjs',
+  'lease-operator/rate-layout-release.mjs','verify-isolation-locks-v110.mjs');
 const runAnchor="function run(command,args=[]){const result=spawnSync(command,args,{stdio:'inherit',shell:false});";
 if(original.split(runAnchor).length!==2)throw new Error('Legacy build runner anchor changed');
 const program=original.replace(runAnchor,"function run(command,args=[]){if(args[0])syncLegacyReleaseAssertions(args[0]);const result=spawnSync(command,args,{stdio:'inherit',shell:false});if(result.status!==0)console.error('Build checkpoint failed:',args[0]||command,'status',result.status,'signal',result.signal);")

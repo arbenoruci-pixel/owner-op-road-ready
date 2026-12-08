@@ -3,7 +3,8 @@ import React,{useEffect,useRef,useState} from 'react';
 import {ArrivalContactGroup} from './ArrivalContactField.jsx';
 import CompanyDocumentViewer from './CompanyDocumentViewer.jsx';
 import {rateReviewPage} from './rateReviewPage.js';
-import {checkRateFile,dispatchDraft,dispatchDrivers,sendRate,stopFromReading,terms,verifyRate,zones} from './companyRateDispatch.js';
+import {checkRateFile,dispatchDraft,dispatchDrivers,sendRate,stopFromReading,terms,zones} from './companyRateDispatch.js';
+import {reviewWithLayout,reviewedLayout,confirmAssignment} from './companyRateLayouts.js';
 import s from './companyRateImport.module.css';
 
 function Field({label,name,value,area=false,...props}){
@@ -101,7 +102,9 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
       const pdf=await checkRateFile(input);
       signal.throwIfAborted();setFile(pdf);
       const {readCompanyRate}=await import('./companyRateReader.js');
-      const reading=await readCompanyRate(pdf,{signal});
+      let pages;
+      const local=await readCompanyRate(pdf,{signal,onPages:source=>{pages=source;}});
+      const reading=await reviewWithLayout(client,pages,local,signal);
       signal.throwIfAborted();
       setData(reading);setExtra(reading.extraStops.map(makeStop));
     }catch(e){
@@ -115,15 +118,17 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
     let saved=receipt;
     try{
       if(!saved){
-        const draft=dispatchDraft(new FormData(form),operators,ownerId,extra);
+        const values=new FormData(form);
+        const draft=dispatchDraft(values,operators,ownerId,extra);
+        const layout=reviewedLayout(data,values,extra);
         setPhase('assigning');
-        saved=await sendRate(client,draft,file,signal);
+        saved={...await sendRate(client,draft,file,signal),layout};
         signal.throwIfAborted();setReceipt(saved);
       }
       setPhase('verifying');
-      if(!await verifyRate(client,saved,signal))throw Error('Verification incomplete');
+      const result=await confirmAssignment(client,saved,signal);
       signal.throwIfAborted();
-      setConfirmed(saved);setData(null);setFile(null);setReceipt(null);setPreview(false);
+      setConfirmed(result);setData(null);setFile(null);setReceipt(null);setPreview(false);
       top.current?.scrollIntoView({block:'nearest'});
     }catch(e){
       if(!signal.aborted)setError(saved?'Assignment received. Check again to verify the load and PDF without sending twice.':e.message||'Check the driver’s loads before trying again.');
@@ -135,7 +140,10 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
   return <section ref={top} className={s.tool} aria-label="Rate confirmation import" data-operator-update-pending={pending?'true':undefined}>
     <input ref={chooser} hidden type="file" accept=".pdf,application/pdf" aria-label="Rate confirmation PDF"
       onChange={e=>{const f=e.target.files?.[0];e.target.value='';open(f);}}/>
-    {confirmed&&<div role="status" className={s.success}>Load #{confirmed.loadNumber} assigned to {confirmed.driverName}. Original PDF verified.</div>}
+    {confirmed&&<div role="status" className={s.success}>Load #{confirmed.loadNumber} assigned to {confirmed.driverName}. Original PDF verified.
+      {confirmed.learned===true&&' Company layout saved.'}
+      {confirmed.learned===false&&' The layout could not be saved. No need to assign again.'}
+    </div>}
     {!pending&&<button type="button" className={s.launch} onClick={()=>chooser.current?.click()}>
       <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M4 16v4h16v-4M12 15V3m-5 5 5-5 5 5"/></svg>
@@ -149,6 +157,7 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
       {phase==='reading'&&<p role="status">Reading the rate confirmation on this device…</p>}
       {data?.warnings.length>0&&<div className={s.warning} role="status">{data.warnings.map((w,i)=><p key={i}>{w}</p>)}</div>}
       {data&&!data.invalidDocument&&!receipt&&<>
+        {!!data.layoutFields?.length&&<p role="status">Company layout matched. MyLoad filled {data.layoutFields.length} more {data.layoutFields.length===1?'field':'fields'} from this PDF.</p>}
         <p>Compare the details with the original. Check each stop, rate and appointment before assigning.</p>
         {data.identifiedRate&&<PageCheck client={client} file={file} pages={data.pageText} onWorking={setWorking} disabled={!!phase}/>}
         <form onSubmit={e=>e.preventDefault()}>
@@ -189,6 +198,7 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
               <option value="">Choose a driver</option>
               {drivers.map(d=><option key={d.id} value={d.id}>{[d.driver_name,d.company_name].filter(Boolean).join(' · ')}</option>)}
             </select></label>
+            {!!data.layoutIndex&&!extra.length&&<p>After assignment, MyLoad remembers matching labels and positions for your company. Each new load is read from its own PDF.</p>}
             <p>{drivers.length?'The selected driver will receive the load details and original PDF.':'No active drivers are linked to this company.'}</p>
             <button type="button" className={s.primary} disabled={!driver||working||!!phase}
               onClick={e=>{const form=e.currentTarget.form;if(form.reportValidity())assign(form);}}>Assign to driver</button>

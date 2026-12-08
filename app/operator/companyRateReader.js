@@ -104,7 +104,7 @@ export function parseCompanyRatePages(pages){
   if(unique(form.ids).length>1&&readings.filter(p=>p.lines.some(l=>rateHeading.test(l.text))).length>1)
     return {...out,invalidDocument:true,warnings:[...out.warnings,'Multiple shipment IDs found. Choose one rate confirmation.']};
   const scotlynn=parseScotlynnRate(pages);
-  if(scotlynn)return {...out,...scotlynn,warnings:[...out.warnings,...scotlynn.warnings]};
+  if(scotlynn)return {...out,...scotlynn,uncertainTotal:!scotlynn.gross,warnings:[...out.warnings,...scotlynn.warnings]};
   if(!combined&&!rates.length&&!all.some(s=>rateHeading.test(s)))
     return {...out,warnings:[...out.warnings,'Could not identify a rate confirmation. Check the original and enter the details manually.']};
   out.identifiedRate=true;
@@ -141,6 +141,7 @@ export function parseCompanyRatePages(pages){
   for(const raw of form.totals)try{totals.add(parseUSDCents(raw));}catch{}
   if(totals.size>1)cents=null;
   else if(!money&&cents==null&&totals.size===1&&!all.some(l=>/^(?:per |\/\s*)(?:mile|mi|hour|hr|pallet|cwt|day)\b/i.test(l)))cents=[...totals][0];
+  if(conflict||bill.loadMismatch||totals.size>1||(money&&cents==null))out.uncertainTotal=true;
   if(!conflict&&!bill.loadMismatch&&cents>0&&!all.some(l=>/[€£¥]|\b(?:CAD|EUR|GBP|MXN|AUD|CHF)\b|(?:CA|C)\$/i.test(l)))
     out.gross=Math.floor(cents/100)+'.'+String(cents%100).padStart(2,'0');
   else warn('Verify the agreed USD carrier total. Fees and unit rates are separate.');
@@ -243,7 +244,7 @@ async function scan(page,signal){
   }finally{signal?.removeEventListener('abort',cancel);canvas.width=canvas.height=1;}
 }
 
-export async function readCompanyRate(file,{signal}={}){
+export async function readCompanyRate(file,{signal,onPages}={}){
   signal?.throwIfAborted();
   if(!file?.size||!(file.type==='application/pdf'||/\.pdf$/i.test(file.name||'')))return empty('Choose the original rate confirmation PDF.');
   let task;
@@ -284,7 +285,9 @@ export async function readCompanyRate(file,{signal}={}){
       pages.push({number:n,incomplete,observations});
     }
     signal?.throwIfAborted();
-    return parseCompanyRatePages(pages);
+    const reading=parseCompanyRatePages(pages);
+    onPages?.(pages);
+    return reading;
   }catch{
     signal?.throwIfAborted();
     return empty('Could not read the whole PDF. Check the original and enter the details manually.');
