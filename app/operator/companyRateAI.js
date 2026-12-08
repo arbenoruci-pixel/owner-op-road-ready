@@ -1,11 +1,7 @@
 import {createAiExtraction} from '../../lib/reader-ai/extract.js';
 import {AI_READER_LIMITS} from '../../lib/reader-ai/diagnostics.js';
+import {createRatePageMemory,ratePageLabels as labels} from './ratePageMemory.js';
 
-const labels={
-  stopDetail:'Stop details',specialInstructions:'Special instructions',feeTerms:'Fee terms',
-  loadNumber:'Load number',poNumber:'Purchase order',pickupDate:'Pickup date',deliveryDate:'Delivery date',
-  shipper:'Shipper',consignee:'Consignee',carrier:'Carrier',totalRate:'Total rate',
-};
 const messages={
   already_running:'An AI check is already running.',
   limit_reached:'AI check limit reached. Review the original PDF.',
@@ -62,7 +58,7 @@ export function createCompanyRateAI({prepare=renderPage,fetcher=fetch,online=()=
   const scans=new WeakMap();
   return async function checkPage({client,file,pageNumber,text,signal}){
     signal?.throwIfAborted();
-    const empty={model:null,pageNumber,suggestions:[]};
+    const empty={model:null,pageNumber,suggestions:[],completed:false};
     if(!client?.auth?.getSession)return {...empty,message:messages.signed_out};
     if(!file?.size||file.type!=='application/pdf'||!Number.isInteger(pageNumber)||pageNumber<1||pageNumber>AI_READER_LIMITS.maxPageNumber||
       typeof text!=='string'||!text.trim()||text.startsWith('[Unreadable page.'))
@@ -103,8 +99,10 @@ export function createCompanyRateAI({prepare=renderPage,fetcher=fetch,online=()=
     const message=suggestions.length
       ? (review.pages[0]?.rejectedCount?'Some suggestions did not match the original text and were omitted.':'')
       : (messages[review.reason]||'AI could not check this page. Review the original PDF.');
-    return {model:review.model,pageNumber,suggestions,message};
+    return {model:review.model,pageNumber,suggestions,message,
+      completed:review.pages[0]?.status==='needs_review',omitted:!!review.pages[0]?.rejectedCount,
+      timedOut:review.reason==='timed_out'};
   };
 }
 
-export const readRatePageAI=createCompanyRateAI();
+export const readRatePageAI=createRatePageMemory(createCompanyRateAI());

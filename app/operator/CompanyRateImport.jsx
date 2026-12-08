@@ -34,17 +34,38 @@ function Stop({prefix,stop,title,children,updateContact}){
   </div>;
 }
 
-function PageCheck({client,file,pages,onWorking,disabled}){
+function PageCheck({client,ownerId,file,pages,onWorking,disabled}){
   const [page,setPage]=useState(()=>rateReviewPage(pages)),[checks,setChecks]=useState({}),[busy,setBusy]=useState(false);
   const active=useRef(null),result=checks[page];
+  const checked=result?.completed===true,lookingUp=result===undefined;
+  // On open or page selection, look for this device’s existing check only.
+  // A miss never starts a provider request or locks the dispatch form.
+  useEffect(()=>{
+    if(!lookingUp||!pages.length)return;
+    const controller=new AbortController(),{signal}=controller;
+    async function lookup(){
+      let saved=null;
+      try{
+        const {readRatePageAI}=await import('./companyRateAI.js');
+        saved=await readRatePageAI({client,ownerId,file,pageNumber:page,text:pages[page-1],signal,lookupOnly:true});
+      }catch{ /* Explicit checks still require a fresh reservation. */ }
+      if(!signal.aborted)setChecks(previous=>({...previous,[page]:saved}));
+    }
+    lookup();
+    return ()=>controller.abort();
+  },[client,ownerId,file,page,pages,lookingUp]);
   useEffect(()=>()=>active.current?.abort(),[]);
   async function check(){
-    if(disabled||active.current||result?.suggestions?.length)return;
+    if(disabled||active.current||lookingUp||checked)return;
+    if(result?.busy){
+      setChecks(previous=>({...previous,[page]:undefined}));
+      return;
+    }
     const controller=new AbortController();
     active.current=controller;setBusy(true);onWorking(true);
     try{
       const {readRatePageAI}=await import('./companyRateAI.js');
-      const response=await readRatePageAI({client,file,pageNumber:page,text:pages[page-1],signal:controller.signal});
+      const response=await readRatePageAI({client,ownerId,file,pageNumber:page,text:pages[page-1],signal:controller.signal});
       if(!controller.signal.aborted)setChecks(previous=>({...previous,[page]:response}));
     }catch{
       if(!controller.signal.aborted)setChecks(previous=>({...previous,[page]:{message:'AI unavailable. Review this page in the original PDF.'}}));
@@ -55,12 +76,14 @@ function PageCheck({client,file,pages,onWorking,disabled}){
   if(!pages.length)return null;
   return <div className={s.block}>
     <strong>Second opinion</strong>
-    <p>Gemini checks one page at a time, up to four per import. Usage charges may apply. Review suggestions before editing.</p>
+    <p>This device reuses saved checks automatically. You can ask AI to check up to four new pages per import. Charges may apply. Review each suggestion against the PDF.</p>
     <div className={s.row}>
       <select aria-label="Page to check" value={page} disabled={busy} onChange={e=>setPage(Number(e.target.value))}>
         {pages.map((_,i)=><option key={i} value={i+1}>Page {i+1} of {pages.length}</option>)}
       </select>
-      <button type="button" disabled={disabled||busy||!!result?.suggestions?.length} onClick={check}>{busy?'Checking…':result?.suggestions?.length?'Page checked':'Check with AI'}</button>
+      <button type="button" disabled={disabled||busy||lookingUp||checked} onClick={check}>
+        {lookingUp?'Checking history…':busy?'Checking…':checked?'Page checked':result?.busy?'Check status':'Check with AI'}
+      </button>
     </div>
     <div aria-live="polite">
       {result?.message&&<p>{result.message}</p>}
@@ -159,7 +182,7 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
       {data&&!data.invalidDocument&&!receipt&&<>
         {!!data.layoutFields?.length&&<p role="status">Company layout matched. MyLoad filled {data.layoutFields.length} more {data.layoutFields.length===1?'field':'fields'} from this PDF.</p>}
         <p>Compare the details with the original. Check each stop, rate and appointment before assigning.</p>
-        {data.identifiedRate&&<PageCheck client={client} file={file} pages={data.pageText} onWorking={setWorking} disabled={!!phase}/>}
+        {data.identifiedRate&&<PageCheck key={ownerId} ownerId={ownerId} client={client} file={file} pages={data.pageText} onWorking={setWorking} disabled={!!phase}/>}
         <form onSubmit={e=>e.preventDefault()}>
           <fieldset disabled={!!phase}>
             <div className={s.block}>

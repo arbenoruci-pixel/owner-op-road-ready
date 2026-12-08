@@ -8,6 +8,16 @@ Invalid provider output retains the existing `invalid_ai_result` status and reco
 
 AI results are suggestions. The review screen shows their evidence, opens the source page, and requires the driver's existing confirmation action. Blank and pickup signatures cannot pass the POD evidence gate. Fuel needs product, dispensing, and payment evidence. Mixed/uncertain results remain for review. A suggestion never becomes a second OCR vote. The original type, fields, packet guards and manual corrections are preserved. The saved reading and review export retain the AI provenance separately.
 
+## Company Control rate confirmation checks
+
+The importer reads the PDF locally and applies previously verified broker layouts. A new document with a matching layout always supplies its own values. The optional second opinion runs only after the dispatcher chooses **Check with AI**.
+
+MyLoad keeps the last 2,048 successful page checks in a separate IndexedDB store in this browser. Each key is a SHA-256 digest scoped to the signed-in account, company, extraction version, original file bytes and page number. A renamed copy matches. An amended PDF gets a new key. The cache holds a text digest and positions of accepted evidence. It excludes the PDF, image, raw text, field values and credentials. It can remember a completed check with zero accepted suggestions. If recognition changes, MyLoad asks for manual review and suppresses another request for the same page.
+
+A 90-second reservation prevents simultaneous checks in separate tabs. Only the matching reservation can finish a check. An interrupted or timed-out check can be tried manually after the reservation expires. If local storage is unavailable, the dispatcher can still review the PDF and assign the load. Clearing site data, changing browsers or using another device can require a new check. The existing shared broker layout rules are independent of this device history.
+
+Run `node --test scripts/lease-operator/rate-page-reuse.test.mjs scripts/lease-operator/company-rate-ai.test.mjs` to check the flow with synthetic documents and a simulated provider.
+
 ## Activation
 
 Owner-Op Road Ready activates AI using its server-only, project-scoped Vercel OIDC token and `openai/gpt-5.4-mini`. The project ID must match the Owner-Op production project. Runtime credentials come from the platform-injected `x-vercel-oidc-token` request header; local/build credentials fall back to `VERCEL_OIDC_TOKEN`. The runtime token is checked for this project/team, issuer, audience and expiry before activation; AI Gateway verifies its signature before inference. The public status endpoint never exposes credentials. Other projects remain disabled unless explicitly configured with `READER_AI_ENABLED=true`, `READER_AI_GATEWAY_KEY` and an image-capable `READER_AI_MODEL`. Set `READER_AI_ENABLED=false` to disable assistance. No credential is embedded in the PWA, and unrelated provider credentials are ignored.
