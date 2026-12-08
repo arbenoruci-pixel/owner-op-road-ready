@@ -1,3 +1,4 @@
+import {bestBayRate,bestBayLogoOnly} from './bestBayRate.js';
 // Local proposals only. No dispatch, storage, logbook, credential or AI access.
 import {readDocument} from '../../packages/smart-reader-core/src/index.js';
 import {nativePdfLayout} from '../../packages/smart-reader-core/src/pdfLayout.js';
@@ -103,6 +104,8 @@ export function parseCompanyRatePages(pages){
   const form=rateFormLabels(readings);
   if(unique(form.ids).length>1&&readings.filter(p=>p.lines.some(l=>rateHeading.test(l.text))).length>1)
     return {...out,invalidDocument:true,warnings:[...out.warnings,'Multiple shipment IDs found. Choose one rate confirmation.']};
+  const best=bestBayRate(pages);
+  if(best)return {...out,...best,uncertainTotal:!best.gross,warnings:[...out.warnings,...best.warnings]};
   const scotlynn=parseScotlynnRate(pages);
   if(scotlynn)return {...out,...scotlynn,uncertainTotal:!scotlynn.gross,warnings:[...out.warnings,...scotlynn.warnings]};
   if(!combined&&!rates.length&&!all.some(s=>rateHeading.test(s)))
@@ -274,7 +277,7 @@ export async function readCompanyRate(file,{signal,onPages}={}){
         const coverage=await assessPdfCoverageV110363(page,text,viewport);
         signal?.throwIfAborted();
         incomplete=coverage.rasterInspection!=='inspected';
-        if(!lines.length||(coverage.rasterRegions.length&&!headerGraphicOnly(lines,coverage))||(coverage.imageCount&&coverage.nativeQuality!=='usable')||
+        if(!lines.length||(coverage.rasterRegions.length&&!headerGraphicOnly(lines,coverage)&&!bestBayLogoOnly(lines,coverage))||(coverage.imageCount&&coverage.nativeQuality!=='usable')||
           coverage.reasons.some(r=>r==='damaged-native-text'||r==='fragmented-native-text')){
           const detected=await scan(page,signal).catch(()=>{signal?.throwIfAborted();return [];});
           if(!detected.length)incomplete=true;

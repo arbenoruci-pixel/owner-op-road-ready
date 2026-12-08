@@ -1,3 +1,4 @@
+import {bestBayRate} from './bestBayRate.js';
 // A learned rule remembers a printed field's location, never its old value.
 // The transient index stays in the import dialog. Only key and rules may be saved.
 import {parseUSDCents} from '../../lib/rr-lease/intake-contract.js';
@@ -123,7 +124,16 @@ export async function rateLayoutIndex(pages){
   const lines=readings.flatMap(({o})=>o.lines.map(l=>clean(l.text)));
   if(!lines.some(s=>rateHeading.test(s)||/^(?:carrier )?(?:load (?:and|&) rate confirmation|load tender|rate sheet)$/i.test(s))||
      lines.some(s=>/^(?:(?:freight |tax )?invoice(?:$|\s*(?:no\b|#))|(?:straight )?bill of lading$|proof of delivery$|fuel receipt$)/i.test(s)))return null;
+  const best=bestBayRate(pages);
+  if(best?.invalidDocument)return null;
   const cells=readings.flatMap(({o,page})=>cellsFor(o,page));
+  if(best){
+    cells.length=0;
+    for(const field of "broker loadNumber gross brokerEmail brokerPhone pickup delivery pickupPlace deliveryPlace pickupWindow deliveryWindow pu del".split(" ")){
+      const value=validated(field,best[field]);
+      if(value)cells.push({field,where:[1,"best-bay-route-v1",field],value});
+    }
+  }
   if(lines.some(s=>/^Scotlynn USA Division\b/i.test(s))){
     const scot=parseScotlynnRate(pages);
     if(scot?.invalidDocument)return null;
