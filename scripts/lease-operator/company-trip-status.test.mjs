@@ -163,3 +163,32 @@ test('multiple picked-up loads have one current trip and future-only assignments
   assert.equal(later.active,null);
   assert.equal(later.tripStates.done.key,'up-next');
 });
+
+test('completed pickup on an assigned load shows In transit until arrival, including after refresh',()=>{
+  const loaded={...pickup,terminalWorkflow:true,arrivedAt:when,terminalProgress:{checkedInAt:when,handledAt:when},
+    bolFiles:[{id:'bol',original:true}]};
+  const done={...loaded,doneAt:when};
+  const delivery={...drop(1),terminalWorkflow:true};
+  function check(stops,stage){
+    const data={operators:[{id:'driver'}],loads:[base],routes:{done:stops}};
+    const [driver]=companyToday(structuredClone(data),now).drivers;
+    assert.equal(driver.active.id,base.id);
+    assert.equal(driver.status,stage);
+    assert.equal(driver.tripStates.done.label,'Active');
+    assert.equal(driver.tripStates.done.stage,stage);
+    assert.equal(driver.tripStates.done.canRequestInvoice,false);
+    assert.equal(companyTripStatus(base,stops).stage,stage);
+    assert.equal(base.status,'assigned');
+  }
+  check([loaded,delivery],'At pickup');
+  check([done,delivery],'In transit');
+  check([done,{...loaded,key:'p2',number:2},delivery],'At pickup');
+  check([done,{...done,key:'p2',number:2},delivery],'In transit');
+  check([done,{...delivery,arrivedAt:when}],'At delivery');
+  check([done,{...delivery,terminalProgress:{checkedInAt:when}}],'At delivery');
+  check([done,{...delivery,doneAt:when},drop(2)],'In transit');
+  assert.equal(companyTripStatus(base,[done,{...delivery,doneAt:when}]).completed,true);
+  for(const stops of [[],[done],[{...done,pickupReopened:true},delivery],[pickup,drop(1)]]){
+    assert.notEqual(companyTripStatus(base,stops).stage,'In transit');
+  }
+});

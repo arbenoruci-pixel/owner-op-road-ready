@@ -181,8 +181,15 @@ async function journey({office=false,external=false,uncertain=false}={}) {
       } else {
         await page.locator('li[data-current] > details > summary').filter({hasText:stops[1].place}).waitFor();
       }
+      const transit=page.locator('summary').filter({hasText:'FIX-100'}).getByText('In Transit',{exact:true});
+      if (office || uncertain) assert.equal(await transit.count(),0);
+      else {
+        await transit.waitFor();
+        await button(page,'Review completed pickup').waitFor();
+      }
       if (!office) {
         await page.reload();await showPickup();
+        if (!uncertain) await transit.waitFor();
         await panel.getByText(uncertain?/check sent|check with dispatch|check.*outlook|verify.*email|needs review/i:/Sent to broker/i).first().waitFor();
       }
       assert.equal(await panel.getByRole('button',{name:'Send to broker',disabled:false}).count(),0);

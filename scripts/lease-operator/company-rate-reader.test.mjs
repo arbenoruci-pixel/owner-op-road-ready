@@ -182,3 +182,30 @@ test('the same route observed twice on a hybrid PDF is shown once, with OCR-only
   duplicate.lines.find(l=>l.text.startsWith('Load Number')).text='Load Number: 9999';
   assert.equal(packet().invalidDocument,true);
 });
+
+test('unfamiliar broker labels map by meaning and row, keeping fees and pickup references separate',()=>{
+  const cell=(text,x,y)=>({text,confidence:.96,box:{x,y,width:.2,height:.014}});
+  const cells=[cell('RATE CONFIRMATION',.1,.02),cell('Brokerage name:',.1,.05),cell('Oak Line Logistics',.45,.05),
+    cell('Trip ID:',.1,.08),cell('FRT-00452',.45,.08),cell('Operations email:',.1,.11),cell('ops@example.test',.45,.11),
+    cell('PO #: X-7654',.1,.13),cell('All-in carrier rate:',.1,.16),cell('$2,100.50',.45,.159),
+    cell('Late penalty: $100.00',.1,.18),cell('Ship from',.1,.21),cell('West Warehouse',.1,.24),
+    cell('120 West St',.1,.27),cell('Chicago, IL 60601',.1,.30),cell('PU #: 004456',.1,.33),
+    cell('Ship to',.1,.35),cell('Lakeside Plastics',.1,.38),cell('456 Test Ave',.1,.41),cell('Madison, WI 53703',.1,.44)];
+  const read=()=>parseCompanyRatePages([{number:1,observations:[{source:'existing-phone-ocr',sourceImageId:'fixture',lines:cells}]}]);
+  const r=read();
+  assert.equal(r.broker,'Oak Line Logistics');assert.equal(r.brokerEmail,'ops@example.test');
+  assert.equal(r.loadNumber,'FRT-00452');assert.equal(r.gross,'2100.50');assert.equal(r.pu,'004456');
+  assert.equal(r.pickup,'120 West St, Chicago, IL 60601');assert.equal(r.delivery,'456 Test Ave, Madison, WI 53703');
+  cells.push(cell('Total Carrier Pay: $4,550.00',.1,.5));
+  assert.equal(read().gross,'');
+});
+
+test('rate forms support alternate stop labels and withhold competing numbers',()=>{
+  for(const id of ['Shipment ID','Order No.','Trip number']){
+    const rows=['Rate Confirmation','Freight broker: Sample Logistics',id+': T-5098','PO # 77890',
+      'Origin','North Mill','123 Main St','Chicago, IL 60601','Destination','South Mill','456 Main St','Madison, WI 53703'];
+    const result=parse(rows);
+    assert.equal(result.loadNumber,'T-5098');assert.match(result.pickup,/Chicago/);assert.match(result.delivery,/Madison/);
+    assert.equal(parse(['Rate Confirmation','Trip ID: T-9999',...rows.slice(1)]).loadNumber,'');
+  }
+});

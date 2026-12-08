@@ -1,5 +1,17 @@
 import {stopStillOpen} from './stopGuide.js';
 
+// Completing a stop records doneAt separately from the dispatch assignment.
+// A BOL upload or a loading timestamp alone does not confirm departure.
+export function pickupCompleteForTransit(load, stops) {
+  if (load.load_type !== 'FREIGHT' || !['assigned','picked_up'].includes(load.status) || load.cancelled_at) return false;
+  if (!stops?.length) return load.status === 'picked_up';
+  const pickups = stops.filter(stop => stop.kind === 'pickup');
+  return (pickups.length > 0 || load.status === 'picked_up') &&
+    pickups.every(stop => !stop.pickupReopened && (stop.doneAt ||
+      (load.status === 'picked_up' && !stop.terminalWorkflow && pickups.length === 1))) &&
+    stops.some(stop => stop.kind === 'delivery' && stopStillOpen(stop, stops, load.status));
+}
+
 // A delivery receipt can finish the driving work while paperwork or a pickup
 // checkmark still needs attention. Keep this projection separate from billing.
 export function driverLoadProgress(load, stops, {received = false, rejected = false} = {}) {

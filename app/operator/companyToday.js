@@ -245,8 +245,6 @@ export function companyToday(data,nowMs=Date.now()){
     const metrics=shown?tripMileage(shown,stops,previous.get(shown.id),data.places):{};
     const miles=metrics.total??metrics.loaded??null;
     const mileage={...metrics,miles,basis:metrics.total==null?'loaded':'all',rate:ratePerMile(shown?.gross_cents,miles)};
-    const status=!current?(data.activeUnavailable?'Check loads':'No active load'):
-      nextStop?.arrivedAt?'At '+nextStop.kind:current.status==='picked_up'?'In transit':current.status==='delivered'?'At delivery':'Assigned';
     const sorted=own.slice().sort((a,b)=>(Date.parse(b.updated_at)||0)-(Date.parse(a.updated_at)||0));
     const last=sorted.find(l=>reports[l.id].finished)||null;
     const invoicedLoads=sorted.filter(l=>l.billing?isBilled(l.billing):!data.billingUnavailable&&recorded(drafts.get(l.id))).map(l=>{
@@ -258,6 +256,7 @@ export function companyToday(data,nowMs=Date.now()){
       const {stops,docs,draft}=trips.get(load.id);
       return [load.id,companyTripStatus(load,stops,{driver,docs,draft})];
     }));
+    const status=current?tripStates[current.id].stage:(data.activeUnavailable?'Check loads':'No active load');
     drivers.push({operator,operatorId:operator.id,name,active:current,next,nextStop,status,mileage,coverage,tripStates,updatedAt:shown?.updated_at||null,
       loads:sorted,last,activeCount:Number(Boolean(current))+upcoming.length,
       invoiced:invoicedLoads.length>0,invoicedCount:invoicedLoads.length,invoicedLoads});

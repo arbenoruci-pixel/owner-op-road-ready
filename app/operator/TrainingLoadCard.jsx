@@ -2,6 +2,7 @@
 
 import {useEffect, useRef, useState} from 'react';
 import {appointment} from './portalData.js';
+import {pickupCompleteForTransit} from './driverLoadProgress.js';
 import {stopStillOpen} from './stopGuide.js';
 import {stopPresentation} from './stopPresentation.js';
 import {useArrivalSnapshot} from './PendingStopArrivals.jsx';
@@ -185,6 +186,9 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
     return (pickup ? pickups : deliveries) > 1 ? name + ' ' + stop.number : name;
   }
   const currentKey = focus ? stopKey(focus) : null;
+  const pickedUp = active && !queued && !reopened && status !== 'Needs your review' &&
+    pickupCompleteForTransit(load, route);
+  const badge = pickedUp ? (atStop || expected?.terminalProgress?.checkedInAt ? 'At Delivery' : 'In Transit') : status;
   const accepted = status === 'Accepted';
   const stageKey = JSON.stringify([isCompact, currentKey, finishedCount, accepted]);
   const expandedKey = chosenStop?.stage === stageKey ? chosenStop.key : currentKey;
@@ -262,7 +266,7 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
       </> : <>
       <span className={css.loadLine}>
         <span className={css.id}>{load.load_number ? 'Load #'+load.load_number : load.broker_name}</span>
-        <span className={css.status} data-accepted={status === 'Accepted'}>{status}</span>
+        <span className={css.status} data-accepted={accepted || pickedUp}>{badge}</span>
       </span>
       <strong className={css.route}>{routeTitle || load.load_number}</strong>
       <span className={css.detentionSummary} ref={setDetentionSummary}/>

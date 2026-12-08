@@ -2,6 +2,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {ArrivalContactGroup} from './ArrivalContactField.jsx';
 import CompanyDocumentViewer from './CompanyDocumentViewer.jsx';
+import {rateReviewPage} from './rateReviewPage.js';
 import {checkRateFile,dispatchDraft,dispatchDrivers,sendRate,stopFromReading,terms,verifyRate,zones} from './companyRateDispatch.js';
 import s from './companyRateImport.module.css';
 
@@ -33,7 +34,7 @@ function Stop({prefix,stop,title,children,updateContact}){
 }
 
 function PageCheck({client,file,pages,onWorking,disabled}){
-  const [page,setPage]=useState(1),[checks,setChecks]=useState({}),[busy,setBusy]=useState(false);
+  const [page,setPage]=useState(()=>rateReviewPage(pages)),[checks,setChecks]=useState({}),[busy,setBusy]=useState(false);
   const active=useRef(null),result=checks[page];
   useEffect(()=>()=>active.current?.abort(),[]);
   async function check(){

@@ -1,4 +1,4 @@
-import {driverLoadProgress} from './driverLoadProgress.js';
+import {driverLoadProgress,pickupCompleteForTransit} from './driverLoadProgress.js';
 import {stopStillOpen} from './stopGuide.js';
 
 const list=value=>Array.isArray(value)?value:[];
@@ -71,9 +71,10 @@ export function companyTripStatus(load,stops,{driver,...options}={}){
       load.billing_channel==='FIRSTLINE_FACTORED'&&proof&&!invoiced);
   }
   const next=checked.find(s=>stopStillOpen(s,checked,load.status));
+  const pickedUp=pickupCompleteForTransit(load,checked);
   const stage=next?.arrivedAt||next?.terminalProgress?.checkedInAt?'At '+next.kind:
-    load.status==='picked_up'?'In transit':openTerminal&&load.status==='delivered'?'At delivery':'Assigned';
-  if(driver?.active?.id===load.id||(!driver&&load.status==='picked_up'))return state('active',stage);
+    pickedUp?'In transit':openTerminal&&load.status==='delivered'?'At delivery':'Assigned';
+  if(driver?.active?.id===load.id||(!driver&&pickedUp))return state('active',stage);
   if(driver?.next?.id===load.id)return state('up-next',stage);
   if(conflict||load.status!=='assigned'||hasReceipts||load.pod_received_at||load.final_pod_id)
     return state('review','Check delivery');

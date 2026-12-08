@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createAiReaderHandlers} from '../../lib/reader-ai/server.js';
 import {createCompanyRateAI} from '../../app/operator/companyRateAI.js';
+import {rateReviewPage} from '../../app/operator/rateReviewPage.js';
 
 const model='example/vision';
 const quote='Special instructions: Use gate 4';
@@ -47,10 +48,24 @@ function fixture({candidates=[candidate('loadNumber','Z-400','Load # Z-400')],of
   return {calls,gateway,renders,file,run:(options={})=>check({client,file,pageNumber:2,text,...options})};
 }
 
+test('AI defaults to the freight sheet without transmitting anything or counting duplicate labels',()=>{
+  const h=fixture();
+  const terms='Rate Confirmation Agreement for Example Freight\nDelivery must be on time.\n'+('Load # TEST-123\n').repeat(20);
+  const route='Rate Confirmation\nPU 1 Name: Warehouse\nSO 2 Name: Retailer\nStop Details\nTotal Carrier Pay:\n$1,800.00\nOrder: 123456';
+  assert.equal(rateReviewPage([terms,route]),2);
+  assert.equal(rateReviewPage([route,terms]),1);
+  assert.equal(rateReviewPage([route,route]),1);
+  assert.equal(rateReviewPage(['No details','[Unreadable page. Check the original PDF.]']),1);
+  assert.equal(rateReviewPage(['Cover','Terms','Load # A-9\nPickup\nDelivery\nCarrier Rate: $900.00']),3);
+  assert.equal(h.calls.length,0);assert.equal(h.renders.length,0);
+});
+
 test('explicit check sends only the selected page through the normal authenticated endpoint once',async()=>{
   const h=fixture({candidates:[candidate('specialInstructions',quote),candidate('stopDetail','Stop 2: 220 Warehouse St, Madison, WI'),candidate('feeTerms','Late fee $150')]});
   assert.equal(h.calls.length,0);
   const result=await h.run();
+  assert.match(h.gateway[0].messages[0].content,/separate Operations from Billing/);
+  assert.match(h.gateway[0].messages[0].content,/penalty, deduction/);
   assert.equal(result.pageNumber,2);assert.equal(result.model,model);
   assert.deepEqual(result.suggestions.map(s=>s.key),['specialInstructions','stopDetail','feeTerms']);
   assert.equal(result.suggestions[0].quote,quote);

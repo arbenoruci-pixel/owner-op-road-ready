@@ -6,6 +6,8 @@ import {isDocumentParty} from '../../packages/smart-reader-core/src/fieldGuards.
 import {rateHeading} from '../../packages/smart-reader-core/src/rateVocabulary.js';
 import {assessPdfCoverageV110363} from '../../scripts/v110363/pdfCoverage.js';
 import {carrierClauses,carrierFeeRows,carrierHeader,combinedTitle,headerGraphicOnly,layoutPages,numberedRoute} from './carrierRateLayout.js';
+import {rateFormLabels} from './rateFormLabels.js';
+import {parseScotlynnRate} from './scotlynnRateLayout.js';
 import {invoiceReading} from './companyInvoiceReader.js';
 import {parseUSDCents} from '../../lib/rr-lease/intake-contract.js';
 
@@ -51,13 +53,13 @@ function addressBlock(block){
 
 function stopSections(readings){
   const stops=[];
-  const heading=/^(?:stop\s+\d+\s*[-–:]\s*)?(pick[ -]?up|shipper|load at|delivery|deliver to|drop(?: off)?|consignee|receiver)(?:\s+\d{1,2})?\s*:?$/i;
+  const heading=/^(?:stop\s+\d+\s*[-–:]\s*)?(pick[ -]?up|shipper|load at|loading location|origin|ship from|pu|delivery|deliver to|drop(?:[ -]?off)?|consignee|receiver|unload at|unloading location|destination|ship to|del)(?:\s+\d{1,2})?\s*:?$/i;
   for(const page of readings){
     const rows=page.lines.map(l=>page.source==='pdf'||l.confidence>=.88?clean(l.text):'');
     for(const [i,line] of rows.entries()){
       const marker=heading.exec(line);
       if(!marker)continue;
-      const kind=/^(?:pick|shipper|load)/i.test(marker[1])?'pickup':'delivery';
+      const kind=/^(?:pick|shipper|load|origin|ship from|pu)/i.test(marker[1])?'pickup':'delivery';
       const block=[];
       for(let j=i+1;j<rows.length&&block.length<14;j++){
         if(heading.test(rows[j])||/^(?:terms and conditions|carrier signature|pay information|remarks)$/i.test(rows[j]))break;
@@ -98,6 +100,11 @@ export function parseCompanyRatePages(pages){
   const combined=readings.some(p=>p.lines.slice(0,5).some(l=>(p.source==='pdf'||l.confidence>=.88)&&combinedTitle.test(clean(l.text))));
   if(wrongDoc||other||rates.length>1||ids.length>1&&(combined||all.filter(s=>rateHeading.test(s)).length>1))
     return {...out,invalidDocument:true,warnings:[...out.warnings,'Select a single rate confirmation. Check the document type and load number.']};
+  const form=rateFormLabels(readings);
+  if(unique(form.ids).length>1&&readings.filter(p=>p.lines.some(l=>rateHeading.test(l.text))).length>1)
+    return {...out,invalidDocument:true,warnings:[...out.warnings,'Multiple shipment IDs found. Choose one rate confirmation.']};
+  const scotlynn=parseScotlynnRate(pages);
+  if(scotlynn)return {...out,...scotlynn,warnings:[...out.warnings,...scotlynn.warnings]};
   if(!combined&&!rates.length&&!all.some(s=>rateHeading.test(s)))
     return {...out,warnings:[...out.warnings,'Could not identify a rate confirmation. Check the original and enter the details manually.']};
   out.identifiedRate=true;
@@ -113,8 +120,8 @@ export function parseCompanyRatePages(pages){
     return list[0]||'';
   };
   const header=combined?carrierHeader(layout,one):{};
-  out.broker=one([get('broker'),header.name,...matches(lines,/^broker(?: name)?\s*[:=-]\s*(.{2,100})$/i)],'broker');
-  out.loadNumber=one([get('loadNumber'),...matches(lines,/^(?:load|TQL P\.?O\.?)\s*(?:#|number\b|no\b\.?|id\b|:)\s*[:#]?\s*([A-Z\d._/-]*\d[A-Z\d._/-]*)$/i)],'load number');
+  out.broker=one([get('broker'),header.name,...form.brokers,...matches(lines,/^broker(?: name)?\s*[:=-]\s*(.{2,100})$/i)],'broker');
+  out.loadNumber=one([get('loadNumber'),...form.ids,...matches(lines,/^(?:load|TQL P\.?O\.?)\s*(?:#|number\b|no\b\.?|id\b|:)\s*[:#]?\s*([A-Z\d._/-]*\d[A-Z\d._/-]*)$/i)],'load number');
   const bill=invoiceReading(readings.map(p=>{
     const rows=moneyRows(p.lines);
     return {...p,lines:combined?carrierFeeRows(rows,p.source):rows};
@@ -128,12 +135,19 @@ export function parseCompanyRatePages(pages){
       cents=cents!=null&&cents!==amount?null:amount;
     }catch{cents=null;}
   }
+  // Independent readings may confirm the same printed rate. Never pick
+  // between conflicting totals or mistake a per-unit price for agreed pay.
+  const totals=new Set(cents!=null?[cents]:[]);
+  for(const raw of form.totals)try{totals.add(parseUSDCents(raw));}catch{}
+  if(totals.size>1)cents=null;
+  else if(!money&&cents==null&&totals.size===1&&!all.some(l=>/^(?:per |\/\s*)(?:mile|mi|hour|hr|pallet|cwt|day)\b/i.test(l)))cents=[...totals][0];
   if(!conflict&&!bill.loadMismatch&&cents>0&&!all.some(l=>/[€£¥]|\b(?:CAD|EUR|GBP|MXN|AUD|CHF)\b|(?:CA|C)\$/i.test(l)))
     out.gross=Math.floor(cents/100)+'.'+String(cents%100).padStart(2,'0');
   else warn('Verify the agreed USD carrier total. Fees and unit rates are separate.');
   if(!out.broker||!out.loadNumber)warn('Check the broker and load number on the original.');
   const labeled=(regex,label,extra)=>one([...matches(lines,regex),out.broker?extra:''],label);
-  out.brokerEmail=labeled(/^(?:broker|dispatch(?:er)?)\s*(?:e-?mail)?\s*[:=-]\s*([\w.+-]+@[\w.-]+\.[a-z]{2,})$/i,'broker email',header.email);
+  const dispatchEmails=matches(lines,/^(?:broker|dispatch(?:er)?)\s*(?:e-?mail)?\s*[:=-]\s*([\w.+-]+@[\w.-]+\.[a-z]{2,})$/i);
+  out.brokerEmail=one([...dispatchEmails,...(out.broker?[...form.emails,header.email]:[])].filter(v=>v&&!/^(?:billing|accounting|payables?|invoices?|noreply)@/i.test(v)),'broker email');
   out.brokerPhone=labeled(/^(?:broker|dispatch(?:er)?)\s*(?:phone|tel)\s*[:=-]\s*([\d+(). -]{7,30})$/i,'broker phone',header.phone);
   out.tracking=join(lines.filter(l=>/^(?:tracking\b|macropoint\b|fourkites\b)|\b(?:must|require[ds]?)\b.*\btracking\b/i.test(l)));
   out.detention=join([get('detentionTerms'),...lines.filter(l=>/^detention\b/i.test(l))]);
