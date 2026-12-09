@@ -144,6 +144,8 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
     .select('id,status,paid_at,payment_reference,payment_amount_cents').eq('operator_id', operator.id)
     .eq('status','paid').order('id')), [client, operator.id, refresh]);
   const [importRevision,bumpImport] = React.useReducer(n=>n+1,0);
+  const [editReport,setEditReport] = React.useState(null);
+  const [costReceipt,setCostReceipt] = React.useState(null);
   const relayReports = useRelayPayPeriods(client,operator.id,refresh+'-'+importRevision);
   const transfers = useRead(() => allRows(() => client.from('rr_lease_wallet_documents')
     .select('id,title,issued_on').eq('operator_id', operator.id).eq('category', 'expense_receipt')
@@ -170,16 +172,26 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
   const errors = <>{work.error && <p role="alert">Could not load all activity weeks. Tap Refresh to try again.</p>}
     {weeks.error && <p role="alert">Could not load RoadReady settlements. Tap Refresh to try again.</p>}
     {relayReports.error && <p role="alert">Could not load Amazon settlements. Tap Refresh to try again.</p>}</>;
-  const reader = document && {back,showDetails,week:active?.date || selectedWeek,officeDraft:active?.officeDraft};
+  const companyCosts=company && !!viewerId && operator.workspace_kind==='leased';
+  function editCosts(period){setEditReport(period.report.id);showDetails();}
+  function costsSaved(result){
+    setCostReceipt({reportId:result.reportId,netCents:result.netCents});setEditReport(null);bumpImport();
+  }
+  const editablePeriod=companyCosts && active?.periods.length===1 && active.periods[0].draft ? active.periods[0] : null;
+  const reader = document && {back,showDetails,week:active?.date || selectedWeek,officeDraft:active?.officeDraft,
+    ...(editablePeriod?{editDraftCosts:()=>editCosts(editablePeriod)}:{})};
   if (document?.walletId && active?.openDocument?.walletId === document.walletId) return <DirectPayPdf
     key={operator.id + '/' + document.walletId} operatorId={operator.id} documentId={document.walletId} reader={reader}/>;
   if (selectedWeek) return <div className={css.screen}>
     <button type="button" className={css.payBack} aria-label="Back to Pay" onClick={back}>‹ Pay</button>
     {errors}
     <h2 className={css.weekTitle}>{active?.date || (selectedWeek.startsWith('report-') ? 'Settlement' : payWeek(selectedWeek))}</h2>
+    {costReceipt && active?.periods.some(period=>period.report.id===costReceipt.reportId) &&
+      <p role="status">✓ Draft costs saved · Driver pay {money(costReceipt.netCents)} · Settlement PDF updated.</p>}
     {loading && <p role="status">Loading pay…</p>}
     <WalletWeekFiles rows={active?.walletStatements} operatorId={operator.id}/>
-    {active?.periods.map(period => <RelayWeekDetail key={period.report.id} period={period} operatorId={operator.id}/>)}
+    {active?.periods.map(period => <RelayWeekDetail key={period.report.id} period={period} operatorId={operator.id}
+      companyCosts={companyCosts} driverName={operator.driver_name} editCosts={editReport===period.report.id} onCostsSaved={costsSaved}/>)}
     {active?.statements.map(statement => <Settlement key={statement.settlement_id} operator={operator} statement={statement}
       refresh={refresh} driverPreview={driverPreview} reader={document?.statementId === statement.settlement_id ? reader : null}/>)}
     {!loading && active?.activity && !active.periods.length && !active.statements.length && !active.walletStatements?.length &&

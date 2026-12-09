@@ -70,6 +70,16 @@ function workbook(change = () => {}) {
   });
 }
 
+test('pending payment-date footer preserves earnings and never marks the driver paid', () => {
+  const original=parseRelayWorkbook(workbook());
+  const pending=workbook(({details})=>{details.at(-1)[12]='Pending Jan 6, 2027';});
+  assert.deepEqual(parseRelayWorkbook(pending),original);
+  assert.equal(Object.hasOwn(parseRelayWorkbook(pending),'paidOn'),false);
+  assert.throws(()=>parseRelayWorkbook(workbook(({details})=>{details.at(-1)[12]='Pending unknown';})));
+  assert.throws(()=>parseRelayWorkbook(workbook(({details})=>{details.push([...Array(12).fill(''),'Pending Jan 6, 2027']);})));
+  assert.throws(()=>parseRelayWorkbook(workbook(({details})=>{details.at(-1)[13]='100';})));
+});
+
 test('Relay groups parent and child pay once, counts completed load IDs and keeps cancellations separate', () => {
   const {items,...statement} = parseRelayWorkbook(new Uint8Array(workbook()));
   assert.deepEqual(statement,{

@@ -7,14 +7,16 @@ import {money} from './Step3Workspace.jsx';
 import PayPdfViewer, {loadPayPdf} from './PayPdfViewer.jsx';
 import {isSettlementDraft} from './relayPayPeriod.js';
 import {readRelayDraft} from './relayDraftBreakdown.js';
+import RelayDraftCosts from './RelayDraftCosts.jsx';
 import css from './relayWeekDetail.module.css';
 
-function RelayDetail({period, operatorId}) {
+function RelayDetail({period,operatorId,companyCosts=false,driverName,editCosts=false,onCostsSaved}) {
   const {draft,report,invoiceId,grossCents,netCents} = period;
   const client = usePortalClient();
   const documentId = draft?.id;
   const [blob, setBlob] = useState(null);
   const [breakdown, setBreakdown] = useState(null);
+  const [editFromPdf,setEditFromPdf] = useState(false);
   useEffect(() => {
     if (!documentId) return;
     let active = true;
@@ -36,6 +38,7 @@ function RelayDetail({period, operatorId}) {
   if (gross != null) rows.push(['Gross', gross]);
   if (breakdown) rows.push([breakdown.feeLabel, breakdown.fee], ['Insurance', breakdown.insurance], ['ELD', breakdown.eld]);
   if (breakdown?.recovery) rows.push(['Duplicate payment recovery', breakdown.recovery]);
+  if (breakdown?.extras) rows.push(...breakdown.extras.map(row=>[row.label,row.cents]));
   return <section className={css.detail} aria-label="Amazon Relay settlement">
     <p className={css.source}>Amazon Relay</p>
     {net != null && <div className={css.hero}>
@@ -43,10 +46,13 @@ function RelayDetail({period, operatorId}) {
       <strong>{money(net)}</strong>
       {draft && <small>{isSettlementDraft(draft) ? 'Draft' : 'Statement ready'}</small>}
     </div>}
-    {rows.length > 0 && <dl className={css.breakdown}>{rows.map(([label, amount]) =>
-      <div key={label}><dt>{label}</dt><dd>{money(amount).replace(/^-/, '−')}</dd></div>
+    {rows.length > 0 && <dl className={css.breakdown}>{rows.map(([label, amount],index) =>
+      <div key={label+'-'+index}><dt>{label}</dt><dd>{money(amount).replace(/^-/, '−')}</dd></div>
     )}</dl>}
-    {draft && <PayPdfViewer operatorId={operatorId} documentId={draft.id} cachedBlob={blob} className={css.primary}/>}
+    {companyCosts && draft && <RelayDraftCosts operatorId={operatorId} reportId={report.id} driverName={driverName}
+      open={editCosts || editFromPdf} onSaved={onCostsSaved}/>}
+    {draft && <PayPdfViewer operatorId={operatorId} documentId={draft.id} cachedBlob={blob} className={css.primary}
+      editDraftCosts={companyCosts?()=>setEditFromPdf(true):undefined}/>}
     <SavedRelayLoads operatorId={operatorId} period={period}/>
     <PayPdfViewer operatorId={operatorId} documentId={report.id}
       label="Open Amazon report" heading="Amazon report" className={draft ? css.secondary : css.primary}/>

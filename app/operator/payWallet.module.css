@@ -81,6 +81,6 @@
 .readerToolbar { width:100%; min-width:0; }
 .readerToolbar > div { display:flex; align-items:center; justify-content:space-between; gap:.45rem; }
 .readerToolbar h3 { margin:0; font-size:clamp(.95rem,4vw,1.2rem); overflow-wrap:anywhere; text-align:center; }
-.readerToolbar > div + div { border-top:1px solid var(--line); margin-top:.25rem; }
+.readerToolbar > div + div { border-top:1px solid var(--line); margin-top:.25rem; flex-wrap:wrap; }
 .readerToolbar button { border:0; background:transparent; color:var(--fg); }
 .readerToolbar small { display:block; color:var(--muted); }

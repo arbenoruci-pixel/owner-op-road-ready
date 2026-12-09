@@ -42,6 +42,7 @@ export function PayStatementDialog({file, reader, onDetails}) {
         {canShare ? <button type="button" aria-label="Share PDF" onClick={share}>Share</button> : <SavePdf file={file} heading={reader.week}/>}
       </div>
       <div><button type="button" onClick={onDetails || reader.showDetails}>Week details</button>
+        {reader.editDraftCosts && <button type="button" onClick={reader.editDraftCosts}>Edit draft costs</button>}
         {reader.officeDraft && canShare && <SavePdf file={file} heading={reader.week}/>}
         <button type="button" onClick={toggleZoom}>{enlarged ? 'Fit width' : 'Zoom 2×'}</button></div>
       {shareFailed && <small role="status">Sharing is unavailable. Use Save to download the PDF.</small>}
@@ -63,10 +64,11 @@ export function DirectPayPdf({documentId, operatorId, reader}) {
     <button type="button" className={css.payBack} aria-label="Back to Pay" onClick={reader.back}>‹ Pay</button>
     {error ? <p role="alert">{error}</p> : <p role="status">Opening statement…</p>}
     <button type="button" onClick={reader.showDetails}>Week details</button>
+    {reader.editDraftCosts && <button type="button" onClick={reader.editDraftCosts}>Edit draft costs</button>}
   </div>;
 }
 
-function DocumentButton({operatorId, documentId, label, heading, className, cachedBlob}) {
+function DocumentButton({operatorId, documentId, label, heading, className, cachedBlob,editDraftCosts}) {
   const client = usePortalClient();
   const opener = useRef(null);
   const [requested, setRequested] = useState(false);
@@ -100,14 +102,20 @@ function DocumentButton({operatorId, documentId, label, heading, className, cach
       {requested && !file ? 'Opening PDF…' : label}
     </button>
     {error && <p role="alert">{error}</p>}
-    {file && <PdfDialog cachedBlob={file} heading={heading} onClose={close} toolbarAction={<SavePdf file={file} heading={heading}/>}/>}
+    {file && <PdfDialog cachedBlob={file} heading={heading} onClose={close} toolbarAction={<SavePdf file={file} heading={heading}/>}
+      renderToolbar={editDraftCosts?({title,enlarged,toggleZoom})=><div className={css.readerToolbar}>
+        <div><h3 id={title}>{heading}</h3><SavePdf file={file} heading={heading}/>
+          <button type="button" autoFocus onClick={close}>Close</button></div>
+        <div><button type="button" onClick={()=>{close();editDraftCosts();}}>Edit draft costs</button>
+          <button type="button" onClick={toggleZoom}>{enlarged?'Fit width':'Zoom 2×'}</button></div>
+      </div>:undefined}/>}
   </>;
 }
 
-export default function PayPdfViewer({operatorId, documentId, cachedBlob, className, label = 'View settlement PDF', heading = 'Settlement PDF'}) {
+export default function PayPdfViewer({operatorId, documentId, cachedBlob, className, editDraftCosts,label = 'View settlement PDF', heading = 'Settlement PDF'}) {
   if (!operatorId || !documentId) return null;
   return <DocumentButton key={operatorId + '/' + documentId} operatorId={operatorId} documentId={documentId}
-    cachedBlob={cachedBlob} label={label} heading={heading} className={className}/>;
+    cachedBlob={cachedBlob} label={label} heading={heading} className={className} editDraftCosts={editDraftCosts}/>;
 }
 
 export function WalletWeekFiles({rows,operatorId}) {
