@@ -20,6 +20,7 @@ import { activityDays, formatDay as dateOnly, paymentRecorded, recordedRevenue }
 import styles from './operator.module.css';
 import CompanyOffice, {officeLocation} from './CompanyOffice.jsx';
 import RateconDriverTest from './RateconDriverTest.jsx';
+import CompanyActivation from './CompanyActivation.jsx';
 
 const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const labels = {
@@ -41,10 +42,10 @@ const docLabels = {
   supporting: 'Supporting document',
 };
 
-function Login({ carrier = false, client }) {
+function Login({ carrier = false, client, onActivation, passwordEntry=false }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [withPassword, setWithPassword] = useState(carrier);
+  const [withPassword, setWithPassword] = useState(carrier||passwordEntry);
   const [linkRequested, setLinkRequested] = useState(false);
   const [code, setCode] = useState('');
   const [message, setMessage] = useState('');
@@ -160,6 +161,7 @@ function Login({ carrier = false, client }) {
           {withPassword ? 'Use a sign-in link' : 'Use my password'}
         </button>
         {message && <p role="status">{message}</p>}
+        <button type="button" className={styles.link} disabled={busy} onClick={()=>{setPassword('');setCode('');setMessage('');onActivation?.();}}>I have an activation code</button>
       </form>
     </section>
   );
@@ -857,9 +859,15 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut }) {
 
 export default function OperatorPortal({ client, carrierEntry = false }) {
   const [auth, setAuth] = useState({ ready: false, session: null });
+  const [activationMode,setActivationMode]=useState(false);
+  const [activationActive,setActivationActive]=useState(false);
+  const [passwordEntry,setPasswordEntry]=useState(false);
   const [signoutError, setSignoutError] = useState(false);
   const returningFromEmail = useRef(false);
   const readingRoot = useRef(null);
+  useEffect(()=>{
+    setActivationMode(new URLSearchParams(window.location.search).get('activate')==='1');
+  },[]);
   useEffect(() => {
     if (!carrierEntry) return enableReadingZoom(readingRoot.current);
   }, [carrierEntry]);
@@ -879,7 +887,15 @@ export default function OperatorPortal({ client, carrierEntry = false }) {
     await forgetDriverPhoneAlerts(portalClient).catch(() => {});
     const { error } = await portalClient.auth.signOut({ scope: 'local' });
     setSignoutError(Boolean(error));
+    return !error;
   }
+  async function leaveActivation(usePassword=false){
+    if(activationActive&&auth.session&&!await signOut())throw Error('Could not sign out. Try again.');
+    const url=new URL(window.location.href);url.searchParams.delete('activate');
+    window.history.replaceState(window.history.state,'',url);
+    setActivationMode(false);setActivationActive(false);setPasswordEntry(usePassword);
+  }
+  function openActivation(){setActivationMode(true);setActivationActive(false);}
   return (
     <PortalSession.Provider value={client || null}><main ref={readingRoot} data-reading-surface={carrierEntry ? undefined : true} className={styles.page}>
       <header className={carrierEntry ? styles.header : styles.header+' '+styles.driverHeader}>
@@ -889,7 +905,7 @@ export default function OperatorPortal({ client, carrierEntry = false }) {
           </span>
           {carrierEntry && <a className={styles.back} href="/">Back to RoadReady</a>}
           {auth.session && (
-            <button type="button" onClick={signOut}>
+            <button type="button" onClick={activationActive?()=>leaveActivation(false).catch(()=>setSignoutError(true)):signOut}>
               Sign out
             </button>
           )}
@@ -902,12 +918,14 @@ export default function OperatorPortal({ client, carrierEntry = false }) {
       )}
       {!auth.ready ? (
         carrierEntry ? <p role="status" className={styles.notice}>Opening Road Ready…</p> : <OpeningWorkspace />
+      ) : activationMode&&(!auth.session||activationActive) ? (
+        <CompanyActivation back={leaveActivation} onSessionStarting={()=>setActivationActive(true)}/>
       ) : auth.session ? (
         <Membership key={auth.session.user.id} session={auth.session} carrierEntry={carrierEntry} returningFromEmail={returningFromEmail.current} onSignOut={signOut} />
       ) : carrierEntry ? (
-        <Login carrier client={client} />
+        <Login carrier client={client} onActivation={openActivation} passwordEntry={passwordEntry}/>
       ) : (
-        <Login />
+        <Login onActivation={openActivation} passwordEntry={passwordEntry}/>
       )}
     </main></PortalSession.Provider>
   );

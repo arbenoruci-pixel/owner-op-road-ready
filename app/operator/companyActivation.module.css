@@ -1,0 +1,4 @@
+.form {overflow-wrap:anywhere;}
+.form p,.form small {margin:0;line-height:1.5;}
+.form input {min-width:0;font-size:16px;}
+.form .code {font-weight:700;letter-spacing:.06em;text-transform:uppercase;}

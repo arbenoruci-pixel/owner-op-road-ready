@@ -331,7 +331,7 @@ function SettlementReview({target,refresh,done,operator,viewerId}){
 export default function CarrierControl(props){
  const [office,setOffice]=useState(Boolean(props.podLoadId||props.openNotice));
  React.useEffect(()=>{if(props.podLoadId||props.openNotice)setOffice(true);},[props.podLoadId,props.openNotice]);
- const team=props.canManageTeam&&<TeamAccess ownerId={props.ownerId}/>;
+ const team=props.canManageTeam&&<TeamAccess ownerId={props.ownerId} canIssueActivationCodes={props.canIssueActivationCodes}/>;
  const showOffice=()=>{setOffice(true);window.scrollTo(0,0);};
  const showInvoices=()=>{setOffice('invoices');window.scrollTo(0,0);};
  const showInbox=()=>{props.onClearPodLoad?.();setOffice(false);window.scrollTo(0,0);};
