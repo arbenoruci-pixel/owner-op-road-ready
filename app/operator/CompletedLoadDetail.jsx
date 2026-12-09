@@ -7,6 +7,8 @@ import {stopArrivalTime} from './stopGuide.js';
 import {stopPresentation} from './stopPresentation.js';
 import {FiledOriginalPreview} from './PickupBol.jsx';
 import {completedStopEvents, completedStopFiles, loadCompletedOriginal} from './completedStopHistory.js';
+import {completedPODs} from './completedDownloads.js';
+import {CompletedFileDownload,CompletedPODDownload} from './CompletedDownloads.jsx';
 import css from './completedLoadDetail.module.css';
 
 function HistoryFile({file,loadId,driverPreview,label}) {
@@ -31,11 +33,12 @@ function HistoryFile({file,loadId,driverPreview,label}) {
       if (opener.current) setBusy(false);
     }
   }
-  return <div>
+  return <div className={css.file}>
     <button className={css.original} type="button" ref={opener} disabled={busy} aria-haspopup="dialog" onClick={open}>
       <span>{busy ? 'Opening…' : 'View ' + file.kind.toUpperCase()}</span>
       <small>{label} · {file.name}{file.rejected ? ' · Needs correction' : ''}</small>
     </button>
+    <CompletedFileDownload {...{client,loadId,file,driverPreview}}/>
     {error && <p role="alert">{error}</p>}
     {preview && <FiledOriginalPreview {...preview} close={()=>{
       setPreview(null); requestAnimationFrame(()=>opener.current?.focus({preventScroll:true}));
@@ -115,6 +118,7 @@ export default function CompletedLoadDetail({load,stops,documents,pods=[],finish
   const finished=Number.isFinite(finishedAt) ? stopArrivalTime(new Date(finishedAt).toISOString(),last.zone || load[last.kind+'_timezone'])
     : load.actual_delivery_date ? formatDay(load.actual_delivery_date) : '';
   const stopFiles=stops.map(stop=>completedStopFiles(load,stops,stop,documents,pods));
+  const allPODs=completedPODs(load,stops,stopFiles,documents);
   const shortcuts=stops.flatMap((stop,i)=>stopFiles[i].filter(file=>file.original).map(file=>({
     file,label:(stop.kind==='pickup'?'Pickup ':'Delivery ')+stop.number
   })));
@@ -131,8 +135,10 @@ export default function CompletedLoadDetail({load,stops,documents,pods=[],finish
       {finished && <p>Completed {finished}</p>}
     </header>
     {shortcuts.length>0 && <div className={css.files} aria-label="Load documents">
-      {shortcuts.map(({file,label})=><HistoryFile key={label+'-'+file.id} file={file} label={label} loadId={load.id} driverPreview={driverPreview}/>)}
+      {shortcuts.map(({file,label})=><HistoryFile key={load.id+'-'+driverPreview+'-'+label+'-'+file.id} file={file} label={label} loadId={load.id} driverPreview={driverPreview}/>)}
     </div>}
+    {allPODs.length>1&&<CompletedPODDownload key={load.id+'-'+driverPreview+'-'+allPODs.map(entry=>entry.file.id+':'+entry.file.original).join(',')}
+      client={client} load={load} entries={allPODs} driverPreview={driverPreview} available={Array.isArray(documents)}/>}
     {stops.map((stop,i)=><StopHistory key={stop.key} files={stopFiles[i]} {...{load,stops,stop,documents,mail,renderIssue,renderTools}}
       expanded={stop.key===selected} select={key=>choose({id:load.id,key})}/>)}
   </section>;

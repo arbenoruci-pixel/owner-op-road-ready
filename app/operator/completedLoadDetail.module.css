@@ -19,5 +19,14 @@
 .completed {font-size:.82rem;letter-spacing:.035em;text-transform:uppercase;font-weight:700;color:var(--valid,var(--accent))}
 .history header h3 {font-size:1.25rem;overflow-wrap:anywhere}
 .files {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));gap:.5rem}
-.files .original {display:grid;justify-content:stretch;gap:.2rem;height:100%;padding:.65rem .75rem}
+.files .original {display:grid;justify-content:stretch;gap:.2rem;padding:.65rem .75rem}
 .files .original small {font-size:.78rem;color:var(--muted);font-weight:500}
+.file {display:flex;flex-direction:column;gap:.35rem;min-width:0}
+.file>.original {flex:1}
+.downloadArea {display:grid;gap:.3rem;min-width:0}
+.history .download {display:flex;align-items:center;justify-content:center;gap:.4rem;min-height:44px;width:100%;padding:.5rem;font-size:.86rem;white-space:normal;color:var(--accent);background:var(--surface);border-color:var(--line)}
+.download svg {flex-shrink:0}
+.downloadArea small {font-size:.75rem;overflow-wrap:anywhere}
+.downloadArea p {font-size:.8rem;overflow-wrap:anywhere}
+.history .saveAlternative {min-height:44px;padding:.4rem;font-size:.8rem;background:var(--surface);border-color:var(--line)}
+.allDownloads {width:100%;min-width:0}

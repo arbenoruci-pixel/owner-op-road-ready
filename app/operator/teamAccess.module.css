@@ -9,3 +9,6 @@
 .body form button {font-weight:700;}
 .member {border-top:1px solid var(--line,#9baab4);padding-top:12px;}
 .member small {color:var(--muted,inherit);}
+.actions {display:flex;flex-wrap:wrap;gap:8px;}
+.link {display:grid;gap:8px;padding:12px;border:1px solid var(--line,#9baab4);border-radius:10px;min-width:0;}
+.link input {font-size:16px;}
