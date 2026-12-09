@@ -211,9 +211,9 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
         {docs.length?<div className={jump.attachments}>{docs.map(d=><DocumentButton key={d.id} doc={d} tile/>)}</div>:<p>No documents filed.</p>}</>:
         <p>{load.gross_cents!=null&&'Gross '+usd(load.gross_cents)+' · '}{stateName(load.billing_channel)}</p>}
       {viewerId && viewerId===operator.carrier_user_id && load.load_type==='FREIGHT' &&
-        ['assigned','picked_up'].includes(load.status) && !trip?.completed &&
+        ['assigned','picked_up','delivered'].includes(load.status) &&
         route.filter(stop=>stop.kind==='pickup').map(stop=>
-          stop.terminalProgress?.handledAt && !stop.arrivalNeedsReview ?
+          (stop.terminalProgress?.handledAt || stop.doneAt) && !stop.arrivalNeedsReview ?
           <PickupWizard key={load.id+':'+stop.key} client={c} office load={load} stop={stop} label={stopName(stop)}
             onChanged={()=>setVersion(v=>v+1)}/> :
           <PickupBol key={stop.key} office load={load} stop={stop} label={stopName(stop)}

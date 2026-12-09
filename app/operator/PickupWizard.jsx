@@ -2,16 +2,16 @@
 
 import React,{useEffect,useRef,useState} from 'react';
 import {pickupOffice,pickupPacketMessage} from '../../supabase/functions/rr-pickup-packet/message.js';
-import {pickupDraft,pickupFiles,pickupKinds,pickupMailStatus,pickupUploadRecipient,rememberPickup,selectedPacket,submitPickup,submitUploadedBols} from './pickupWizard.js';
+import {pickupDraft,pickupFiles,pickupKinds,pickupMailStatus,rememberPickup,selectedPacket,submitPickup} from './pickupWizard.js';
 import {stopArrivalTime} from './stopGuide.js';
 import {loadOriginal} from './portalData.js';
 import {FiledOriginalPreview} from './PickupBol.jsx';
 import PickupWizardFiles from './PickupWizardFiles.jsx';
+import StopWizardSteps from './StopWizardSteps.jsx';
 import ui from './pickupWizard.module.css';
 
-const steps=['Loading','BOL','Photos','Send'];
 const waiting=state=>['preparing','sending','review','unknown'].includes(state);
-const sentLabel=source=>({manual:'Marked sent by driver',outlook:'Sent from Outlook',legacy:'BOL sent to broker','demo-office':'Test sent to Narta'})[source] || 'Sent to broker';
+const sentLabel=source=>({manual:'Marked sent by driver',outlook:'Email submitted from Outlook',legacy:'BOL email submitted','demo-office':'Test submitted to Narta'})[source] || 'Email submitted to broker';
 
 function Receipt({mail,zone}) {
   return <div role="status" className={ui.receipt}>
@@ -51,6 +51,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   const key='rr:pickup:'+load.id+':'+stop.key+':'+(office?'office':'driver');
   const [initial]=useState(()=>demo?{step:2,exclude:[]}:pickupDraft(key));
   const [immediate,setImmediate]=useState({});
+  const checkedIn=progress.checkedInAt || immediate.terminalProgress?.checkedInAt;
   const handled=progress.handledAt || immediate.terminalProgress?.handledAt;
   const cleared=progress.brokerOkAt || immediate.terminalProgress?.brokerOkAt;
   const done=Boolean(stop.doneAt || immediate.doneAt);
@@ -73,25 +74,24 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   const root=useRef(null),lock=useRef(false),mounted=useRef(true),check=useRef(0);
   const blocked=!!(busy || uploading || preview);
   const interacting=useRef(false);
-  const loadingStep=step===1;
   const sent=mail.status==='accepted';
   const partial=!sent && mail.sentParts>0;
   const frozen=partial ? (mail.documentIds || []) : null;
   const packet=selectedPacket(docs,excluded,frozen);
+  const receiptIds=Array.isArray(mail.documentIds)?new Set(mail.documentIds):null;
+  const unsentExtras=sent && receiptIds ? packet.files.filter(doc=>!receiptIds.has(doc.id)) : [];
+  const receiptComplete=sent && !unsentExtras.length;
   const required=!!stop.terminalRules?.sendDocument;
   const approval=!!(stop.terminalRules?.awaitBrokerOk || mail.awaitBrokerOk) && !cleared && !done;
   const canFinish=!office || reopened;
   const showRelease=approval && !office && (sent || skip);
   const canSend=['ready','retry'].includes(mail.status) && mail.recipient && mail.cc;
-  const uploadContext={mail,load,stop,handled,done,office,demo};
-  const uploadRecipient=pickupUploadRecipient(uploadContext);
   const showReceipt=sent && step===4;
   const checking=mail.status==='checking';
   const stale=waiting(mail.status);
   const reload=()=>setRefresh(n=>n+1);
   useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;++check.current;};},[]);
   useEffect(()=>{
-    if (loadingStep || summary) return;
     let current=true;
     setFileState('loading');
     (async()=>{
@@ -99,13 +99,13 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
         const {data,error}=await client.rpc('rr_pickup_attachments',{p_load_id:load.id,p_stop_key:stop.key});
         if (error || !Array.isArray(data)) throw Error();
         if (current) {
-          setDocs(prev=>pickupFiles(load.id,[...data,...prev]));
+          setDocs(prev=>pickupFiles(load.id,[...prev,...data]));
           setFileState('ready');
         }
       } catch { if (current) setFileState('error'); }
     })();
     return ()=>{current=false;};
-  },[client,load.id,stop.key,refresh,summary,loadingStep]);
+  },[client,load.id,stop.key,refresh]);
   useEffect(()=>{
     if (!handled && !done) return;
     const version=++check.current;
@@ -113,7 +113,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     pickupMailStatus(client,load.id,stop.key).then(result=>{
       if (!mounted.current || version!==check.current) return;
       setMail(prev=>prev.status==='accepted'?prev:result);
-      if ((result.status==='accepted' || result.sentParts>0) && !done && !interacting.current && !reopened) setStep(4);
+      if (result.sentParts>0 && !done && !interacting.current && !reopened) setStep(4);
     });
     return ()=>{++check.current;};
   },[client,load.id,stop.key,handled,done,refresh]);
@@ -144,6 +144,19 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       const next=new Set(prev);
       next.delete(doc.id);
       return next;
+    });
+  }
+  async function changeCategory(doc,kind){
+    if (kind===doc.attachment_kind || sent || partial || stale || checking) return;
+    await act('Saving file type…',async()=>{
+      const {data,error:failure}=await client.rpc('rr_pickup_attachment_reclassify',{
+        p_load_id:load.id,p_stop_key:stop.key,p_document_id:doc.id,p_kind:kind,p_expected_kind:doc.attachment_kind,
+      });
+      if (failure || data?.id!==doc.id || data?.load_id!==load.id || data?.attachment_kind!==kind){
+        reload();
+        throw Error(failure?.message || 'Could not confirm the file type. Refresh the files and try again.');
+      }
+      savedFile(data);
     });
   }
   async function act(name,run,finishingScan=false) {
@@ -185,20 +198,6 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       if (result.status==='accepted' && !approval && canFinish) await finish(result);
     });
   }
-  async function emailUploadedBols(batch) {
-    if (!uploadRecipient || step!==2 || !mounted.current) return;
-    await act('Sending BOL…',async()=>{
-      ++check.current;
-      const ids=new Set(batch.map(d=>d.id));
-      // If a retry is needed, keep the review limited to this upload.
-      setExcluded(new Set(docs.filter(d=>!ids.has(d.id)).map(d=>d.id)));
-      setUploading(false);setStep(4);setMail({status:'sending'});
-      const result=await submitUploadedBols(client,uploadContext,batch,(part,parts)=>{
-        if (mounted.current && parts>1) setBusy('Sending '+part+' of '+parts+'…');
-      });
-      if (mounted.current) setMail(result);
-    },true);
-  }
   function nextOrFinish(receipt) {
     if (approval) { setSkip(true);setConfirm(''); }
     else return finish(receipt);
@@ -219,37 +218,51 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       mail.status==='unavailable' ? mail.reason || 'Ask dispatch to verify the broker and driver.' : 'Checking email submission…'}
     {retry}
   </div>;
-  const showFiles=step===2 || step===3;
   const time=detentionCheckIn || progress.checkedInAt;
+  const reviewFiles=<section className={ui.review} aria-label="Email attachments">
+    <strong>{packet.files.length} selected · {packet.bytes<100000?Math.ceil(packet.bytes/1000)+' KB':(packet.bytes/1000000).toFixed(2)+' MB'}</strong>
+    {partial ? <small className={ui.hint} role="status">{mail.sentParts} of {mail.parts} emails submitted. Only the remaining parts will go out.</small>
+      : packet.parts>1 && <small className={ui.multipart}>One tap sends all files in {packet.parts} numbered emails. Keep this screen open.</small>}
+    <div className={ui.reviewRows}>{(partial?packet.files:docs).map(doc=><div key={doc.id}>
+      <input type="checkbox" checked={partial || !excluded.has(doc.id)} disabled={blocked || stale || partial || sent || step===4}
+        aria-label={'Include '+doc.file_name} onChange={()=>toggle(doc.id)}/>
+      <button type="button" disabled={blocked} onClick={()=>previewFile(doc)}><b>{pickupKinds[doc.attachment_kind]}</b>{doc.file_name}</button>
+    </div>)}</div>
+    {packet.duplicates>0 && <small>Identical copies are sent once.</small>}
+    {packet.issue && <small className={ui.hint}>{packet.issue}</small>}
+    {!packet.hasBol && <small className={ui.hint}>Already uploaded your BOL? Go to Files and set that file’s Type to BOL.</small>}
+    {unsentExtras.length>0 && <small className={ui.hint} role="status">{unsentExtras.length} selected {unsentExtras.length===1?'file is':'files are'} outside the previous email receipt. The earlier email is unchanged. Ask dispatch to review these extra files.</small>}
+  </section>;
   return <section id={'rr-pickup-bol-'+load.id+'-'+stop.key} data-pickup-wizard={step}
     onClickCapture={()=>{interacting.current=true;}} onChangeCapture={()=>{interacting.current=true;}}
     data-operator-update-pending={blocked || !!confirm || undefined} className={ui.wizard} ref={root} tabIndex={-1} aria-label={label+' paperwork'}>
     {summary ? <>
       <strong className={ui.done}>✓ Pickup complete</strong>
+      {fileState==='ready' && (!packet.hasBol || !sent || unsentExtras.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}
       {sent ? <Receipt mail={mail} zone={stop.zone}/> : stale ? warning :
-        <small>{checking?'Checking email…':docs.length ? docs.length+' files saved' : 'Pickup documents'}</small>}
-      <button type="button" className={ui.secondary} onClick={()=>go(2)}>View pickup files</button>
+        <small>{checking?'Checking email…':docs.length ? docs.length+' files saved · Email not submitted' : 'No pickup files confirmed'}</small>}
+      {!packet.hasBol && fileState==='ready' && <small>No file is labeled BOL. Review the saved files and correct the file type.</small>}
+      {unsentExtras.length>0 && <small>{unsentExtras.length} saved files are outside the previous email receipt.</small>}
+      <button type="button" className={ui.secondary} onClick={()=>go(2)}>Review pickup files &amp; email</button>
     </> : <>
-      <header><strong>{label}</strong><small>Step {step} of 4</small></header>
-      <nav aria-label="Pickup steps" className={ui.steps}>
-        {steps.map((name,i)=>{
-          const n=i+1, past=n<step || (n===4 && sent);
-          return <button type="button" key={name} aria-label={'Step '+n+' · '+name}
-            aria-current={step===n?'step':undefined} data-done={past||undefined}
-            disabled={blocked || step<=n} onClick={()=>go(n)}>
-            <span aria-hidden="true">{past?'✓':n}</span>{name}
-          </button>;
-        })}
-      </nav>
+      <StopWizardSteps label={label} step={step} blocked={blocked} onStep={go}/>
       {step===1 && <>
-        <h4>{handled?'Loading done':'Loading in progress'}</h4>
+        <h4>{!checkedIn?'Check in':handled?'Loading done':'Loading in progress'}</h4>
+        {stop.arrivedAt && <small>✓ Arrival saved · {stopArrivalTime(stop.arrivedAt,stop.zone)}</small>}
         {time && <small>✓ Checked in · {stopArrivalTime(time,stop.zone)}</small>}
         {handled ? <>
           <p>Loaded · {stopArrivalTime(handled,stop.zone)}</p>
-          {primary('Continue to BOL',()=>go(2))}
+          {primary('Continue to files',()=>go(2))}
         </> : office ? <>
           <p>Waiting for the driver to confirm loading.</p>
-          {primary('Add BOL',()=>go(2))}
+          {primary('Add pickup files',()=>go(2))}
+        </> : !checkedIn ? <>
+          <p>Confirm check-in with the shipping office before loading.</p>
+          {primary('Confirm check-in',()=>act('Saving…',async()=>{
+            const saved=await record('check_in');
+            if (!saved.terminalProgress?.checkedInAt) throw Error('Refresh to verify the check-in time.');
+            onChanged?.();
+          }))}
         </> : <>
           <p>Tap when the freight is on the trailer.</p>
           {primary('Loading done',()=>act('Saving…',async()=>{
@@ -259,21 +272,30 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
           }))}
         </>}
       </>}
-      {showFiles && <>
-        <h4>{step===2?'Add BOL':'Cargo & seal'}{step===3 && <small>Optional</small>}</h4>
+      {step===2 && <>
+        <h4>Add pickup files</h4>
+        <p>Add your BOL, then cargo and seal photos. Every file must show as saved before review. Email is sent in step 4.</p>
         {reopened && <small>Adding paperwork · Original pickup times saved</small>}
         {fileState==='error' && <div role="alert" className={ui.warn}>Could not load saved files.<button type="button" onClick={reload}>Retry</button></div>}
-        <PickupWizardFiles key={step} demoSamples={demo?demoSamples:undefined} kind={step===2?'bol':'photos'} load={load} stop={stop} office={office} docs={docs}
-          launchScan={step===2 && launchScan} brokerRecipient={step===2 ? uploadRecipient : ''} onEmailBols={emailUploadedBols}
+        <PickupWizardFiles demoSamples={demo?demoSamples:undefined} kind="all" load={load} stop={stop} office={office} docs={docs}
+          launchScan={launchScan}
           onSaved={savedFile} onBusy={setUploading}
           transportFile={transportFile} onFilePicked={onFilePicked} disabled={!!busy}
+          onCategoryChange={!demo && !sent && !partial && !stale && !checking ? changeCategory : null}
           excluded={sent?new Set():excluded} onToggle={sent||partial||stale||(checking && !!handled)?null:toggle}/>
+        {!packet.hasBol && fileState==='ready' && <small role="status" className={ui.hint}>BOL missing. Add it above, or change an uploaded file’s Type to BOL. Cargo and seal photos do not count as a BOL.</small>}
         {partial && <small>Sending has started. Only the files from your original review will go out.</small>}
         <div className={ui.actions}>{back()}
-          {step===2 ? primary('Continue to photos',()=>go(3),fileState!=='ready' || (required && !packet.hasBol && !sent)) :
-            primary(sent?'View receipt':'Review & send',()=>go(4),fileState!=='ready' || (!handled && !done))}
+          {primary('Review pickup',()=>go(3),fileState!=='ready' || (!handled && !done))}
         </div>
         {office && !handled && !done && <small>Send opens after the driver confirms loading.</small>}
+      </>}
+      {step===3 && <>
+        <h4>Review pickup</h4>
+        <p>Check the BOL, cargo and seal files and the broker address. This step does not send email.</p>
+        {canSend ? <Routing mail={mail} parts={packet.parts} demo={demo} testMail={testMail}/> : sent ? <Receipt mail={mail} zone={stop.zone}/> : checking ? <small role="status">Checking broker details…</small> : warning}
+        {fileState==='ready' ? reviewFiles : <small role="status">Checking saved files…</small>}
+        <div className={ui.actions}>{back()}{primary('Continue to finish',()=>go(4),fileState!=='ready' || !packet.hasBol)}</div>
       </>}
       {step===4 && <>
         {showReceipt && <Receipt mail={mail} zone={stop.zone}/>}
@@ -290,32 +312,23 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
           </>}
         </> : sent ? <>
           {office && !done && <small>The driver completes the pickup.</small>}
-          {canFinish && (!done || reopened) && primary('Finish pickup',()=>act('Saving…',()=>finish(mail)))}
-          <button type="button" disabled={blocked} onClick={()=>go(2)}>View pickup files</button>
+          {unsentExtras.length>0 && <div className={ui.warn} role="status">The previous email does not include {unsentExtras.length} selected files. Ask dispatch to review these files. No additional email has been submitted.</div>}
+          {canFinish && receiptComplete && (!done || reopened) && primary('Finish pickup',()=>act('Saving…',()=>finish(mail)))}
+          <button type="button" disabled={blocked} onClick={()=>go(2)}>Review pickup files &amp; email</button>
         </> : confirm==='skip' ? <>
           <h4>Finish without email?</h4><p>Files stay on this load. No email will be sent.</p>
           <div className={ui.actions}>{back()}{primary(approval?'Continue':'Finish pickup',()=>act('Saving…',()=>nextOrFinish()))}</div>
         </> : <>
-          <h4>Review &amp; send</h4>
+          <h4>Finish pickup</h4>
+          <p>Send the reviewed files to the broker. Pickup completion is confirmed after the email submission is acknowledged.</p>
           {busy && mail.status==='sending' ? <small role="status">{busy}</small> : checking ? <small role="status">Checking addresses…</small> : canSend ? <Routing mail={mail} parts={packet.parts} demo={demo} testMail={testMail}/> : warning}
           {fileState==='error' ? <button type="button" onClick={reload}>Retry loading files</button> :
             fileState==='loading' ? <small>Checking files…</small> :
-            <section className={ui.review} aria-label="Email attachments">
-              <strong>{packet.files.length} selected · {packet.bytes<100000?Math.ceil(packet.bytes/1000)+' KB':(packet.bytes/1000000).toFixed(2)+' MB'}</strong>
-              {partial ? <small className={ui.hint} role="status">{mail.sentParts} of {mail.parts} emails sent. Only the remaining parts will go out.</small>
-                : packet.parts>1 && <small className={ui.multipart}>One tap sends all files in {packet.parts} numbered emails. Keep this screen open.</small>}
-              <div className={ui.reviewRows}>{(partial?packet.files:docs).map(doc=><div key={doc.id}>
-                <input type="checkbox" checked={partial || !excluded.has(doc.id)} disabled={blocked || stale || partial}
-                  aria-label={'Include '+doc.file_name} onChange={()=>toggle(doc.id)}/>
-                <button type="button" disabled={blocked} onClick={()=>previewFile(doc)}><b>{pickupKinds[doc.attachment_kind]}</b>{doc.file_name}</button>
-              </div>)}</div>
-              {packet.duplicates>0 && <small>Identical copies are sent once.</small>}
-              {packet.issue && <small className={ui.hint}>{packet.issue}</small>}
-            </section>}
+            reviewFiles}
           {mail.status==='retry' && <small role="alert">{mail.reason || (partial?'Ready to resume.':'Email was not sent. Review the files and retry.')}</small>}
           {demo && <small className={ui.hint}>{testMail?'[TEST] Only Narta receives this email and the selected files.':'Practice only. No email will be sent.'}</small>}
-          <div className={ui.actions}>{back()}{canSend && primary(partial?'Send remaining':testMail?'Send test to Narta':'Send to broker',send,!!packet.issue || fileState!=='ready')}</div>
-          {canFinish && !partial && !required && !stale && !checking && (!done || reopened) &&
+          <div className={ui.actions}>{back()}{canSend && primary(partial?'Send remaining & finish':testMail?'Send test to Narta':office?'Send reviewed files':'Finish & send to broker',send,!!packet.issue || fileState!=='ready')}</div>
+          {canFinish && packet.hasBol && !partial && !required && !stale && !checking && (!done || reopened) &&
             <button type="button" className={ui.link} disabled={blocked} onClick={()=>setConfirm('skip')}>Finish without email</button>}
           {!demo && !done && !office && !partial && !stale && !checking && packet.hasBol && <details className={ui.message}>
             <summary>Already emailed outside MyLoad?</summary>

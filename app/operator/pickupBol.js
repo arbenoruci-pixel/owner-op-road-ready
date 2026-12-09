@@ -33,8 +33,10 @@ export async function filePickupAttachment(client, loadId, stopKey, file, reques
     p_mime:mime, p_base64:base64Bytes(bytes), p_sha256:digest,
   });
   if (error?.code === '23505') throw Error('Already filed or linked to other paperwork. Check this photo and pickup.');
-  if (error || !data?.id || data.load_id !== loadId || data.kind !== (kind === 'bol' ? 'bol' : 'supporting')
-    || (!legacy && data.attachment_kind !== kind) || data.sha256 !== digest) {
+  const currentKind=data?.attachment_kind || (legacy?'bol':undefined);
+  const acknowledgedKind=(legacy && !data?.attachment_kind) || currentKind===kind || data?.submitted_attachment_kind===kind;
+  if (error || !data?.id || data.load_id !== loadId || !['bol','seal','cargo'].includes(currentKind)
+    || data.kind !== (currentKind==='bol'?'bol':'supporting') || !acknowledgedKind || data.sha256 !== digest) {
     throw Error('Could not confirm the upload. Check your connection and retry.');
   }
   return data;

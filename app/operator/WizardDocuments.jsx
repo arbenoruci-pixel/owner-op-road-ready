@@ -40,7 +40,7 @@ export function FileSources({category, disabled, choose, picker, scan, uploading
 }
 
 // Both wizards show the same controls. Their callers own file storage and sending.
-export function FileGallery({kind,docs,client,recent,excluded,onToggle,disabled,uploading,onPreview,onSample}) {
+export function FileGallery({kind,docs,client,recent,excluded,onToggle,onCategoryChange,disabled,uploading,onPreview,onSample}) {
   const pod=kind==='pod';
   const {pageCounts,onPageCount}=usePickupPages();
   const ids = new Set(docs.map(doc=>doc.id));
@@ -49,11 +49,11 @@ export function FileGallery({kind,docs,client,recent,excluded,onToggle,disabled,
   const numbers = {pod:0,bol:0,cargo:0,seal:0};
 
   if (!docs.length && !onSample) return null;
-  return <section className={ui.gallery} aria-label={pod?'Demo proof of delivery':'Saved pickup files'}>
+  return <section className={ui.gallery} aria-label={pod?'Saved delivery files':'Saved pickup files'}>
     <div className={ui.count}>
       {!!docs.length && <strong role="status">✓ {savedLabel(saved,pageCounts)}</strong>}
       {onSample && <button className={ui.example} type="button" disabled={disabled || uploading} onClick={onSample}>
-        {pod?'Use sample POD':kind==='bol'?'Use sample BOL':'Use sample photos'}
+        {pod?'Use sample POD':kind==='bol'?'Use sample BOL':kind==='all'?'Use sample files':'Use sample photos'}
       </button>}
     </div>
     {onToggle && removed.length>0 && <div className={ui.undo}>
@@ -66,12 +66,18 @@ export function FileGallery({kind,docs,client,recent,excluded,onToggle,disabled,
       return <div key={doc.id} className={ui.document} data-pickup-saved={pod?undefined:category} data-delivery-saved={pod?category:undefined}>
         <button type="button" className={ui.view} aria-label={'Preview '+label} title={doc.file_name}
           disabled={disabled || uploading} onClick={()=>onPreview(doc)}>
-          <PickupThumbnail client={client} doc={doc} file={pod ? doc.file : recent.get(doc.id)} onPageCount={onPageCount}/>
+          <PickupThumbnail client={client} doc={doc} file={pod ? doc.file : recent?.get(doc.id)} onPageCount={onPageCount}/>
           <span className={ui.fileName}>{label}{pageCounts.get(doc.id)>1 && <small>{pageCounts.get(doc.id)} pages</small>}</span>
           <Icon name="preview"/>
         </button>
         {onToggle && <button type="button" className={ui.remove} disabled={disabled}
           aria-label={'Remove '+label} title={pod?'Remove from delivery':'Remove from email'} onClick={()=>onToggle(doc.id)}><Icon name="remove"/></button>}
+        {onCategoryChange && <label className={ui.category}>Type
+          <select aria-label={'File type for '+doc.file_name} value={category} disabled={disabled || uploading}
+            onChange={event=>onCategoryChange(doc,event.target.value)}>
+            <option value="bol">BOL</option><option value="cargo">Cargo photo</option><option value="seal">Seal photo</option>
+          </select>
+        </label>}
       </div>;
     })}</div>}
   </section>;

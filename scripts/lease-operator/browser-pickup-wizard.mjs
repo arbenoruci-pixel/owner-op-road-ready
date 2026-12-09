@@ -4,8 +4,9 @@ import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {visit} from './browser-arrival-email.mjs';
 
-const {chromium}=await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright');
-const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
+const playwright=await import(process.env.PLAYWRIGHT_MODULE ? pathToFileURL(process.env.PLAYWRIGHT_MODULE).href : 'playwright');
+const {chromium}=playwright.chromium?playwright:playwright.default;
+const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined,args:process.env.TEST_CHROMIUM_ARGS?JSON.parse(process.env.TEST_CHROMIUM_ARGS):[]});
 const loadId='00000000-0000-4000-8000-000000000003';
 const operatorId='00000000-0000-4000-8000-000000000002';
 const stopKey='1'.repeat(32)+'-1';
@@ -95,7 +96,7 @@ async function journey({office=false,external=false,uncertain=false}={}) {
   });
   const {page,context,stops}=fixture;
   const {pickup,panel,showPickup}=pickupPanel(page,stops);
-  const send=button(panel,'Send to broker');
+  const send=button(panel,office?'Send reviewed files':'Finish & send to broker');
   async function step(n) {
     await pickup.locator('[data-pickup-wizard="'+n+'"]').waitFor();
     assert.equal(await panel.count(),1);
@@ -115,22 +116,22 @@ async function journey({office=false,external=false,uncertain=false}={}) {
     }
     await showPickup();
     if (external) {
-      await panel.getByText(/Sent from Outlook/i).first().waitFor();
+      await panel.getByText(/submitted from Outlook/i).first().waitFor();
       assert.equal(await send.count(),0);
-      await button(panel,'View pickup files').tap();
+      await button(panel,'Review pickup files & email').tap();
       await step(2);
       await panel.locator('[data-pickup-saved="bol"]').nth(3).waitFor();
-      await panel.getByText(/4 PDFs saved · Page count unavailable/).waitFor();
+      assert.equal(await panel.locator('[data-pickup-saved]').count(),6);
       assert.equal(await send.count(),0);
       assert.deepEqual(submitted,[]);
     } else {
       await step(2);
       await panel.locator('[data-pickup-saved="bol"]').nth(3).waitFor();
-      await button(panel,'Continue to photos').tap();
-      await step(3);
       await panel.locator('[data-pickup-saved="cargo"]').waitFor();
       await panel.locator('[data-pickup-saved="seal"]').waitFor();
-      await button(panel,'Review & send').tap();
+      await button(panel,'Review pickup').tap();
+      await step(3);
+      await button(panel,'Continue to finish').tap();
       await step(4);
       assert.deepEqual(submitted,[],'Review must never send an email.');
       await button(panel,'Back').tap();
@@ -140,10 +141,8 @@ async function journey({office=false,external=false,uncertain=false}={}) {
       await button(panel,'Remove BOL 2').tap();
       await button(panel,'Undo').waitFor();
       assert.equal(await panel.locator('[data-pickup-saved="bol"]').count(),3);
-      await button(panel,'Continue to photos').tap();
-      await button(panel,'Review & send').tap();
-      await step(4);
-      await send.waitFor();
+      await button(panel,'Review pickup').tap();
+      await step(3);
       const preview=await panel.innerText();
       assert.ok(preview.includes(recipient)&&preview.includes(cc),'Broker and assigned driver are visible at review.');
       assert.match(preview,/Office copy included/);
@@ -160,6 +159,9 @@ async function journey({office=false,external=false,uncertain=false}={}) {
       assert.match(preview,/Narta/i);
       assert.match(preview,/\bCC\b/i);
       assert.equal(await panel.getByRole('textbox').count(),0,'No ad-hoc addresses may be substituted.');
+      await button(panel,'Continue to finish').tap();
+      await step(4);
+      await send.waitFor();
       assert.equal(await send.isEnabled(),true);
       assert.equal(await send.evaluate(b=>b.getBoundingClientRect().height>=44),true);
       const sending=page.waitForRequest(req=>req.method()==='POST'&&req.url().endsWith('/rr-pickup-packet'));
@@ -173,9 +175,9 @@ async function journey({office=false,external=false,uncertain=false}={}) {
       if (uncertain) {
         await panel.getByText(/check sent|check with dispatch|check.*outlook|verify.*email|needs review/i).first().waitFor();
         assert.equal(stops[0].doneAt,null);
-        assert.equal(await panel.getByRole('button',{name:'Send to broker',disabled:false}).count(),0);
+        assert.equal(await panel.getByRole('button',{name:'Finish & send to broker',disabled:false}).count(),0);
       } else if (office) {
-        await panel.getByText(/Sent to broker/i).first().waitFor();
+        await panel.getByText(/Email submitted to broker/i).first().waitFor();
         await panel.getByText(/Office copied/).waitFor();
         assert.equal(stops[0].doneAt,null,'Office paperwork does not confirm driver movement.');
       } else {
@@ -190,9 +192,9 @@ async function journey({office=false,external=false,uncertain=false}={}) {
       if (!office) {
         await page.reload();await showPickup();
         if (!uncertain) await transit.waitFor();
-        await panel.getByText(uncertain?/check sent|check with dispatch|check.*outlook|verify.*email|needs review/i:/Sent to broker/i).first().waitFor();
+        await panel.getByText(uncertain?/check sent|check with dispatch|check.*outlook|verify.*email|needs review/i:/Email submitted to broker/i).first().waitFor();
       }
-      assert.equal(await panel.getByRole('button',{name:'Send to broker',disabled:false}).count(),0);
+      assert.equal(await panel.getByRole('button',{name:'Finish & send to broker',disabled:false}).count(),0);
       assert.equal(submitted.length,1);
     }
     assert.deepEqual(actions,office||external||uncertain?[]:['complete']);
@@ -283,7 +285,7 @@ async function multipart(interrupt) {
   });
   const {page,context,stops}=fixture;
   const {panel,showPickup}=pickupPanel(page,stops);
-  const remaining=button(panel,'Send remaining');
+  const remaining=button(panel,'Send remaining & finish');
   const expectPart=()=>{
     let seen=0;
     return page.waitForRequest(req=>req.method()==='POST' && req.url().endsWith('/rr-pickup-packet') && ++seen===2);
@@ -292,12 +294,12 @@ async function multipart(interrupt) {
     await showPickup();
     await button(panel,'Remove BOL 2').tap();
     await button(panel,'Undo').waitFor();
-    await button(panel,'Continue to photos').tap();
-    await button(panel,'Review & send').tap();
+    await button(panel,'Review pickup').tap();
+    await button(panel,'Continue to finish').tap();
     await panel.getByText(new RegExp('^'+documentIds.length+' selected')).waitFor();
     assert.equal(requests,0);
     const second=expectPart();
-    await button(panel,'Send to broker').tap();
+    await button(panel,'Finish & send to broker').tap();
     await second;
     if (interrupt) {
       await remaining.waitFor();
@@ -325,9 +327,9 @@ async function multipart(interrupt) {
     await page.locator('li[data-current] > details > summary').filter({hasText:stops[1].place}).waitFor();
     await page.reload();
     await showPickup();
-    await panel.getByText(/Sent to broker/i).first().waitFor();
+    await panel.getByText(/Email submitted to broker/i).first().waitFor();
     assert.equal(await remaining.count(),0);
-    assert.equal(await button(panel,'Send to broker').count(),0);
+    assert.equal(await button(panel,'Finish & send to broker').count(),0);
     assert.equal(requests,interrupt?3:2);
     assert.deepEqual(delivered,documentIds);
     assert.deepEqual(actions,['complete']);

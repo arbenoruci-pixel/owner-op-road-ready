@@ -10,7 +10,7 @@ import {filePickupAttachment, prepareWizardFiles} from './pickupBol.js';
 import ui from './pickupWizardFiles.module.css';
 
 export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBusy, excluded, onToggle,
-  transportFile, onFilePicked, disabled=false, demoSamples, launchScan=false, brokerRecipient='', onEmailBols}) {
+  onCategoryChange,transportFile, onFilePicked, disabled=false, demoSamples, launchScan=false}) {
   const client = usePortalClient();
   const [progress,setProgress] = useState(null);
   const [failed,setFailed] = useState([]);
@@ -19,22 +19,19 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
   const [Scanner,setScanner] = useState(null);
   const [preview,setPreview] = useState(null);
   const [opening,setOpening] = useState(false);
-  const scanBatch=useRef([]), launched=useRef(false);
-  const [addedBols,setAddedBols]=useState([]);
+  const launched=useRef(false);
   const mounted = useRef(true), running = useRef(false), queue = useRef([]), scan = useRef(null);
   const bol = useRef(null), cargo = useRef(null), seal = useRef(null);
   const pending = !!(progress || failed.length || opening || Scanner || preview);
   const blocked = !!(disabled || opening || Scanner || preview);
-  const relevant = (docs || []).filter(doc=>kind==='bol' ? doc.kind==='bol' : ['cargo','seal'].includes(doc.attachment_kind));
-  const selectedBols=addedBols.filter(doc=>!excluded.has(doc.id));
-  const recipient=kind==='bol' && !failed.length && !progress && onEmailBols ? brokerRecipient : '';
+  const relevant = (docs || []).filter(doc=>kind==='all' || (kind==='bol' ? doc.kind==='bol' : ['cargo','seal'].includes(doc.attachment_kind)));
   useEffect(()=>{
     mounted.current = true;
     return ()=>{ mounted.current = false; queue.current = []; };
   },[]);
   useEffect(()=>{ onBusy(pending); },[onBusy,pending]);
   useEffect(()=>{
-    if (!launchScan || launched.current || kind!=='bol' || process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER==='false') return;
+    if (!launchScan || launched.current || !['bol','all'].includes(kind) || process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER==='false') return;
     launched.current=true;
     void openScanner();
   },[launchScan,kind]);
@@ -72,8 +69,7 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
             continue;
           }
           setProgress({category:row.category,label:'Saving '+names[row.category]+' · '+count+'…'});
-          const doc=await upload(row);
-          if (doc && row.category==='bol') setAddedBols(prev=>prev.some(d=>d.id===doc.id) ? prev : [...prev,doc]);
+          await upload(row);
         } catch (cause) {
           if (mounted.current) setFailed(previous=>[...previous,{...row,error:cause.message || 'Check your connection and retry.'}]);
         }
@@ -97,7 +93,7 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
     if (!client?.demoPickup || !demoSamples || blocked || progress) return;
     setOpening(true);setError('');
     try {
-      const examples=await demoSamples(kind);
+      const examples=kind==='all' ? (await Promise.all([demoSamples('bol'),demoSamples('photos')])).flat() : await demoSamples(kind);
       if (mounted.current) for (const {category,file} of examples) choose([file],category);
     } catch { if (mounted.current) setError('Try the sample again, or choose a local file.'); }
     finally { if (mounted.current) setOpening(false); }
@@ -109,7 +105,6 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
   }
 
   async function openScanner() {
-    scanBatch.current=[];
     setOpening(true); setError('');
     try {
       const {default:component} = await import('roadready-pod-scanner');
@@ -123,13 +118,9 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
     if (scan.current?.file!==file) scan.current = {file,category:'bol',id:crypto.randomUUID()};
     const doc=await upload(scan.current);
     if (!doc || !mounted.current) return;
-    scanBatch.current.push(doc);
     scan.current = null;
     if (keepScanning) return;
-    const batch=scanBatch.current;
-    scanBatch.current=[];
     setScanner(null);
-    if (recipient) await onEmailBols(batch);
   }
 
   async function openSaved(doc) {
@@ -142,10 +133,13 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
   }
 
   return <div className={ui.files} data-operator-update-pending={pending}>
-    {kind==='bol' ? <>
+    {['bol','all'].includes(kind) && <>
+      {kind==='all' && <strong>BOL · Required for broker email</strong>}
       <FileSources category="bol" choose={choose} disabled={blocked} picker={bol} scan={openScanner} uploading={!!progress}/>
       {transportFile && <button type="button" disabled={blocked} onClick={()=>choose([transportFile],'bol')}>Use scanned BOL</button>}
-    </> : <>
+    </>}
+    {['photos','all'].includes(kind) && <>
+      {kind==='all' && <small>Cargo and seal photos · Add every photo the broker needs.</small>}
       <FileSources category="cargo" choose={choose} disabled={blocked} picker={cargo}/>
       <FileSources category="seal" choose={choose} disabled={blocked} picker={seal}/>
     </>}
@@ -157,13 +151,10 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
       <button type="button" disabled={blocked} aria-label={'Remove '+row.file.name} onClick={()=>resolveFailure(row,false)}>Remove</button>
     </div>)}
     <FileGallery kind={kind} client={client} docs={relevant} recent={recent.current} excluded={excluded} onToggle={onToggle}
+      onCategoryChange={onCategoryChange}
       disabled={blocked} uploading={!!progress} onPreview={openSaved} onSample={client?.demoPickup && demoSamples ? useSample : null}/>
-    {recipient && !!selectedBols.length && <>
-      <small>{selectedBols.length} new BOL {selectedBols.length===1?'file':'files'} · {recipient}</small>
-      <button type="button" className={ui.smartScan} disabled={blocked} onClick={()=>onEmailBols(selectedBols)}>Upload &amp; email broker</button>
-    </>}
     {preview && <FiledOriginalPreview {...preview} close={()=>setPreview(null)}/>}
-    {Scanner && <Scanner purpose="bol" continuousBol brokerRecipient={recipient} loadLabel={load.load_number+' · Pickup'}
+    {Scanner && <Scanner purpose="bol" continuousBol loadLabel={load.load_number+' · Pickup'}
       onCancel={()=>{scan.current=null; setScanner(null);}}
       onChooseFile={()=>{scan.current=null; flushSync(()=>setScanner(null)); bol.current?.click();}} onUpload={saveScan}/>}
   </div>;

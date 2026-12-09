@@ -80,3 +80,42 @@ test('a mail composer and driver confirmation never imply verified mail transpor
   assert.deepEqual(completedStopEvents(stop,files,[]).map(e=>e.label),
     ['BOL saved','BOL email marked sent by driver']);
 });
+
+test('a corrected BOL keeps its stop binding and downloads the unchanged supporting original',async()=>{
+  const {loadCompletedOriginal}=await import('../../app/operator/completedStopHistory.js');
+  const {createHash}=await import('node:crypto');
+  const bytes=Buffer.from('Synthetic original photo, untouched after classification');
+  const physical={...doc('corrected','supporting'),file_name:'pickup-original.jpg',mime_type:'image/jpeg',
+    storage_backend:'database',chunk_count:1,byte_size:bytes.length,
+    sha256:createHash('sha256').update(bytes).digest('hex'),operator_visible:true};
+  const stopped={...pick,doneAt:t('18'),bolFiles:[{id:physical.id,name:physical.file_name,original:true,attachedAt:t('13')}]};
+  const [file]=completedStopFiles(load,[stopped,drop],stopped,[physical]);
+  assert.equal(file.kind,'bol');
+  assert.equal(file.stopKey,stopped.key);
+  let rows=[{...physical,kind:'bol',attachment_kind:'bol'}],downloads=0;
+  const client={
+    from(){throw Error('A physical kind query would hide this original');},
+    async rpc(name,args){
+      if(name==='rr_pickup_attachments'){
+        assert.deepEqual(args,{p_load_id:load.id,p_stop_key:stopped.key});
+        return {data:rows};
+      }
+      assert.equal(name,'rr_lease_download_chunk');
+      assert.equal(args.p_document_id,physical.id);
+      downloads++;
+      return {data:bytes.toString('base64')};
+    },
+  };
+  const result=await loadCompletedOriginal(client,load.id,file,true);
+  assert.equal(result.name,physical.file_name);
+  assert.equal(result.blob.type,physical.mime_type);
+  assert.deepEqual(Buffer.from(await result.blob.arrayBuffer()),bytes);
+  for(const patch of [{id:'other'},{load_id:'other'},{kind:'supporting',attachment_kind:'seal'},
+    {attachment_kind:'cargo'},{is_ready:false},{operator_visible:false}]){
+    rows=[{...physical,kind:'bol',attachment_kind:'bol',...patch}];
+    await assert.rejects(loadCompletedOriginal(client,load.id,file,true),/unavailable/);
+  }
+  rows=[];
+  await assert.rejects(loadCompletedOriginal(client,load.id,file,false),/unavailable/);
+  assert.equal(downloads,1,'unavailable or reclassified originals never reach chunk retrieval');
+});

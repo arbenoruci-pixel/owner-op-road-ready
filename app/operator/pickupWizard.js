@@ -52,7 +52,7 @@ export function selectedPacket(docs,excluded,lockedIds=null) {
 export function pickupDraft(key) {
   try {
     const draft=JSON.parse(sessionStorage.getItem(key));
-    if (draft && [2,3,4].includes(draft.step) && Array.isArray(draft.exclude)) return draft;
+    if (draft && draft.version===2 && [2,3,4].includes(draft.step) && Array.isArray(draft.exclude)) return draft;
   } catch {}
   return {step:2,exclude:[]};
 }
@@ -60,7 +60,7 @@ export function pickupDraft(key) {
 export function rememberPickup(key,step,exclude) {
   try {
     if (!step) sessionStorage.removeItem(key);
-    else sessionStorage.setItem(key,JSON.stringify({step,exclude:[...exclude]}));
+    else sessionStorage.setItem(key,JSON.stringify({version:2,step,exclude:[...exclude]}));
   } catch {}
 }
 

@@ -4,6 +4,15 @@ const originalFields = 'id,load_id,kind,file_name,mime_type,storage_backend,stor
 
 export async function loadCompletedOriginal(client, loadId, file, driverPreview) {
   if (!loadId || !file?.id || !file.original || !['pod','bol'].includes(file.kind)) throw Error('Original unavailable.');
+  if (file.kind==='bol' && file.stopKey) {
+    // A corrected BOL may have been filed originally as supporting evidence.
+    // Recheck its effective role and exact stop without changing that original.
+    const {data,error}=await client.rpc('rr_pickup_attachments',{p_load_id:loadId,p_stop_key:file.stopKey});
+    const source=!error && Array.isArray(data) && data.find(row=>row.id===file.id && row.load_id===loadId &&
+      row.kind==='bol' && row.attachment_kind==='bol' && row.is_ready && (!driverPreview || row.operator_visible));
+    if (!source) throw Error('Original unavailable.');
+    return {name:source.file_name,blob:await loadOriginal(client,source)};
+  }
   const query = driverPreview
     ? driverSharedDocuments(client,originalFields)
     : client.from('rr_lease_documents').select(originalFields).eq('is_ready',true);
@@ -39,7 +48,7 @@ export function completedStopFiles(load, stops, stop, documents, podReviews = []
   }
   return [...matches.values()].map(file => {
     const doc = originals.find(row => row.id === file.id);
-    return {...file, name:file.name || doc?.file_name || kind.toUpperCase()};
+    return {...file,...(pickup && stop.key ? {stopKey:stop.key} : {}),name:file.name || doc?.file_name || kind.toUpperCase()};
   });
 }
 

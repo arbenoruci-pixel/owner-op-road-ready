@@ -144,6 +144,9 @@
   .files .view > svg { width:20px; height:20px; }
 }
 .files .document button.remove { width:46px; flex:none; padding:0; }
+.document:has(.category) {flex-wrap:wrap}
+.files .category {display:flex;align-items:center;gap:9px;width:100%;padding:0 8px 8px;color:#c5d5e6;font-size:.85rem}
+.files .category select {flex:1;min-width:0;min-height:44px;border:1px solid #415774;border-radius:8px;background:#182230;color:#f5f8fd;padding:5px 8px;font-size:.9rem}
 .files button.remove svg {
   width:28px;
   height:28px;
