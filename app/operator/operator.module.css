@@ -1,3 +1,8 @@
+/* The shared body is an overflow container without a vertical scroll range.
+   Let Android touch gestures continue to the document on operator pages. */
+:global(body):has(> .page) {
+  overscroll-behavior-y: auto;
+}
 .page {
   min-height: 100dvh;
   background: #f4f6f5;

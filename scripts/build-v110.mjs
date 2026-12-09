@@ -298,6 +298,7 @@ steps.push('lease-operator/company-activation.test.mjs','lease-operator/company-
 steps.push('lease-operator/stop-wizard.test.mjs','lease-operator/pickup-wizard.test.mjs','lease-operator/pickup-bol.test.mjs',
   'lease-operator/delivery-pod-mail.test.mjs','lease-operator/completed-stop-history.test.mjs',
   'lease-operator/stop-wizard-release.mjs','verify-isolation-locks-v110.mjs');
+steps.push('lease-operator/android-scroll-release.mjs','verify-isolation-locks-v110.mjs');
 const runAnchor="function run(command,args=[]){const result=spawnSync(command,args,{stdio:'inherit',shell:false});";
 if(original.split(runAnchor).length!==2)throw new Error('Legacy build runner anchor changed');
 const program=original.replace(runAnchor,"function run(command,args=[]){if(args[0])syncLegacyReleaseAssertions(args[0]);const result=spawnSync(command,args,{stdio:'inherit',shell:false});if(result.status!==0)console.error('Build checkpoint failed:',args[0]||command,'status',result.status,'signal',result.signal);")
