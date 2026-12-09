@@ -5,6 +5,7 @@ import {parseUSDCents} from '../../lib/rr-lease/intake-contract.js';
 import {isDocumentParty} from '../../packages/smart-reader-core/src/fieldGuards.js';
 import {rateHeading} from '../../packages/smart-reader-core/src/rateVocabulary.js';
 import {parseScotlynnRate} from './scotlynnRateLayout.js';
+import {parseTqlRate} from './tqlRateLayout.js';
 
 const clean=v=>String(v??'').replace(/\s+/g,' ').trim();
 const canonical=v=>clean(v).toLowerCase();
@@ -122,7 +123,9 @@ export async function rateLayoutIndex(pages){
   const readings=pages.flatMap((p,i)=>(p.observations||[]).map(o=>({o,page:p.number??i+1})));
   if(readings.some(({o})=>!Array.isArray(o.lines)||o.lines.length>1500))return null;
   const lines=readings.flatMap(({o})=>o.lines.map(l=>clean(l.text)));
-  if(!lines.some(s=>rateHeading.test(s)||/^(?:carrier )?(?:load (?:and|&) rate confirmation|load tender|rate sheet)$/i.test(s))||
+  const tql=parseTqlRate(pages);
+  if(tql?.invalidDocument)return null;
+  if((!tql&&!lines.some(s=>rateHeading.test(s)||/^(?:carrier )?(?:load (?:and|&) rate confirmation|load tender|rate sheet)$/i.test(s)))||
      lines.some(s=>/^(?:(?:freight |tax )?invoice(?:$|\s*(?:no\b|#))|(?:straight )?bill of lading$|proof of delivery$|fuel receipt$)/i.test(s)))return null;
   const best=bestBayRate(pages);
   if(best?.invalidDocument)return null;
@@ -132,6 +135,13 @@ export async function rateLayoutIndex(pages){
     for(const field of "broker loadNumber gross brokerEmail brokerPhone pickup delivery pickupPlace deliveryPlace pickupWindow deliveryWindow pu del".split(" ")){
       const value=validated(field,best[field]);
       if(value)cells.push({field,where:[1,"best-bay-route-v1",field],value});
+    }
+  }
+  if(tql){
+    cells.length=0;
+    for(const field of 'broker loadNumber gross brokerEmail brokerPhone pickup delivery pickupPlace deliveryPlace pickupWindow deliveryWindow pu del'.split(' ')){
+      const value=validated(field,tql[field]);
+      if(value)cells.push({field,where:[0,'tql-matching-po-v1',field],value});
     }
   }
   if(lines.some(s=>/^Scotlynn USA Division\b/i.test(s))){

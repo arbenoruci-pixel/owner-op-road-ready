@@ -9,6 +9,7 @@ import {assessPdfCoverageV110363} from '../../scripts/v110363/pdfCoverage.js';
 import {carrierClauses,carrierFeeRows,carrierHeader,combinedTitle,headerGraphicOnly,layoutPages,numberedRoute} from './carrierRateLayout.js';
 import {rateFormLabels} from './rateFormLabels.js';
 import {parseScotlynnRate} from './scotlynnRateLayout.js';
+import {parseTqlRate} from './tqlRateLayout.js';
 import {invoiceReading} from './companyInvoiceReader.js';
 import {parseUSDCents} from '../../lib/rr-lease/intake-contract.js';
 
@@ -99,6 +100,11 @@ export function parseCompanyRatePages(pages){
   const readings=result.pages.filter(p=>!result.documents.some(d=>d.kind==='signing_certificate'&&d.pageIds.includes(p.id)))
     .flatMap(p=>p.observations.map(o=>({number:p.number,source:o.source==='pdf-text-layer'?'pdf':'ocr',lines:o.lines})));
   const combined=readings.some(p=>p.lines.slice(0,5).some(l=>(p.source==='pdf'||l.confidence>=.88)&&combinedTitle.test(clean(l.text))));
+  const tql=parseTqlRate(pages);
+  if(tql){
+    if(wrongDoc||other)return {...out,invalidDocument:true,warnings:[...out.warnings,'Select the TQL confirmation and matching driver instructions for one load.']};
+    return {...out,...tql,uncertainTotal:!tql.gross,warnings:[...out.warnings,...tql.warnings]};
+  }
   if(wrongDoc||other||rates.length>1||ids.length>1&&(combined||all.filter(s=>rateHeading.test(s)).length>1))
     return {...out,invalidDocument:true,warnings:[...out.warnings,'Select a single rate confirmation. Check the document type and load number.']};
   const form=rateFormLabels(readings);

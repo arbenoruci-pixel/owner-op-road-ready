@@ -3,7 +3,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import {ArrivalContactGroup} from './ArrivalContactField.jsx';
 import CompanyDocumentViewer from './CompanyDocumentViewer.jsx';
 import {rateReviewPage} from './rateReviewPage.js';
-import {checkRateFile,dispatchDraft,dispatchDrivers,sendRate,stopFromReading,terms,zones} from './companyRateDispatch.js';
+import {dispatchDraft,dispatchDrivers,sendRate,stopFromReading,terms,zones} from './companyRateDispatch.js';
 import {reviewWithLayout,reviewedLayout,confirmAssignment} from './companyRateLayouts.js';
 import s from './companyRateImport.module.css';
 
@@ -97,6 +97,7 @@ function PageCheck({client,ownerId,file,pages,onWorking,disabled}){
 
 export default function CompanyRateImport({client,operators,ownerId,done}){
   const [file,setFile]=useState(null),[data,setData]=useState(null),[preview,setPreview]=useState(false);
+  const [sourceNames,setSourceNames]=useState([]);
   const [extra,setExtra]=useState([]),[driver,setDriver]=useState(''),[working,setWorking]=useState(false);
   const [contacts,setContacts]=useState({});
   const [receipt,setReceipt]=useState(null),[confirmed,setConfirmed]=useState(null);
@@ -112,21 +113,19 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
   useEffect(()=>()=>active.current?.abort(),[]);
   function reset(){
     active.current?.abort();active.current=null;
-    setFile(null);setData(null);setError('');setPhase('');setWorking(false);setDriver('');
+    setFile(null);setData(null);setSourceNames([]);setError('');setPhase('');setWorking(false);setDriver('');
     setExtra([]);setContacts({});setPreview(false);setReceipt(null);setConfirmed(null);
   }
   function makeStop(stop){return {...stop,key:'extra'+next.current++};}
-  async function open(input){
-    if(!input||active.current)return;
+  async function open(inputs){
+    if(!inputs?.length||active.current)return;
     reset();
     const job=new AbortController(),{signal}=job;
     active.current=job;setPhase('reading');
     try{
-      const pdf=await checkRateFile(input);
-      signal.throwIfAborted();setFile(pdf);
-      const {readCompanyRate}=await import('./companyRateReader.js');
-      let pages;
-      const local=await readCompanyRate(pdf,{signal,onPages:source=>{pages=source;}});
+      const {readCompanyRateFiles}=await import('./companyRatePacket.js');
+      const {file:pdf,reading:local,pages,sourceNames:names}=await readCompanyRateFiles(inputs,{signal});
+      signal.throwIfAborted();setFile(pdf);setSourceNames(names);
       const reading=await reviewWithLayout(client,pages,local,signal);
       signal.throwIfAborted();
       setData(reading);setExtra(reading.extraStops.map(makeStop));
@@ -151,7 +150,7 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
       setPhase('verifying');
       const result=await confirmAssignment(client,saved,signal);
       signal.throwIfAborted();
-      setConfirmed(result);setData(null);setFile(null);setReceipt(null);setPreview(false);
+      setConfirmed({...result,documentCount:sourceNames.length});setData(null);setFile(null);setReceipt(null);setPreview(false);
       top.current?.scrollIntoView({block:'nearest'});
     }catch(e){
       if(!signal.aborted)setError(saved?'Assignment received. Check again to verify the load and PDF without sending twice.':e.message||'Check the driver’s loads before trying again.');
@@ -161,22 +160,22 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
   }
   const pending=!!(file||phase);
   return <section ref={top} className={s.tool} aria-label="Rate confirmation import" data-operator-update-pending={pending?'true':undefined}>
-    <input ref={chooser} hidden type="file" accept=".pdf,application/pdf" aria-label="Rate confirmation PDF"
-      onChange={e=>{const f=e.target.files?.[0];e.target.value='';open(f);}}/>
-    {confirmed&&<div role="status" className={s.success}>Load #{confirmed.loadNumber} assigned to {confirmed.driverName}. Original PDF verified.
+    <input ref={chooser} hidden type="file" multiple accept=".pdf,application/pdf" aria-label="Rate confirmation PDF"
+      onChange={e=>{const files=Array.from(e.target.files||[]);e.target.value='';open(files);}}/>
+    {confirmed&&<div role="status" className={s.success}>Load #{confirmed.loadNumber} assigned to {confirmed.driverName}. {confirmed.documentCount>1?'PDF packet verified.':'Original PDF verified.'}
       {confirmed.learned===true&&' Company layout saved.'}
       {confirmed.learned===false&&' The layout could not be saved. No need to assign again.'}
     </div>}
     {!pending&&<button type="button" className={s.launch} onClick={()=>chooser.current?.click()}>
       <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M4 16v4h16v-4M12 15V3m-5 5 5-5 5 5"/></svg>
-      <span>Import rate confirmation<small>Smart Reader · PDF up to 12 MB</small></span>
+      <span>Import rate confirmation<small>Smart Reader · 12 MB total · Select TQL rate + instructions together</small></span>
     </button>}
     {pending&&<div className={s.panel}>
       <div className={s.row}><strong>Smart Reader</strong>
         <button type="button" disabled={!!phase&&phase!=='reading'} onClick={reset}>{receipt?'Close':'Cancel'}</button>
       </div>
-      {file&&<div className={s.row}><span>{file.name}</span><button type="button" onClick={()=>setPreview(true)}>Open original PDF</button></div>}
+      {file&&<div className={s.row}><span>{file.name}{sourceNames.length>1&&<small>{sourceNames.length} source PDFs · All original pages included</small>}</span><button type="button" onClick={()=>setPreview(true)}>{sourceNames.length>1?'Open combined PDF':'Open original PDF'}</button></div>}
       {phase==='reading'&&<p role="status">Reading the rate confirmation on this device…</p>}
       {data?.warnings.length>0&&<div className={s.warning} role="status">{data.warnings.map((w,i)=><p key={i}>{w}</p>)}</div>}
       {data&&!data.invalidDocument&&!receipt&&<>
@@ -222,7 +221,7 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
               {drivers.map(d=><option key={d.id} value={d.id}>{[d.driver_name,d.company_name].filter(Boolean).join(' · ')}</option>)}
             </select></label>
             {!!data.layoutIndex&&!extra.length&&<p>After assignment, MyLoad remembers matching labels and positions for your company. Each new load is read from its own PDF.</p>}
-            <p>{drivers.length?'The selected driver will receive the load details and original PDF.':'No active drivers are linked to this company.'}</p>
+            <p>{drivers.length?(sourceNames.length>1?'The selected driver will receive the load details and both documents in one PDF packet.':'The selected driver will receive the load details and original PDF.'):'No active drivers are linked to this company.'}</p>
             <button type="button" className={s.primary} disabled={!driver||working||!!phase}
               onClick={e=>{const form=e.currentTarget.form;if(form.reportValidity())assign(form);}}>Assign to driver</button>
           </fieldset>
