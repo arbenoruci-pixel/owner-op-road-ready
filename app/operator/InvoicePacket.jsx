@@ -6,7 +6,7 @@ import {chicagoDay} from './financials.js';
 import {readBillingIds} from './companyBilling.js';
 import {canPrepareDraft} from './officeInvoices.js';
 import {invoiceSource,sendInvoice,canStart,packetStatus,mailLimit} from './invoiceWizard.js';
-import {canShareInvoiceFile,invoiceEmailCheckMs,invoiceEmailLink,openInvoiceEmail} from './invoiceEmailHandoff.js';
+import {canShareInvoiceFile,invoiceEmailCheckMs,invoiceEmailCheckValid,invoiceEmailLink,openInvoiceEmail} from './invoiceEmailHandoff.js';
 import CompanyDocumentViewer,{downloadOriginal} from './CompanyDocumentViewer.jsx';
 import CompanyBilling from './CompanyBilling.jsx';
 import FirstLineDelivery from './FirstLineDelivery.jsx';
@@ -64,12 +64,15 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
   const [busy,setBusy]=useState(false),[shared,setShared]=useState(false),[downloaded,setDownloaded]=useState(false);
   const [mobile,setMobile]=useState(false);
   const [manual,setManual]=useState(false),[shareFailed,setShareFailed]=useState(false);
-  const [retryTap,setRetryTap]=useState(false),[recorded,setRecorded]=useState(false);
+  const [manualCheck,setManualCheck]=useState('idle'),[checkError,setCheckError]=useState(''),[checkAttempt,recheck]=useState(0);
+  const [recorded,setRecorded]=useState(false);
   const [confirm,setConfirm]=useState(false),[outcome,setOutcome]=useState('');
   const [original,setOriginal]=useState(null),[optimizing,compress]=useState(false);
   const optimization=useRef(null);
   useEffect(()=>()=>optimization.current?.abort(),[]);
-  const live=useRef(false),lock=useRef(false),checkedUntil=useRef(0),preview=useRef(null),decision=useRef(null),emailPanel=useRef(null);
+  const live=useRef(false),lock=useRef(false),checkedUntil=useRef(0),preview=useRef(null),decision=useRef(null),emailPanel=useRef(null),reviewBox=useRef(null);
+  const repairs=packet?.correctedIds.length||0;
+  const needsReview=repairs>0||Boolean(original);
   useEffect(()=>{
     if(confirm)decision.current?.scrollIntoView({block:'center'});
   },[confirm]);
@@ -95,10 +98,57 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
       setPacket({...result,sources,date,shareable:canShareInvoiceFile(result.file)});
     }
     prepare().catch(err=>{if(active)setProblem(err.message||'The packet could not be prepared.');});
-    function invalidate(){checkedUntil.current=0;setRetryTap(false);}
-    document.addEventListener('visibilitychange',invalidate);
-    return ()=>{active=false;live.current=false;document.removeEventListener('visibilitychange',invalidate);};
+    return ()=>{active=false;live.current=false;};
   },[client]);
+  useEffect(()=>{
+    let active=true,revision=0,timer,cancelCheck;
+    checkedUntil.current=0;
+    setCheckError('');
+    if(!manual||!packet||shared||mobile||problem||needsReview&&!reviewed){
+      setManualCheck('idle');
+      return;
+    }
+    async function verify(){
+      const current=++revision;
+      clearTimeout(timer);
+      cancelCheck?.();
+      checkedUntil.current=0;
+      setCheckError('');
+      if(document.hidden){setManualCheck('waiting');return;}
+      setManualCheck('checking');
+      let cancelWait;
+      try{
+        const deadline=new Promise((_,reject)=>{
+          const timeout=setTimeout(()=>reject(Error('check_timeout')),20000);
+          cancelWait=()=>{clearTimeout(timeout);reject(Error('check_cancelled'));};
+        });
+        cancelCheck=cancelWait;
+        await Promise.race([checkCurrent(client,load,draft,packet),deadline]);
+        if(!active||current!==revision||document.hidden)return;
+        checkedUntil.current=Date.now()+invoiceEmailCheckMs;
+        setManualCheck('ready');
+        // Renew before expiry so the next tap performs the named action.
+        timer=setTimeout(verify,invoiceEmailCheckMs-5000);
+      }catch(error){
+        if(!active||current!==revision)return;
+        setManualCheck('error');
+        setCheckError(error.message===changed?changed:error.message==='check_timeout'?
+          'The document check took too long. Check your connection, then recheck documents.':
+          'Could not check the current documents. Check your connection and try again.');
+      }finally{
+        cancelWait?.();
+        if(cancelCheck===cancelWait)cancelCheck=null;
+      }
+    }
+    function visibility(){
+      if(document.hidden){
+        revision++;clearTimeout(timer);cancelCheck?.();checkedUntil.current=0;setManualCheck('waiting');
+      }else verify();
+    }
+    verify();
+    document.addEventListener('visibilitychange',visibility);
+    return ()=>{active=false;revision++;clearTimeout(timer);cancelCheck?.();checkedUntil.current=0;document.removeEventListener('visibilitychange',visibility);};
+  },[client,load,draft,packet,manual,shared,mobile,problem,needsReview,reviewed,checkAttempt]);
 
   const edit=<button type="button" disabled={busy} onClick={onBack}>Edit charges</button>;
   if(['accepted','review','sending','invoiced'].includes(outcome))return <section className={css.outcome} aria-live="polite">
@@ -111,18 +161,21 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
   if(problem)return <div className={css.packet}><p role="alert">{problem}</p>{edit}
     <button type="button" onClick={()=>onRefresh?.()}>Refresh invoice</button></div>;
   if(!packet)return <p role="status">Preparing invoice and documents…</p>;
-  const repairs=packet.correctedIds.length;
-  const needsReview=repairs>0||Boolean(original);
   const allowed=!busy&&!shared&&!mobile&&(!needsReview||reviewed);
+  const manualReady=allowed&&manualCheck==='ready';
   const direct=owner&&packet.file.size<=mailLimit;
   function changePdf(file){
     setPacket(current=>({...current,file,shareable:canShareInvoiceFile(file)}));
     setViewed(false);setReviewed(false);setDownloaded(false);setConfirm(false);
-    setManual(false);setShareFailed(false);setRetryTap(false);checkedUntil.current=0;setNotice('');
+    setManual(false);setShareFailed(false);checkedUntil.current=0;setNotice('');
   }
   function closePreview(){
     setViewing(null);setViewed(true);
     if(viewing==='send'&&direct)setConfirm(true);
+    else if(viewing==='email')requestAnimationFrame(()=>{
+      (reviewBox.current||emailPanel.current)?.scrollIntoView({block:'center'});
+      reviewBox.current?.querySelector('input')?.focus({preventScroll:true});
+    });
     else requestAnimationFrame(()=>preview.current?.focus());
   }
   async function reviewForSend(){
@@ -166,54 +219,62 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     try{await navigator.clipboard.writeText(value);setNotice(message);}
     catch{setNotice(value);}
   }
-  async function handoff(action){
+  function openEmailOptions(){
+    if(busy||lock.current||shared||mobile)return;
+    setConfirm(false);setManual(true);setShareFailed(false);setNotice('');
+    if(needsReview&&!viewed)setViewing('email');
+  }
+  async function saveForMobile(){
     if(!allowed||lock.current)return;
     lock.current=true;setBusy(true);setNotice('');
-    if(action==='prepare-email'){setConfirm(false);setManual(true);setShareFailed(false);}
     try{
-      // Validate on a separate tap. The final share/download/compose action
-      // then runs immediately with fresh user activation, including on iPhone.
-      const gesture=['share','download','compose'].includes(action);
-      if(!gesture||!retryTap||Date.now()>checkedUntil.current){
-        try{await checkCurrent(client,load,draft,packet);}
-        catch{if(live.current)setProblem(changed);return;}
-        if(!live.current||document.hidden)return;
-        checkedUntil.current=Date.now()+invoiceEmailCheckMs;
-        if(gesture){
-          setManual(true);setRetryTap(true);
-          setNotice('Documents checked. Tap '+(action==='share'?'Open email with PDF':action==='download'?'Download PDF':'Open email · Attach PDF manually')+' to continue.');
-          return;
-        }
-      }
-      if(action==='prepare-email'){
-        setConfirm(false);setManual(true);setRetryTap(true);
-        setNotice('Documents checked. Choose how to open your email below. You press Send in your mail app.');
-        return;
-      }else if(action==='mobile'){
-        downloadOriginal(packet.file);
-        setConfirm(false);setMobile(true);
-      }else if(action==='download'){
+      await checkCurrent(client,load,draft,packet);
+      if(!live.current||document.hidden)return;
+      downloadOriginal(packet.file);
+      setConfirm(false);setMobile(true);
+    }catch{if(live.current)setProblem(changed);}
+    finally{lock.current=false;setBusy(false);}
+  }
+  async function handoff(action){
+    if(!manualReady||lock.current)return;
+    // A suspended tab can miss the renewal timer. Show an explicit expired
+    // state instead of consuming the tap for a hidden asynchronous recheck.
+    if(!invoiceEmailCheckValid(checkedUntil.current)||document.hidden){
+      checkedUntil.current=0;setManualCheck('expired');
+      setCheckError('The document check expired. Recheck documents to continue.');
+      return;
+    }
+    lock.current=true;setBusy(true);setNotice('');
+    try{
+      // No asynchronous work precedes these native browser actions.
+      if(action==='download'){
         downloadOriginal(packet.file);
         setDownloaded(true);
         setNotice('Attach '+packet.file.name+' in your business mailbox before sending.');
       }else if(action==='compose'){
         window.location.href=compose;
-        setShared(true);
-        setNotice('Finish in your email app. Attach '+packet.file.name+' from Files before sending, then check Hotmail Sent Items.');
+        setNotice('Email opening requested. Attach '+packet.file.name+' from Files before sending. If no email app opens, use the address and subject above in Outlook.');
       }else{
         await openInvoiceEmail(packet,{checkedUntil:checkedUntil.current});
+        if(!live.current)return;
         setShared(true);
         setNotice('The share window opened with the PDF. Finish the email in your selected app, then check Hotmail Sent Items before marking this invoice as sent.');
       }
-      if(action!=='download')setRetryTap(false);
     }catch(error){
+      if(!live.current)return;
       if(action==='share'&&error.name!=='AbortError')setShareFailed(true);
       setNotice(error.name==='AbortError'?'Sharing canceled. You can try again or download the PDF.':
         'Could not open the mail app with the PDF. Download it below, then attach it in your email.');
     }finally{lock.current=false;setBusy(false);}
   }
+  const reviewControl=needsReview&&!shared&&<label className={css.review} ref={reviewBox}>
+    <input type="checkbox" disabled={!viewed||busy} checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>
+    {original?(viewed?'I checked the optimized PDF for legibility.':'Preview and check the optimized pages.'):
+      viewed?'I checked the corrected pages.':'Preview the PDF to check '+repairs+' corrected '+(repairs===1?'file.':'files.')}
+  </label>;
 
   return <section className={css.packet} aria-label="Invoice packet" data-operator-update-pending={busy||undefined}>
+    <strong role="status">Invoice ready</strong>
     <div className={css.heading}><strong>{packet.number}</strong><strong>{usd(packet.totalCents)}</strong></div>
     <div className={css.line}><span>Freight</span><b>{usd(charges.freightCents)}</b></div>
     {!charges.receipts.length&&<small>No lumper receipt included. Use Edit charges to add one.</small>}
@@ -229,12 +290,9 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
       <button type="button" disabled={busy||shared} onClick={()=>{changePdf(original);setOriginal(null);}}>Use original size</button></div>}
     <button type="button" ref={preview} disabled={busy} onClick={()=>setViewing('preview')}>Preview invoice &amp; documents</button>
     {viewing&&<CompanyDocumentViewer previewOnly file={packet.file} onClose={closePreview}
-      reviewAction={viewing==='send'&&direct&&<button type="button" onClick={closePreview}>Continue to confirmation</button>}/>}
-    {needsReview&&!shared&&<label className={css.review}>
-      <input type="checkbox" disabled={!viewed||busy} checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>
-      {original?(viewed?'I checked the optimized PDF for legibility.':'Preview and check the optimized pages.'):
-        viewed?'I checked the corrected pages.':'Preview the PDF to check '+repairs+' corrected '+(repairs===1?'file.':'files.')}
-    </label>}
+      reviewAction={viewing==='email'?<button type="button" onClick={closePreview}>Continue to email</button>:
+        viewing==='send'&&direct&&<button type="button" onClick={closePreview}>Continue to confirmation</button>}/>}
+    {!manual&&reviewControl}
     {mobile&&<div className={css.confirm} aria-live="polite">
       <b>Upload in FirstLine Mobile</b>
       <span>Open FirstLine Mobile and submit {packet.file.name} from Files. Saving the PDF does not submit it.</span>
@@ -242,13 +300,12 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
       <small>Check for a receipt before marking the invoice. Use only one submission method.</small>
       <button type="button" onClick={()=>{setMobile(false);setNotice('Check FirstLine before submitting this invoice.');}}>I haven’t submitted it · Go back</button>
     </div>}
-    {!shared&&!mobile&&<button type="button" className={css.main} disabled={!allowed} onClick={()=>handoff('prepare-email')}>
-      {busy&&manual?'Checking documents…':'Email it myself'}</button>}
+    {!shared&&!mobile&&<button type="button" className={css.main} disabled={busy} onClick={openEmailOptions}>Email it myself</button>}
     {!shared&&!mobile&&owner&&(confirm&&direct?<div className={css.confirm} ref={decision}>
       <b>Send {usd(packet.totalCents)} to FirstLine?</b>
       <small>From nartaexpress@hotmail.com to {packet.recipient}. Check Hotmail Sent Items and your inbox for a FirstLine receipt or an Undeliverable notice before sending again.</small>
       <button type="button" className={css.main} disabled={!allowed||!viewed} onClick={submit}>{busy?'Submitting…':'Confirm send'}</button>
-      <button type="button" disabled={!allowed||!viewed} onClick={()=>handoff('mobile')}>Save PDF for FirstLine Mobile</button>
+      <button type="button" disabled={!allowed||!viewed} onClick={saveForMobile}>Save PDF for FirstLine Mobile</button>
       <small>Use FirstLine Mobile to submit without email. Choose only one method.</small>
       <button type="button" disabled={busy} onClick={()=>setConfirm(false)}>Cancel</button>
     </div>:<>
@@ -264,31 +321,39 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
         <button type="button" onClick={()=>copy(packet.recipient,'Email address copied.')}>Copy email</button></div>
       <div className={css.line}><span>Subject: {packet.subject}</span>
         <button type="button" onClick={()=>copy(packet.subject,'Subject copied.')}>Copy subject</button></div>
+      {reviewControl}
+      {needsReview&&!reviewed?<small>Check the reviewed PDF above, then confirm the pages to open your email.</small>:
+        checkError?<small role="alert">{checkError}</small>:
+        <small role="status">{manualCheck==='ready'?'Documents checked · Ready to open your email.':
+          manualCheck==='waiting'?'Return to MyLoad to check the documents.':
+          'Checking current documents…'}</small>}
+      {['error','expired'].includes(manualCheck)&&<button type="button" disabled={busy} onClick={()=>recheck(n=>n+1)}>Recheck documents</button>}
+      {checkError===changed&&<button type="button" disabled={busy} onClick={()=>onRefresh?.()}>Refresh invoice</button>}
       {packet.shareable&&!shareFailed?<>
-        <button type="button" className={css.main} disabled={!allowed} onClick={()=>handoff('share')}>Open email with PDF</button>
+        <button type="button" className={css.main} disabled={!manualReady} onClick={()=>handoff('share')}>Open email with PDF</button>
         <small>Choose Outlook in the share menu. Use nartaexpress@hotmail.com, paste the recipient if needed, check the attached PDF, then tap Send.</small>
       </>:<>
         <small>File sharing is unavailable here. Save the PDF, then attach it in Outlook.</small>
-        {packet.shareable&&shareFailed&&<button type="button" disabled={!allowed} onClick={()=>handoff('prepare-email')}>Try opening email again</button>}
+        {packet.shareable&&shareFailed&&<button type="button" disabled={busy} onClick={openEmailOptions}>Try opening email again</button>}
       </>}
-      <button type="button" disabled={!allowed} onClick={()=>handoff('download')}>Download PDF</button>
+      <button type="button" disabled={!manualReady} onClick={()=>handoff('download')}>Download PDF</button>
       {downloaded&&<>
-        <button type="button" disabled={!allowed} onClick={()=>handoff('compose')}>Open email · Attach PDF manually</button>
+        <button type="button" disabled={!manualReady} onClick={()=>handoff('compose')}>Open email · Attach PDF manually</button>
         <small>Attach {packet.file.name} from Files before you press Send.</small>
       </>}
-      <button type="button" disabled={busy} onClick={()=>{setManual(false);setRetryTap(false);checkedUntil.current=0;setNotice('');}}>Close email options</button>
+      <button type="button" disabled={busy} onClick={()=>{setManual(false);checkedUntil.current=0;setNotice('');}}>Close email options</button>
     </section>}
     {shared&&<div className={css.confirm} aria-live="polite">
       <b>Finish in your email app</b>
       <small>The invoice is still unmarked. After you send it, check Sent Items in your Narta Hotmail account.</small>
-      <button type="button" onClick={()=>{setShared(false);setManual(true);setRetryTap(false);checkedUntil.current=0;setNotice('Check Sent Items before sending this invoice.');}}>I haven’t sent it · Go back</button>
+      <button type="button" onClick={()=>{setShared(false);setManual(true);checkedUntil.current=0;setNotice('Check Sent Items before sending this invoice.');}}>I haven’t sent it · Go back</button>
     </div>}
     {notice&&<small role="status">{notice}</small>}
     {!shared&&!confirm&&!mobile&&<>
       {owner&&<details>
         <summary>Submit without email</summary>
         <small>Preview this PDF, save it to Files, then upload it in FirstLine Mobile. Skip email if you submit there.</small>
-        <button type="button" disabled={!allowed||!viewed} onClick={()=>handoff('mobile')}>Save PDF for FirstLine Mobile</button>
+        <button type="button" disabled={!allowed||!viewed} onClick={saveForMobile}>Save PDF for FirstLine Mobile</button>
       </details>}
       {edit}
       {!owner&&<small>Direct sending is available to the owner.</small>}

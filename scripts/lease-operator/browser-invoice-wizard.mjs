@@ -6,6 +6,7 @@ import {mkdir,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {PDFDocument} from 'pdf-lib';
 import {visit} from './browser-arrival-email.mjs';
+import {invoiceEmailCheckMs} from '../../app/operator/invoiceEmailHandoff.js';
 
 const playwright=await import(process.env.PLAYWRIGHT_MODULE||'playwright');
 const {chromium}=playwright.default||playwright;
@@ -28,6 +29,8 @@ async function source(n,kind,file_name,width,lines){
   return {doc,bytes,width};
 }
 const textPod=await source(501,'pod','POD-Delivery-1.pdf',510,['Proof of delivery','Load #7314','Signed by Fixture Receiver']);
+const correctedPod=await source(507,'pod','POD-corrected.pdf',520,
+  ['Corrected proof of delivery','Load #7314','Signed by Fixture Receiver']);
 const rate=await source(502,'ratecon','ratecon.pdf',480,['Rate confirmation','Load #7314','Total Carrier Pay $3,900.00']);
 const manual=await source(506,'ratecon','rate-original.pdf',480,['Rate confirmation','Load #7314','Carrier compensation per agreement']);
 const amended=await source(504,'ratecon','revised.pdf',480,['Rate confirmation','Load #7314','Total Carrier Pay $4,100.00']);
@@ -130,6 +133,27 @@ async function checkSubmission(body,payer,pod,currentRate){
 async function scenario(browser,payer,width){
   const fixture=await visit(browser,{width,height:844},{profile:'carrier'});
   const {page,context,stops}=fixture;
+  const email=payer.startsWith('email-'),corrected=payer==='email-share';
+  if(email){
+    await page.clock.install({time:new Date()});
+    await page.evaluate(supported=>{
+      window.fixtureInvoiceShares=[];
+      window.fixtureInvoiceShareMode='cancel';
+      window.fixtureInvoiceGesture=false;
+      window.fixtureInvoiceHidden=false;
+      Object.defineProperty(document,'hidden',{configurable:true,get:()=>window.fixtureInvoiceHidden});
+      document.addEventListener('click',()=>{
+        window.fixtureInvoiceGesture=true;
+        setTimeout(()=>{window.fixtureInvoiceGesture=false;},0);
+      },true);
+      Object.defineProperty(navigator,'canShare',{configurable:true,value:({files})=>supported&&files?.length===1});
+      Object.defineProperty(navigator,'share',{configurable:true,value:payload=>{
+        window.fixtureInvoiceShares.push({...payload,sameGesture:window.fixtureInvoiceGesture});
+        return window.fixtureInvoiceShareMode==='cancel'
+          ?Promise.reject(new DOMException('Fixture sharing canceled','AbortError')):Promise.resolve();
+      }});
+    },payer!=='email-fallback');
+  }
   const pod=payer==='scan'?await scannedProof(page):textPod;
   const draft=invoiceDraft(pod);
   const currentRate=payer.startsWith('ocr')?await scannedRate(page,payer==='ocr-conflict'):
@@ -138,6 +162,11 @@ async function scenario(browser,payer,width){
   const selectedReceipt=payer==='cleared'?{...receipt,doc:{...receipt.doc,file_name:'additional-document.pdf'}}:receipt;
   const files=withReceipt?[pod,currentRate,selectedReceipt]:[pod,currentRate];
   const reads=new Set(),requests=[],unexpected=[],resolutions=[];
+  let validationChecks=0,scanRevision=corrected?1:0;
+  let holdValidation=false;
+  const pendingValidations=[];
+  let signalValidationHeld;
+  const validationHeld=new Promise(resolve=>{signalValidationHeld=resolve;});
   const claimId=id(996),sent=payer==='review';
   const reference=sent?'QA-Sent-Items-7314':'QA-Outlook-Declined-7314';
   const review=sent||payer==='declined';
@@ -157,6 +186,141 @@ async function scenario(browser,payer,width){
     assert.ok(scroll<=client+1,'Horizontal overflow at '+step+' on '+width+'px.');
     if(shots)await page.screenshot({path:join(shots,'invoice-'+payer+'-'+step+'.png'),fullPage:true});
   }
+  async function enabled(label){
+    await page.waitForFunction(label=>Array.from(document.querySelectorAll('button')).some(button=>
+      button.textContent.trim()===label&&!button.disabled),label);
+    return button(label);
+  }
+  async function inspectManualPdf(bytes){
+    const packet=await PDFDocument.load(bytes);
+    assert.match(packet.getSubject(),/^Invoice NEX-7314 \| \d{4}-\d{2}-\d{2} \| USD cents 390000$/);
+    assert.deepEqual(packet.getPages().map(p=>p.getWidth()),[612,rate.width,corrected?correctedPod.width:pod.width],
+      'Manual delivery contains exactly the invoice, current rate con and reviewed POD.');
+    assert.equal(sha(pod.bytes),pod.doc.sha256,'Manual delivery preserves the original POD bytes.');
+    assert.equal(sha(rate.bytes),rate.doc.sha256,'Manual delivery preserves the original rate confirmation.');
+  }
+  async function sharedPacket(index){
+    return page.evaluate(async index=>{
+      const shared=window.fixtureInvoiceShares[index];
+      if(!shared)return null;
+      const file=shared.files[0],bytes=new Uint8Array(await file.arrayBuffer());
+      return {name:file.name,type:file.type,title:shared.title,text:shared.text,sameGesture:shared.sameGesture,
+        bytes:Array.from(bytes)};
+    },index);
+  }
+  async function visibility(hidden){
+    await page.evaluate(hidden=>{
+      window.fixtureInvoiceHidden=hidden;
+      document.dispatchEvent(new Event('visibilitychange'));
+    },hidden);
+  }
+  async function manualDelivery(){
+    const beforeOpening=validationChecks;
+    holdValidation=payer==='email-timeout';
+    assert.ok(await button('Email it myself').isEnabled(),'The manual action guides required review instead of leaving a disabled dead end.');
+    await tap('Email it myself');
+    if(corrected){
+      const dialog=page.getByRole('dialog');
+      await dialog.getByRole('img',{name:'Page 3 of 3',exact:true}).waitFor({timeout:30000});
+      await dialog.getByRole('button',{name:'Close',exact:true}).tap();
+      await dialog.waitFor({state:'hidden'});
+      const review=page.getByRole('checkbox',{name:'I checked the corrected pages.',exact:true});
+      assert.equal(await review.isChecked(),false,'Opening the corrected packet must not approve it.');
+      assert.ok(!await button('Open email with PDF').count()||await button('Open email with PDF').isDisabled());
+      await review.check();
+    }
+    const panel=page.getByRole('region',{name:'Email invoice yourself',exact:true});
+    await panel.waitFor();
+    if(payer==='email-timeout'){
+      await page.getByText('Checking current documents…',{exact:true}).waitFor();
+      await validationHeld;
+      await page.clock.fastForward(20001);
+      await panel.getByRole('alert').waitFor();
+      assert.ok(await button('Open email with PDF').isDisabled(),'A timed-out check cannot open an unchecked packet.');
+      const late=page.waitForResponse(response=>response.url().endsWith('/rpc/rr_company_billing_status')&&
+        response.request().method()==='POST');
+      holdValidation=false;
+      assert.equal(pendingValidations.length,1,'Only one validation request is pending.');
+      for(const resume of pendingValidations.splice(0))resume();
+      await late;
+      assert.ok(await button('Open email with PDF').isDisabled(),'A late response cannot revive an expired validation attempt.');
+      await tap('Recheck documents');
+    }
+    await enabled(payer==='email-fallback'?'Download PDF':'Open email with PDF');
+    await screenshot('manual-ready');
+    assert.ok(validationChecks>beforeOpening,'Opening manual delivery freshly checks current billing and evidence.');
+    if(payer==='email-share'){
+      const before=validationChecks;
+      await tap('Open email with PDF');
+      await page.getByText(/Sharing canceled/).waitFor();
+      const first=await sharedPacket(0);
+      assert.ok(first?.sameGesture,'Native share starts in the actual tap, without awaiting another validation.');
+      assert.equal(validationChecks,before,'The final share action never substitutes a hidden check for opening.');
+      assert.equal(first.name,'NEX-7314.pdf');
+      assert.equal(first.type,'application/pdf');
+      assert.match(first.title,/Invoice NEX-7314/);
+      await inspectManualPdf(Buffer.from(first.bytes));
+      await enabled('Download PDF');
+      const [download]=await Promise.all([page.waitForEvent('download'),tap('Download PDF')]);
+      const downloaded=await readFile(await download.path());
+      assert.equal(sha(downloaded),sha(Buffer.from(first.bytes)),'Cancellation and fallback retain the exact reviewed PDF.');
+      await page.evaluate(()=>{window.fixtureInvoiceShareMode='resolve';});
+      await enabled('Open email with PDF');
+      await tap('Open email with PDF');
+      assert.equal(await page.evaluate(()=>window.fixtureInvoiceShares.length),2,'One retry opens sharing once.');
+      const second=await sharedPacket(1);
+      assert.ok(second.sameGesture);
+      assert.equal(sha(Buffer.from(second.bytes)),sha(downloaded));
+    }else if(payer==='email-fallback'){
+      assert.equal(await button('Open email with PDF').count(),0);
+      const [download]=await Promise.all([page.waitForEvent('download'),tap('Download PDF')]);
+      assert.equal(download.suggestedFilename(),'NEX-7314.pdf');
+      await inspectManualPdf(await readFile(await download.path()));
+      await enabled('Open email · Attach PDF manually');
+      await tap('Open email · Attach PDF manually');
+      assert.ok(await panel.isVisible(),'An unhandled mailto request keeps all recovery options available.');
+      assert.ok(await button('Download PDF').isVisible());
+      assert.ok(await button('Send to FirstLine').isVisible(),'The existing API send option remains available.');
+      assert.equal(await page.getByText('Finish in your email app',{exact:true}).count(),0,
+        'A mailto navigation alone does not prove that an email app opened.');
+      assert.equal(await page.evaluate(()=>window.fixtureInvoiceShares.length),0);
+    }else if(payer==='email-stale'){
+      const beforeTimer=validationChecks;
+      const renewal=page.waitForResponse(response=>response.url().endsWith('/rpc/rr_company_billing_status')&&
+        response.request().method()==='POST');
+      await page.clock.fastForward(invoiceEmailCheckMs+1);
+      await renewal;
+      await enabled('Open email with PDF');
+      assert.ok(validationChecks>beforeTimer,'The freshness deadline renews explicitly before the next native action.');
+      const beforeReturn=validationChecks;
+      await visibility(true);
+      await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(button=>
+        button.textContent.trim()==='Open email with PDF'&&button.disabled));
+      assert.ok(await button('Open email with PDF').isDisabled(),'Leaving the app invalidates the prepared handoff.');
+      const resumed=page.waitForResponse(response=>response.url().endsWith('/rpc/rr_company_billing_status')&&
+        response.request().method()==='POST');
+      await visibility(false);
+      await resumed;
+      await enabled('Open email with PDF');
+      assert.ok(validationChecks>beforeReturn,'Returning to MyLoad rechecks current evidence automatically.');
+      scanRevision=1;
+      await visibility(true);
+      await visibility(false);
+      await page.getByRole('alert').filter({hasText:/invoice or a document changed/i}).waitFor();
+      assert.ok(await button('Open email with PDF').isDisabled(),'Changed source revisions block a stale native share.');
+      assert.equal(await page.evaluate(()=>window.fixtureInvoiceShares.length),0);
+    }else{
+      await tap('Open email with PDF');
+      await page.getByText(/Sharing canceled/).waitFor();
+      assert.ok((await sharedPacket(0))?.sameGesture,'Explicit retry restores the immediate native action after timeout.');
+    }
+    assert.deepEqual(requests,[],'Manual opening, cancellation, downloading and retry never submit an invoice.');
+    assert.deepEqual(resolutions,[],'Manual handoffs never mark billing or reconcile a send.');
+    assert.deepEqual(unexpected,[],'No unapproved data mutation or external request occurred.');
+    assert.equal(await page.getByText('Waiting for FirstLine',{exact:true}).count(),0);
+    fixture.check();
+    console.log('PASS manual invoice',payer,width,'px. Verified original bytes, direct native action and no submission.');
+  }
   page.setDefaultTimeout(16000);
   await page.route('**/rest/v1/**',async route=>{
     const req=route.request(),url=new URL(req.url()),name=url.pathname.split('/').pop();
@@ -174,8 +338,30 @@ async function scenario(browser,payer,width){
     }
     if(name==='rr_lease_driver_route')return reply([{...stops[0],doneAt:stamp},
       {...stops[1],doneAt:stamp,pods:[{id:pod.doc.id,name:pod.doc.file_name,original:true}]}]);
-    if(name==='rr_company_billing_status')return reply([{load_id:load.id,status:'none',revision:0,invoice_number:null,
-      source:'none',can_edit:true,invoiced_at:null,paid_at:null}]);
+    if(name==='rr_pickup_mail_status'){
+      assert.deepEqual(req.postDataJSON(),{p_load_id:load.id,p_stop_key:stops[0].key});
+      return reply({status:'unavailable',reason:'Missing broker email.',loadNumber:load.load_number,
+        recipient:null,cc:null,documentIds:[]});
+    }
+    if(name==='rr_company_billing_status'){
+      validationChecks++;
+      if(holdValidation){
+        signalValidationHeld();
+        await new Promise(resolve=>pendingValidations.push(resolve));
+      }
+      return reply([{load_id:load.id,status:'none',revision:0,invoice_number:null,
+        source:'none',can_edit:true,invoiced_at:null,paid_at:null}]);
+    }
+    if(email&&name==='rr_company_scan_read'){
+      const args=req.postDataJSON();
+      if(args.p_document_id!==pod.doc.id)return reply({revision:0,corrected:false});
+      if(!corrected)return reply({revision:scanRevision,corrected:false});
+      if(args.p_index!=null){
+        assert.equal(args.p_revision,1);assert.equal(args.p_index,0);
+        return reply({body:correctedPod.bytes.toString('base64')});
+      }
+      return reply({revision:scanRevision,corrected:true,bytes:correctedPod.bytes.length,sha256:sha(correctedPod.bytes)});
+    }
     if(name==='rr_lease_pod_invoice_drafts')return reply([draft]);
     if(name==='rr_company_invoice_request_status')return reply('eligible');
     if(name==='rr_company_packet_status')return reply(review?
@@ -316,6 +502,7 @@ async function scenario(browser,payer,width){
     await button('Preview invoice & documents').waitFor();
     await screenshot('review');
     assert.equal(requests.length,0,'Generating or editing a draft must not send it.');
+    if(email){await manualDelivery();return;}
     const shortcut=payer==='none'||payer==='scan';
     if(shortcut)assert.ok(await button('Send to FirstLine').isEnabled(),'Send invoice must open review on the first tap.');
     await tap(shortcut?'Send to FirstLine':'Preview invoice & documents');
@@ -376,6 +563,9 @@ async function scenario(browser,payer,width){
 if(shots)await mkdir(shots,{recursive:true});
 const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
 try{
-  for(const [payer,width] of [['broker',390],['carrier',375],['none',320],['ocr',375],['ocr-conflict',375],['manual',375],['scan',390],['cleared',390],
-    ['correction',390],['mismatch',375],['review',390],['declined',375]])await scenario(browser,payer,width);
+  const scenarios=[['broker',390],['carrier',375],['none',320],['ocr',375],['ocr-conflict',375],['manual',375],['scan',390],['cleared',390],
+    ['correction',390],['mismatch',375],['review',390],['declined',375],['email-share',390],['email-fallback',375],['email-stale',320],['email-timeout',375]];
+  const selected=scenarios.filter(([name])=>!process.env.INVOICE_SCENARIO||name===process.env.INVOICE_SCENARIO);
+  assert.ok(selected.length,'INVOICE_SCENARIO must name one of the supported invoice scenarios.');
+  for(const [payer,width] of selected)await scenario(browser,payer,width);
 }finally{await browser.close();}
