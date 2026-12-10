@@ -1,5 +1,6 @@
 import {officePodAttachment} from './attachment.js';
 import {officeAccessToken, portal, project, rpc} from '../_shared/operator-outlook.js';
+import {retryAfterSeconds} from '../_shared/mail-request.js';
 
 const office = 'nartaexpress@hotmail.com';
 const carrierId = 'adfe5868-3256-4fc4-80a3-27acb7c77404';
@@ -95,9 +96,10 @@ async function deliver(job, call, getToken, deps) {
   const arrival = job.notice_kind === 'arrival' || externalArrival;
   const advance = facilityArrival ? 'rr_facility_arrival_mail_advance' :
     externalArrival ? 'rr_broker_arrival_mail_advance' : arrival ? 'rr_office_arrival_mail_advance' : 'rr_office_pod_mail_advance';
-  const mark = (status, reason = null) => call(advance, {
+  const mark = (status, reason = null, retryAfter = null) => call(advance, {
     ...(arrival ? {p_arrival:job.arrival_id} : {p_document:job.document_id}),
     p_claim:job.claim_id, p_status:status, p_reason:reason,
+    ...(retryAfter !== null ? {p_retry_after_seconds:retryAfter} : {}),
   });
   let message, token, original;
   try {
@@ -140,7 +142,17 @@ async function deliver(job, call, getToken, deps) {
     return;
   }
   if (sent.status === 202) await mark('accepted',arrival?null:original?.file?'POD original attached':original?.status==='too_large'?'POD original too large; private link only':'POD original unavailable; private link only');
-  else if ([401,403,429].includes(sent.status)) await mark('retry', 'graph_rejected_'+sent.status);
+  else if (sent.status === 403) {
+    await mark('review', 'graph_forbidden_403_check_hotmail');
+    return false;
+  }
+  else if (sent.status === 429) {
+    const delay = retryAfterSeconds(sent);
+    if (delay > 86400) await mark('review', 'graph_throttle_exceeds_retry_window');
+    else await mark('retry', 'graph_rejected_429', delay);
+    return false;
+  }
+  else if (sent.status === 401) await mark('retry', 'graph_rejected_401');
   else await mark('review', 'graph_'+sent.status+'_check_hotmail');
 }
 
@@ -184,7 +196,7 @@ export async function handleOfficeNotice(req, deps) {
     for (let i = 0; i < 5; i++) {
       const job = await call('rr_stop_notice_claim', {p_broker_first:i % 2 === 1});
       if (!job) break;
-      await deliver(job, call, getToken, deps);
+      if (await deliver(job, call, getToken, deps) === false) break;
     }
     return new Response(null, {status:204});
   } catch {
