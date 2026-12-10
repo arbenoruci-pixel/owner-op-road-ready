@@ -10,7 +10,7 @@ import {carrierClauses,carrierFeeRows,carrierHeader,combinedTitle,headerGraphicO
 import {rateFormLabels} from './rateFormLabels.js';
 import {parseScotlynnRate} from './scotlynnRateLayout.js';
 import {parseTqlRate} from './tqlRateLayout.js';
-import {parseEchoRate} from './echoRateLayout.js';
+import {parseEchoRate,echoLogoOnly} from './echoRateLayout.js';
 import {invoiceReading} from './companyInvoiceReader.js';
 import {parseUSDCents} from '../../lib/rr-lease/intake-contract.js';
 
@@ -290,7 +290,8 @@ export async function readCompanyRate(file,{signal,onPages}={}){
         const coverage=await assessPdfCoverageV110363(page,text,viewport);
         signal?.throwIfAborted();
         incomplete=coverage.rasterInspection!=='inspected';
-        if(!lines.length||(coverage.rasterRegions.length&&!headerGraphicOnly(lines,coverage)&&!bestBayLogoOnly(lines,coverage))||(coverage.imageCount&&coverage.nativeQuality!=='usable')||
+        const echoGraphicsOnly=echoLogoOnly(lines,coverage);
+        if(!lines.length||(coverage.rasterRegions.length&&!headerGraphicOnly(lines,coverage)&&!bestBayLogoOnly(lines,coverage)&&!echoGraphicsOnly)||(coverage.imageCount&&coverage.nativeQuality!=='usable'&&!echoGraphicsOnly)||
           coverage.reasons.some(r=>r==='damaged-native-text'||r==='fragmented-native-text')){
           const detected=await scan(page,signal).catch(()=>{signal?.throwIfAborted();return [];});
           if(!detected.length)incomplete=true;
