@@ -17,13 +17,14 @@ const job = {
 const grant = {sender:office, subject:'fixture-subject', refresh:'fixture-refresh', revision:'v1'};
 
 function setup(options = {}) {
-  const queue = [{...job, ...options.job}], statuses = [], messages = [], writes = [];
+  const queue = [{...job, ...options.job}], statuses = [], messages = [], writes = [], advances = [];
   let valid = options.valid !== false, reads = 0;
   const deps = {
     getEnv: name => name === 'SUPABASE_URL' ? options.project || project : 'fixture',
     async request(url, init) {
       if (url.startsWith(project + '/rest/v1/rpc/')) {
         const body = JSON.parse(init.body);
+        if (url.endsWith('_mail_advance')) advances.push(body);
         switch (url.split('/').pop()) {
           case 'rr_office_pod_consume_wake': {
             assert.equal(body.p_ticket, ticket);
@@ -77,12 +78,12 @@ function setup(options = {}) {
         assert.equal(init.headers.Authorization, 'Bearer fixture-access');
         messages.push(JSON.parse(init.body));
         if (options.lost) throw Error('fixture connection dropped');
-        return new Response(null, {status:options.status || 202});
+        return new Response(null, {status:options.status || 202, headers:options.headers});
       }
       throw Error('Unexpected destination');
     },
   };
-  return {deps, statuses, messages, writes, queue};
+  return {deps, statuses, messages, writes, queue, advances};
 }
 
 test('only the fixed Narta mailbox receives the claimed POD, with the private production link', async () => {
@@ -136,13 +137,43 @@ test('concurrent refresh uses only the same authorized grant and leaves the winn
   }
 });
 
-test('uncertain Graph delivery is held for reconciliation, explicit rejection remains retryable', async () => {
-  for (const [options, disposition] of [[{lost:true},'review'],[{status:503},'review'],[{status:429},'retry']]) {
+test('uncertain or forbidden delivery needs review; authentication and throttling remain bounded retries', async () => {
+  for (const [options, disposition] of [[{lost:true},'review'],[{status:503},'review'],[{status:403},'review'],[{status:401},'retry'],[{status:429},'retry']]) {
     const state=setup(options);
     await handleOfficeNotice(req(),state.deps);
     assert.deepEqual(state.statuses,['sending',disposition]);
   }
 });
+
+test('a throttle persists the provider delay and stops the current sending batch', async () => {
+  const state=setup({status:429,headers:{'Retry-After':'1800'}});
+  state.queue.push({...job,document_id:'a28fc732-c2b5-4e19-97e4-03d374204b59'});
+  assert.equal((await handleOfficeNotice(req(),state.deps)).status,204);
+  assert.deepEqual(state.statuses,['sending','retry']);
+  assert.equal(state.advances.at(-1).p_retry_after_seconds,1800);
+  assert.equal(state.messages.length,1);
+  assert.equal(state.queue.length,1,'Do not claim another message after Microsoft throttles this batch.');
+});
+
+test('an excessive provider delay is held for review instead of being shortened', async () => {
+  const state=setup({status:429,headers:{'Retry-After':'172800'}});
+  await handleOfficeNotice(req(),state.deps);
+  assert.deepEqual(state.statuses,['sending','review']);
+  assert.equal(state.advances.at(-1).p_reason,'graph_throttle_exceeds_retry_window');
+  assert.equal(state.messages.length,1);
+});
+
+for (const notice_kind of ['arrival','broker_arrival','facility_arrival']) {
+  test(notice_kind+' persists its throttle delay through the matching arrival RPC',async()=>{
+    const state=setup({status:429,headers:{'Retry-After':'1800'},job:{notice_kind,arrival_id:job.document_id,
+      stop_kind:'pickup',stop:{number:1},recipient:'dock@example.invalid'}});
+    await handleOfficeNotice(req(),state.deps);
+    assert.deepEqual(state.statuses,['sending','retry']);
+    assert.equal(state.advances.at(-1).p_retry_after_seconds,1800);
+    assert.equal(state.advances.at(-1).p_arrival,job.document_id);
+    assert.equal(state.messages.length,1);
+  });
+}
 
 for (const kind of ['pickup','delivery']) {
   test('arrival at ' + kind + ' goes only to dispatch and has its own reference', async () => {
