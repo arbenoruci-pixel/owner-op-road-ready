@@ -31,6 +31,34 @@ test('the next shortcut opens the first pending original for the linked stop onl
   assert.equal(model.pending,1);
   assert.equal(invoiceSteps({...draft,notifications:docs.slice(0,2)},route).nextFile,undefined);
 });
+test('verified delivery coverage keeps an extra pending upload in the next review action',()=>{
+  const stops=[{kind:'delivery',number:1,pods:[{id:'approved'},{id:'copy'}],terminalWorkflow:true,doneAt:'2026-12-10T15:41:08Z'}];
+  const reviewed={gross_cents:130000,blocking_reasons:['Review the pending driver POD','Confirm all delivery stops and the actual delivery date'],
+    deliveries:{total:1,covered:[{delivery:1,document_id:'approved'}]},notifications:[
+      {document_id:'copy',review_status:'PENDING'},
+      {document_id:'approved',review_status:'APPROVED'},
+    ]};
+  const model=invoiceSteps(reviewed,stops);
+  assert.equal(model.verifiedCount,1);assert.equal(model.pending,1);
+  assert.equal(model.nextFile.document_id,'copy');assert.equal(model.hint,'Review remaining POD file');
+  assert.equal(finalProofsMatch(reviewed,{final_pod_id:'approved'},stops),false);
+  const resolved={...reviewed,blocking_reasons:['Confirm all delivery stops and the actual delivery date'],
+    notifications:reviewed.notifications.map(d=>d.document_id==='copy'?{...d,review_status:'REJECTED'}:d)};
+  assert.equal(invoiceSteps(resolved,stops).nextFile,undefined);
+  assert.equal(invoiceSteps(resolved,stops).hint,'Confirm delivery date');
+  assert.equal(finalProofsMatch(resolved,{final_pod_id:'approved'},stops),true);
+});
+test('unassigned pending files remain reviewable before requesting another upload',()=>{
+  const remaining={...draft,deliveries:{total:3,covered:[{delivery:1,document_id:'1'},{delivery:2,document_id:'2'}]},notifications:[
+    {document_id:'loose',review_status:'PENDING'},
+    {document_id:'correction',review_status:'PENDING',addendum:true},
+    {document_id:'rejected',review_status:'REJECTED'},
+  ]};
+  const model=invoiceSteps(remaining,route);
+  assert.equal(model.nextFile.document_id,'loose');assert.equal(model.nextFile.number,null);
+  assert.equal(model.hint,'Review remaining POD file');assert.equal(model.pending,1);
+  assert.equal(model.verifiedCount,2);
+});
 test('only completed receiver-local delivery dates qualify for one-step approval',()=>{
   const now=new Date('2026-12-08T16:00:00Z');
   const stop={kind:'delivery',number:1,zone:'America/Los_Angeles',doneAt:'2026-12-08T06:30:00.123456+00:00'};
