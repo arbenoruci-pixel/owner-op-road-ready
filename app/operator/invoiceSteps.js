@@ -36,13 +36,16 @@ export function invoiceSteps(draft,route=[]){
   const needsReview=d=>!d.addendum&&d.review_status==='PENDING';
   const pending=(draft.notifications||[]).filter(needsReview).length;
   const nextGroup=groups.find(g=>!g.verified&&g.delivery&&g.files.some(needsReview));
-  const nextFile=nextGroup?.files.find(needsReview);
+  // Verified coverage does not approve a second upload. Keep pending copies
+  // and unassigned files reachable through the same next-action shortcut.
+  const nextFile=nextGroup?.files.find(needsReview)||groups.flatMap(g=>g.files).find(needsReview);
   const missing=groups.find(g=>!g.verified&&!g.files.length)?.delivery;
   const reasons=draft.blocking_reasons||[];
   const finalNeeded=reasons.includes('Confirm all delivery stops and the actual delivery date');
   const rate=Number(draft.gross_cents)>0&&!reasons.some(x=>/verify the current rate|confirm the broker gross/i.test(x));
   const hint=conflict?'Delivery count changed. Check the route.':!rate?'Check the rate confirmation':
-    nextGroup?'Review delivery '+nextGroup.delivery:missing?'Add POD for delivery '+missing:pending?'Review remaining files':
+    nextGroup?'Review delivery '+nextGroup.delivery:nextFile?'Review remaining POD '+(pending===1?'file':'files'):
+    missing?'Add POD for delivery '+missing:pending?'Review remaining POD files':
     finalNeeded?'Confirm delivery date':reasons[0]||'';
   return {total,conflict,groups,verifiedCount,pending,rate,finalNeeded,hint,validRoute,nextFile};
 }
