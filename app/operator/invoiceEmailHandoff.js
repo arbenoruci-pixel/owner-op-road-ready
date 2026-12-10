@@ -75,6 +75,15 @@ export async function createInvoiceEmailDraft(client,load,draft,packet,charges,s
   return {status:'review'};
 }
 
+// A definitive rejected submission can be recovered as an unsent draft using
+// the same reviewed files. Unknown send outcomes must first be reconciled.
+export async function recoverFailedInvoiceEmail(client,sendStatus,load,draft,packet,charges,selectedIds){
+  if(sendStatus!=='retry')return null;
+  try{return await createInvoiceEmailDraft(client,load,draft,packet,charges,selectedIds);}
+  catch(error){return {status:error.message==='attachments_too_large'?'too_large':
+    error.message==='attachments_changed'?'stale':'unavailable'};}
+}
+
 export function invoiceEmailCheckValid(checkedUntil,now=Date.now()){
   return Number.isFinite(checkedUntil)&&checkedUntil>=now&&checkedUntil-now<=invoiceEmailCheckMs;
 }

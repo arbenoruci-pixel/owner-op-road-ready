@@ -59,12 +59,13 @@ export default function FirstLineDelivery({billing,state=deliveryState(billing),
     {showTitle&&<strong data-tone={deliveryTone(state)}>{title}</strong>}
     {state==='received'?<span>FirstLine confirmed receipt. Payment is tracked separately.</span>:<>
       {state==='failed'?<>
-        <span>Check Hotmail for a later receipt. If none arrived, resolve the Undeliverable notice and upload the original PDF with FirstLine Mobile.</span>
+        <span>Delivery failed. Use the draft or Resend invoice options below to reopen the original PDF in Hotmail. Review the attachment and press Send there.</span>
+        <span>Check for a later FirstLine receipt before sending another copy.</span>
         <a href={mobile} target="_blank" rel="noopener noreferrer">Open FirstLine Mobile instructions</a>
-        <span>If you use email instead, open the original in Hotmail Sent Items. Verify the FirstLine address and PDF, then forward it once. Use only one method.</span>
       </>:<>
         {state==='pending'&&<span>Sent Items confirms submission only.</span>}
-        <span>Check Hotmail Sent Items and look for a FirstLine receipt or an Undeliverable notice in your inbox. Hold off on resending until you know the result.</span>
+        <span>Check Hotmail Sent Items and look for a FirstLine receipt or an Undeliverable notice in your inbox.</span>
+        {state==='pending'&&billing&&<span>Resend invoice prepares an unsent copy of the saved PDF when you need another attempt.</span>}
       </>}
       <a href={mailbox} target="_blank" rel="noopener noreferrer">Open Hotmail</a>
     </>}

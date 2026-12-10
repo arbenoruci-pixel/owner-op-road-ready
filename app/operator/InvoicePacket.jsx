@@ -7,7 +7,7 @@ import {readBillingIds} from './companyBilling.js';
 import {canPrepareDraft} from './officeInvoices.js';
 import {invoiceSource,sendInvoice,canStart,packetStatus,mailLimit} from './invoiceWizard.js';
 import {canShareInvoiceFile,canShareInvoiceFiles,invoiceEmailCheckMs,invoiceEmailCheckValid,openInvoiceEmail,
-  selectedInvoiceAttachments,createInvoiceEmailDraft} from './invoiceEmailHandoff.js';
+  selectedInvoiceAttachments,createInvoiceEmailDraft,recoverFailedInvoiceEmail} from './invoiceEmailHandoff.js';
 import CompanyDocumentViewer,{downloadOriginal} from './CompanyDocumentViewer.jsx';
 import CompanyBilling from './CompanyBilling.jsx';
 import FirstLineDelivery from './FirstLineDelivery.jsx';
@@ -216,10 +216,20 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
       const result=await sendInvoice(client,load,draft,packet,charges);
       if(!live.current)return;
       setOutcome(result);
-      if(['retry','unavailable'].includes(result))setNotice('Could not confirm submission. Check Hotmail Sent Items and your inbox for a FirstLine receipt or an Undeliverable notice before sending again.');
+      if(result==='retry'){
+        setManual(true);setConfirm(false);setDraftBusy(true);setEmailDraft({status:'preparing'});
+        setNotice('Sending failed. Preparing an unsent Hotmail draft with your reviewed attachments…');
+        const recovered=await recoverFailedInvoiceEmail(client,result,load,draft,packet,charges,chosen.map(item=>item.id));
+        if(!live.current)return;
+        setEmailDraft(recovered);
+        setNotice(recovered.status==='ready'?
+          'Sending failed. Your Hotmail draft is ready with '+recovered.attachmentCount+' attachments. Open it and press Send.':
+          'Sending failed. The draft still needs attention. Use the email options below to continue.');
+      }
+      if(result==='unavailable')setNotice('Could not confirm submission. Check Hotmail Sent Items and your inbox for a FirstLine receipt or an Undeliverable notice before sending again.');
       if(['invalid','denied','stale'].includes(result))setProblem('Invoice could not be sent. Refresh and check the latest documents and billing access.');
     }catch{if(live.current)setProblem(changed);}
-    finally{lock.current=false;setBusy(false);setConfirm(false);}
+    finally{lock.current=false;setBusy(false);setDraftBusy(false);setConfirm(false);}
   }
   async function copy(value,message){
     try{await navigator.clipboard.writeText(value);setNotice(message);}
@@ -319,7 +329,8 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
   };
 
   return <section className={css.packet} aria-label="Invoice packet" data-operator-update-pending={busy||undefined}>
-    <strong role="status">Invoice ready</strong>
+    <strong role="status">{outcome==='retry'?(draftReady?'Draft · ready to resend':
+      draftBusy?'Sending failed · preparing draft':'Sending failed · prepare draft'):'Invoice ready'}</strong>
     <div className={css.heading}><strong>{packet.number}</strong><strong>{usd(packet.totalCents)}</strong></div>
     <div className={css.line}><span>Freight</span><b>{usd(charges.freightCents)}</b></div>
     {!charges.receipts.length&&<small>No lumper receipt included. Use Edit charges to add one.</small>}
@@ -361,7 +372,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
       <button type="button" onClick={()=>{setMobile(false);setNotice('Check FirstLine before submitting this invoice.');}}>I haven’t submitted it · Go back</button>
     </div>}
     {!shared&&!mobile&&<button type="button" className={css.main} disabled={busy} onClick={openEmailOptions}>Email it myself</button>}
-    {!shared&&!mobile&&owner&&(confirm&&direct?<div className={css.confirm} ref={decision}>
+    {!shared&&!mobile&&owner&&outcome!=='retry'&&(confirm&&direct?<div className={css.confirm} ref={decision}>
       <b>Send {usd(packet.totalCents)} to FirstLine?</b>
       <small>From nartaexpress@hotmail.com to {packet.recipient}. Check Hotmail Sent Items and your inbox for a FirstLine receipt or an Undeliverable notice before sending again.</small>
       <button type="button" className={css.main} disabled={!allowed||!viewed} onClick={submit}>{busy?'Submitting…':'Confirm send'}</button>

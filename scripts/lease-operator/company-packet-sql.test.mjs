@@ -40,7 +40,7 @@ try{
     create function rr_lease_private.route_stops(public.rr_lease_loads) returns setof jsonb language sql
       as $$select '{"key":"D","kind":"delivery","number":1}'::jsonb$$;
     create table public.rr_lease_audit_events(operator_id uuid, entity_type text, entity_id uuid,
-      event_type text, actor_id uuid, db_role text, after_data jsonb);
+      event_type text, actor_id uuid, db_role text, after_data jsonb,created_at timestamptz default clock_timestamp());
     create table public.rr_lease_factoring(load_id uuid,invoice_no text,amount_cents bigint,status text,
       sent_reference text,sent_at timestamptz,funding_reference text,funded_at timestamptz);
     create table public.rr_lease_factoring_events(id uuid default gen_random_uuid(),load_id uuid,operator_id uuid,carrier_user_id uuid,
@@ -96,8 +96,11 @@ try{
   await exec(await read('20261207010000_company_packet_send'));
   await exec(await read('20261208151743_company_delivery_status'));
   await exec(await read('20261210191417_company_invoice_archive'));
+  await exec(await read('20261210215923_company_invoice_resend'));
   const report=(outcome,rev=1,ref='Hotmail delivery report 10:17')=>
     value('public.rr_company_confirm_delivery($1,$2,$3,$4)',[load,rev,outcome,ref]);
+  const reopen=(rev=1,ref='Owner reports this invoice was not received')=>
+    value('public.rr_company_reopen_delivery($1,$2,$3)',[load,rev,ref]);
   const packet={
     number:'NEX-00123',sha256:originalHash,date:await value("to_char(now() at time zone 'America/Chicago','YYYY-MM-DD')"),
     grossCents:420000,freightCents:425000,totalCents:439715,revision:0,
@@ -204,6 +207,41 @@ try{
   assert.equal(await value('count(*)::int from rr_lease_private.company_billing_events where load_id=$1',[load]),1);
   assert.equal(await value("count(*)::int from public.rr_lease_documents where load_id=$1 and kind='invoice'",[load]),1);
   await service();
+  const resendContext=(actor=owner,rev=1,doc=savedId,sha=originalHash)=>
+    value('public.rr_company_invoice_resend_context($1,$2,$3,$4,$5)',[actor,load,doc,rev,sha]);
+  const resendClaim=(previous=null)=>value('public.rr_company_invoice_resend_claim($1,$2,$3,$4,$5,$6)',
+    [owner,load,savedId,1,originalHash,previous]);
+  const recordResend=(id,graph)=>value('public.rr_company_invoice_resend_record($1,$2,$3,$4)',[owner,load,id,graph]);
+  const finishResend=(id,state,count=1)=>value('public.rr_company_invoice_resend_finish($1,$2,$3,$4,$5,$6)',
+    [owner,load,id,state,'https://outlook.live.com/owa/?ItemID=fixture',count]);
+  assert.equal((await resendContext(other)).status,'denied');
+  assert.equal((await resendContext(owner,0)).status,'stale');
+  assert.equal((await resendContext(owner,1,rate)).status,'stale');
+  assert.equal((await resendContext(owner,1,savedId,'c'.repeat(64))).status,'stale');
+  const archived=await resendContext();
+  assert.equal(archived.status,'valid');assert.equal(archived.number,'NEX-00123');assert.equal(archived.amountCents,439715);
+  assert.deepEqual(Buffer.from(archived.pdf,'base64'),original);
+  const resend=await resendClaim();assert.equal(resend.status,'claimed');
+  assert.equal((await resendClaim()).status,'preparing');
+  assert.equal(await recordResend(resend.claim_id,'immutable-draft-1'),true);
+  assert.equal(await finishResend(resend.claim_id,'ready',2),'review');
+  assert.equal(await finishResend(resend.claim_id,'ready'),'ready');
+  assert.equal((await resendClaim()).graph_id,'immutable-draft-1');
+  assert.equal(await finishResend(resend.claim_id,'review'),'review');
+  assert.equal((await resendClaim()).status,'checking');
+  assert.equal(await finishResend(resend.claim_id,'sent'),'sent');
+  assert.equal((await resendClaim()).status,'previous_sent');
+  assert.equal((await resendClaim(randomUUID())).status,'review');
+  const next=await resendClaim(resend.claim_id);assert.equal(next.status,'claimed');
+  assert.equal((await resendClaim(resend.claim_id)).claim_id,next.claim_id,'Repeated explicit-copy request reuses its reservation.');
+  await user(owner);
+  await assert.rejects(()=>resendContext(),/permission denied/);
+  await assert.rejects(()=>resendClaim(),/permission denied/);
+  await exec('reset role; set role anon');
+  await assert.rejects(()=>resendContext(),/permission denied/);
+  await assert.rejects(()=>reopen(),/permission denied/);
+  await service();
+  await assert.rejects(()=>reopen(),/permission denied/);
   assert.equal(await finish(job.claim_id,'retry'),false);
   assert.equal((await claim({...packet,revision:1})).status,'accepted');
   await user(owner);
@@ -254,7 +292,24 @@ try{
   assert.equal(await report('failed'),false);
   assert.equal((await billing()).firstlineDelivery,'received');
   assert.equal((await billing()).paid_at,null);
+  assert.equal(await reopen(0),false);
+  assert.equal(await reopen(1,'no'),false);
+  await user(admin);assert.equal(await reopen(),false);
+  await user(owner);assert.equal(await reopen(),true);
+  assert.equal((await billing()).firstlineDelivery,'pending');
+  assert.equal((await billing()).canConfirmDelivery,true);
+  assert.equal((await billing()).revision,1);
+  assert.equal(await reopen(),true,'Replaying the same owner dispute is idempotent.');
+  await exec('reset role');
+  assert.equal(await value("count(*)::int from public.rr_lease_audit_events where event_type='COMPANY_PACKET_DELIVERY_DISPUTED'"),1);
+  assert.equal(await value("count(*)::int from public.rr_lease_audit_events where event_type='COMPANY_PACKET_RECEIVED'"),1);
+  assert.equal(await value('count(*)::int from rr_lease_private.company_billing_events where load_id=$1',[load]),1);
+  await user(owner);assert.equal(await report('received',1,'New matching FirstLine receipt after owner dispute'),true);
+  assert.equal((await billing()).firstlineDelivery,'received');
   assert.equal((await mark('paid',1)).status,'paid');
+  assert.equal(await reopen(2),false,'Paid invoices cannot be reopened as an unpaid delivery dispute.');
+  await service();assert.equal((await resendContext(owner,2)).status,'stale');
+  await user(owner);
   assert.equal((await billing()).firstlineDelivery,null);
   assert.equal(await report('failed',2),false);
   assert.equal((await mark('invoiced',2)).source,'outlook');

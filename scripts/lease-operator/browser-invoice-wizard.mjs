@@ -421,22 +421,23 @@ async function scenario(browser,payer,width){
     const req=route.request(),path=new URL(req.url()).pathname;
     if(req.method()==='OPTIONS')return route.fulfill({status:204});
     if(req.method()==='POST'&&path==='/functions/v1/rr-company-invoice-draft'){
-      assert.equal(payer,'email-draft');
+      assert.ok(['email-draft','send-failed'].includes(payer));
       const body=req.postDataJSON();draftRequests.push(body);
-      assert.deepEqual(body.attachments.map(item=>item.kind),['invoice','pod']);
+      assert.deepEqual(body.attachments.map(item=>item.kind),payer==='send-failed'?['invoice','ratecon','pod']:['invoice','pod']);
       assert.equal(body.sources.length,2,'Unchecking ratecon does not remove its freshness evidence.');
       const invoice=await PDFDocument.load(Buffer.from(body.attachments[0].base64,'base64'));
       assert.equal(invoice.getPageCount(),1);
       assert.match(invoice.getSubject(),/USD cents 390000$/);
-      assert.deepEqual(Buffer.from(body.attachments[1].base64,'base64'),pod.bytes);
+      if(payer==='send-failed')assert.deepEqual(Buffer.from(body.attachments[1].base64,'base64'),currentRate.bytes);
+      assert.deepEqual(Buffer.from(body.attachments.at(-1).base64,'base64'),pod.bytes);
       for(const item of body.attachments)assert.equal(sha(Buffer.from(item.base64,'base64')),item.sha256);
-      return route.fulfill({json:draftRequests.length===1?{status:'needs_connection'}:
-        {status:'ready',attachmentCount:2,webLink:'https://outlook.live.com/mail/0/deeplink/compose/fixture'}});
+      return route.fulfill({json:draftRequests.length===1&&payer==='email-draft'?{status:'needs_connection'}:
+        {status:'ready',attachmentCount:body.attachments.length,webLink:'https://outlook.live.com/mail/0/deeplink/compose/fixture'}});
     }
     if(req.method()==='POST'&&path==='/functions/v1/rr-company-packet-send'){
       assert.match(req.headers().authorization||'',/^Bearer /);
       requests.push(req.postDataJSON());
-      return route.fulfill({json:{status:'accepted'}});
+      return route.fulfill({json:{status:payer==='send-failed'?'retry':'accepted'}});
     }
     unexpected.push(path);
     return route.abort();
@@ -589,6 +590,23 @@ async function scenario(browser,payer,width){
       assert.deepEqual(requests,[]);
     }
     await tap('Confirm send');
+    if(payer==='send-failed'){
+      await page.getByText('Draft · ready to resend',{exact:true}).waitFor();
+      const saved=page.getByRole('link',{name:'Open saved Outlook draft',exact:true});
+      assert.equal(await saved.getAttribute('href'),'https://outlook.live.com/mail/0/deeplink/compose/fixture');
+      assert.equal(requests.length,1,'Only the original confirmed submission was attempted.');
+      assert.equal(draftRequests.length,1,'A rejected send automatically prepares one unsent draft.');
+      assert.equal(draftRequests[0].number,requests[0].number);
+      assert.equal(draftRequests[0].totalCents,requests[0].totalCents);
+      assert.equal(await button('Send to FirstLine').count(),0,'Recovery guides the owner to the unsent draft.');
+      assert.equal(await page.getByText('Waiting for FirstLine',{exact:true}).count(),0);
+      await checkSubmission(requests[0],payer,pod,currentRate);
+      assert.deepEqual(resolutions,[],'Draft recovery does not mark billing or confirm receipt.');
+      assert.deepEqual(unexpected,[]);
+      fixture.check();
+      console.log('PASS rejected invoice automatically recovered as one unsent Hotmail draft with exact reviewed attachments.');
+      return;
+    }
     await waitingForReceipt();
     assert.equal(requests.length,1,'One confirmation must submit exactly one packet.');
     await checkSubmission(requests[0],payer,pod,currentRate);
@@ -607,7 +625,7 @@ if(shots)await mkdir(shots,{recursive:true});
 const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
 try{
   const scenarios=[['broker',390],['carrier',375],['none',320],['ocr',375],['ocr-conflict',375],['manual',375],['scan',390],['cleared',390],
-    ['correction',390],['mismatch',375],['review',390],['declined',375],['email-share',390],['email-draft',375],['email-fallback',375],['email-stale',320],['email-timeout',375]];
+    ['correction',390],['mismatch',375],['review',390],['declined',375],['email-share',390],['email-draft',375],['email-fallback',375],['email-stale',320],['email-timeout',375],['send-failed',390]];
   const selected=scenarios.filter(([name])=>!process.env.INVOICE_SCENARIO||name===process.env.INVOICE_SCENARIO);
   assert.ok(selected.length,'INVOICE_SCENARIO must name one of the supported invoice scenarios.');
   for(const [payer,width] of selected)await scenario(browser,payer,width);

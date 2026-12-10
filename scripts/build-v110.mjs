@@ -313,6 +313,8 @@ steps.push('lease-operator/company-invoice-draft.test.mjs','lease-operator/outlo
   'lease-operator/invoice-outlook-draft-release.mjs','verify-isolation-locks-v110.mjs');
 steps.push('lease-operator/saved-invoice.test.mjs',
   'lease-operator/invoice-archive-release.mjs','verify-isolation-locks-v110.mjs');
+steps.push('lease-operator/company-invoice-resend.test.mjs','lease-operator/company-invoice-bounces.test.mjs',
+  'lease-operator/invoice-resend-release.mjs','verify-isolation-locks-v110.mjs');
 const runAnchor="function run(command,args=[]){const result=spawnSync(command,args,{stdio:'inherit',shell:false});";
 if(original.split(runAnchor).length!==2)throw new Error('Legacy build runner anchor changed');
 const program=original.replace(runAnchor,"function run(command,args=[]){if(args[0])syncLegacyReleaseAssertions(args[0]);const result=spawnSync(command,args,{stdio:'inherit',shell:false});if(result.status!==0)console.error('Build checkpoint failed:',args[0]||command,'status',result.status,'signal',result.signal);")
