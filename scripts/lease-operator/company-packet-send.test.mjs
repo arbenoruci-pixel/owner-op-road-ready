@@ -45,7 +45,7 @@ async function example(treatment='records',embedded=false){
 }
 
 function setup(options={}){
-  const messages=[],calls=[],claims=[],finishes=[];
+  const messages=[],calls=[],claims=[],finishes=[],archives=[];
   const deps={getEnv:key=>key==='SUPABASE_URL'?project:'stub',
     async request(url,init){
       calls.push(url);
@@ -60,12 +60,19 @@ function setup(options={}){
         if(claims.length>1)return Response.json({status:'sending'});
         return Response.json({status:'claimed',claim_id:id(7),invoice_number:'NEX-ABC-001',load_number:'ABC-001',...options.job});
       }
+      if(url===project+'/rest/v1/rpc/rr_company_packet_store'){
+        assert.equal(init.headers.Authorization,'Bearer stub');
+        archives.push(JSON.parse(init.body));
+        if(options.archiveDropped)throw Error('Archive response lost');
+        return Response.json(options.archive!==false);
+      }
       if(url===project+'/rest/v1/rpc/rr_office_pod_sender_grant')
         return Response.json({sender:'nartaexpress@hotmail.com',subject:'expected',refresh:'test',revision:3});
       if(url==='https://login.microsoftonline.com/consumers/oauth2/v2.0/token')return Response.json({access_token:'stub-token'});
       if(url==='https://graph.microsoft.com/v1.0/me?$select=id,mail,userPrincipalName')
         return Response.json({id:'expected',mail:options.sender||'nartaexpress@hotmail.com'});
       if(url==='https://graph.microsoft.com/v1.0/me/sendMail'){
+        assert.equal(archives.length,1,'The exact invoice must be archived before email submission.');
         assert.equal(init.headers.Authorization,'Bearer stub-token');
         messages.push(JSON.parse(init.body));
         if(options.dropped)throw Error('Simulated disconnect');
@@ -86,7 +93,7 @@ function setup(options={}){
       method:'POST',headers:{origin,Authorization:'Bearer fake-owner','Content-Type':'application/json'},body:JSON.stringify(body)}),deps);
     return (await res.json()).status;
   }
-  return {send,messages,claims,finishes,calls};
+  return {send,messages,claims,finishes,calls,archives};
 }
 test('exact reviewed packet, fixed FirstLine address and saved Sent Items, charging only a separate carrier expense',async()=>{
   for(const treatment of ['records','included','reimburse']){
@@ -96,6 +103,7 @@ test('exact reviewed packet, fixed FirstLine address and saved Sent Items, charg
     const {loadId,approved,pdf,...manifest}=body;
     assert.deepEqual(f.claims,[{p_actor:owner,p_load_id:loadId,p_packet:manifest}]);
     assert.deepEqual(f.finishes,['accepted']);
+    assert.deepEqual(f.archives,[{p_actor:owner,p_load_id:loadId,p_claim_id:id(7),p_pdf:pdf}]);
     assert.equal(f.messages.length,1);
     const [{message,saveToSentItems}]=f.messages;
     assert.equal(saveToSentItems,true);
@@ -108,6 +116,17 @@ test('exact reviewed packet, fixed FirstLine address and saved Sent Items, charg
     assert.equal(message.body.content.includes('not been added again'),treatment==='included');
     assert.equal(await f.send(body),'sending');
     assert.equal(f.messages.length,1);
+  }
+});
+test('a failed or uncertain invoice archive never calls the mail provider',async()=>{
+  const body=await example();
+  for(const options of [{archive:false},{archiveDropped:true}]){
+    const f=setup(options);
+    assert.equal(await f.send(body),'retry');
+    assert.equal(f.archives.length,1);
+    assert.equal(f.messages.length,0);
+    assert.deepEqual(f.finishes,['retry']);
+    assert.ok(f.calls.every(url=>!url.startsWith('https://graph.microsoft.com/')&&!url.startsWith('https://login.microsoftonline.com/')));
   }
 });
 test('rejects tampering with the packet, routing, payer, totals and receipt identifiers before reserving a send',async()=>{

@@ -41,7 +41,7 @@ function InvoiceRequest({load,trip,draft,onInvoice,tracking,billing}){
     return ()=>{live=false;};
   },[client,load.id,attempt]);
   // The inbox only preloads recent drafts. The invoice screen reads this load by ID.
-  const mainAction=onInvoice&&status!=='invoiced';
+  const mainAction=onInvoice;
   const ready=['eligible','retry'].includes(status)&&trip.completed;
   async function send(){
     if(!ready||lock.current)return;
@@ -59,7 +59,7 @@ function InvoiceRequest({load,trip,draft,onInvoice,tracking,billing}){
   const canCheck=['sending','unavailable','uncertain','review'].includes(status);
   return <div className={css.request} data-operator-update-pending={status==='submitting'||undefined}>
     {mainAction&&<button className={css.send} type="button" onClick={()=>onInvoice(load.id)}>
-      <InvoiceButtonLabel/>
+      <InvoiceButtonLabel>{status==='invoiced'?'Open invoice':'Generate invoice'}</InvoiceButtonLabel>
     </button>}
     {showDraft&&<small>{draft.deliveries.total}/{draft.deliveries.total} deliveries verified · Ready to review</small>}
     <details className={css.moreInvoice} open={(!mainAction||!['eligible','retry'].includes(status))||undefined}>
@@ -75,7 +75,6 @@ function InvoiceRequest({load,trip,draft,onInvoice,tracking,billing}){
         <rect x="2.5" y="4.5" width="19" height="15" rx="3"/><path d="m3 6 9 7 9-7"/>
       </svg>{status==='submitting'?'Requesting…':'Request invoice'}</button>}
     {canCheck&&<button type="button" onClick={()=>recheck(n=>n+1)}>Check status</button>}
-    {draft&&onInvoice&&status==='invoiced'&&<button type="button" onClick={()=>onInvoice(load.id)}>View invoice record</button>}
     </details>
   </div>;
 }
@@ -100,7 +99,9 @@ export default function CompanyTripProgress({load,route,trip,draft,onInvoice,bil
       <span aria-hidden="true">{step.done?'✓':i+1}</span><b>{step.label}</b>
       <small>{i===current&&step.note==='Upcoming'?'Next stop':step.note}</small>
     </li>)}</ol>:<p>Stop details unavailable.</p>}
-    {filedInvoice||(!billed&&load.billing_channel==='FIRSTLINE_FACTORED'&&trip.completed&&
-      <InvoiceRequest load={load} tracking={tracking} trip={trip} draft={draft} onInvoice={onInvoice} billing={billing}/>)}
+    {filedInvoice||(load.billing_channel==='FIRSTLINE_FACTORED'&&trip.completed&&
+      (billed&&onInvoice?<div className={css.request}>
+        <button className={css.send} type="button" onClick={()=>onInvoice(load.id)}><InvoiceButtonLabel>Open invoice</InvoiceButtonLabel></button>
+      </div>:<InvoiceRequest load={load} tracking={tracking} trip={trip} draft={draft} onInvoice={onInvoice} billing={billing}/>))}
   </section>;
 }

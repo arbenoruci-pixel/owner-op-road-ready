@@ -9,6 +9,7 @@ import InvoiceRateUpload from './InvoiceRateUpload.jsx';
 import {deliveryState} from './companyBilling.js';
 import FirstLineDelivery,{deliveryTone} from './FirstLineDelivery.jsx';
 import InvoiceWizard,{RateEvidence} from './InvoiceWizard.jsx';
+import SavedInvoiceActions from './SavedInvoiceActions.jsx';
 import {invoiceReview,withOfficeBilling} from './officeInvoices.js';
 import {invoiceSteps,invoiceDay,completedDeliveryDay,finalProofsMatch} from './invoiceSteps.js';
 import css from './invoiceReview.module.css';
@@ -219,9 +220,14 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     {blocked&&!recorded&&!preview&&<p className={css.notice}>Refresh to verify billing. Check Sent Items before preparing this invoice.</p>}
     {filed&&<>
       {!recorded&&<p className={css.notice}>An invoice PDF is already on this load. Check Hotmail Sent Items and your inbox for a FirstLine receipt or an Undeliverable notice before updating Billing.</p>}
-      {invoices.map(doc=><button className={css.primary} type="button" key={doc.id} disabled={busy}
-        onClick={e=>viewInvoice(e,doc)}>{invoices.length===1?'View existing invoice':'View '+doc.file_name}</button>)}
+      {invoices.map(doc=><SavedInvoiceActions key={[doc.id,doc.sha256,draft.officeBilling?.revision,delivery].join(':')}
+        client={client} load={load} doc={doc} billing={draft.officeBilling} busy={busy} single={invoices.length===1}
+        onView={e=>viewInvoice(e,doc)}/>)}
     </>}
+    {recorded&&!filed&&load&&!source.error&&!refreshing&&<div className={css.notice}>
+      <p>The invoice PDF is not saved on this load. Open the original email in Hotmail to retrieve its attachment.</p>
+      <a href="https://outlook.live.com/mail/0/inbox" target="_blank" rel="noopener noreferrer">Open Hotmail</a>
+    </div>}
     {ready&&<InvoiceWizard key={version} onView={show} client={client} draft={draft} load={load} documents={documents} ratecon={ratecon} onRefresh={onRefresh}/>}
     {!ready&&<>
     {work&&ratecon&&<div className={css.savedFile} data-pending={needsRate||undefined} role="status">

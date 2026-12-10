@@ -172,34 +172,36 @@ async function scenario(browser,width,existing=false){
     await tap(/Load #007314/);
     await page.getByText('Load documents',{exact:true}).waitFor();
     const progress=page.getByRole('region',{name:'Trip progress',exact:true});
-    const generate=progress.getByRole('button',{name:'Generate invoice',exact:true});
+    const generate=progress.getByRole('button',{name:filed?'Open invoice':'Generate invoice',exact:true});
     await generate.waitFor();
     await generate.locator('svg[aria-hidden="true"] path').first().waitFor({state:'attached'});
     const [r,g,b]=await generate.evaluate(el=>getComputedStyle(el).backgroundColor.match(/[\d.]+/g).map(Number));
-    assert.ok(b>r&&b>g,'Generate invoice must remain the blue primary action.');
+    assert.ok(b>r&&b>g,'The invoice action must remain the blue primary action.');
     if(filed){
       await page.getByText('Check submission',{exact:true}).waitFor();
-      await progress.getByText(/Opens the existing invoice PDF/i).waitFor();
+      await progress.getByText('View the saved invoice, documents and FirstLine status.',{exact:true}).waitFor();
+      await progress.getByRole('button',{name:'View invoice PDF',exact:true}).waitFor();
       assert.equal(await progress.getByText('Email the office',{exact:true}).count(),0);
       assert.equal(await progress.locator('button').filter({hasText:'Request invoice'}).count(),0);
       await fits();
     }
     if(existing==='late')docs.push(invoice);
-    await generate.tap();
+    if(existing==='no-draft')await progress.getByRole('button',{name:'View invoice PDF',exact:true}).tap();
+    else await generate.tap();
     if(filed||existing==='late'){
-      if(!filed)await tap('View existing invoice');
+      if(existing!=='no-draft')await tap('View existing invoice');
       const viewer=page.getByRole('dialog');
       const download=viewer.getByRole('link',{name:'Download',exact:true});
       await download.waitFor();
       assert.equal(await download.getAttribute('download'),invoice.doc.file_name);
       await viewer.getByRole('button',{name:'Close',exact:true}).tap();
       await viewer.waitFor({state:'hidden'});
-      if(filed)await generate.waitFor();
+      if(existing==='no-draft')await generate.waitFor();
       for(const action of ['Add rate con','Update invoice','Send to FirstLine','Request invoice'])assert.equal(await button(action).count(),0);
       assert.deepEqual(writes,[]);
       assert.deepEqual(unexpected,[]);
       office.check();
-      console.log('PASS Generate invoice opens the saved PDF safely, '+existing+', '+width+'px.');
+      console.log('PASS Existing invoice opens the saved PDF safely, '+existing+', '+width+'px.');
       return;
     }
     await page.getByText(lastPod?'0 of 1 verified':'1 of 1 verified',{exact:true}).waitFor();

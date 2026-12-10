@@ -123,6 +123,14 @@ export async function handlePacketSend(req,deps){
     }catch{/* No automatic retry after a missing receipt. */}
     return result('review');
   }
+  // Keep the exact reviewed bytes before calling the mail provider. The copy
+  // stays private/non-current until the accepted send is committed; refusals
+  // therefore keep the existing retry rules and never create another invoice.
+  try{
+    const stored=await call('rr_company_packet_store',{p_actor:owner,p_load_id:loadId,
+      p_claim_id:job.claim_id,p_pdf:pdf});
+    if(stored!==true)return finish('retry');
+  }catch{return finish('retry');}
   let token;
   try{token=await officeAccessToken(call,deps);}catch{return finish('retry');}
   let response;

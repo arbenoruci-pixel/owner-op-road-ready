@@ -59,3 +59,9 @@
 .body [data-tone=red],.list .card small[data-delivery=failed]{color:var(--ir-red)}
 .list .card small[data-delivery=pending]{color:var(--ir-amber)}
 .list .card small[data-delivery=received]{color:var(--ir-green)}
+.body .savedInvoice,.body .savedEmail{display:grid;gap:10px;min-width:0}
+.body .savedEmail{padding:12px;border:1px solid var(--ir-line);border-radius:12px;background:var(--ir-low)}
+.body .savedEmail label{display:grid;gap:5px;font-size:13px;color:var(--ir-muted)}
+.body .savedEmail input{padding:9px;border:1px solid var(--ir-line);border-radius:8px;background:var(--ir-bg);color:var(--ir-text)}
+.body .savedEmail a,.body .notice a{color:var(--ir-blue);font-weight:700;min-height:44px;display:flex;align-items:center}
+.body .notice p{margin:0 0 6px}
