@@ -6,6 +6,7 @@ import {isDocumentParty} from '../../packages/smart-reader-core/src/fieldGuards.
 import {rateHeading} from '../../packages/smart-reader-core/src/rateVocabulary.js';
 import {parseScotlynnRate} from './scotlynnRateLayout.js';
 import {parseTqlRate} from './tqlRateLayout.js';
+import {parseEchoRate} from './echoRateLayout.js';
 
 const clean=v=>String(v??'').replace(/\s+/g,' ').trim();
 const canonical=v=>clean(v).toLowerCase();
@@ -56,8 +57,12 @@ function validated(field,value,verified=false){
       return cents>0?Math.floor(cents/100)+'.'+String(cents%100).padStart(2,'0'):'';
     }catch{return '';}
   }
-  if(field==='loadNumber'||field==='pu'||field==='del')
+  if(field==='loadNumber')
     return text.length<=120&&number.test(text)&&!/^\d{1,4}[/.\-]\d{1,2}[/.\-]\d{1,4}$/.test(text)?text:'';
+  if(field==='pu'||field==='del'){
+    const refs=text.split(/,\s*/);
+    return text.length<=200&&refs.length<=8&&refs.every(ref=>number.test(ref)&&!/^\d{1,4}[/.\-]\d{1,2}[/.\-]\d{1,4}$/.test(ref))?text:'';
+  }
   if(field==='brokerEmail')return /^[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}$/i.test(text)&&!blockedMail.test(text)?text.toLowerCase():'';
   if(field==='brokerPhone')return /^(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}(?:\s*(?:x|ext\.?)\s*\d+)?$/i.test(text)?text:'';
   if(field.endsWith('Window'))return text.length<=150&&/\d/.test(text)&&!/[\$@]|\b(?:penalty|fee|deduct|per mile)\b/i.test(text)?text:'';
@@ -123,9 +128,9 @@ export async function rateLayoutIndex(pages){
   const readings=pages.flatMap((p,i)=>(p.observations||[]).map(o=>({o,page:p.number??i+1})));
   if(readings.some(({o})=>!Array.isArray(o.lines)||o.lines.length>1500))return null;
   const lines=readings.flatMap(({o})=>o.lines.map(l=>clean(l.text)));
-  const tql=parseTqlRate(pages);
-  if(tql?.invalidDocument)return null;
-  if((!tql&&!lines.some(s=>rateHeading.test(s)||/^(?:carrier )?(?:load (?:and|&) rate confirmation|load tender|rate sheet)$/i.test(s)))||
+  const tql=parseTqlRate(pages),echo=parseEchoRate(pages);
+  if(tql?.invalidDocument||echo?.invalidDocument)return null;
+  if((!tql&&!echo&&!lines.some(s=>rateHeading.test(s)||/^(?:carrier )?(?:load (?:and|&) rate confirmation|load tender|rate sheet)$/i.test(s)))||
      lines.some(s=>/^(?:(?:freight |tax )?invoice(?:$|\s*(?:no\b|#))|(?:straight )?bill of lading$|proof of delivery$|fuel receipt$)/i.test(s)))return null;
   const best=bestBayRate(pages);
   if(best?.invalidDocument)return null;
@@ -142,6 +147,13 @@ export async function rateLayoutIndex(pages){
     for(const field of 'broker loadNumber gross brokerEmail brokerPhone pickup delivery pickupPlace deliveryPlace pickupWindow deliveryWindow pu del'.split(' ')){
       const value=validated(field,tql[field]);
       if(value)cells.push({field,where:[0,'tql-matching-po-v1',field],value});
+    }
+  }
+  if(echo){
+    cells.length=0;
+    for(const field of 'broker loadNumber gross brokerEmail brokerPhone pickup delivery pickupPlace deliveryPlace pickupWindow deliveryWindow pu del'.split(' ')){
+      const value=validated(field,echo[field]);
+      if(value)cells.push({field,where:[0,'echo-native-stops-v1',field],value});
     }
   }
   if(lines.some(s=>/^Scotlynn USA Division\b/i.test(s))){

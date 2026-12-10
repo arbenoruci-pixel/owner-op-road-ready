@@ -5,6 +5,7 @@ import CompanyDocumentViewer from './CompanyDocumentViewer.jsx';
 import {rateReviewPage} from './rateReviewPage.js';
 import {dispatchDraft,dispatchDrivers,sendRate,stopFromReading,terms,zones} from './companyRateDispatch.js';
 import {reviewWithLayout,reviewedLayout,confirmAssignment} from './companyRateLayouts.js';
+import {rateSuggestionsForForm} from './companyRateSuggestions.js';
 import s from './companyRateImport.module.css';
 
 function Field({label,name,value,area=false,...props}){
@@ -34,8 +35,9 @@ function Stop({prefix,stop,title,children,updateContact}){
   </div>;
 }
 
-function PageCheck({client,ownerId,file,pages,onWorking,disabled}){
+function PageCheck({client,ownerId,file,pages,onWorking,onApply,disabled}){
   const [page,setPage]=useState(()=>rateReviewPage(pages)),[checks,setChecks]=useState({}),[busy,setBusy]=useState(false);
+  const [applied,setApplied]=useState({});
   const active=useRef(null),result=checks[page];
   const checked=result?.completed===true,lookingUp=result===undefined;
   // On open or page selection, look up saved checks without requesting AI.
@@ -90,6 +92,15 @@ function PageCheck({client,ownerId,file,pages,onWorking,disabled}){
       {result?.suggestions?.map(({key,label,value,quote},i)=><div className={s.evidence} key={key+i}>
         <strong>{label}{quote!==value?' · '+value:''}</strong><p>Page {page} · “{quote}”</p>
       </div>)}
+      {!!result?.suggestions?.length&&<>
+        <button type="button" disabled={disabled||busy} onClick={()=>{
+          const count=onApply(result.suggestions,pages[page-1]);
+          setApplied(previous=>({...previous,[page]:count
+            ?'Filled '+count+' empty '+(count===1?'field':'fields')+'. Review the suggestions against the PDF before assigning.'
+            :'No supported empty fields to fill. Existing values and your edits were kept. Review the suggestions above.'}));
+        }}>Use suggestions in empty fields</button>
+        {applied[page]&&<p role="status">{applied[page]}</p>}
+      </>}
     </div>
     <details><summary>Text from page {page}</summary><pre>{pages[page-1]}</pre></details>
   </div>;
@@ -103,6 +114,7 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
   const [receipt,setReceipt]=useState(null),[confirmed,setConfirmed]=useState(null);
   const [phase,setPhase]=useState(''),[error,setError]=useState('');
   const chooser=useRef(null),next=useRef(0),active=useRef(null),top=useRef(null);
+  const formRef=useRef(null),edited=useRef(new Set());
   const drivers=dispatchDrivers(operators,ownerId);
   const pickup=data&&stopFromReading(data,'pickup'),delivery=data&&stopFromReading(data,'delivery');
   const contactStops=data&&[{...pickup,key:'pickup'},...extra,{...delivery,key:'delivery'}].map(
@@ -113,8 +125,25 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
   useEffect(()=>()=>active.current?.abort(),[]);
   function reset(){
     active.current?.abort();active.current=null;
+    edited.current.clear();
     setFile(null);setData(null);setSourceNames([]);setError('');setPhase('');setWorking(false);setDriver('');
     setExtra([]);setContacts({});setPreview(false);setReceipt(null);setConfirmed(null);
+  }
+  function applySuggestions(suggestions,text){
+    const form=formRef.current;
+    if(!form||phase||!data||data.invalidDocument)return 0;
+    const current=Object.fromEntries(new FormData(form));
+    const patch=rateSuggestionsForForm(suggestions,text,current,{edited:edited.current,hasExtraStops:extra.length>0,allowTotal:!data.uncertainTotal});
+    let count=0;
+    for(const [name,value] of Object.entries(patch)){
+      const field=form.elements.namedItem(name);
+      if(!field||field.disabled||field.value.trim()||edited.current.has(name))continue;
+      field.value=value;
+      edited.current.add(name);
+      if(name==='pickupPlace'||name==='deliveryPlace')updateContact(name.replace('Place',''),{place:value,arrivalNotifyEmail:''});
+      count++;
+    }
+    return count;
   }
   function makeStop(stop){return {...stop,key:'extra'+next.current++};}
   async function open(inputs){
@@ -181,8 +210,9 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
       {data&&!data.invalidDocument&&!receipt&&<>
         {!!data.layoutFields?.length&&<p role="status">Company layout matched. MyLoad filled {data.layoutFields.length} more {data.layoutFields.length===1?'field':'fields'} from this PDF.</p>}
         <p>Compare the details with the original. Check each stop, rate and appointment before assigning.</p>
-        {data.identifiedRate&&<PageCheck key={ownerId} ownerId={ownerId} client={client} file={file} pages={data.pageText} onWorking={setWorking} disabled={!!phase}/>}
-        <form onSubmit={e=>e.preventDefault()}>
+        {data.identifiedRate&&<PageCheck key={ownerId} ownerId={ownerId} client={client} file={file} pages={data.pageText} onWorking={setWorking} onApply={applySuggestions} disabled={!!phase}/>}
+        <form ref={formRef} onSubmit={e=>e.preventDefault()} onInput={e=>{if(e.target.name)edited.current.add(e.target.name);}}
+          onChange={e=>{if(e.target.name)edited.current.add(e.target.name);}}>
           <fieldset disabled={!!phase}>
             <div className={s.block}>
               <strong>Load details</strong>
