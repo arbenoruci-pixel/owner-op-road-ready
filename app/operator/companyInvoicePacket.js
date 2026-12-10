@@ -222,8 +222,16 @@ export async function buildCompanyInvoicePacket(input){
   pdf.setTitle(subject);
   pdf.setAuthor('Narta Express LLC');
   pdf.setSubject('Invoice '+number+' | '+date+' | USD cents '+amounts.totalCents);
+  pdf.setCreationDate(new Date(date+'T12:00:00Z'));
+  pdf.setModificationDate(new Date(date+'T12:00:00Z'));
   await addInvoice(pdf,load,number,date,amounts);
+  // Keep the invoice and each reviewed document as real, separate files for
+  // Outlook drafts. The combined packet remains available for direct sending.
+  const invoiceFile=new File([await pdf.save()],number+'-Invoice.pdf',{type:'application/pdf'});
+  const attachments=[{id:'invoice',kind:'invoice',label:'Invoice',required:true,file:invoiceFile,
+    pageCount:pdf.getPageCount(),sha256:await sha256(await invoiceFile.arrayBuffer())}];
   const included=new Set(),correctedIds=[];
+  let proofIndex=0,receiptIndex=0;
   for(const doc of selected){
     const {file,corrected,revision}=await readFile(doc);
     if(!file?.size||typeof corrected!=='boolean'||!Number.isSafeInteger(revision)||revision<0||
@@ -235,14 +243,22 @@ export async function buildCompanyInvoicePacket(input){
       throw Error('A file changed or appears twice. Check the documents.');
     included.add(hash);
     if(corrected)correctedIds.push(doc.id);
+    let pageCount=1;
     if(file.type==='application/pdf'){
       const source=await PDFDocument.load(bytes);
       if(!source.getPageCount())throw Error('A PDF has no pages. Check the documents.');
+      pageCount=source.getPageCount();
       const pages=await pdf.copyPages(source,source.getPageIndices());
       for(const page of pages)pdf.addPage(page);
     }else await addPhoto(pdf,file);
+    const label=doc.kind==='ratecon'?'Rate confirmation':doc.kind==='pod'?'Signed POD '+(++proofIndex):'Lumper receipt '+(++receiptIndex);
+    const extension={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp'}[file.type];
+    if(!extension)throw Error('Choose a supported document file.');
+    const name=number+'-'+label.replaceAll(' ','-')+'.'+extension;
+    attachments.push({id:doc.id,kind:doc.kind,label,pageCount,sha256:hash,
+      file:new File([bytes],name,{type:file.type}),required:false});
   }
   const file=new File([await pdf.save()],number+'.pdf',{type:'application/pdf'});
-  return {file,number,pageCount:pdf.getPageCount(),subject,recipient,correctedIds,
+  return {file,number,pageCount:pdf.getPageCount(),subject,recipient,correctedIds,attachments,
     totalCents:amounts.totalCents,extraCents:amounts.extraCents,podCount};
 }

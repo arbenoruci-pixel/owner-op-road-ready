@@ -51,6 +51,27 @@ test('one invoice, complete rate con, and only approved stop evidence in deliver
   assert.deepEqual(result.correctedIds,[]);
   assert.deepEqual([result.totalCents,result.extraCents,result.podCount],[325000,0,3]);
   assert.deepEqual(await widths(result),[612,400,401,510,520,530,531]);
+  assert.deepEqual(result.attachments.map(item=>[item.id,item.kind]),[
+    ['invoice','invoice'],['R','ratecon'],['P1','pod'],['P2','pod'],['P3','pod'],
+  ]);
+  const invoice=await PDFDocument.load(await result.attachments[0].file.arrayBuffer());
+  assert.equal(invoice.getPageCount(),1,'Standalone invoice excludes rate confirmation and POD pages.');
+  assert.equal(invoice.getTitle(),result.subject);
+  for(const item of result.attachments.slice(1)){
+    const doc=[input.ratecon,...input.documents].find(doc=>doc.id===item.id);
+    const original=await input.readFile(doc);
+    assert.deepEqual(new Uint8Array(await item.file.arrayBuffer()),new Uint8Array(await original.file.arrayBuffer()));
+    assert.equal(item.sha256,doc.sha256);
+  }
+});
+
+test('reopening unchanged reviewed documents produces the same invoice attachment for draft reuse',async()=>{
+  const input=await fixture();
+  const first=await build(input),second=await build(input);
+  assert.equal(first.attachments[0].sha256,second.attachments[0].sha256);
+  const invoice=await PDFDocument.load(await first.attachments[0].file.arrayBuffer(),{updateMetadata:false});
+  assert.equal(invoice.getCreationDate().toISOString(),'2026-11-24T12:00:00.000Z');
+  assert.equal(invoice.getModificationDate().toISOString(),'2026-11-24T12:00:00.000Z');
 });
 
 test('deduplicates explicitly shared proof and identifies reviewed scan revisions',async()=>{
