@@ -1,4 +1,4 @@
-import { MAX_PHOTO_PAGES, MAX_POD_PHOTO_PAGES, photoPagesToPdf } from '../../scripts/v110328/scanIntake.js';
+import { MAX_PHOTO_PAGES, MAX_POD_PHOTO_PAGES, checkCancelled, photoPagesToPdf } from '../../scripts/v110328/scanIntake.js';
 import { MAX_BOL_BYTES } from './pickupBol.js';
 
 const EXPORT_SETTINGS = [
@@ -8,7 +8,7 @@ const EXPORT_SETTINGS = [
   { longEdge: 1550, quality: .76 },
 ];
 
-async function fitPage(page, budget, purpose) {
+async function fitPage(page, budget, purpose, signal) {
   const adaptive = purpose === 'pod';
   if (page.file.size <= budget) return page;
 
@@ -25,6 +25,7 @@ async function fitPage(page, budget, purpose) {
     const longEdge = Math.max(image.naturalWidth, image.naturalHeight);
     let drawnEdge = 0;
     async function encode(edge, quality) {
+      checkCancelled(signal);
       if (edge !== drawnEdge) {
         const scale = Math.min(1, edge / longEdge);
         canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
@@ -81,7 +82,8 @@ async function fitPage(page, budget, purpose) {
   }
 }
 
-export async function buildPodScanPdf(pages, loadLabel = '', purpose = 'pod') {
+export async function buildPodScanPdf(pages, loadLabel = '', purpose = 'pod', signal) {
+  checkCancelled(signal);
   const label = purpose === 'maintenance' ? 'receipt' : purpose === 'bol' ? 'BOL' : 'POD';
   const maxBytes = purpose === 'bol' ? MAX_BOL_BYTES : 3 * 1024 * 1024;
   const tooLarge = `The complete ${label} exceeds ${purpose === 'bol' ? '2.9 MB' : '3 MiB'}. Retake photos against a plain background in good light or choose a smaller PDF containing all pages.`;
@@ -113,7 +115,8 @@ export async function buildPodScanPdf(pages, loadLabel = '', purpose = 'pod') {
   let remaining = maxBytes - pdfOverhead;
   for (const [position, index] of order.entries()) {
     const budget = Math.floor(remaining / (order.length - position));
-    const page = await fitPage(images[index], budget, purpose);
+    checkCancelled(signal);
+    const page = await fitPage(images[index], budget, purpose, signal);
     images[index] = page;
     remaining -= page.file.size;
     if (remaining < -pdfOverhead) throw new Error(tooLarge);

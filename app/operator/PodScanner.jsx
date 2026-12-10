@@ -10,7 +10,7 @@ import {MAX_PHOTO_PAGES, MAX_POD_PHOTO_PAGES, MAX_POD_SOURCE_BYTES, PHOTO_ACCEPT
 import {buildPodScanPdf} from './podScanPdf.js';
 import {buildPickupScanParts, preparePickupFiles} from './pickupBol.js';
 import {rememberReceiptPhotos,rememberReceiptPhotoSource} from './maintenanceReceiptPhotos.js';
-import {uploadReviewedPod} from './podUpload.js';
+import {prepareReviewedPod, uploadReviewedPod} from './podUpload.js';
 import css from './podScanner.module.css';
 
 export async function prepareReceiptImage(file) {
@@ -101,6 +101,22 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     element.showModal();
     return () => { mounted.current = false; element.close(); };
   }, []);
+
+  // Prepare only local bytes while the driver reviews the POD. Upload still
+  // requires the tap, and a changed page order or crop gets a fresh PDF.
+  useEffect(() => {
+    if (purpose !== 'pod' || view !== 'pages' || !pages.length) return;
+    const timer = setTimeout(() => {
+      void prepareReviewedPod(reviewedPdf, pages, signal => buildPodScanPdf(pages, loadLabel, purpose, signal)).catch(() => {});
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+      if (!submitting.current && reviewedPdf.current?.pages === pages && !reviewedPdf.current.ready) {
+        reviewedPdf.current.controller?.abort();
+        reviewedPdf.current = null;
+      }
+    };
+  }, [pages, loadLabel, purpose, view]);
 
   async function run(message, action) {
     if (working.current) return false;
@@ -266,7 +282,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     submitting.current = true;
     try {
       const saved = await run(submitStatus, () => continuous ? savePickupBatch(continueScanning) : uploadReviewedPod(
-        reviewedPdf, pages, () => buildPodScanPdf(pages, loadLabel, purpose),
+        reviewedPdf, pages, signal => buildPodScanPdf(pages, loadLabel, purpose, signal),
         file => {
           if (!mounted.current) return;
           if (receipt) rememberReceiptPhotos(file, pages.map(page => {

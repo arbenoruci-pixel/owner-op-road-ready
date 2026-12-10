@@ -39,9 +39,9 @@ export async function capturePodUploads(context) {
     window.fixturePodBodies=new Map();
     window.fetch=function(resource,init) {
       if (init?.body instanceof Blob && init.method==='POST'
-          && new URL(resource,location.href).href===location.origin+'/api/operator/pod/commit-upload') {
+          && ['/api/operator/pod/commit-upload','/api/operator/pod/save-assigned'].includes(new URL(resource,location.href).pathname)) {
         const headers=new Headers(init.headers);
-        const key=JSON.stringify([headers.get('x-upload-id'),headers.get('x-stop-key')]);
+        const key=JSON.stringify([headers.get('x-request-id') || headers.get('x-upload-id'),headers.get('x-stop-key')]);
         window.fixturePodBodies.set(key,init.body);
       }
       return send.apply(this,arguments);
@@ -52,7 +52,7 @@ export async function capturePodUploads(context) {
 export async function podUploadBytes(req) {
   const bytes=req.postDataBuffer();
   if (bytes!==null) return bytes;
-  const key=JSON.stringify([await req.headerValue('x-upload-id'),await req.headerValue('x-stop-key')]);
+  const key=JSON.stringify([await req.headerValue('x-request-id') || await req.headerValue('x-upload-id'),await req.headerValue('x-stop-key')]);
   const captured=await req.frame().evaluate(async key=>{
     const body=window.fixturePodBodies.get(key);
     window.fixturePodBodies.delete(key);
@@ -212,6 +212,7 @@ export async function visit(browser, viewport, options = {}) {
       case 'rr_lease_driver_route':
         data = req.postDataJSON().p_load_id === deliveredLoadId ? historyStops : stops;
         break;
+      case 'rr_pod_delivery_outcomes': data=[]; break;
       case 'rr_driver_stop_mail_receipts': data=[]; break;
       case 'rr_driver_open_terminal_loads': data=[]; break;
       case 'rr_driver_notices': data = {items:[],total:0}; break;

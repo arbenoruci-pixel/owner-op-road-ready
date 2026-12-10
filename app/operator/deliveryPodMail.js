@@ -33,8 +33,8 @@ export async function emailUploadedPod(client,load,stop,result,recipient){
 }
 
 export function podEmailMessage(status){
-  if(status==='accepted')return 'Broker email submitted';
-  if(status==='already')return 'POD already sent to broker';
+  if(status==='accepted')return 'POD submitted to Outlook. Broker receipt is unconfirmed.';
+  if(status==='already')return 'A previous POD submission is on file. Check broker receipt.';
   if(['review','unknown','sending','preparing'].includes(status))return 'Check broker email status before resending';
   if(status==='manual')return 'No new email sent. Review the saved POD';
   if(status==='missing')return 'No broker email assigned. Contact dispatch';

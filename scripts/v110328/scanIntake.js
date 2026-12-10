@@ -63,7 +63,7 @@ export function validCorners(points) {
 export async function photoPagesToPdf(pages, name = 'scanned-document.pdf') {
   if (!pages.length) throw new Error('Add a page first.');
   const encoder = new TextEncoder(), chunks=[], offsets=[0]; let length=0;
-  const append = value => {const bytes=typeof value==='string'?encoder.encode(value):value;chunks.push(bytes);length+=bytes.length;};
+  const append = value => {const bytes=typeof value==='string'?encoder.encode(value):value;chunks.push(bytes);length+=bytes.size ?? bytes.length;};
   const object = (id, parts) => {offsets[id]=length;append(`${id} 0 obj\n`);for(const part of parts)append(part);append('\nendobj\n');};
   append('%PDF-1.4\n');
   object(1,['<< /Type /Catalog /Pages 2 0 R >>']);
@@ -71,10 +71,10 @@ export async function photoPagesToPdf(pages, name = 'scanned-document.pdf') {
   for(let i=0;i<pages.length;i++) {
     const {file,width,height}=pages[i];
     if(file.type!=='image/jpeg'||!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1)throw new Error('A document page could not be prepared.');
-    const id=3+i*3,w=612,h=+(w*height/width).toFixed(3),bytes=new Uint8Array(await file.arrayBuffer());
+    const id=3+i*3,w=612,h=+(w*height/width).toFixed(3);
     const draw=`q ${w} 0 0 ${h} 0 0 cm /Im0 Do Q\n`;
     object(id,[`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << /XObject << /Im0 ${id+1} 0 R >> >> /Contents ${id+2} 0 R >>`]);
-    object(id+1,[`<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${bytes.length} >>\nstream\n`,bytes,'\nendstream']);
+    object(id+1,[`<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${file.size} >>\nstream\n`,file,'\nendstream']);
     object(id+2,[`<< /Length ${encoder.encode(draw).length} >>\nstream\n${draw}endstream`]);
   }
   const xref=length;

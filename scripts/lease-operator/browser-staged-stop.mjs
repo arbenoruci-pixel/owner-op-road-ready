@@ -12,7 +12,6 @@ const companyId = '00000000-0000-4000-8000-000000000102';
 const loadId = '00000000-0000-4000-8000-000000000103';
 const brokerEmail = 'booking@example.test';
 const documentId = '00000000-0000-4000-8000-000000000104';
-const uploadId = '00000000-0000-4000-8000-000000000105';
 const fixturePod = Buffer.from('%PDF-1.4\nSynthetic signed POD for delivery 2.\n%%EOF');
 const pickupNote = 'Call shipper at 201-555-0140 at least 30 minutes before arrival for load readiness, the exact pickup address and dock door. No onsite waiting. Possible site: Example Metal, 230 Example Crescent, Cedar Grove, NJ 07009. Booking confirms Cedar Grove only. Pickup is nine pallets, 15,000 lb total, in a 53-foot van. Pickup reference pending.';
 const deliveryNote = 'Call receiver at 507-555-0132 before delivery. Use the receiving entrance and bring the signed bill of lading. If the gate is closed, wait in the marked area and check the posted instructions. Deliver nine pallets and confirm the receiver signature before leaving.';
@@ -68,18 +67,12 @@ async function visit(browser, status, height=812, withQueue=false) {
   await context.route('**/*',async route=>{
     const req=route.request(), url=new URL(req.url()), name=url.pathname.split('/').pop();
     if(url.origin===origin && !url.pathname.startsWith('/api/') && (req.method()==='GET'|| url.pathname.startsWith('/__nextjs')))return route.continue();
-    if(url.origin===origin && req.method()==='POST' && url.pathname==='/api/operator/pod/create-upload'){
-      const file=req.postDataJSON();
-      assert.equal(load.status,'assigned');
-      assert.equal(file.loadId,loadId);
-      assert.equal(file.fileName,'delivery-2.pdf');
-      assert.equal(file.byteSize,fixturePod.length);
-      requests.push({name:'reserve-pod',loadId});
-      return route.fulfill({json:{uploadId}});
-    }
-    if(url.origin===origin && req.method()==='POST' && url.pathname==='/api/operator/pod/commit-upload'){
+    if(url.origin===origin && req.method()==='POST' && url.pathname==='/api/operator/pod/save-assigned'){
       const selected=stops[2];
-      assert.equal(await req.headerValue('x-upload-id'),uploadId);
+      assert.equal(load.status,'assigned');
+      assert.equal(await req.headerValue('x-load-id'),loadId);
+      assert.ok(await req.headerValue('x-request-id'));
+      assert.equal(decodeURIComponent(await req.headerValue('x-file-name')),'delivery-2.pdf');
       assert.equal(await req.headerValue('x-stop-key'),selected.key);
       assert.equal(await req.headerValue('content-type'),'application/pdf');
       assert.deepEqual(await podUploadBytes(req),fixturePod);
@@ -288,7 +281,7 @@ async function stagedDocument(browser,kind) {
       await panel.locator('input[type="file"]').setInputFiles({name:'delivery-2.pdf',mimeType:'application/pdf',buffer:fixturePod});
       await button(panel,'Upload POD').click();
       await page.getByRole('complementary',{name:'POD upload receipt'}).getByText('POD received · Delivery 2').waitFor();
-      assert.deepEqual(requests.slice(1),[{name:'reserve-pod',loadId},{name:'commit-pod',stop:target.key}]);
+      assert.deepEqual(requests.slice(1),[{name:'commit-pod',stop:target.key}]);
       assert.deepEqual(stops.filter(s=>s.pods.length).map(s=>s.key),[target.key]);
     }
     check();

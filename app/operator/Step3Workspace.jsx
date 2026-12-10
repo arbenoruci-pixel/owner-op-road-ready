@@ -2,7 +2,7 @@
 import React,{useEffect,useState,useRef} from 'react';
 import {flushSync} from 'react-dom';
 import {trackPodUpload} from './operatorUpdate.js';
-import {confirmedPodMessage, podUploadMessage, sendReservedPod} from './podUpload.js';
+import {confirmedPodMessage, podUploadMessage, sendReservedPod, uploadAssignedPod} from './podUpload.js';
 import PilotRateconReview, {PdfDialog} from './PilotRateconReview.jsx';
 import {usePortalClient} from './PortalSession.jsx';
 import {allRows,rows,loadOriginal,appointment,loadFields,driverSharedDocuments} from './portalData.js';
@@ -93,6 +93,7 @@ function PodUpload({loadId, loadNumber, brokerName, assignedLoad, stop, stopLabe
   const [viewing, setViewing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
+  const [mailPending,setMailPending] = useState(false);
   const [error, setError] = useState('');
   const form = useRef(null);
   const fileInput = useRef(null);
@@ -183,10 +184,10 @@ function PodUpload({loadId, loadNumber, brokerName, assignedLoad, stop, stopLabe
             ...stopHeaders, 'Content-Type':original.type, 'X-Load-Id':loadId, 'X-Request-Id':intent.current.id,
             'X-File-Name':encodeURIComponent(original.name),
           })
+        : loadId ? uploadAssignedPod(api,client,intent.current,loadId,stop?.key)
         : sendReservedPod(intent.current, async requestId => {
             const {uploadId} = await api(client, 'pod/create-upload', {
-              requestId, loadId:loadId || null,
-              ...(loadId ? {} : {broker:broker.trim(), loadNumber:number.trim()}),
+              requestId, loadId:null, broker:broker.trim(), loadNumber:number.trim(),
               fileName:original.name, mimeType:original.type, byteSize:original.size,
             });
             return api(client, 'pod/commit-upload', original, {
@@ -195,8 +196,10 @@ function PodUpload({loadId, loadNumber, brokerName, assignedLoad, stop, stopLabe
           }));
       if (stop && result.stopKey !== stop.key) throw Error('operator_request_failed');
       const receipt = confirmedPodMessage(result, loadId);
+      setScanner(null);
       let message = stop ? receipt + ' · ' + stopLabel : receipt;
       if (brokerUpload && signed) {
+        setMailPending(true);
         // A transport failure cannot undo an acknowledged file. Keep its
         // receipt and offer manual email recovery, never another upload.
         const status=recipient ? await trackPodUpload(emailUploadedPod(client,assignedLoad,stop,result,recipient)) : 'missing';
@@ -210,6 +213,7 @@ function PodUpload({loadId, loadNumber, brokerName, assignedLoad, stop, stopLabe
       throw Error(podUploadMessage(cause));
     } finally {
       lock.current = false;
+      setMailPending(false);
       setBusy(false);
     }
   }
@@ -223,7 +227,6 @@ function PodUpload({loadId, loadNumber, brokerName, assignedLoad, stop, stopLabe
 
   async function uploadScan(reviewedPdf) {
     await sendPod(reviewedPdf);
-    setScanner(null);
   }
 
   const content = <>
@@ -241,16 +244,17 @@ function PodUpload({loadId, loadNumber, brokerName, assignedLoad, stop, stopLabe
           try { selectFile(next); }
           catch (err) { setSent(false); setError(err.message); }
         }}/>
+      {mailPending && <p role="status">POD saved · Submitting broker email…</p>}
       {file ? <>
         <div role="status" className={css.podSelection}>
-          <small>{busy ? 'Uploading POD' : 'Ready to upload'}</small><strong>{file.name}</strong>
+          <small>{mailPending ? 'POD saved' : busy ? 'Uploading POD' : 'Ready to upload'}</small><strong>{file.name}</strong>
           {loadId && <small>{brokerName} · Load #{loadNumber}{stopLabel && ' · ' + stopLabel}</small>}
           {recipient && !fromBol && <small style={{overflowWrap:'anywhere'}}>Email signed POD to {recipient}</small>}
         </div>
         <div data-pod-submit="" className={css.podSubmit}>
           {error && <p ref={errorBox} tabIndex={-1} role="alert" className={css.podError}>{error}</p>}
           <button ref={submitButton} className={css.primary} type="submit" disabled={busy || opening}>
-            {busy ? 'Uploading…' : recipient && !fromBol ? 'Upload & email broker' : 'Upload POD'}
+            {mailPending ? 'Submitting email…' : busy ? 'Uploading…' : recipient && !fromBol ? 'Upload & email broker' : 'Upload POD'}
           </button>
         </div>
         {file.type === 'application/pdf' && <button type="button" ref={viewButton} aria-haspopup="dialog"

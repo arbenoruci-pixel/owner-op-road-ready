@@ -133,3 +133,35 @@ test('a returned original on the assigned load is required before showing a POD 
     return true;
   });
 });
+
+test('assigned POD save authenticates once, reserves by stable request ID and returns the stop-specific commit receipt',async()=>{
+  const loadId=crypto.randomUUID(),requestId=crypto.randomUUID(),uploadId=crypto.randomUUID(),documentId=crypto.randomUUID();
+  const stopKey='f'.repeat(32)+'-1';
+  const calls=[];
+  let auth=0;
+  const handler=operatorHandler('saveAssigned',{
+    url:'https://example.test',key:'public-test-key',clientFactory:()=>({
+      auth:{getUser:async()=>{auth++;return {data:{user:{id:crypto.randomUUID(),email_confirmed_at:'2026-12-09'}}};}},
+      rpc:async(name,args)=>{
+        calls.push(name);
+        if(name==='rr_lease_step2b_create_upload'){
+          assert.equal(args.p_request_id,requestId);assert.equal(args.p_load_id,loadId);
+          assert.equal(args.p_file_name,'POD #1.pdf');assert.equal(args.p_size,9);
+          return {data:{uploadId}};
+        }
+        assert.equal(name,'rr_lease_commit_stop_pod');
+        assert.equal(args.p_upload_id,uploadId);assert.equal(args.p_stop_key,stopKey);
+        assert.equal(Buffer.from(args.p_base64,'base64').toString(),'%PDF-1.5\n');
+        return {data:{documentId,loadId,stopKey,review_status:'PENDING'}};
+      },
+    }),
+  });
+  const headers={Authorization:'Bearer test','Content-Type':'application/pdf','X-Load-Id':loadId,'X-Request-Id':requestId,
+    'X-Stop-Key':stopKey,'X-File-Name':encodeURIComponent('POD #1.pdf')};
+  const request=body=>new Request('https://example.test/api/operator/pod/save-assigned',{method:'POST',headers,body});
+  const result=await handler(request('%PDF-1.5\n'));
+  assert.equal(result.status,200);assert.equal((await result.json()).documentId,documentId);assert.equal(auth,1);
+  assert.deepEqual(calls,['rr_lease_step2b_create_upload','rr_lease_commit_stop_pod']);
+  const invalid=await handler(request('garbage'));assert.equal(invalid.status,415);
+  assert.equal(calls.length,2,'Malformed bytes may not create a reservation');
+});
