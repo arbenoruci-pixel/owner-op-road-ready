@@ -142,7 +142,7 @@ async function completedPickup(){
 }
 
 async function deliveryRecovery({uncertain=false}={}){
-  const docs=[],bytes=new Map(),reservations=new Map(),creates=[],commits=[],mailPosts=[],completions=[];
+  const docs=[],bytes=new Map(),reservations=new Map(),commits=[],mailPosts=[],completions=[];
   let missedUpload=false,mailStatus='ready',failedCompletion=false;
   const fixture=await visit(browser,{width:375,height:812},{pickupTools:true,
     configureStops(stops){
@@ -155,19 +155,17 @@ async function deliveryRecovery({uncertain=false}={}){
       if(name==='rr_lease_documents' && req.method()==='GET')return reply(docs);
       if(name==='rr_lease_download_chunk')return reply(bytes.get(req.postDataJSON().p_document_id)?.toString('base64')||'');
       if(name==='rr_driver_stop_mail_receipts')return reply(mailStatus==='accepted'?[{stopKey:deliveryKey,documentId:docs[0]?.id,kind:'pod',status:'accepted',at:now()}]:[]);
-      if(url.origin===origin && url.pathname==='/api/operator/pod/create-upload'){
-        const body=req.postDataJSON();creates.push(body);
+      if(url.origin===origin && url.pathname==='/api/operator/pod/save-assigned'){
+        const headers=req.headers();
+        const payload=req.postDataBuffer();
+        assert.ok(payload?.length);
+        assert.equal(headers['x-stop-key'],deliveryKey);
+        const body={loadId:headers['x-load-id'],fileName:decodeURIComponent(headers['x-file-name']),requestId:headers['x-request-id']};
         assert.equal(body.loadId,loadId);assert.ok(body.requestId);
         let row=reservations.get(body.requestId);
         if(row)assert.deepEqual(row.body,body,'A failed upload keeps its original request and metadata.');
-        else{row={body,uploadId:id(200+reservations.size),documentId:id(300+reservations.size)};reservations.set(body.requestId,row);}
-        return reply({uploadId:row.uploadId});
-      }
-      if(url.origin===origin && url.pathname==='/api/operator/pod/commit-upload'){
-        const uploadId=req.headers()['x-upload-id'];
-        const row=[...reservations.values()].find(item=>item.uploadId===uploadId);
-        assert.ok(row);assert.equal(req.headers()['x-stop-key'],deliveryKey);
-        const payload=req.postDataBuffer();assert.ok(payload?.length);commits.push({uploadId,hash:createHash('sha256').update(payload).digest('hex')});
+        else{row={body,documentId:id(300+reservations.size)};reservations.set(body.requestId,row);}
+        commits.push({requestId:body.requestId,hash:createHash('sha256').update(payload).digest('hex')});
         if(row.body.fileName==='second-POD.png' && !missedUpload){missedUpload=true;return reply({error:'pod_save_failed'},503);}
         if(!docs.some(doc=>doc.id===row.documentId)){
           const doc={...savedFile(Number(row.documentId.slice(-12)),row.body.fileName,'pod',payload),id:row.documentId};docs.push(doc);bytes.set(doc.id,payload);

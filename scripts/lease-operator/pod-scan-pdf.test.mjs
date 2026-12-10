@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {PDFDict, PDFDocument, PDFName, PDFRawStream} from 'pdf-lib';
-import {uploadReviewedPod} from '../../app/operator/podUpload.js';
+import {prepareReviewedPod, uploadReviewedPod} from '../../app/operator/podUpload.js';
 import {buildPodScanPdf} from '../../app/operator/podScanPdf.js';
 import {MAX_PHOTO_PAGES, MAX_POD_PHOTO_PAGES, MAX_POD_SOURCE_BYTES, validateSelection} from '../v110328/scanIntake.js';
 
@@ -169,4 +169,41 @@ test('BOL and maintenance retain their existing eight-page limit', async () => {
   const pages = Array.from({length:9}, (_,i) => page(i+1));
   await assert.rejects(buildPodScanPdf(pages,'TEST','bol'), /Choose between 1 and 8/);
   await assert.rejects(buildPodScanPdf(pages,'TEST','maintenance'), /Choose between 1 and 8/);
+});
+
+test('review prepares local bytes once and a tap joins the same export', async () => {
+  const cache = {current:null};
+  const pages = [page(1)];
+  const pdf = await buildPodScanPdf(pages);
+  let finish, sends = 0;
+  const prepared = prepareReviewedPod(cache, pages, () => new Promise(resolve => { finish = resolve; }));
+  await Promise.resolve();
+  const upload = uploadReviewedPod(cache, pages, () => assert.fail('duplicate PDF build'), file => {
+    sends++;
+    assert.equal(file, pdf);
+  });
+  assert.equal(sends, 0);
+  finish(pdf);
+  await Promise.all([prepared, upload]);
+  assert.equal(sends, 1);
+});
+
+test('a retake cancels outdated preparation and cannot clear the corrected PDF', async () => {
+  const cache = {current:null};
+  const stale = prepareReviewedPod(cache, [page(1)], signal => new Promise((_, reject) => {
+    signal.addEventListener('abort', () => reject(Error('retaken')), {once:true});
+  }));
+  await Promise.resolve();
+  const updated = [page(2)];
+  const fresh = prepareReviewedPod(cache, updated, () => buildPodScanPdf(updated));
+  await assert.rejects(stale, /retaken/);
+  const pdf = await fresh;
+  await uploadReviewedPod(cache, updated, () => assert.fail('lost fresh PDF'), file => assert.equal(file,pdf));
+});
+
+test('the PDF can embed reviewed photo blobs without buffering each JPEG on the main thread', async () => {
+  const reviewed = page(1);
+  reviewed.preview.arrayBuffer = () => assert.fail('unnecessary JPEG byte copy');
+  const pdf = await buildPodScanPdf([reviewed]);
+  assert.equal((await PDFDocument.load(await pdf.arrayBuffer())).getPageCount(), 1);
 });

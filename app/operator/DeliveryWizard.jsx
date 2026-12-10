@@ -5,13 +5,14 @@ import {flushSync} from 'react-dom';
 import {driverSharedDocuments} from './portalData.js';
 import {brokerEmail,stopArrivalTime} from './stopGuide.js';
 import {loadArrivalPodFiles} from './arrivalPods.js';
-import {confirmedPodMessage,podUploadMessage,sendReservedPod} from './podUpload.js';
+import {confirmedPodMessage,podUploadMessage,uploadAssignedPod} from './podUpload.js';
 import {trackPodUpload} from './operatorUpdate.js';
 import {prepareWizardFiles} from './pickupBol.js';
 import {reviewMailRequest} from './stopDocumentReview.js';
 import {deliveryDraft,rememberDelivery} from './deliveryWizard.js';
 import {FiledOriginalPreview} from './PickupBol.jsx';
 import {FileGallery,FileSources} from './WizardDocuments.jsx';
+import PodDeliveryOutcomes from './PodDeliveryOutcomes.jsx';
 import StopWizardSteps from './StopWizardSteps.jsx';
 import ui from './pickupWizard.module.css';
 import filesUI from './pickupWizardFiles.module.css';
@@ -21,7 +22,7 @@ const waiting=status=>['checking','unknown','review','preparing','sending'].incl
 const messages={
   checking:'Checking the broker email and saved POD…',
   ready:'The reviewed files are ready to send.',
-  accepted:'Email submitted to the broker.',
+  accepted:'Outlook accepted the email for sending. Broker receipt is unconfirmed.',
   manual:'POD marked sent by the driver. Email provider submission is not verified.',
   retry:'Email was not submitted. Your POD is saved. Retry the email below.',
   unknown:'Email status is unknown. Check its status before sending another copy.',
@@ -167,14 +168,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   }
   async function save(row){
     const original=row.file;
-    const result=await trackPodUpload(sendReservedPod(row,async requestId=>{
-      const {uploadId}=await requestApi(client,'pod/create-upload',{
-        requestId,loadId:load.id,fileName:original.name,mimeType:original.type,byteSize:original.size,
-      });
-      return requestApi(client,'pod/commit-upload',original,{
-        'Content-Type':original.type,'X-Upload-Id':uploadId,'X-Stop-Key':stop.key,
-      });
-    }));
+    const result=await trackPodUpload(uploadAssignedPod(requestApi,client,row,load.id,stop.key));
     confirmedPodMessage(result,load.id);
     if(result.stopKey!==stop.key || result.orphan || !['PENDING','APPROVED','ALREADY_FILED'].includes(result.review_status))throw Error('operator_request_failed');
     if(!alive.current)return;
@@ -315,6 +309,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
         {!accepted && status==='retry' && <small>Your files are saved. Retrying submits the email without uploading the files again.</small>}
       </>}
     </>}
+    {(summary || step===4) && <PodDeliveryOutcomes key={load.id+stop.key} client={client} loadId={load.id} stopKey={stop.key} revision={status} onChanged={refresh}/>}
     {fileState==='error' && <div className={ui.warn} role="alert">Could not verify the saved POD files.<button type="button" disabled={blocked} onClick={refresh}>Retry loading files</button></div>}
     {error && <div className={ui.warn} role="alert">{error}</div>}
     {preview && <FiledOriginalPreview {...preview} close={()=>setPreview(null)}/>}

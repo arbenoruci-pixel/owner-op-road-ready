@@ -11,7 +11,7 @@ const bolId='00000000-0000-4000-8000-000000000005';
 const podIds=['00000000-0000-4000-8000-000000000101','00000000-0000-4000-8000-000000000102'];
 const recipient='assigned@example.test',cc='driver@example.test';
 const receipts=[], arr=[], confirmations=[];
-let savedBol=null, uploadName='';
+let savedBol=null;
 const now=()=>new Date().toISOString();
 let currentPage;
 try {
@@ -80,9 +80,10 @@ try {
           }
           data={status:receipts.some(r=>r.documentId===id)?'accepted':'ready',recipient};break;
         }
-        case 'create-upload':
-          assert.equal(body.loadId,loadId);uploadName=body.fileName;data={uploadId:'mock-'+podIds.length};break;
-        case 'commit-upload': {
+        case 'save-assigned': {
+          assert.equal(await req.headerValue('x-load-id'),loadId);
+          assert.ok(await req.headerValue('x-request-id'));
+          const uploadName=decodeURIComponent(await req.headerValue('x-file-name'));
           assert.equal(stop.kind,'delivery');
           assert.equal(await req.headerValue('content-type'),'application/pdf');
           assert.deepEqual(await podUploadBytes(req),Buffer.from('%PDF-1.4 Fixture signed '+stop.number));

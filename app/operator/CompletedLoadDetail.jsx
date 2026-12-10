@@ -1,6 +1,7 @@
 'use client';
 
 import React, {useEffect, useRef, useState} from 'react';
+import PodDeliveryOutcomes from './PodDeliveryOutcomes.jsx';
 import {formatDay} from './financials.js';
 import {usePortalClient} from './PortalSession.jsx';
 import {stopArrivalTime} from './stopGuide.js';
@@ -46,7 +47,7 @@ function HistoryFile({file,loadId,driverPreview,label}) {
   </div>;
 }
 
-function StopHistory({load,stops,stop,documents,files,mail,expanded,select,renderIssue,renderTools}) {
+function StopHistory({client,refreshMail,driverPreview,load,stops,stop,documents,files,mail,expanded,select,renderIssue,renderTools}) {
   const type = stop.kind === 'pickup' ? 'Pickup' : 'Delivery';
   const kind = stop.kind === 'pickup' ? 'BOL' : 'POD';
   const place = stopPresentation(load,stop,stops);
@@ -82,12 +83,13 @@ function StopHistory({load,stops,stop,documents,files,mail,expanded,select,rende
         const missingSend=mail.receipts && !submitted && !reported;
         return (!file.original || missingSend) && <div key={file.id} className={css.pending}>
           {!file.original && <p>{file.name} · Original unavailable</p>}
-          {missingSend && <p>{file.name} · No broker email submission recorded</p>}
+          {missingSend && <p>{file.name} · Broker email submission needs verification</p>}
         </div>;
       })}
       {!files.length && <p className={css.pending}>{documents == null ? 'Originals unavailable' : singleLegacyPod ? 'POD original unavailable' : 'No '+kind+' on file for this stop'}</p>}
       {files.length>0 && mail.receipts===null && <p className={css.pending}>{mail.failed ? 'Broker email status unavailable' : 'Checking broker email status…'}</p>}
       {!stop.terminalProgress?.brokerOkAt && <p className={css.pending}>Broker OK · No confirmation recorded</p>}
+      {expanded && stop.kind==='delivery' && files.length>0 && <PodDeliveryOutcomes client={client} loadId={load.id} stopKey={stop.key} onChanged={refreshMail} driverPreview={driverPreview}/>}
       {issueActions || (otherActions && <details><summary>Stop paperwork and contact</summary>{otherActions}</details>)}
     </div>
   </details>;
@@ -96,6 +98,7 @@ function StopHistory({load,stops,stop,documents,files,mail,expanded,select,rende
 export default function CompletedLoadDetail({load,stops,documents,pods=[],finishedAt,routeTitle,driverPreview=false,initialStopKey,renderIssue,renderTools}) {
   const client=usePortalClient();
   const [selection,choose]=useState(null);
+  const [revision,setRevision]=useState(0);
   const [receiptResult,setReceiptResult]=useState(null);
   useEffect(()=>{
     let active=true;
@@ -110,7 +113,7 @@ export default function CompletedLoadDetail({load,stops,documents,pods=[],finish
     }
     void read();
     return ()=>{active=false;};
-  },[client,load.id]);
+  },[client,load.id,revision]);
   if (!stops?.length) return null;
   const mail=receiptResult?.id===load.id ? receiptResult : {receipts:null,failed:false};
   const selected=selection?.id===load.id ? selection.key : (stops.some(stop=>stop.key===initialStopKey) ? initialStopKey : stops.at(-1).key);
@@ -139,7 +142,7 @@ export default function CompletedLoadDetail({load,stops,documents,pods=[],finish
     </div>}
     {allPODs.length>1&&<CompletedPODDownload key={load.id+'-'+driverPreview+'-'+allPODs.map(entry=>entry.file.id+':'+entry.file.original).join(',')}
       client={client} load={load} entries={allPODs} driverPreview={driverPreview} available={Array.isArray(documents)}/>}
-    {stops.map((stop,i)=><StopHistory key={stop.key} files={stopFiles[i]} {...{load,stops,stop,documents,mail,renderIssue,renderTools}}
+    {stops.map((stop,i)=><StopHistory client={client} driverPreview={driverPreview} refreshMail={()=>setRevision(n=>n+1)} key={stop.key} files={stopFiles[i]} {...{load,stops,stop,documents,mail,renderIssue,renderTools}}
       expanded={stop.key===selected} select={key=>choose({id:load.id,key})}/>)}
   </section>;
 }

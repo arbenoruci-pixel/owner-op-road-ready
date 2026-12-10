@@ -1,12 +1,24 @@
 // Keep the exact reviewed bytes if the server stores them but the response is lost.
 // Edits, retakes, and reordering replace the pages array and produce a new PDF.
-export async function uploadReviewedPod(cache, pages, prepare, send) {
-  if (cache.current?.pages !== pages) {
-    cache.current = {pages, file:await prepare()};
-  }
-  return send(cache.current.file);
+export function prepareReviewedPod(cache, pages, prepare) {
+  if (cache.current?.pages === pages) return cache.current.promise;
+  cache.current?.controller?.abort();
+  const entry = {pages, controller:new AbortController()};
+  cache.current = entry;
+  entry.promise = Promise.resolve().then(() => prepare(entry.controller.signal)).then(file => {
+    entry.ready = true;
+    return file;
+  }).catch(error => {
+    if (cache.current === entry) cache.current = null;
+    throw error;
+  });
+  return entry.promise;
 }
 
+export async function uploadReviewedPod(cache, pages, prepare, send) {
+  const file = await prepareReviewedPod(cache, pages, prepare);
+  return send(file);
+}
 // An expired reservation has no stored original. For all other failures keep
 // the same ID, so a retry can recover a receipt even if its response was lost.
 export async function sendReservedPod(reservation, send) {
@@ -17,6 +29,14 @@ export async function sendReservedPod(reservation, send) {
     reservation.id = crypto.randomUUID();
     return send(reservation.id);
   }
+}
+
+export function uploadAssignedPod(api,client,row,loadId,stopKey) {
+  const file=row.file;
+  return sendReservedPod(row,requestId=>api(client,'pod/save-assigned',file,{
+    'Content-Type':file.type,'X-Request-Id':requestId,'X-Load-Id':loadId,
+    'X-File-Name':encodeURIComponent(file.name),...(stopKey?{'X-Stop-Key':stopKey}:{}),
+  }));
 }
 
 const uploadMessages = {
