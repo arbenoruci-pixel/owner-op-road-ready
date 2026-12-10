@@ -94,6 +94,29 @@ test('observed Exchange text and HTML diagnostics yield the exact folded origina
   ])assert.equal(parseInvoiceNdr(edited,number),null);
 });
 
+test('rendered Markdown labeled HTML preserves bracketed Message-ID and four-space original headers',async()=>{
+  const marker='Original message headers:\r\n',split=text.indexOf(marker)+marker.length;
+  const rendered=(text.slice(0,split)+text.slice(split).split('\r\n').map(line=>'    '+line).join('\r\n'))
+    .replace('Delivery has failed to these recipients or groups:','**Delivery has failed to these recipients or groups:**')
+    .replace('Diagnostic information for administrators:','**Diagnostic information for administrators:**')
+    .replace('Original message headers:','**Original message headers:**')
+    .replace(ffg,'['+ffg+'](mailto:'+ffg+')');
+  const observed={...ndr,body:{contentType:'html',content:rendered}};
+  assert.equal(parseInvoiceNdr(observed,number)?.originalMessageId,originalId);
+  const f=fixture();assert.equal((await verifyInvoiceBounce(job,observed,'token',f.deps))?.sentId,sent.id);
+  assert.equal(parseInvoiceNdr({...observed,sender:who('wrong@example.invalid')},number),null);
+  assert.equal(parseInvoiceNdr({...observed,body:{contentType:'html',content:rendered+'\r\n    Message-ID: <ambiguous@example.invalid>'}},number),null);
+});
+
+test('indented provider text removes common quote whitespace before folding original headers',()=>{
+  const marker='Original message headers:\r\n',split=text.indexOf(marker)+marker.length;
+  for(const indent of ['    ','\t']){
+    const headers=text.slice(split).replace('Subject: '+subject,'Subject: Narta Express LLC |\r\n Invoice '+number+' | Load FIXTURE-3600');
+    const indented=text.slice(0,split)+headers.split('\r\n').map(line=>indent+line).join('\r\n');
+    assert.equal(parseInvoiceNdr({...ndr,body:{contentType:'Text',content:indented}},number)?.originalMessageId,originalId);
+  }
+});
+
 test('unique Sent message, exact recipient, accepted time and original PDF bytes establish a match',async()=>{
   const f=fixture();const proof=await verifyInvoiceBounce(job,ndr,'token',f.deps);
   assert.equal(proof.originalMessageId,originalId);assert.equal(proof.sentId,'sent-graph');assert.equal(proof.previousClaimId,null);

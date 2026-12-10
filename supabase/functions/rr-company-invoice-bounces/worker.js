@@ -22,7 +22,8 @@ function readableBody(body){
   if(typeof body?.content!=='string'||body.content.length>256*1024)return '';
   if(body.contentType?.toLowerCase()!=='html')return body.content.replaceAll('\r\n','\n');
   return body.content.replace(/<script\b[\s\S]*?<\/script\s*>|<style\b[\s\S]*?<\/style\s*>/gi,'')
-    .replace(/<(?:br\b[^>]*|\/p|\/div|\/tr|\/pre)\s*>/gi,'\n').replace(/<[^>]*>/g,'')
+    .replace(/<(?:br\b[^>]*|\/p|\/div|\/tr|\/pre)\s*>/gi,'\n')
+    .replace(/<[^>]*>/g,tag=>messageId.test(tag)&&tag.includes('@')?tag:'')
     .replace(/&(?:lt|gt|amp|quot|apos|nbsp);|&#(?:x[0-9a-f]+|\d+);/gi,entity=>{
       const named={'&lt;':'<','&gt;':'>','&amp;':'&','&quot;':'"','&apos;':"'",'&nbsp;':' '};
       if(named[entity.toLowerCase()])return named[entity.toLowerCase()];
@@ -30,21 +31,32 @@ function readableBody(body){
       return Number.isSafeInteger(n)&&n>0&&n<=0x10ffff?String.fromCodePoint(n):'';
     }).replaceAll('\r\n','\n');
 }
+function unfoldOriginalHeaders(block){
+  const lines=block.split('\n');
+  const indents=lines.filter(line=>/^[ \t]*[A-Za-z0-9!#$%&'*+.^_`|~-]+:/.test(line))
+    .map(line=>line.match(/^[ \t]*/)[0]);
+  let common=indents[0]||'';
+  for(const indent of indents)while(common&&!indent.startsWith(common))common=common.slice(0,-1);
+  // Renderers indent the entire quoted header block. Remove only its shared
+  // prefix so real RFC continuation whitespace remains available for folding.
+  return lines.map(line=>common&&line.startsWith(common)?line.slice(common.length):line).join('\n')
+    .replace(/\n[ \t]+/g,' ');
+}
 
 // Exchange's personal-mailbox NDR includes a machine-generated diagnostic and
 // original headers in its text/HTML body. Subject alone never establishes a failure.
 export function parseInvoiceNdr(message,number){
   if(address(message.from)!=='postmaster@outlook.com'||address(message.sender)!=='postmaster@outlook.com'||
     message.subject!=='Undeliverable: '+title(number)||!messageId.test(message.internetMessageId||''))return null;
-  const text=readableBody(message.body);
-  const marker=text.match(/Original message headers:\s*\n/i);
-  if(!marker||!/^Delivery has failed to these recipients or groups:/im.test(text))return null;
+  const text=readableBody(message.body).replace(/\*\*(Delivery has failed to these recipients or groups:|Diagnostic information for administrators:|Original message headers:)\*\*/gi,'$1');
+  const marker=text.match(/^[ \t]*Original message headers:[ \t]*\n/im);
+  if(!marker||!/^\s*Delivery has failed to these recipients or groups:/im.test(text))return null;
   const diagnostic=text.slice(0,marker.index);
   if(!/Diagnostic information for administrators:/i.test(diagnostic)||
     !/Generating server:\s*[A-Za-z0-9.-]+\.prod\.outlook\.com\b/i.test(diagnostic)||
     !/Remote server returned[^\n]*(?:\n[^\n]*){0,3}\b5\.\d{1,3}\.\d{1,3}\b/i.test(diagnostic)||
     !new RegExp('(?:^|[\\s<;(])'+recipient.replaceAll('.','\\.')+'(?:$|[\\s>;)])','im').test(diagnostic))return null;
-  const headers=text.slice(marker.index+marker[0].length).replace(/\n[ \t]+/g,' ');
+  const headers=unfoldOriginalHeaders(text.slice(marker.index+marker[0].length));
   const ids=[...headers.matchAll(/^Message-ID:[ \t]*(<[^\n]+>)[ \t]*$/gim)].map(m=>m[1].trim());
   if(ids.length!==1||!messageId.test(ids[0])||ids[0]===message.internetMessageId)return null;
   const subjects=[...headers.matchAll(/^Subject:[ \t]*(.+)$/gim)].map(m=>m[1].trim());
