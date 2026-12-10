@@ -141,12 +141,15 @@ async function scenario(browser,payer,width){
       window.fixtureInvoiceShareMode='cancel';
       window.fixtureInvoiceGesture=false;
       window.fixtureInvoiceHidden=false;
+      window.fixtureDraftLinks=[];
+      window.open=()=>({opener:null,closed:false,document:{title:'',body:{textContent:''}},
+        close(){this.closed=true;},location:{replace:url=>window.fixtureDraftLinks.push(url)}});
       Object.defineProperty(document,'hidden',{configurable:true,get:()=>window.fixtureInvoiceHidden});
       document.addEventListener('click',()=>{
         window.fixtureInvoiceGesture=true;
         setTimeout(()=>{window.fixtureInvoiceGesture=false;},0);
       },true);
-      Object.defineProperty(navigator,'canShare',{configurable:true,value:({files})=>supported&&files?.length===1});
+      Object.defineProperty(navigator,'canShare',{configurable:true,value:({files})=>supported&&files?.length>0});
       Object.defineProperty(navigator,'share',{configurable:true,value:payload=>{
         window.fixtureInvoiceShares.push({...payload,sameGesture:window.fixtureInvoiceGesture});
         return window.fixtureInvoiceShareMode==='cancel'
@@ -161,7 +164,7 @@ async function scenario(browser,payer,width){
   const withReceipt=['broker','carrier','cleared'].includes(payer);
   const selectedReceipt=payer==='cleared'?{...receipt,doc:{...receipt.doc,file_name:'additional-document.pdf'}}:receipt;
   const files=withReceipt?[pod,currentRate,selectedReceipt]:[pod,currentRate];
-  const reads=new Set(),requests=[],unexpected=[],resolutions=[];
+  const reads=new Set(),requests=[],draftRequests=[],unexpected=[],resolutions=[];
   let validationChecks=0,scanRevision=corrected?1:0;
   let holdValidation=false;
   const pendingValidations=[];
@@ -205,7 +208,7 @@ async function scenario(browser,payer,width){
       if(!shared)return null;
       const file=shared.files[0],bytes=new Uint8Array(await file.arrayBuffer());
       return {name:file.name,type:file.type,title:shared.title,text:shared.text,sameGesture:shared.sameGesture,
-        bytes:Array.from(bytes)};
+        bytes:Array.from(bytes),files:await Promise.all(shared.files.map(async file=>({name:file.name,type:file.type,bytes:Array.from(new Uint8Array(await file.arrayBuffer()))})))};
     },index);
   }
   async function visibility(hidden){
@@ -226,7 +229,7 @@ async function scenario(browser,payer,width){
       await dialog.waitFor({state:'hidden'});
       const review=page.getByRole('checkbox',{name:'I checked the corrected pages.',exact:true});
       assert.equal(await review.isChecked(),false,'Opening the corrected packet must not approve it.');
-      assert.ok(!await button('Open email with PDF').count()||await button('Open email with PDF').isDisabled());
+      assert.ok(!await button('Share selected files').count()||await button('Share selected files').isDisabled());
       await review.check();
     }
     const panel=page.getByRole('region',{name:'Email invoice yourself',exact:true});
@@ -236,81 +239,108 @@ async function scenario(browser,payer,width){
       await validationHeld;
       await page.clock.fastForward(20001);
       await panel.getByRole('alert').waitFor();
-      assert.ok(await button('Open email with PDF').isDisabled(),'A timed-out check cannot open an unchecked packet.');
+      assert.ok(await button('Share selected files').isDisabled(),'A timed-out check cannot open an unchecked packet.');
       const late=page.waitForResponse(response=>response.url().endsWith('/rpc/rr_company_billing_status')&&
         response.request().method()==='POST');
       holdValidation=false;
       assert.equal(pendingValidations.length,1,'Only one validation request is pending.');
       for(const resume of pendingValidations.splice(0))resume();
       await late;
-      assert.ok(await button('Open email with PDF').isDisabled(),'A late response cannot revive an expired validation attempt.');
+      assert.ok(await button('Share selected files').isDisabled(),'A late response cannot revive an expired validation attempt.');
       await tap('Recheck documents');
     }
-    await enabled(payer==='email-fallback'?'Download PDF':'Open email with PDF');
+    await enabled(payer==='email-fallback'?'Download full packet PDF':'Share selected files');
     await screenshot('manual-ready');
     assert.ok(validationChecks>beforeOpening,'Opening manual delivery freshly checks current billing and evidence.');
     if(payer==='email-share'){
       const before=validationChecks;
-      await tap('Open email with PDF');
+      await tap('Share selected files');
       await page.getByText(/Sharing canceled/).waitFor();
       const first=await sharedPacket(0);
       assert.ok(first?.sameGesture,'Native share starts in the actual tap, without awaiting another validation.');
       assert.equal(validationChecks,before,'The final share action never substitutes a hidden check for opening.');
-      assert.equal(first.name,'NEX-7314.pdf');
+      assert.equal(first.name,'NEX-7314-Invoice.pdf');
+      assert.equal(first.files.length,3);
+      assert.deepEqual(Buffer.from(first.files[1].bytes),rate.bytes);
+      assert.deepEqual(Buffer.from(first.files[2].bytes),correctedPod.bytes);
+      assert.equal((await PDFDocument.load(Buffer.from(first.bytes))).getPageCount(),1);
       assert.equal(first.type,'application/pdf');
       assert.match(first.title,/Invoice NEX-7314/);
-      await inspectManualPdf(Buffer.from(first.bytes));
-      await enabled('Download PDF');
-      const [download]=await Promise.all([page.waitForEvent('download'),tap('Download PDF')]);
+
+      await enabled('Download full packet PDF');
+      const [download]=await Promise.all([page.waitForEvent('download'),tap('Download full packet PDF')]);
       const downloaded=await readFile(await download.path());
-      assert.equal(sha(downloaded),sha(Buffer.from(first.bytes)),'Cancellation and fallback retain the exact reviewed PDF.');
+      await inspectManualPdf(downloaded);
       await page.evaluate(()=>{window.fixtureInvoiceShareMode='resolve';});
-      await enabled('Open email with PDF');
-      await tap('Open email with PDF');
+      await enabled('Share selected files');
+      await tap('Share selected files');
       assert.equal(await page.evaluate(()=>window.fixtureInvoiceShares.length),2,'One retry opens sharing once.');
       const second=await sharedPacket(1);
       assert.ok(second.sameGesture);
-      assert.equal(sha(Buffer.from(second.bytes)),sha(downloaded));
+      assert.equal(sha(Buffer.from(second.bytes)),sha(Buffer.from(first.bytes)));
+      assert.deepEqual(second.files,first.files,'Retry preserves each selected file exactly.');
     }else if(payer==='email-fallback'){
-      assert.equal(await button('Open email with PDF').count(),0);
-      const [download]=await Promise.all([page.waitForEvent('download'),tap('Download PDF')]);
+      assert.equal(await button('Share selected files').count(),0);
+      const [download]=await Promise.all([page.waitForEvent('download'),tap('Download full packet PDF')]);
       assert.equal(download.suggestedFilename(),'NEX-7314.pdf');
       await inspectManualPdf(await readFile(await download.path()));
-      await enabled('Open email · Attach PDF manually');
-      await tap('Open email · Attach PDF manually');
-      assert.ok(await panel.isVisible(),'An unhandled mailto request keeps all recovery options available.');
-      assert.ok(await button('Download PDF').isVisible());
+      assert.equal(await button('Open email · Attach PDF manually').count(),0,'The text-only email handoff is removed.');
+      assert.ok(await button('Open Outlook with attachments').isEnabled());
+      assert.ok(await panel.isVisible(),'Download keeps the real draft and recovery options available.');
+      assert.ok(await button('Download full packet PDF').isVisible());
       assert.ok(await button('Send to FirstLine').isVisible(),'The existing API send option remains available.');
       assert.equal(await page.getByText('Finish in your email app',{exact:true}).count(),0,
         'A mailto navigation alone does not prove that an email app opened.');
       assert.equal(await page.evaluate(()=>window.fixtureInvoiceShares.length),0);
+    }else if(payer==='email-draft'){
+      const attachments=page.getByRole('group',{name:'Email attachments',exact:true});
+      const invoiceChoice=attachments.getByRole('checkbox',{name:/^Invoice/});
+      assert.ok(await invoiceChoice.isChecked());assert.ok(await invoiceChoice.isDisabled());
+      const rateChoice=attachments.getByRole('checkbox',{name:/^Rate confirmation/});
+      assert.ok(await rateChoice.isChecked(),'The rate confirmation is included by default.');
+      await rateChoice.uncheck();
+      await tap('Open Outlook with attachments');
+      const connect=page.getByRole('link',{name:'Enable Outlook drafts',exact:true});
+      await connect.waitFor();
+      assert.match(await connect.getAttribute('href'),/rr-outlook-sender\/connect\?drafts=1$/);
+      assert.equal(await page.getByRole('link',{name:'Open saved Outlook draft',exact:true}).count(),0);
+      await enabled('Open Outlook with attachments');
+      await tap('Open Outlook with attachments');
+      const saved=page.getByRole('link',{name:'Open saved Outlook draft',exact:true});
+      await saved.waitFor();
+      assert.equal(await saved.getAttribute('href'),'https://outlook.live.com/mail/0/deeplink/compose/fixture');
+      assert.deepEqual(await page.evaluate(()=>window.fixtureDraftLinks),['https://outlook.live.com/mail/0/deeplink/compose/fixture']);
+      assert.ok(await rateChoice.isDisabled(),'A prepared draft retains its exact attachment selection.');
+      assert.equal(draftRequests.length,2,'The explicit retry reuses the same prepared files after connection.');
+      assert.deepEqual(draftRequests[0],draftRequests[1]);
+      await screenshot('outlook-draft-ready');
     }else if(payer==='email-stale'){
       const beforeTimer=validationChecks;
       const renewal=page.waitForResponse(response=>response.url().endsWith('/rpc/rr_company_billing_status')&&
         response.request().method()==='POST');
       await page.clock.fastForward(invoiceEmailCheckMs+1);
       await renewal;
-      await enabled('Open email with PDF');
+      await enabled('Share selected files');
       assert.ok(validationChecks>beforeTimer,'The freshness deadline renews explicitly before the next native action.');
       const beforeReturn=validationChecks;
       await visibility(true);
       await page.waitForFunction(()=>Array.from(document.querySelectorAll('button')).some(button=>
-        button.textContent.trim()==='Open email with PDF'&&button.disabled));
-      assert.ok(await button('Open email with PDF').isDisabled(),'Leaving the app invalidates the prepared handoff.');
+        button.textContent.trim()==='Share selected files'&&button.disabled));
+      assert.ok(await button('Share selected files').isDisabled(),'Leaving the app invalidates the prepared handoff.');
       const resumed=page.waitForResponse(response=>response.url().endsWith('/rpc/rr_company_billing_status')&&
         response.request().method()==='POST');
       await visibility(false);
       await resumed;
-      await enabled('Open email with PDF');
+      await enabled('Share selected files');
       assert.ok(validationChecks>beforeReturn,'Returning to MyLoad rechecks current evidence automatically.');
       scanRevision=1;
       await visibility(true);
       await visibility(false);
       await page.getByRole('alert').filter({hasText:/invoice or a document changed/i}).waitFor();
-      assert.ok(await button('Open email with PDF').isDisabled(),'Changed source revisions block a stale native share.');
+      assert.ok(await button('Share selected files').isDisabled(),'Changed source revisions block a stale native share.');
       assert.equal(await page.evaluate(()=>window.fixtureInvoiceShares.length),0);
     }else{
-      await tap('Open email with PDF');
+      await tap('Share selected files');
       await page.getByText(/Sharing canceled/).waitFor();
       assert.ok((await sharedPacket(0))?.sameGesture,'Explicit retry restores the immediate native action after timeout.');
     }
@@ -390,6 +420,19 @@ async function scenario(browser,payer,width){
   await page.route('**/functions/v1/**',async route=>{
     const req=route.request(),path=new URL(req.url()).pathname;
     if(req.method()==='OPTIONS')return route.fulfill({status:204});
+    if(req.method()==='POST'&&path==='/functions/v1/rr-company-invoice-draft'){
+      assert.equal(payer,'email-draft');
+      const body=req.postDataJSON();draftRequests.push(body);
+      assert.deepEqual(body.attachments.map(item=>item.kind),['invoice','pod']);
+      assert.equal(body.sources.length,2,'Unchecking ratecon does not remove its freshness evidence.');
+      const invoice=await PDFDocument.load(Buffer.from(body.attachments[0].base64,'base64'));
+      assert.equal(invoice.getPageCount(),1);
+      assert.match(invoice.getSubject(),/USD cents 390000$/);
+      assert.deepEqual(Buffer.from(body.attachments[1].base64,'base64'),pod.bytes);
+      for(const item of body.attachments)assert.equal(sha(Buffer.from(item.base64,'base64')),item.sha256);
+      return route.fulfill({json:draftRequests.length===1?{status:'needs_connection'}:
+        {status:'ready',attachmentCount:2,webLink:'https://outlook.live.com/mail/0/deeplink/compose/fixture'}});
+    }
     if(req.method()==='POST'&&path==='/functions/v1/rr-company-packet-send'){
       assert.match(req.headers().authorization||'',/^Bearer /);
       requests.push(req.postDataJSON());
@@ -564,7 +607,7 @@ if(shots)await mkdir(shots,{recursive:true});
 const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
 try{
   const scenarios=[['broker',390],['carrier',375],['none',320],['ocr',375],['ocr-conflict',375],['manual',375],['scan',390],['cleared',390],
-    ['correction',390],['mismatch',375],['review',390],['declined',375],['email-share',390],['email-fallback',375],['email-stale',320],['email-timeout',375]];
+    ['correction',390],['mismatch',375],['review',390],['declined',375],['email-share',390],['email-draft',375],['email-fallback',375],['email-stale',320],['email-timeout',375]];
   const selected=scenarios.filter(([name])=>!process.env.INVOICE_SCENARIO||name===process.env.INVOICE_SCENARIO);
   assert.ok(selected.length,'INVOICE_SCENARIO must name one of the supported invoice scenarios.');
   for(const [payer,width] of selected)await scenario(browser,payer,width);

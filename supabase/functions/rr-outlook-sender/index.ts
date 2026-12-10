@@ -2,6 +2,7 @@ import {
   authorize,
   callback,
   clientId,
+  draftScopes,
   exchange,
   mailbox,
   rpc,
@@ -58,16 +59,19 @@ Deno.serve(async (req: Request) => {
       const state = random(),
         verifier = random(),
         expiry = Date.now() + 600_000;
-      const payload = [expiry, state, verifier].join('.');
+      const drafts = u.searchParams.get('drafts') === '1';
+      const mode = drafts ? 'drafts' : 'send';
+      const payload = [expiry, state, verifier, mode].join('.');
       const dest = new URL(authorize);
       dest.search = new URLSearchParams({
         client_id: clientId,
         response_type: 'code',
         response_mode: 'query',
         redirect_uri: callback,
-        scope: scopes,
+        scope: drafts ? draftScopes : scopes,
         state,
-        prompt: 'select_account',
+        prompt: drafts ? 'consent' : 'select_account',
+        ...(drafts ? {login_hint:config.sender} : {}),
         code_challenge: b64(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(verifier)))),
         code_challenge_method: 'S256',
       }).toString();
@@ -92,7 +96,12 @@ Deno.serve(async (req: Request) => {
         .map((s) => s.trim())
         .find((s) => s.startsWith(cookie + '='))
         ?.slice(cookie.length + 1) || '';
-    const [expiry, state, verifier, signature] = raw.split('.');
+    const parts = raw.split('.');
+    const [expiry, state, verifier] = parts;
+    // Existing ten-minute send setup sessions remain valid after deployment.
+    const mode = parts.length === 4 ? 'send' : parts[3];
+    const signature = parts.at(-1);
+    const payload = parts.length === 4 ? [expiry,state,verifier].join('.') : [expiry,state,verifier,mode].join('.');
     const code = u.searchParams.get('code');
     if (
       !/^\d{13}$/.test(expiry) ||
@@ -100,15 +109,18 @@ Deno.serve(async (req: Request) => {
       Number(expiry) > Date.now() + 600_000 ||
       !/^[\w-]{43}$/.test(state) ||
       !/^[\w-]{43}$/.test(verifier) ||
+      ![4,5].includes(parts.length) ||
+      !['send','drafts'].includes(mode) ||
       !code ||
       state !== u.searchParams.get('state') ||
-      (await sign([expiry, state, verifier].join('.'))) !== signature
+      (await sign(payload)) !== signature
     )
       return message('This setup session expired. Reopen RoadReady sender setup.', 400);
     const config = await rpc('rr_operator_mail_config', {}, deps);
     const token = await exchange(
       { grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: callback },
-      deps
+      deps,
+      {drafts:mode === 'drafts'}
     );
     if (!token.refresh_token)
       return message('Microsoft did not grant ongoing access. Reopen sender setup.', 403);
@@ -121,7 +133,7 @@ Deno.serve(async (req: Request) => {
     )
       return message('Please reopen setup with the approved RoadReady sender mailbox.', 403);
     const saved = await rpc(
-      'rr_operator_mail_save',
+      mode === 'drafts' ? 'rr_operator_mail_save_drafts' : 'rr_operator_mail_save',
       {
         p_sender: config.sender,
         p_subject: user.id,
@@ -131,14 +143,16 @@ Deno.serve(async (req: Request) => {
       deps
     );
     return saved
-      ? message('RoadReady sender connected. You can close this page and request a driver test code.', 200)
+      ? message(mode === 'drafts'
+        ? 'Outlook draft access connected. Return to MyLoad and tap Create Outlook draft again. Nothing has been sent.'
+        : 'RoadReady sender connected. You can close this page and request a driver test code.', 200)
       : message('Setup changed. Reopen the RoadReady sender setup.', 409);
   } catch (e) {
     // Emit only fixed-stage labels. OAuth and provider responses may contain credentials.
     const stage = e instanceof Error ? e.message : '';
     console.error(
       'RoadReady sender:',
-      ['configuration', 'sender_store', 'microsoft_token', 'mail_scope', 'mail_identity'].includes(stage)
+      ['configuration', 'sender_store', 'microsoft_token', 'mail_scope', 'draft_scope', 'mail_identity'].includes(stage)
         ? stage
         : 'network'
     );

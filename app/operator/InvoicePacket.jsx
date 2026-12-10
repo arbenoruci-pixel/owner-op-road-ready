@@ -6,7 +6,8 @@ import {chicagoDay} from './financials.js';
 import {readBillingIds} from './companyBilling.js';
 import {canPrepareDraft} from './officeInvoices.js';
 import {invoiceSource,sendInvoice,canStart,packetStatus,mailLimit} from './invoiceWizard.js';
-import {canShareInvoiceFile,invoiceEmailCheckMs,invoiceEmailCheckValid,invoiceEmailLink,openInvoiceEmail} from './invoiceEmailHandoff.js';
+import {canShareInvoiceFile,canShareInvoiceFiles,invoiceEmailCheckMs,invoiceEmailCheckValid,openInvoiceEmail,
+  selectedInvoiceAttachments,createInvoiceEmailDraft} from './invoiceEmailHandoff.js';
 import CompanyDocumentViewer,{downloadOriginal} from './CompanyDocumentViewer.jsx';
 import CompanyBilling from './CompanyBilling.jsx';
 import FirstLineDelivery from './FirstLineDelivery.jsx';
@@ -64,6 +65,8 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
   const [busy,setBusy]=useState(false),[shared,setShared]=useState(false),[downloaded,setDownloaded]=useState(false);
   const [mobile,setMobile]=useState(false);
   const [manual,setManual]=useState(false),[shareFailed,setShareFailed]=useState(false);
+  const [selectedIds,setSelectedIds]=useState([]),[attachmentViewing,setAttachmentViewing]=useState(null);
+  const [emailDraft,setEmailDraft]=useState(null),[draftBusy,setDraftBusy]=useState(false);
   const [manualCheck,setManualCheck]=useState('idle'),[checkError,setCheckError]=useState(''),[checkAttempt,recheck]=useState(0);
   const [recorded,setRecorded]=useState(false);
   const [confirm,setConfirm]=useState(false),[outcome,setOutcome]=useState('');
@@ -95,6 +98,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
           return current;
         }});
       if(!active)return;
+      setSelectedIds(result.attachments.map(item=>item.id));
       setPacket({...result,sources,date,shareable:canShareInvoiceFile(result.file)});
     }
     prepare().catch(err=>{if(active)setProblem(err.message||'The packet could not be prepared.');});
@@ -164,6 +168,10 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
   const allowed=!busy&&!shared&&!mobile&&(!needsReview||reviewed);
   const manualReady=allowed&&manualCheck==='ready';
   const direct=owner&&packet.file.size<=mailLimit;
+  const chosen=selectedInvoiceAttachments(packet,selectedIds.length?selectedIds:undefined);
+  const shareable=canShareInvoiceFiles(chosen.map(item=>item.file));
+  const draftReady=emailDraft?.status==='ready';
+  const selectionLocked=busy||draftReady||['preparing','review'].includes(emailDraft?.status);
   function changePdf(file){
     setPacket(current=>({...current,file,shareable:canShareInvoiceFile(file)}));
     setViewed(false);setReviewed(false);setDownloaded(false);setConfirm(false);
@@ -213,8 +221,6 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     }catch{if(live.current)setProblem(changed);}
     finally{lock.current=false;setBusy(false);setConfirm(false);}
   }
-  const compose=invoiceEmailLink(packet);
-
   async function copy(value,message){
     try{await navigator.clipboard.writeText(value);setNotice(message);}
     catch{setNotice(value);}
@@ -223,6 +229,37 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     if(busy||lock.current||shared||mobile)return;
     setConfirm(false);setManual(true);setShareFailed(false);setNotice('');
     if(needsReview&&!viewed)setViewing('email');
+  }
+  async function prepareOutlookDraft(){
+    if(!owner||!manualReady||lock.current||draftReady)return;
+    if(!invoiceEmailCheckValid(checkedUntil.current)||document.hidden){
+      checkedUntil.current=0;setManualCheck('expired');
+      setCheckError('The document check expired. Recheck documents to continue.');
+      return;
+    }
+    lock.current=true;setBusy(true);setDraftBusy(true);setNotice('');
+    let popup;
+    try{
+      // Open from the tap so iPhone popup protection does not discard the
+      // eventual verified Outlook draft link after asynchronous preparation.
+      try{
+        popup=window.open('about:blank','_blank');
+        if(popup){popup.opener=null;popup.document.title='Preparing invoice email';popup.document.body.textContent='Preparing invoice and attachments in Outlook…';}
+      }catch{popup=null;}
+      const result=await createInvoiceEmailDraft(client,load,draft,packet,charges,chosen.map(item=>item.id));
+      if(!live.current){popup?.close();return;}
+      setEmailDraft(result);
+      if(result.status==='ready'){
+        try{if(popup&&!popup.closed)popup.location.replace(result.webLink);}catch{popup?.close();}
+        setNotice('Outlook draft saved with '+result.attachmentCount+' attachments. Review it and press Send in Outlook.');
+      }else popup?.close();
+    }catch(error){
+      popup?.close();
+      if(live.current){
+        setEmailDraft({status:error.message==='attachments_too_large'?'too_large':'unavailable'});
+        setNotice(error.message==='attachments_changed'?changed:'');
+      }
+    }finally{lock.current=false;setBusy(false);setDraftBusy(false);}
   }
   async function saveForMobile(){
     if(!allowed||lock.current)return;
@@ -251,14 +288,11 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
         downloadOriginal(packet.file);
         setDownloaded(true);
         setNotice('Attach '+packet.file.name+' in your business mailbox before sending.');
-      }else if(action==='compose'){
-        window.location.href=compose;
-        setNotice('Email opening requested. Attach '+packet.file.name+' from Files before sending. If no email app opens, use the address and subject above in Outlook.');
       }else{
-        await openInvoiceEmail(packet,{checkedUntil:checkedUntil.current});
+        await openInvoiceEmail(packet,{checkedUntil:checkedUntil.current,selectedIds:chosen.map(item=>item.id)});
         if(!live.current)return;
         setShared(true);
-        setNotice('The share window opened with the PDF. Finish the email in your selected app, then check Hotmail Sent Items before marking this invoice as sent.');
+        setNotice('The share request completed for '+chosen.length+' files. Check the attachments in your email app and send from Narta Hotmail.');
       }
     }catch(error){
       if(!live.current)return;
@@ -272,6 +306,17 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     {original?(viewed?'I checked the optimized PDF for legibility.':'Preview and check the optimized pages.'):
       viewed?'I checked the corrected pages.':'Preview the PDF to check '+repairs+' corrected '+(repairs===1?'file.':'files.')}
   </label>;
+  const draftMessages={
+    preparing:'Your Outlook draft is being prepared. Check again to reopen the same draft.',
+    review:'The draft result needs checking. Check again to recover the same draft before creating another email.',
+    stale:changed,
+    invoiced:'This invoice already has a submission or changed billing record. Refresh its status before sending.',
+    too_large:'Outlook draft preparation supports up to 20 files and 18 MB. Share the selected files or download the full packet below.',
+    denied:'Only the Narta owner can prepare a draft in the business mailbox.',
+    unavailable:'Could not prepare the Outlook draft. Try again or use the file sharing options below.',
+    invalid:'The selected documents could not be verified. Refresh the invoice and try again.',
+    retry:'Outlook could not prepare the draft. Try again or use the file sharing options below.',
+  };
 
   return <section className={css.packet} aria-label="Invoice packet" data-operator-update-pending={busy||undefined}>
     <strong role="status">Invoice ready</strong>
@@ -292,6 +337,21 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     {viewing&&<CompanyDocumentViewer previewOnly file={packet.file} onClose={closePreview}
       reviewAction={viewing==='email'?<button type="button" onClick={closePreview}>Continue to email</button>:
         viewing==='send'&&direct&&<button type="button" onClick={closePreview}>Continue to confirmation</button>}/>}
+    {attachmentViewing&&<CompanyDocumentViewer previewOnly file={attachmentViewing.file} onClose={()=>setAttachmentViewing(null)}/>}
+    <fieldset className={css.attachments} aria-label="Email attachments">
+      <legend>Email attachments</legend>
+      <small>{chosen.length} files selected · Each selected file is attached separately in Outlook.</small>
+      {packet.attachments.map(item=><div className={css.attachment} key={item.id}>
+        <label><input type="checkbox" checked={chosen.some(selected=>selected.id===item.id)} disabled={selectionLocked||item.required}
+          onChange={event=>{setSelectedIds(ids=>event.target.checked?[...ids,item.id]:ids.filter(id=>id!==item.id));setShareFailed(false);setEmailDraft(null);}}/>
+          <span>{item.label}{item.required?' · Required':''}<small>{item.file.name} · {item.pageCount} {item.pageCount===1?'page':'pages'}</small></span>
+        </label>
+        <div className={css.fileActions}>
+          <button type="button" disabled={busy} aria-label={'Preview '+item.label} onClick={()=>setAttachmentViewing(item)}>Preview</button>
+          <button type="button" disabled={busy} aria-label={'Download '+item.label} onClick={()=>downloadOriginal(item.file)}>Download</button>
+        </div>
+      </div>)}
+    </fieldset>
     {!manual&&reviewControl}
     {mobile&&<div className={css.confirm} aria-live="polite">
       <b>Upload in FirstLine Mobile</b>
@@ -315,8 +375,8 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
         <button className={css.main} type="button" disabled={busy} onClick={reviewForSend}>Send to FirstLine</button>}
     </>)}
     {manual&&!shared&&!mobile&&<section className={css.confirm} ref={emailPanel} aria-label="Email invoice yourself">
-      <b>Send from your email app</b>
-      <small>{packet.file.name} · {packet.pageCount} pages · Invoice, rate confirmation and {packet.podCount} signed POD {packet.podCount===1?'file':'files'}{charges.receipts.length?', plus receipts':''}.</small>
+      <b>Prepare your invoice email</b>
+      <small>{chosen.length} selected attachments · You review and press Send in Outlook.</small>
       <div className={css.line}><span>To: {packet.recipient}</span>
         <button type="button" onClick={()=>copy(packet.recipient,'Email address copied.')}>Copy email</button></div>
       <div className={css.line}><span>Subject: {packet.subject}</span>
@@ -329,18 +389,28 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
           'Checking current documents…'}</small>}
       {['error','expired'].includes(manualCheck)&&<button type="button" disabled={busy} onClick={()=>recheck(n=>n+1)}>Recheck documents</button>}
       {checkError===changed&&<button type="button" disabled={busy} onClick={()=>onRefresh?.()}>Refresh invoice</button>}
-      {packet.shareable&&!shareFailed?<>
-        <button type="button" className={css.main} disabled={!manualReady} onClick={()=>handoff('share')}>Open email with PDF</button>
-        <small>Choose Outlook in the share menu. Use nartaexpress@hotmail.com, paste the recipient if needed, check the attached PDF, then tap Send.</small>
+      {owner&&(draftReady?<div className={css.draftReady} role="status">
+        <strong>Outlook draft ready · {emailDraft.attachmentCount} attachments</strong>
+        <a className={css.draftLink} href={emailDraft.webLink} target="_blank" rel="noopener noreferrer">Open saved Outlook draft</a>
+        <small>The draft is saved in nartaexpress@hotmail.com. Review its files and press Send there. This invoice remains unmarked.</small>
+      </div>:<button type="button" className={css.main} disabled={!manualReady||['stale','invoiced','denied'].includes(emailDraft?.status)} onClick={prepareOutlookDraft}>
+        {draftBusy?'Preparing Outlook draft…':['preparing','review'].includes(emailDraft?.status)?'Check Outlook draft again':'Open Outlook with attachments'}
+      </button>)}
+      {emailDraft?.status==='needs_connection'&&<div className={css.draftReady}>
+        <small>Microsoft permission is needed to save drafts and attach files. Microsoft will ask to let RoadReady read and manage mail in nartaexpress@hotmail.com. You press Send yourself.</small>
+        <a className={css.draftLink} href={emailDraft.connectUrl} target="_blank" rel="noopener noreferrer">Enable Outlook drafts</a>
+        <small>After completing Microsoft’s connection, return here and tap Open Outlook with attachments.</small>
+      </div>}
+      {emailDraft&&draftMessages[emailDraft.status]&&<small role="alert">{draftMessages[emailDraft.status]}</small>}
+      {shareable&&!shareFailed?<>
+        <button type="button" disabled={!manualReady} onClick={()=>handoff('share')}>Share selected files</button>
+        <small>Choose Outlook or Mail in the share menu, use nartaexpress@hotmail.com, and check the selected files are attached before sending.</small>
       </>:<>
-        <small>File sharing is unavailable here. Save the PDF, then attach it in Outlook.</small>
-        {packet.shareable&&shareFailed&&<button type="button" disabled={busy} onClick={openEmailOptions}>Try opening email again</button>}
+        <small>Device file sharing is unavailable here. Use the Outlook draft above or download the packet below.</small>
+        {shareable&&shareFailed&&<button type="button" disabled={busy} onClick={openEmailOptions}>Try sharing files again</button>}
       </>}
-      <button type="button" disabled={!manualReady} onClick={()=>handoff('download')}>Download PDF</button>
-      {downloaded&&<>
-        <button type="button" disabled={!manualReady} onClick={()=>handoff('compose')}>Open email · Attach PDF manually</button>
-        <small>Attach {packet.file.name} from Files before you press Send.</small>
-      </>}
+      <button type="button" disabled={!manualReady} onClick={()=>handoff('download')}>Download full packet PDF</button>
+      {downloaded&&<small>The downloaded packet includes the invoice and all reviewed documents. Attach {packet.file.name} from Files if you compose an email manually.</small>}
       <button type="button" disabled={busy} onClick={()=>{setManual(false);checkedUntil.current=0;setNotice('');}}>Close email options</button>
     </section>}
     {shared&&<div className={css.confirm} aria-live="polite">
