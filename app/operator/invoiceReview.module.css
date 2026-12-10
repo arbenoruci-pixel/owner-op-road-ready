@@ -65,3 +65,6 @@
 .body .savedEmail input{padding:9px;border:1px solid var(--ir-line);border-radius:8px;background:var(--ir-bg);color:var(--ir-text)}
 .body .savedEmail a,.body .notice a{color:var(--ir-blue);font-weight:700;min-height:44px;display:flex;align-items:center}
 .body .notice p{margin:0 0 6px}
+.body .draftState{font-size:14px;color:var(--ir-amber)}
+.body .draftState[data-ready=true]{color:var(--ir-green)}
+.body .savedEmail a.draftLink{justify-content:center;padding:10px 12px;background:#225ed5;color:#fff;border-radius:11px;text-decoration:none;font-size:14px;min-height:44px}

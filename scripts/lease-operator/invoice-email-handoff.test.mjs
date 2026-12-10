@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {canShareInvoiceFile,invoiceEmailCheckMs,invoiceEmailCheckValid,invoiceEmailBody,openInvoiceEmail,
-  selectedInvoiceAttachments,invoiceDraftRequest,createInvoiceEmailDraft,invoiceDraftConnectUrl} from '../../app/operator/invoiceEmailHandoff.js';
+  selectedInvoiceAttachments,invoiceDraftRequest,createInvoiceEmailDraft,invoiceDraftConnectUrl,
+  recoverFailedInvoiceEmail} from '../../app/operator/invoiceEmailHandoff.js';
 
 const file=new File(['%PDF-1.7\nFixture invoice, original rate confirmation and all signed PODs\n%%EOF'],'NEX-FIX-1.pdf',{type:'application/pdf'});
 const packet={file,recipient:'billing@example.test',subject:'Invoice NEX-FIX-1 · Load FIX-1'};
@@ -140,4 +141,43 @@ test('an oversized selection is stopped before any mailbox request',async()=>{
   const client={functions:{invoke:async()=>{calls++;return {data:{status:'ready'}};}}};
   await assert.rejects(createInvoiceEmailDraft(client,f.load,f.draft,f.packet,f.charges),/attachments_too_large/);
   assert.equal(calls,0);
+});
+
+test('a definite send rejection creates one unsent draft with the exact reviewed selection',async()=>{
+  const f=await draftFixture(),calls=[];
+  const client={functions:{invoke:async(name,input)=>{
+    calls.push({name,input});
+    return {data:{status:'ready',webLink:'https://outlook.live.com/mail/0/deeplink/compose/AQFixture',attachmentCount:2}};
+  }}};
+  const result=await recoverFailedInvoiceEmail(client,'retry',f.load,f.draft,f.packet,f.charges,['invoice','P1']);
+  assert.equal(result.status,'ready');
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].name,'rr-company-invoice-draft');
+  assert.equal(calls[0].input.body.number,f.packet.number);
+  assert.equal(calls[0].input.body.totalCents,f.packet.totalCents);
+  assert.deepEqual(calls[0].input.body.attachments.map(item=>item.id),['invoice','P1']);
+  for(const item of calls[0].input.body.attachments){
+    const original=f.packet.attachments.find(row=>row.id===item.id);
+    assert.deepEqual(Buffer.from(item.base64,'base64'),Buffer.from(await original.file.arrayBuffer()));
+  }
+});
+
+test('unknown, accepted, and in-flight send outcomes never automatically create drafts',async()=>{
+  const f=await draftFixture();
+  let calls=0;
+  const client={functions:{invoke:async()=>{calls++;throw Error('unexpected request');}}};
+  for(const status of ['accepted','review','sending','unavailable','invoiced','invalid','denied','stale',undefined])
+    assert.equal(await recoverFailedInvoiceEmail(client,status,f.load,f.draft,f.packet,f.charges),null);
+  assert.equal(calls,0);
+});
+
+test('failed draft recovery remains visible without another send or ready status',async()=>{
+  const f=await draftFixture();
+  let calls=0;
+  const client={functions:{invoke:async()=>{calls++;throw Error('timeout');}}};
+  assert.deepEqual(await recoverFailedInvoiceEmail(client,'retry',f.load,f.draft,f.packet,f.charges),{status:'review'});
+  assert.equal(calls,1);
+  f.packet.attachments[0].sha256='a'.repeat(64);
+  assert.deepEqual(await recoverFailedInvoiceEmail(client,'retry',f.load,f.draft,f.packet,f.charges),{status:'stale'});
+  assert.equal(calls,1);
 });

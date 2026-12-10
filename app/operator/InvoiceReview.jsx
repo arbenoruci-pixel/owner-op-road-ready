@@ -221,7 +221,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     {filed&&<>
       {!recorded&&<p className={css.notice}>An invoice PDF is already on this load. Check Hotmail Sent Items and your inbox for a FirstLine receipt or an Undeliverable notice before updating Billing.</p>}
       {invoices.map(doc=><SavedInvoiceActions key={[doc.id,doc.sha256,draft.officeBilling?.revision,delivery].join(':')}
-        client={client} load={load} doc={doc} billing={draft.officeBilling} busy={busy} single={invoices.length===1}
+        client={client} load={load} doc={doc} billing={draft.officeBilling} onRefresh={onRefresh} busy={busy} single={invoices.length===1}
         onView={e=>viewInvoice(e,doc)}/>)}
     </>}
     {recorded&&!filed&&load&&!source.error&&!refreshing&&<div className={css.notice}>

@@ -160,11 +160,11 @@ async function attachFile(messageId,file,token,deps){
 
 // Reopen the provider's stored draft and compare every actual attachment byte.
 // A local share promise, filename or successful POST alone is insufficient.
-async function verifyDraft(messageId,v,files,token,deps){
+async function verifyDraft(messageId,v,files,token,deps,{allowSent=false}={}){
   const path=graph+'/'+id(messageId);
   const msg=await checkedJson(await deps.request(path+'?$select=id,isDraft,changeKey,subject,toRecipients,ccRecipients,bccRecipients,webLink,from,sender',
     {headers:graphHeaders(token)}));
-  if(msg.id!==messageId||msg.isDraft!==true||typeof msg.changeKey!=='string'||!msg.changeKey||msg.subject!==title(v)||msg.toRecipients?.length!==1||
+  if(msg.id!==messageId||!(msg.isDraft===true||(allowSent&&msg.isDraft===false))||typeof msg.changeKey!=='string'||!msg.changeKey||msg.subject!==title(v)||msg.toRecipients?.length!==1||
     msg.toRecipients[0]?.emailAddress?.address?.toLowerCase()!==recipient||
     (msg.ccRecipients?.length||0)!==0||(msg.bccRecipients?.length||0)!==0)throw Error('provider');
   for(const who of [msg.from,msg.sender]){
@@ -186,8 +186,78 @@ async function verifyDraft(messageId,v,files,token,deps){
     if(bytes.length!==file.bytes.length||await digest(bytes)!==file.sha256)throw Error('provider');
   }
   const final=await checkedJson(await deps.request(path+'?$select=id,isDraft,changeKey',{headers:graphHeaders(token)}));
-  if(final.id!==messageId||final.isDraft!==true||final.changeKey!==msg.changeKey)throw Error('provider');
-  return {webLink,attachmentCount:files.length};
+  if(final.id!==messageId||final.isDraft!==msg.isDraft||final.changeKey!==msg.changeKey)throw Error('provider');
+  return {webLink,attachmentCount:files.length,...(allowSent?{sent:msg.isDraft===false}:{})};
+}
+
+// Internal trusted workers may call this after establishing owner authority and
+// a matched failure. The public handler authenticates the owner before routing.
+export async function prepareOriginalInvoiceResend(v,deps){
+  if(!(shape(v,'approved,documentId,loadId,mode,revision,sha256')||
+      shape(v,'approved,documentId,loadId,mode,previousClaimId,revision,sha256'))||v.mode!=='resend'||v.approved!==true||
+    !matches(v.loadId,uuid)||!matches(v.documentId,uuid)||!matches(v.sha256,hash)||!revision(v.revision)||
+    (v.previousClaimId!=null&&!matches(v.previousClaimId,uuid)))return result('invalid',400);
+  const call=(name,body)=>rpc(name,body,deps);
+  const context={p_actor:owner,p_load_id:v.loadId,p_document_id:v.documentId,
+    p_revision:v.revision,p_sha256:v.sha256};
+  let original,files,packet;
+  try{
+    original=await call('rr_company_invoice_resend_context',context);
+    if(original?.status!=='valid')return result(['denied','stale'].includes(original?.status)?original.status:'review');
+    if(!matches(original.number,/^NEX-[A-Za-z0-9._-]{1,60}$/)||!cents(original.amountCents)||
+      typeof original.pdf!=='string'||original.pdf.length>4*Math.ceil(invoiceDraftLimits.maxBytes/3))throw Error();
+    const bytes=Uint8Array.from(atob(original.pdf),c=>c.charCodeAt(0));
+    if(!bytes.length||bytes.length>invoiceDraftLimits.maxBytes||await digest(bytes)!==v.sha256)throw Error();
+    const pdf=await PDFDocument.load(bytes,{updateMetadata:false,throwOnInvalidObject:true});
+    const subject=pdf.getSubject(),prefix='Invoice '+original.number+' | ',suffix=' | USD cents '+original.amountCents;
+    if(pdf.isEncrypted||!pdf.getPageCount()||pdf.getTitle()!==title(original)||pdf.getAuthor()!=='Narta Express LLC'||
+      typeof subject!=='string'||!subject.startsWith(prefix)||!subject.endsWith(suffix)||
+      !/^20\d\d-\d\d-\d\d$/.test(subject.slice(prefix.length,-suffix.length)))throw Error();
+    packet={number:original.number};
+    files=[{id:'invoice',kind:'invoice',name:original.number+'.pdf',type:'application/pdf',
+      sha256:v.sha256,base64:original.pdf.replace(/\s/g,''),bytes}];
+  }catch{return result('review');}
+  let token;
+  try{token=await officeDraftAccessToken(call,deps);}
+  catch(error){return error.message==='draft_connection'?connectResult():result('unavailable',503);}
+  let job;
+  try{job=await call('rr_company_invoice_resend_claim',{...context,p_previous_claim_id:v.previousClaimId||null});}
+  catch{return result('unavailable',503);}
+  if(job?.status==='previous_sent'&&matches(job.claim_id,uuid))return result('previous_sent',200,{previousClaimId:job.claim_id});
+  if(!['claimed','ready','checking'].includes(job?.status))return result(
+    ['preparing','review','stale','denied'].includes(job?.status)?job.status:'review');
+  if(!matches(job.claim_id,uuid))return result('review');
+  const claim={p_actor:owner,p_load_id:v.loadId,p_claim_id:job.claim_id};
+  const finish=(status,verified={})=>call('rr_company_invoice_resend_finish',{...claim,p_status:status,
+    p_web_link:verified.webLink||null,p_attachment_count:verified.attachmentCount??null});
+  try{
+    let messageId=job.graph_id;
+    if(job.status==='claimed'){
+      const amount=(original.amountCents/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+      const copy={subject:title(packet),toRecipients:[{emailAddress:{address:recipient}}],body:{contentType:'Text',content:[
+        'Hello,','','Attached is another copy of the original invoice '+original.number+' for load '+original.number.slice(4)+'.',
+        'The invoice number and amount of $'+amount+' are unchanged. Please process this invoice only once.',
+        'Please confirm receipt of this PDF.','','Thank you,','Narta Express LLC'].join('\n')}};
+      const response=await deps.request(graph,{method:'POST',headers:graphHeaders(token,true),body:JSON.stringify(copy)});
+      if(response.status!==201)throw Error('provider');
+      const created=await response.json();id(created.id);
+      if(created.isDraft!==true)throw Error('provider');
+      messageId=created.id;
+      if(await call('rr_company_invoice_resend_record',{...claim,p_graph_id:messageId})!==true)throw Error('provider');
+      await attachFile(messageId,files[0],token,deps);
+    }
+    const verified=await verifyDraft(messageId,packet,files,token,deps,{allowSent:job.status!=='claimed'});
+    if(verified.sent){
+      if(await finish('sent',verified)!=='sent')return result('review');
+      return result('previous_sent',200,{previousClaimId:job.claim_id});
+    }
+    const saved=await finish('ready',verified);
+    if(saved!=='ready')return result(['stale','denied'].includes(saved)?saved:'review');
+    return result('ready',200,{webLink:verified.webLink,attachmentCount:1});
+  }catch{
+    try{await finish('review');}catch{/* Preserve the original reservation after an ambiguous response. */}
+    return result('review');
+  }
 }
 
 export async function handleInvoiceDraft(req,deps){
@@ -207,6 +277,7 @@ export async function handleInvoiceDraft(req,deps){
   let v,files;
   try{
     v=JSON.parse(new TextDecoder().decode(await boundedBytes(req.body,maxBody)));
+    if(v?.mode==='resend')return prepareOriginalInvoiceResend(v,deps);
     if(!validManifest(v))return result('invalid',400);
     files=await readAttachments(v);
   }catch(error){return ['too_large','Content too large'].includes(error.message)?limitResult():result('invalid',400);}
