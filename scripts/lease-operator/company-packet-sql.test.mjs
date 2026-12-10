@@ -2,7 +2,7 @@
 // both provider outcomes, owner verification and existing accounting locks.
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 const {PGlite}=await import(process.env.PGLITE_MODULE||'@electric-sql/pglite');
 const db=new PGlite();
 const exec=sql=>db.exec(sql);
@@ -18,6 +18,10 @@ const finish=(id,s)=>value('public.rr_company_packet_finish($1,$2,$3)',[load,id,
 const resolve=(id,sent,proof='Owner checked Sent Items')=>value('public.rr_company_packet_reconcile($1,$2,$3,$4)',[load,id,sent,proof]);
 const billing=()=>value('public.rr_company_billing_status(array[$1::uuid])->0',[load]);
 const mark=(s,rev,id=load)=>value('public.rr_company_mark_billing($1,$2,$3,$4)',[id,s,rev,'NEX-00123']);
+const original=Buffer.from('%PDF-1.7\n'+('Exact original invoice packet\n'.repeat(4000))+'%%EOF\n');
+const originalHash=createHash('sha256').update(original).digest('hex');
+const archive=(claimId,actor=owner,bytes=original)=>value('public.rr_company_packet_store($1,$2,$3,$4)',
+  [actor,load,claimId,bytes.toString('base64')]);
 try{
   await exec(`
     create role anon; create role authenticated; create role service_role;
@@ -71,7 +75,19 @@ try{
     insert into rr_lease_private.pod_mail_outbox values('${load}','${pod}','${owner}','accepted');
     insert into rr_lease_private.step2b_pod_decisions values('${pod}','APPROVE',true);
     insert into rr_lease_private.company_scan_versions values('${pod}',2,repeat('b',64),'${load}','${owner}');
+    alter table public.rr_lease_documents alter column is_ready set default false;
+    alter table public.rr_lease_documents alter column is_current set default false;
+    alter table public.rr_lease_documents add column mime_type text default 'application/pdf',
+      add column byte_size int,add column storage_backend text default 'database',add column storage_path text,
+      add column operator_visible boolean default false,
+      add column chunk_count int generated always as ((byte_size+49151)/49152) stored,
+      add constraint original_hash unique(load_id,kind,sha256);
+    create table rr_lease_private.document_chunks(document_id uuid references public.rr_lease_documents(id),
+      chunk_index int,bytes bytea,primary key(document_id,chunk_index));
   `);
+  const documentSql=await read('20261126073000_leased_operator_workspace');
+  const originalStart=documentSql.indexOf('create function public.rr_lease_put_chunk(');
+  await exec(documentSql.slice(originalStart,documentSql.indexOf('create function public.rr_lease_original_ready(',originalStart)));
   const draft=await read('20261127012000_pod_invoice_workflow');
   const start=draft.indexOf('create function public.rr_lease_pod_invoice_drafts(');
   await exec(draft.slice(start,draft.indexOf('$$;',start)+3).replace('o.carrier_user_id=auth.uid()',
@@ -79,10 +95,11 @@ try{
   await exec(await read('20261206230000_company_billing_status'));
   await exec(await read('20261207010000_company_packet_send'));
   await exec(await read('20261208151743_company_delivery_status'));
+  await exec(await read('20261210191417_company_invoice_archive'));
   const report=(outcome,rev=1,ref='Hotmail delivery report 10:17')=>
     value('public.rr_company_confirm_delivery($1,$2,$3,$4)',[load,rev,outcome,ref]);
   const packet={
-    number:'NEX-00123',sha256:'f'.repeat(64),date:await value("to_char(now() at time zone 'America/Chicago','YYYY-MM-DD')"),
+    number:'NEX-00123',sha256:originalHash,date:await value("to_char(now() at time zone 'America/Chicago','YYYY-MM-DD')"),
     grossCents:420000,freightCents:425000,totalCents:439715,revision:0,
     sources:[{id:rate,sha256:'a'.repeat(64),revision:0},{id:pod,sha256:'b'.repeat(64),revision:2},{id:receipt,sha256:'c'.repeat(64),revision:0}],
     receipts:[{docId:receipt,payer:'carrier',treatment:'reimburse',cents:14715,reference:'TST-123'}]
@@ -113,6 +130,23 @@ try{
   await service();
   const first=await claim({...packet,receipts:[broker],totalCents:packet.freightCents});
   assert.equal(first.status,'claimed');
+  assert.equal(await archive(first.claim_id,other),false);
+  assert.equal(await archive(randomUUID()),false);
+  assert.equal(await archive(first.claim_id,owner,Buffer.from('%PDF-1.7\nchanged original\n%%EOF')),false);
+  assert.equal(await archive(first.claim_id),true);
+  assert.equal(await archive(first.claim_id),true,'Storing the same reviewed packet is idempotent.');
+  await exec('reset role');
+  const savedId=await value('packet_document_id from rr_lease_private.company_packet_attempts where claim_id=$1',[first.claim_id]);
+  assert.equal(await value('is_ready from public.rr_lease_documents where id=$1',[savedId]),true);
+  assert.equal(await value('is_current from public.rr_lease_documents where id=$1',[savedId]),false);
+  assert.equal(await value('operator_visible from public.rr_lease_documents where id=$1',[savedId]),false);
+  assert.equal(await value("encode(sha256(string_agg(bytes,''::bytea order by chunk_index)),'hex') from rr_lease_private.document_chunks where document_id=$1",[savedId]),originalHash);
+  assert.equal(await value("count(*)::int from public.rr_lease_documents where load_id=$1 and kind='invoice'",[load]),1);
+  await user(owner);
+  await assert.rejects(()=>archive(first.claim_id),/permission denied/);
+  await exec('reset role; set role anon');
+  await assert.rejects(()=>archive(first.claim_id),/permission denied/);
+  await service();
   assert.equal((await claim({...packet,revision:2})).status,'sending');
   assert.equal(await finish(randomUUID(),'accepted'),false);
   await user(owner);
@@ -135,26 +169,41 @@ try{
   assert.equal((await billing()).status,'none');
   await service();
   assert.equal(await finish(first.claim_id,'accepted'),false);
+  assert.equal(await archive(first.claim_id),false,'A refused prior attempt cannot reactivate an invoice.');
   const local='local-'+randomUUID();
   const second=await claim({...packet,sources:[rateSrc,podSrc,{...recSrc,id:local}],receipts:[{...packet.receipts[0],docId:local}]});
   assert.equal(second.status,'claimed');
+  assert.equal(await archive(second.claim_id),true,'A safe retry reuses the same immutable packet copy.');
   assert.equal(await finish(second.claim_id,'retry'),true);
   // Simulate loss of the final callback after an accepted provider request.
   await exec('begin');
   const lost=await claim(packet);
   assert.equal(lost.status,'claimed');
+  assert.equal(await archive(lost.claim_id),true);
   await exec("reset role; update rr_lease_private.company_packet_attempts set claimed_at=now()-interval '6 minutes' where status='sending'");
   await user(owner);
   assert.equal((await status()).status,'review');
   assert.equal((await status()).claim_id,lost.claim_id);
   assert.equal(await resolve(lost.claim_id,true),true);
   assert.equal((await billing()).status,'invoiced');
+  await exec('reset role');
+  assert.equal(await value('is_current from public.rr_lease_documents where id=$1',[savedId]),true);
+  await user(owner);
   assert.equal(await resolve(lost.claim_id,false),false);
   await exec('rollback');
   await service();
   const job=await claim(packet);
   assert.equal(job.status,'claimed');
   assert.equal(await finish(job.claim_id,'accepted'),true);
+  // An old in-flight worker may have accepted without an archive. Recovering
+  // its exact original later files the PDF without adding a billing event.
+  assert.equal(await archive(job.claim_id),true);
+  assert.equal(await archive(job.claim_id),true);
+  await exec('reset role');
+  assert.equal(await value('is_current from public.rr_lease_documents where id=$1',[savedId]),true);
+  assert.equal(await value('count(*)::int from rr_lease_private.company_billing_events where load_id=$1',[load]),1);
+  assert.equal(await value("count(*)::int from public.rr_lease_documents where load_id=$1 and kind='invoice'",[load]),1);
+  await service();
   assert.equal(await finish(job.claim_id,'retry'),false);
   assert.equal((await claim({...packet,revision:1})).status,'accepted');
   await user(owner);
