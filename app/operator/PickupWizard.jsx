@@ -86,6 +86,8 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   const required=!!stop.terminalRules?.sendDocument;
   const approval=!!(stop.terminalRules?.awaitBrokerOk || mail.awaitBrokerOk) && !cleared && !done;
   const canFinish=!office || reopened;
+  const officeCompletion=office && !demo && !done && !reopened;
+  const officeReady=officeCompletion && checkedIn && handled && receiptComplete && packet.hasBol && fileState==='ready' && !approval;
   const showRelease=approval && !office && (sent || skip);
   const canSend=['ready','retry'].includes(mail.status) && mail.recipient && mail.cc;
   const showReceipt=sent && step===4;
@@ -199,8 +201,10 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     catch (e) { if (mounted.current) setError(e.message || 'Refresh the pickup and try again.'); }
     finally { lock.current=false; if (mounted.current) setBusy(''); }
   }
-  async function record(action) {
-    if (office) throw Error('The assigned driver confirms this step.');
+  async function record(action,officeConfirmed=false) {
+    if (office && !(action==='complete' && officeConfirmed && confirm==='office-complete' && officeReady)) {
+      throw Error('Confirm the driver has completed this pickup first.');
+    }
     const {data,error}=await client.rpc('rr_driver_terminal_step',{p_load_id:load.id,p_stop_key:stop.key,p_action:action});
     if (error || data?.key!==stop.key || (action==='complete' && !data.doneAt)) {
       throw Error(error?.message || 'Could not verify this step. Refresh the pickup.');
@@ -345,7 +349,18 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
             {primary('Broker gave OK',()=>setConfirm('release'))}
           </>}
         </> : sent ? <>
-          {office && !done && <small>The driver completes the pickup.</small>}
+          {officeCompletion && (confirm==='office-complete' ? <>
+            <h4>Confirm pickup for driver</h4>
+            <p>Has the driver completed the pickup at {stop.place || 'this shipper'}? Confirm to mark the pickup complete and continue to delivery.</p>
+            <div className={ui.actions}>{back()}{primary('Yes, finish pickup',()=>act('Saving…',async()=>{
+              await record('complete',true);await finish(mail);
+            }),!officeReady)}</div>
+          </> : <>
+            <small>Office confirmation · Confirm after the driver has completed this pickup.</small>
+            {approval && <small>Waiting for the driver's broker-clearance confirmation.</small>}
+            {fileState==='ready' && !packet.hasBol && <small>Review the saved BOL before confirming this pickup.</small>}
+            {primary('Finish pickup',()=>setConfirm('office-complete'),!officeReady)}
+          </>)}
           {unsentExtras.length>0 && <div className={ui.warn} role="status">The previous email does not include {unsentExtras.length} selected files. Ask dispatch to review these files. No additional email has been submitted.</div>}
           {canFinish && receiptComplete && (!done || reopened) && primary('Finish pickup',()=>act('Saving…',()=>finish(mail)),fileState!=='ready')}
           <button type="button" disabled={blocked} onClick={()=>go(2)}>Review pickup files &amp; email</button>
