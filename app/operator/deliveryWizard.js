@@ -89,3 +89,15 @@ export async function submitDeliveryPacket(files,request,onProgress=()=>{}){
   }
   return packetResult(states,parts);
 }
+
+/** The final driver's tap uses the current saved PODs, even if a prior
+ * local review refers to an older file ID. Broker submissions still go
+ * through the existing exact-document status check and idempotent queue. */
+export function oneTapDeliverySelection(documents=[],excluded=new Set(),accepted=new Set(),manuallySent=null){
+  const skipped=new Set(excluded||[]),sent=new Set(accepted||[]);
+  const chosen=documents.filter(doc=>doc?.id && !skipped.has(doc.id) &&
+    (doc.kind==='pod'||doc.attachment_kind==='pod') && doc.is_ready===true && doc.operator_visible!==false);
+  const pending=chosen.filter(doc=>!sent.has(doc.id) && !sent.has(doc.serverId) &&
+    doc.id!==manuallySent && doc.serverId!==manuallySent);
+  return {chosen,pending};
+}
