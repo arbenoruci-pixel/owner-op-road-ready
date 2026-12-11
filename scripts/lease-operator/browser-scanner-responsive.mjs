@@ -17,8 +17,14 @@ try{
       return false;
     },
   });
-  const {page,context}=fixture,workers=[],modelRequests=[];
-  page.on('worker',worker=>{const item={url:worker.url(),closed:false};workers.push(item);worker.on('close',()=>{item.closed=true;});});
+  const {page,context}=fixture,workers=[],workerNames=[],modelRequests=[];
+  page.on('worker',worker=>{
+    const item={url:worker.url(),name:'',closed:false};workers.push(item);
+    worker.on('close',()=>{item.closed=true;});
+    // Production bundlers may use a blob URL. Read the real worker's name
+    // while it is alive, without replacing its constructor or message loop.
+    workerNames.push(worker.evaluate(()=>self.name).then(name=>{item.name=name;}).catch(()=>{}));
+  });
   page.on('request',request=>{if(/\/operator\/doc-aligner\/|\/scanner-models\//.test(request.url()))modelRequests.push(request.url());});
   await page.evaluate(()=>{
     Object.defineProperty(navigator,'mediaDevices',{value:{getUserMedia:async()=>{
@@ -40,10 +46,11 @@ try{
   const open=async()=>{await page.getByRole('button',{name:'Smart Scan',exact:true}).first().tap();return page.getByRole('dialog',{name:'BOL scanner',exact:true});};
   let scanner=await open();
   await scanner.locator('[data-alignment-outline]').waitFor({timeout:30000});
+  await Promise.all(workerNames);
   await scanner.getByRole('button',{name:'Close camera',exact:true}).tap();
   await scanner.waitFor({state:'hidden'});
   await page.waitForTimeout(100);
-  const first=workers.filter(item=>/myload-live-paper|liveContourWorker/.test(item.url));
+  const first=workers.filter(item=>item.name==='myload-live-paper');
   assert.ok(first.length&&first.every(item=>item.closed),'closing the live camera releases its contour worker');
   scanner=await open();
   await scanner.getByRole('heading',{name:'Page 1 of 1',exact:true}).waitFor({timeout:30000});

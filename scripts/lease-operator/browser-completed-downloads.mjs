@@ -59,6 +59,25 @@ try{
       const name=url.pathname.split('/').pop();
       const reply=async data=>{await route.fulfill({json:data});return true;};
       if(name==='rr_lease_driver_route'&&req.postDataJSON().p_load_id===loadId)return reply(stops);
+      if(['rr_pickup_attachments','rr_pickup_mail_status'].includes(name)&&req.postDataJSON().p_load_id===loadId){
+        assert.equal(req.method(),'POST');
+        assert.deepEqual(req.postDataJSON(),{p_load_id:loadId,p_stop_key:stops[0].key});
+        const token=req.headers().authorization?.split(' ')[1];
+        assert.equal(JSON.parse(Buffer.from(token.split('.')[1],'base64url')).sub,id(1));
+        // The completed BOL loader rechecks its effective filing and exact stop.
+        return reply(name==='rr_pickup_attachments'?[{...documents[0],attachment_kind:'bol'}]
+          :{status:'ready',recipient:'assigned@example.test',cc:'driver@example.test',documentIds:[documents[0].id],sentParts:0});
+      }
+      if(name==='rr-arrival-pod-mail'&&req.postDataJSON().loadId===loadId){
+        const body=req.postDataJSON(),stop=stops.find(stop=>stop.kind==='delivery'&&stop.key===body.stopKey);
+        assert.ok(stop);
+        assert.equal(req.method(),'POST');
+        const token=req.headers().authorization?.split(' ')[1];
+        assert.equal(JSON.parse(Buffer.from(token.split('.')[1],'base64url')).sub,id(1));
+        assert.deepEqual(body,{loadId,stopKey:stop.key,recipient:'assigned@example.test',documentIds:stop.pods.map(doc=>doc.id),purpose:'delivery_review',statusOnly:true},
+          'Opening completed documents may check mail status but must never submit email.');
+        return reply({status:'ready',recipient:body.recipient});
+      }
       if(name==='rr_lease_documents'&&url.searchParams.get('load_id')==='eq.'+loadId){
         assert.equal(req.method(),'GET');
         assert.equal(url.searchParams.get('is_ready'),'eq.true');
@@ -73,9 +92,25 @@ try{
         queries.push(url.searchParams.toString());
         let rows=documents;
         if(url.searchParams.has('id')){
-          rows=rows.filter(doc=>url.searchParams.get('id')==='eq.'+doc.id);
-          assert.equal(rows.length,1);
-          assert.equal(url.searchParams.get('kind'),'eq.'+rows[0].kind);
+          const filter=url.searchParams.get('id');
+          if(filter.startsWith('eq.')){
+            rows=rows.filter(doc=>filter==='eq.'+doc.id);
+            assert.equal(rows.length,1);
+            assert.equal(url.searchParams.get('kind'),'eq.'+rows[0].kind);
+          }else{
+            // The existing delivery review also rechecks shared POD metadata
+            // with an in-list, before an individual original is downloaded.
+            const matched=/^in\.\(([a-f\d,-]+)\)$/i.exec(filter);
+            assert.ok(matched,'Only exact document IDs are valid in this fixture.');
+            const requested=matched[1].split(',');
+            assert.equal(new Set(requested).size,requested.length);
+            rows=rows.filter(doc=>requested.includes(doc.id));
+            assert.deepEqual(rows.map(doc=>doc.id).sort(),[...requested].sort());
+            assert.equal(url.searchParams.get('kind'),'eq.pod');
+            assert.ok(rows.every(doc=>doc.kind==='pod'));
+            assert.equal(url.searchParams.get('operator_visible'),'eq.true');
+            assert.equal(url.searchParams.get('rr_lease_loads.status'),'neq.staging');
+          }
         }
         rows=rows.map(doc=>doc.id===corruptId?{...doc,sha256:'0'.repeat(64)}:doc);
         return reply(req.headers().accept?.includes('vnd.pgrst.object')?rows[0]||null:rows);
