@@ -26,7 +26,9 @@ export async function sendReservedPod(reservation, send) {
     return await send(reservation.id);
   } catch (error) {
     if (error.message !== 'pod_upload_expired') throw error;
-    reservation.id = crypto.randomUUID();
+    const previous=reservation.id,next=crypto.randomUUID();
+    await reservation.onRequestIdChanged?.(next,previous);
+    reservation.id = next;
     return send(reservation.id);
   }
 }

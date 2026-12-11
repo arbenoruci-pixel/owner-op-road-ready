@@ -57,20 +57,20 @@ async function journey(mode){
     if(!await pickup.evaluate(el=>el.open))await pickup.locator('summary').first().tap();
     const panel=pickup.locator('[data-pickup-wizard]');
     await button(panel,'Refresh files & email').waitFor();
-    await button(panel,'Finish pickup').waitFor();
+    await button(panel,'Confirm pickup for driver').waitFor();
     assert.deepEqual(writes,[],'An accepted office email never completes pickup automatically.');
     assert.equal(stops[0].doneAt,null);
     if(['clearance','extra','missing-bol'].includes(mode)){
-      assert.equal(await button(panel,'Finish pickup').isDisabled(),true);
+      assert.equal(await button(panel,'Confirm pickup for driver').isDisabled(),true);
       assert.equal(await button(panel,'Yes, finish pickup').count(),0);
     }else{
-      assert.equal(await button(panel,'Finish pickup').isEnabled(),true);
-      await button(panel,'Finish pickup').tap();
-      await panel.getByText('Confirm pickup for driver',{exact:true}).waitFor();
+      assert.equal(await button(panel,'Confirm pickup for driver').isEnabled(),true);
+      await button(panel,'Confirm pickup for driver').tap();
+      await panel.getByRole('heading',{name:'Confirm pickup for driver',exact:true}).waitFor();
       assert.deepEqual(writes,[],'Opening the confirmation makes no writes.');
       await button(panel,'Back').tap();
       assert.deepEqual(writes,[],'Cancel keeps pickup open.');
-      await button(panel,'Finish pickup').tap();
+      await button(panel,'Confirm pickup for driver').tap();
       const confirm=button(panel,'Yes, finish pickup');
       await confirm.evaluate(el=>{el.click();el.click();});
       if(mode==='server-error'){

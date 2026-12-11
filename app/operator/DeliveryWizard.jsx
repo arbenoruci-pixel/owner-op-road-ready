@@ -1,6 +1,6 @@
 'use client';
 
-import {useEffect,useRef,useState} from 'react';
+import {useCallback,useEffect,useRef,useState} from 'react';
 import {flushSync} from 'react-dom';
 import {driverSharedDocuments} from './portalData.js';
 import {brokerEmail,stopArrivalTime} from './stopGuide.js';
@@ -9,11 +9,15 @@ import {confirmedPodMessage,podUploadMessage,uploadAssignedPod} from './podUploa
 import {trackPodUpload} from './operatorUpdate.js';
 import {prepareWizardFiles} from './pickupBol.js';
 import {reviewMailRequest} from './stopDocumentReview.js';
-import {deliveryDraft,rememberDelivery} from './deliveryWizard.js';
+import {deliveryDraft,rememberDelivery,deliveryReviewKey,deliveryPacket,deliveryPacketStatus,submitDeliveryPacket} from './deliveryWizard.js';
+import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocumentRecovery,readStopDocumentRecovery} from './pendingStopDocuments.js';
 import {FiledOriginalPreview} from './PickupBol.jsx';
 import {FileGallery,FileSources} from './WizardDocuments.jsx';
 import PodDeliveryOutcomes from './PodDeliveryOutcomes.jsx';
 import StopWizardSteps from './StopWizardSteps.jsx';
+import StopWorkflowStatus from './StopWorkflowStatus.jsx';
+import StopDocumentCheck from './StopDocumentCheck.jsx';
+import {deriveStopWorkflow} from './stopWorkflow.js';
 import ui from './pickupWizard.module.css';
 import filesUI from './pickupWizardFiles.module.css';
 
@@ -34,7 +38,7 @@ const messages={
   missing:'Add the signed POD before finishing.',
 };
 
-export default function DeliveryWizard({client,requestApi,load,stop,label,onChanged,onReceipt,detentionCheckIn}){
+export default function DeliveryWizard({client,requestApi,load,stop,label,onChanged,onReceipt,detentionCheckIn,refreshKey=0}){
   const [immediate,setImmediate]=useState({});
   const progress={...immediate.terminalProgress,...Object.fromEntries(Object.entries(stop.terminalProgress||{}).filter(([,value])=>value))};
   const done=!!(stop.doneAt || immediate.doneAt);
@@ -48,44 +52,95 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const [draft]=useState(()=>deliveryDraft(draftKey));
   const [excluded,setExcluded]=useState(()=>new Set(draft.excluded));
   const [reviewedIds,setReviewedIds]=useState(draft.reviewed);
+  const [reviewSignature,setReviewSignature]=useState(draft.reviewKey||'');
   const [knownAccepted,setKnownAccepted]=useState(()=>new Set());
   const manuallySent=stop.terminalProgress?.manuallySentAt ? stop.terminalProgress?.manuallySentDocumentId : null;
   const [status,setStatus]=useState('checking');
   const [revision,setRevision]=useState(0);
   const [busy,setBusy]=useState('');
+  const [checkingDocument,setCheckingDocument]=useState(false);
   const [uploading,setUploading]=useState('');
+  const [staging,setStaging]=useState(0);
   const [failed,setFailed]=useState([]);
+  const [retained,setRetained]=useState([]);
+  const [scope,setScope]=useState(null);
+  const [restoring,setRestoring]=useState(true);
+  const [scanDraftCount,setScanDraftCount]=useState(0);
+  const [localWarning,setLocalWarning]=useState('');
+  const [mailProgress,setMailProgress]=useState({sentParts:0,parts:0});
   const [error,setError]=useState('');
   const [Scanner,setScanner]=useState(null);
   const [launchScan,setLaunchScan]=useState(false);
   const [preview,setPreview]=useState(null);
   const [confirm,setConfirm]=useState('');
+  const [emailWaived,setEmailWaived]=useState(false);
   const root=useRef(null),picker=useRef(null),alive=useRef(true),lock=useRef(false),running=useRef(false),queue=useRef([]),scan=useRef(null),statusVersion=useRef(0);
+  const refreshBlocked=useRef(false),pendingRefresh=useRef(false),parentRefresh=useRef(refreshKey),changed=useRef(onChanged);
+  changed.current=onChanged;
   const chosen=docs.filter(doc=>reviewedIds?reviewedIds.includes(doc.id):!excluded.has(doc.id));
   const selected=reviewedIds ? reviewedIds.map(id=>docs.find(doc=>doc.id===id)).filter(Boolean) : chosen.filter(doc=>!knownAccepted.has(doc.id) && doc.id!==manuallySent);
   const filesKey=JSON.stringify(docs.map(doc=>doc.id));
   const excludedKey=JSON.stringify([...excluded]);
   const reviewedKey=JSON.stringify(reviewedIds);
   const selectionMissing=!!reviewedIds && reviewedIds.length!==selected.length;
-  const outsideReview=reviewedIds?docs.filter(doc=>!reviewedIds.includes(doc.id) && !excluded.has(doc.id)):[];
-  const tooLarge=selected.length>16 || selected.reduce((bytes,doc)=>bytes+Number(doc.byte_size||0),0)>3*1024*1024;
+  const outsideReview=reviewedIds?docs.filter(doc=>!reviewedIds.includes(doc.id) && !excluded.has(doc.id) && !knownAccepted.has(doc.id) && doc.id!==manuallySent):[];
+  const packet=deliveryPacket(selected);
+  const tooLarge=!!packet.issue;
   const recipient=brokerEmail(load);
-  const mailFiles=selected.map(doc=>({id:doc.id,name:doc.file_name,stopKey:stop.key}));
-  const blocked=!!(busy || uploading || failed.length || Scanner || preview);
+  const reviewKey=deliveryReviewKey(recipient,selected.length?selected:chosen);
+  const blocked=!!(busy || checkingDocument || uploading || staging || failed.length || Scanner || preview || restoring);
   const accepted=status==='accepted';
   const acknowledged=accepted || status==='manual';
   const mailLocked=!!reviewedIds || ['unknown','review','preparing','sending','accepted','manual'].includes(status);
   const needsClearance=!!stop.terminalRules?.awaitBrokerOk && !progress.brokerOkAt && !done;
   const canSend=!!recipient && ['ready','retry'].includes(status) && selected.length>0 && !tooLarge;
-  const refresh=()=>setRevision(value=>value+1);
+  refreshBlocked.current=!!(busy || checkingDocument || uploading || staging || Scanner || preview || restoring || confirm);
+  const refresh=useCallback((notifyParent=true)=>{
+    if(refreshBlocked.current || lock.current || (typeof document!=='undefined' && document.visibilityState==='hidden')){
+      pendingRefresh.current=true;return;
+    }
+    pendingRefresh.current=false;
+    setRevision(value=>value+1);
+    if(notifyParent)changed.current?.();
+  },[]);
 
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;queue.current=[];++statusVersion.current;};},[]);
+  useEffect(()=>{
+    let current=true;setRestoring(true);setScope(null);
+    (async()=>{
+      const savedScope=await documentQueueScope(client,load,stop,'delivery');
+      if(current)setScope(savedScope);
+      const [rows,scannerDraft]=await Promise.all([stopDocumentStore.list(savedScope),stopDocumentStore.readDraft(savedScope)]);
+      await verifyDocumentQueueScope(client,savedScope);
+      if(!current)return;
+      const pendingScan=stopDocumentRecovery(rows,scannerDraft).scannerPages;
+      const scanIds=new Set((scannerDraft?.uploadBatch?.parts||[]).map(part=>part.id));
+      const uploads=rows.filter(row=>!scanIds.has(row.id));
+      setScope(savedScope);
+      setScanDraftCount(pendingScan);
+      setRetained(uploads.filter(row=>row.deferred));
+      setFailed(uploads.filter(row=>!row.deferred).map(row=>({...row,error:'Saved on this phone. Resume this page to save it to the load.'})));
+      if(pendingScan || uploads.some(row=>!row.deferred)){setStep(2);setSummary(false);}
+    })().catch(cause=>{if(current)setLocalWarning(cause.message || 'Could not recover the pages saved on this phone. Keep this screen open.');})
+      .finally(()=>{if(current)setRestoring(false);});
+    return()=>{current=false;};
+  },[client,load.id,stop.key]);
+  useEffect(()=>{
+    if(parentRefresh.current===refreshKey)return;
+    parentRefresh.current=refreshKey;refresh(false);
+  },[refreshKey,refresh]);
+  useEffect(()=>{
+    const resume=()=>{if(document.visibilityState!=='hidden')refresh();};
+    document.addEventListener('visibilitychange',resume);window.addEventListener('online',resume);
+    return()=>{document.removeEventListener('visibilitychange',resume);window.removeEventListener('online',resume);};
+  },[refresh]);
+  useEffect(()=>{if(pendingRefresh.current && !refreshBlocked.current && !lock.current)refresh();},[busy,checkingDocument,uploading,staging,Scanner,preview,restoring,confirm,refresh]);
   useEffect(()=>{
     if(!launchScan || step!==2 || busy || Scanner || lock.current || process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER==='false')return;
     setLaunchScan(false);
     void openScanner();
   },[launchScan,step,busy,Scanner]);
-  useEffect(()=>{rememberDelivery(draftKey,excluded,reviewedIds);},[draftKey,excludedKey,reviewedKey]);
+  useEffect(()=>{rememberDelivery(draftKey,excluded,reviewedIds,reviewSignature);},[draftKey,excludedKey,reviewedKey,reviewSignature]);
   useEffect(()=>{
     const ids=JSON.parse(sourceIds);
     if(!ids.length){setFileState('ready');return;}
@@ -117,14 +172,15 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       if(!alive.current || version!==statusVersion.current)return;
       setKnownAccepted(sent);
       const pending=reviewedIds ? selected : chosen.filter(doc=>!sent.has(doc.id) && doc.id!==manuallySent);
-      const result=pending.length ? await reviewMailRequest({client,loadId:load.id,stop,recipient,files:pending.map(doc=>({id:doc.id,stopKey:stop.key})),statusOnly:true}) : chosen.length?(chosen.every(doc=>sent.has(doc.id))?'accepted':'manual'):'missing';
-      if(alive.current && version===statusVersion.current)setStatus(result);
+      const result=pending.length ? await deliveryPacketStatus(pending,(group,statusOnly)=>reviewMailRequest({client,loadId:load.id,stop,recipient,files:group.map(doc=>({id:doc.id,stopKey:stop.key})),statusOnly})) : {status:chosen.length?(chosen.every(doc=>sent.has(doc.id))?'accepted':'manual'):'missing',sentParts:0,parts:0};
+      if(alive.current && version===statusVersion.current){setStatus(result.status);setMailProgress(result);}
     })().catch(()=>{if(alive.current && version===statusVersion.current)setStatus('unknown');});
     return()=>{++statusVersion.current;};
   },[client,load.id,stop.key,recipient,filesKey,excludedKey,reviewedKey,fileState,revision,manuallySent]);
 
   function go(next){
-    if(blocked)return;
+    if(blocked || (next>2 && scanDraftCount))return;
+    if(next===4 && step===3)setReviewSignature(reviewKey);
     setError('');setConfirm('');setSummary(false);setStep(next);
     requestAnimationFrame(()=>{root.current?.focus({preventScroll:true});root.current?.scrollIntoView({block:'start',behavior:'instant'});});
   }
@@ -144,6 +200,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     return data;
   }
   async function finish(emailAccepted=accepted){
+    await verifyRecoveryComplete();
     if(!done)await record('complete');
     if(!alive.current)return;
     setSummary(true);setConfirm('');setStep(4);
@@ -151,30 +208,58 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     onChanged?.();
   }
   async function sendAndFinish(){
-    if(!chosen.length || selectionMissing || fileState!=='ready' || (!acknowledged && !canSend))return;
+    if(scanDraftCount || !chosen.length || selectionMissing || outsideReview.length || fileState!=='ready' || (!acknowledged && !emailWaived && !canSend))return;
+    if(emailWaived){await act('Finishing delivery…',()=>finish(false));return;}
+    if(!acknowledged && reviewSignature!==reviewKey){setStep(3);setError('The selected files or broker changed. Review them before sending.');return;}
     await act(acknowledged?'Finishing delivery…':'Submitting email…',async()=>{
+      await verifyRecoveryComplete();
       ++statusVersion.current;
       let result=status;
       if(!acknowledged){
         const ids=selected.map(doc=>doc.id);
-        if(!rememberDelivery(draftKey,excluded,ids))throw Error('This browser could not save the email retry details. Keep these files saved and ask dispatch to send them.');
+        if(!rememberDelivery(draftKey,excluded,ids,reviewSignature))throw Error('This browser could not save the email retry details. Keep these files saved and ask dispatch to send them.');
         setReviewedIds(ids);
-        result=await reviewMailRequest({client,loadId:load.id,stop,recipient,files:mailFiles,statusOnly:false});
+        const receipt=await submitDeliveryPacket(selected,(group,statusOnly)=>reviewMailRequest({client,loadId:load.id,stop,recipient,files:group.map(doc=>({id:doc.id,stopKey:stop.key})),statusOnly}),
+          (part,parts)=>{if(alive.current)setBusy(parts>1?'Submitting email '+part+' of '+parts+'…':'Submitting email…');});
+        result=receipt.status;
         if(!alive.current)return;
+        setMailProgress(receipt);
         setStatus(result);
       }
       if(['accepted','manual'].includes(result) && !needsClearance)await finish(result==='accepted');
     });
   }
+  async function verifyRecoveryComplete(){
+    const recovery=await readStopDocumentRecovery(client,load,stop,'delivery');
+    if(!recovery.hasPending)return;
+    const [rows,draft]=await Promise.all([stopDocumentStore.list(recovery.scope),stopDocumentStore.readDraft(recovery.scope)]);
+    const scanIds=new Set((draft?.uploadBatch?.parts||[]).map(part=>part.id));
+    if(alive.current){
+      setScanDraftCount(recovery.scannerPages);setSummary(false);setStep(2);
+      setFailed(rows.filter(row=>!row.deferred && !scanIds.has(row.id)).map(row=>({...row,error:'Saved on this phone. Resume this page to save it to the load.'})));
+    }
+    throw Error('Unfinished pages are saved on this phone. Resume them or explicitly continue with the complete saved POD before finishing.');
+  }
   async function save(row){
+    if(!scope)throw Error('Sign in and reopen this stop before saving the POD.');
+    await verifyDocumentQueueScope(client,scope);
+    if(!row.durable)Object.assign(row,await stopDocumentStore.put(scope,row));
+    row.onRequestIdChanged=async(next,previous)=>{
+      await row.persistScannerRequest?.(next,previous);
+      await stopDocumentStore.replace(scope,previous,[{...row,id:next}]);
+    };
     const original=row.file;
     const result=await trackPodUpload(uploadAssignedPod(requestApi,client,row,load.id,stop.key));
     confirmedPodMessage(result,load.id);
     if(result.stopKey!==stop.key || result.orphan || !['PENDING','APPROVED','ALREADY_FILED'].includes(result.review_status))throw Error('operator_request_failed');
-    if(!alive.current)return;
     const doc={id:result.documentId,load_id:load.id,kind:'pod',attachment_kind:'pod',file_name:original.name,mime_type:original.type,byte_size:original.size,file:original,is_ready:true,operator_visible:true};
-    setDocs(previous=>[...previous.filter(item=>item.id!==doc.id),doc]);
-    setExcluded(previous=>{const next=new Set(previous);next.delete(doc.id);return next;});
+    try{await stopDocumentStore.remove(scope,row.id);}catch{
+      if(alive.current)setLocalWarning('The POD is saved to the load. Its recovery copy remains on this phone until it can be cleared.');
+    }
+    if(alive.current){
+      setDocs(previous=>[...previous.filter(item=>item.id!==doc.id),doc]);
+      setExcluded(previous=>{const next=new Set(previous);next.delete(doc.id);return next;});
+    }
     return doc;
   }
   async function drain(){
@@ -186,29 +271,74 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
         try{
           if(!row.ready){
             setUploading('Preparing '+row.file.name+'…');
+            if(!scope)throw Error('Sign in and reopen this stop before saving the POD.');
+            if(!row.durable)Object.assign(row,await stopDocumentStore.put(scope,row));
             const files=await prepareWizardFiles(row.file);
+            const prepared=await stopDocumentStore.replace(scope,row.id,files.map((file,index)=>({file,id:index?crypto.randomUUID():row.id,category:'pod',ready:true})));
             if(!alive.current)return;
-            queue.current.unshift(...files.map((file,index)=>({file,id:index?crypto.randomUUID():row.id,ready:true})));
+            queue.current.unshift(...prepared);
             continue;
           }
-          setUploading('Saving '+row.file.name+'…');
+          setUploading('Uploading '+row.file.name+' · '+(queue.current.length+1)+' remaining…');
           await save(row);
-        }catch(cause){if(alive.current)setFailed(previous=>[...previous,{...row,error:row.ready?podUploadMessage(cause):cause.message || 'Could not prepare this file.'}]);}
+        }catch(cause){if(alive.current)setFailed(previous=>[...previous.filter(item=>item.id!==row.id),{...row,error:/phone|storage|account|Sign in|recovery/i.test(cause.message)?cause.message:row.ready?podUploadMessage(cause):cause.message || 'Could not prepare this file.'}]);}
       }
     }finally{running.current=false;if(alive.current)setUploading('');}
   }
-  function choose(files){
-    if(busy || Scanner || preview || mailLocked || !files.length)return;
-    setError('');
-    queue.current.push(...files.map(file=>({file,id:crypto.randomUUID()})));
-    void drain();
+  async function choose(files){
+    if(busy || Scanner || preview || mailLocked || restoring || !files.length)return;
+    setError('');setStaging(value=>value+1);
+    try{
+      for(const file of files){
+        let row={file,id:crypto.randomUUID(),category:'pod'};
+        try{
+          if(!scope)throw Error('Sign in and reopen this stop before saving the POD.');
+          await verifyDocumentQueueScope(client,scope);
+          row=await stopDocumentStore.put(scope,row);
+          if(alive.current)queue.current.push(row);
+        }catch(cause){if(alive.current)setFailed(previous=>[...previous,{...row,error:cause.message,durable:false}]);}
+      }
+    }finally{if(alive.current){setStaging(value=>value-1);void drain();}}
   }
-  function resolve(row,retry){
-    setFailed(previous=>previous.filter(item=>item.id!==row.id));
-    if(retry){queue.current.push(row);void drain();}
+  async function resolve(row,retry){
+    if(busy || uploading || staging || Scanner || preview)return;
+    setStaging(value=>value+1);setError('');
+    try{
+      if(!scope)throw Error('Sign in and reopen this stop before resuming the POD.');
+      await verifyDocumentQueueScope(client,scope);
+      if(retry){
+        const pending=await stopDocumentStore.put(scope,{...row,deferred:false});
+        if(alive.current)queue.current.push(pending);
+      }else await stopDocumentStore.remove(scope,row.id);
+      if(alive.current)setFailed(previous=>previous.filter(item=>item.id!==row.id));
+    }catch(cause){if(alive.current)setError(cause.message);}
+    finally{if(alive.current){setStaging(value=>value-1);if(retry)void drain();}}
+  }
+  async function continueWithSavedFiles(){
+    if(busy || uploading || staging || Scanner || preview || !chosen.length || fileState!=='ready' || !scope)return;
+    setStaging(value=>value+1);setError('');
+    try{
+      await verifyDocumentQueueScope(client,scope);
+      const copies=[];
+      for(const row of failed)copies.push(await stopDocumentStore.put(scope,{...row,deferred:true}));
+      if(alive.current){setRetained(previous=>[...previous,...copies]);setFailed([]);}
+    }catch(cause){if(alive.current)setError(cause.message);}
+    finally{if(alive.current)setStaging(value=>value-1);}
+  }
+  async function resumeSavedFiles(){
+    if(blocked || mailLocked || !scope)return;
+    setStaging(value=>value+1);setError('');
+    try{
+      await verifyDocumentQueueScope(client,scope);
+      for(const row of retained){
+        const pending=await stopDocumentStore.put(scope,{...row,deferred:false});
+        if(alive.current){queue.current.push(pending);setRetained(previous=>previous.filter(item=>item.id!==row.id));}
+      }
+    }catch(cause){if(alive.current)setError(cause.message);}
+    finally{if(alive.current){setStaging(value=>value-1);void drain();}}
   }
   async function openScanner(){
-    if(blocked || lock.current || mailLocked)return;
+    if(blocked || lock.current || (mailLocked && !scanDraftCount))return;
     lock.current=true;setBusy('Opening scanner…');setError('');
     try{
       const {default:component}=await import('roadready-pod-scanner');
@@ -217,16 +347,28 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     }catch{if(alive.current)setError('Scanner unavailable. Take a photo or import a file.');}
     finally{lock.current=false;if(alive.current)setBusy('');}
   }
-  async function saveScan(file,keepScanning){
+  async function saveScan(file,keepScanning,options={}){
     if(running.current)throw Error('Wait for the current file to finish saving.');
     running.current=true;setUploading('Saving signed POD…');
-    if(scan.current?.file!==file)scan.current={file,id:crypto.randomUUID(),ready:true};
+    if(scan.current?.file!==file)scan.current={file,id:options.requestId || crypto.randomUUID(),category:'pod',ready:true};
+    scan.current.persistScannerRequest=options.onRequestIdChanged;
     try{
       await save(scan.current);
-      scan.current=null;
-      if(alive.current && !keepScanning)setScanner(null);
-    }catch(cause){throw Error(podUploadMessage(cause));}
+      if(!options.scannerManagedClose)scan.current=null;
+      if(alive.current && !keepScanning && !options.scannerManagedClose)setScanner(null);
+    }catch(cause){throw Error(/phone|storage|account|Sign in|recovery/i.test(cause.message)?cause.message:podUploadMessage(cause));}
     finally{running.current=false;if(alive.current)setUploading('');}
+  }
+  async function closeScanner(){
+    if(running.current)return;
+    scan.current=null;
+    if(scope){
+      try{
+        const draft=await stopDocumentStore.readDraft(scope);
+        if(alive.current)setScanDraftCount(stopDocumentRecovery([],draft).scannerPages);
+      }catch{if(alive.current)setLocalWarning('Could not verify the unfinished scan. Reopen the scanner before finishing.');}
+    }
+    if(alive.current)setScanner(null);
   }
   async function openPreview(doc){
     await act('Opening original…',async()=>{
@@ -239,13 +381,20 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const gallery=<FileGallery kind="pod" docs={docs} client={client} excluded={excluded} disabled={!!(busy || Scanner || preview)} uploading={!!uploading}
     onPreview={openPreview} onToggle={step===2 && !waiting(status) && !mailLocked ? id=>setExcluded(previous=>{const next=new Set(previous);if(!next.delete(id))next.add(id);return next;}):null}/>;
   const checkStatus=<button type="button" disabled={blocked} onClick={refresh}>Check email status</button>;
+  const filesBusy=!!(busy || checkingDocument || uploading || staging || Scanner || preview || restoring);
+  const workflow=deriveStopWorkflow({kind:'delivery',office:false,checkedIn:progress.checkedInAt,handled:progress.handledAt,
+    done,fileState,fileCount:chosen.length,hasRequiredFile:chosen.some(doc=>doc.kind==='pod' && doc.is_ready),
+    pendingFiles:failed.length+queue.current.length+(uploading?1:0)+staging+scanDraftCount,mailStatus:status,
+    reviewed:acknowledged || reviewSignature===reviewKey,needsClearance,unsentExtras:outsideReview.length,busy:busy || uploading || (checkingDocument?'Checking document…':''),step,emailWaived});
   const review=<>
     <dl className={ui.routing}><dt>Load</dt><dd>#{load.load_number}</dd><dt>Stop</dt><dd>{label} · {stop.place || stop.address}</dd><dt>To</dt><dd>{recipient || 'Broker email missing · Ask dispatch'}</dd></dl>
     <strong>{chosen.length} saved POD {chosen.length===1?'file':'files'} selected</strong>
     <div className={ui.reviewRows}>{chosen.map(doc=><div key={doc.id}><button type="button" disabled={blocked} onClick={()=>openPreview(doc)}>{doc.file_name}{knownAccepted.has(doc.id)?' · Email already submitted':doc.id===manuallySent?' · Marked sent by driver':''}</button></div>)}</div>
     {selectionMissing && <small className={ui.hint}>A file from the original email review is unavailable. Ask dispatch to check that exact submission.</small>}
     {outsideReview.length>0 && <small className={ui.hint}>{outsideReview.length} saved files are outside the original email selection. Ask dispatch to review these extra files.</small>}
-    {tooLarge && <small className={ui.hint}>Broker email supports up to 16 files and 3 MiB total. These originals stay saved; ask dispatch to send the complete set.</small>}
+    {tooLarge && <small className={ui.hint}>{packet.issue}</small>}
+    {packet.groups.length>1 && <small className={ui.multipart}>The saved documents are grouped into {packet.groups.length} emails. One action submits each group once.</small>}
+    {mailProgress.sentParts>0 && mailProgress.sentParts<mailProgress.parts && <small role="status">{mailProgress.sentParts} of {mailProgress.parts} emails accepted. Continue with the remaining groups.</small>}
     <small role="status">{messages[status] || 'Check email status before finishing.'}</small>
     {waiting(status) && status!=='checking' && checkStatus}
   </>;
@@ -259,7 +408,9 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       {fileState==='ready' && (!docs.length || !acknowledged || outsideReview.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}
       <button type="button" className={ui.secondary} onClick={()=>go(2)}>Review delivery files &amp; email</button>
     </> : <>
-      <StopWizardSteps label={label} step={step} blocked={blocked} onStep={go}/>
+      <StopWizardSteps label={label} step={step} blocked={blocked} onStep={go} completedSteps={workflow.completedSteps}/>
+      <StopWorkflowStatus workflow={workflow}/>
+      {error && <div className={ui.warn} role="alert">{error}</div>}
       {step===1 && <>
         <h4>{!progress.checkedInAt?'Check in':progress.handledAt?'Unloading done':'Unloading in progress'}</h4>
         {stop.arrivedAt && <small>✓ Arrival saved · {stopArrivalTime(stop.arrivedAt,stop.zone)}</small>}
@@ -280,41 +431,81 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
         <h4>Add signed POD</h4>
         <p>Scan or add every signed POD page. Photos and PDFs are saved to this delivery. Email is sent in step 4.</p>
         <div className={filesUI.files}>
-          <FileSources category="pod" picker={picker} choose={choose} scan={openScanner} disabled={!!(busy || Scanner || preview || mailLocked)} uploading={!!uploading}/>
+          <FileSources category="pod" picker={picker} choose={choose} scan={openScanner} disabled={!!(busy || Scanner || preview || restoring || mailLocked)} uploading={!!uploading}/>
+          {restoring && <small role="status">Checking pages saved on this phone…</small>}
+          {staging>0 && <small role="status">Saving a recovery copy on this phone…</small>}
           {uploading && <small role="status">{uploading}</small>}
+          {scanDraftCount>0 && <div className={filesUI.files} role="status">
+            <strong>{scanDraftCount} scanned {scanDraftCount===1?'page is':'pages are'} saved on this phone</strong>
+            <small>Resume this scan to upload it, or remove it explicitly in the scanner before finishing.</small>
+            <button type="button" disabled={filesBusy} onClick={openScanner}>Resume scanned POD</button>
+          </div>}
+          {failed.length>0 && <div className={filesUI.files} role="group" aria-label="Unsaved delivery files">
+            <strong>{failed.length} {failed.length===1?'page needs':'pages need'} attention</strong>
+            <small>{failed.filter(row=>row.durable).length} saved on this phone · {chosen.length} saved to this delivery</small>
+            <small>Retry the unfinished pages. Continue with saved files only when the saved POD contains every required signed page; pending copies stay on this phone.</small>
+            <button type="button" disabled={filesBusy || !chosen.length || fileState!=='ready' || !scope} onClick={continueWithSavedFiles}>Continue with saved files</button>
+          </div>}
           {failed.map(row=><div className={filesUI.failed} key={row.id}>
             <small role="alert">{row.file.name} · {row.error}</small>
-            <button type="button" disabled={!!(busy || uploading || Scanner || preview)} aria-label={'Retry '+row.file.name} onClick={()=>resolve(row,true)}>Retry</button>
-            <button type="button" disabled={!!(busy || uploading || Scanner || preview)} aria-label={'Remove '+row.file.name} onClick={()=>resolve(row,false)}>Remove</button>
+            <button type="button" disabled={filesBusy || mailLocked} aria-label={'Retry '+row.file.name} onClick={()=>resolve(row,true)}>Retry</button>
+            <button type="button" disabled={filesBusy} aria-label={'Remove '+row.file.name} onClick={()=>resolve(row,false)}>Remove</button>
           </div>)}
+          {retained.length>0 && <div className={filesUI.files} role="status">
+            <small>{retained.length} pending {retained.length===1?'file is':'files are'} kept on this phone and excluded from this email.</small>
+            <button type="button" disabled={blocked || mailLocked} onClick={resumeSavedFiles}>Resume saved pages</button>
+          </div>}
           {gallery}
         </div>
         {mailLocked && <small className={ui.hint}>These files belong to an existing email submission. Keep this selection while checking its status.</small>}
         {!chosen.length && !uploading && <small className={ui.hint}>Signed POD missing. Add at least one complete, readable original.</small>}
-        <div className={ui.actions}>{back}{primary('Review delivery',()=>go(3),!chosen.length || fileState!=='ready')}</div>
+        <div className={ui.actions}>{back}{primary('Review delivery',()=>go(3),!!scanDraftCount || !chosen.length || fileState!=='ready')}</div>
       </>}
       {step===3 && <>
         <h4>Review delivery</h4><p>Check every signed page and the broker address. This step does not send email.</p>
         {review}
-        <div className={ui.actions}>{back}{primary('Continue to finish',()=>go(4),!chosen.length || fileState!=='ready')}</div>
+        <StopDocumentCheck client={client} load={load} stop={stop} docs={chosen} kind="pod"
+          disabled={!!(busy || uploading || staging || Scanner || preview || restoring)} onBusy={setCheckingDocument}/>
+        <div className={ui.actions}>{back}{primary('Continue to finish',()=>go(4),!!scanDraftCount || !chosen.length || fileState!=='ready')}</div>
       </>}
       {step===4 && <>
         <h4>Finish delivery</h4>
-        {review}
-        {acknowledged && needsClearance ? <>
+        <strong>{chosen.length} saved POD {chosen.length===1?'file':'files'} · {recipient || 'Broker email missing'}</strong>
+        {packet.groups.length>1 && <small className={ui.multipart}>The saved documents are grouped into {packet.groups.length} emails. One action submits each group once.</small>}
+        {mailProgress.sentParts>0 && mailProgress.sentParts<mailProgress.parts && <small role="status">{mailProgress.sentParts} of {mailProgress.parts} emails accepted. Continue with the remaining groups.</small>}
+        <small role="status">{emailWaived?'You confirmed finishing without email. The POD stays saved on this delivery.':messages[status]}</small>
+        {tooLarge && <small className={ui.hint}>{packet.issue}</small>}
+        {selectionMissing && <small className={ui.hint}>A reviewed file is unavailable. Ask dispatch to check this submission.</small>}
+        {outsideReview.length>0 && <small className={ui.hint}>{outsideReview.length} saved files are outside the reviewed email. Ask dispatch to review them.</small>}
+        {!acknowledged && !emailWaived && reviewSignature!==reviewKey && <small className={ui.hint}>The files or broker changed. Return to Review before sending.</small>}
+        <button type="button" disabled={blocked} onClick={()=>go(3)}>Review documents &amp; broker</button>
+        {waiting(status) && status!=='checking' && checkStatus}
+        {(acknowledged || emailWaived) && needsClearance ? <>
           <p>Wait for the broker’s clearance before leaving.</p>
-          {confirm==='clearance' ? <div className={ui.actions}>{back}{primary('Yes, broker approved',()=>act('Finishing delivery…',async()=>{await record('broker_ok');await finish();}))}</div>
+          {confirm==='clearance' ? <div className={ui.actions}>{back}{primary('Yes, broker approved',()=>act('Finishing delivery…',async()=>{await record('broker_ok');await finish();}),!!scanDraftCount || selectionMissing || outsideReview.length>0 || fileState!=='ready')}</div>
             : primary('Broker gave OK',()=>setConfirm('clearance'))}
-        </> : <div className={ui.actions}>{back}{primary(acknowledged?'Finish delivery':'Finish & send to broker',sendAndFinish,(!acknowledged && !canSend) || fileState!=='ready')}</div>}
+        </> : confirm==='skip' ? <>
+          <p>Finish this delivery without sending email? The signed POD remains saved. This load allows completion without a broker email.</p>
+          <div className={ui.actions}>{back}{primary(needsClearance?'Continue to broker release':'Yes, finish without email',()=>act('Saving your choice…',async()=>{
+            await verifyRecoveryComplete();setEmailWaived(true);setConfirm('');
+            if(!needsClearance)await finish(false);
+          }),!!scanDraftCount || fileState!=='ready' || !chosen.length)}</div>
+        </> : <div className={ui.actions}>{back}{primary(acknowledged || emailWaived?'Finish delivery':mailProgress.sentParts>0?'Send remaining & finish delivery':'Send POD & finish delivery',sendAndFinish,!!scanDraftCount || (!acknowledged && !emailWaived && (!canSend || reviewSignature!==reviewKey)) || selectionMissing || outsideReview.length>0 || fileState!=='ready')}</div>}
         {!accepted && status==='retry' && <small>Your files are saved. Retrying submits the email without uploading the files again.</small>}
+        {!done && !acknowledged && !emailWaived && !stop.terminalRules?.sendDocument && !waiting(status) && !mailProgress.sentParts && chosen.length>0 && !selectionMissing && !outsideReview.length && confirm!=='skip' &&
+          <button type="button" className={ui.link} disabled={blocked || !!scanDraftCount || fileState!=='ready'} onClick={()=>setConfirm('skip')}>Finish without email</button>}
       </>}
     </>}
     {(summary || step===4) && <PodDeliveryOutcomes key={load.id+stop.key} client={client} loadId={load.id} stopKey={stop.key} revision={status} onChanged={refresh}/>}
+    <button type="button" className={ui.link} disabled={filesBusy || !!confirm || fileState==='loading'} onClick={refresh}>
+      {fileState==='loading'?'Checking files & email…':'Refresh files & email'}
+    </button>
     {fileState==='error' && <div className={ui.warn} role="alert">Could not verify the saved POD files.<button type="button" disabled={blocked} onClick={refresh}>Retry loading files</button></div>}
-    {error && <div className={ui.warn} role="alert">{error}</div>}
+    {localWarning && <div className={ui.warn} role="alert">{localWarning}</div>}
+    {summary && error && <div className={ui.warn} role="alert">{error}</div>}
     {preview && <FiledOriginalPreview {...preview} close={()=>setPreview(null)}/>}
-    {Scanner && <Scanner purpose="pod" continuousBol loadLabel={load.load_number+' · '+label} onUpload={saveScan}
-      onCancel={()=>{if(!running.current){scan.current=null;setScanner(null);}}}
+    {Scanner && <Scanner purpose="pod" continuousBol draftScope={scope} loadLabel={load.load_number+' · '+label} onUpload={saveScan}
+      onCancel={closeScanner}
       onChooseFile={()=>{if(!running.current){scan.current=null;flushSync(()=>setScanner(null));picker.current?.click();}}}/>}
   </section>;
 }

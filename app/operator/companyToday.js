@@ -4,6 +4,8 @@ import {companyTripStatus,companyTripStops} from './companyTripStatus.js';
 import {isBilled,readCompanyBilling} from './companyBilling.js';
 import {stopStillOpen} from './stopGuide.js';
 import {cityIndex,previousDeliveries,ratePerMile,tripMileage} from './tripMileage.js';
+import {deriveStopWorkflow} from './stopWorkflow.js';
+import {stopEmailCoverage} from './stopEmailCoverage.js';
 
 const fields='id,operator_id,load_number,broker_name,status,load_type,billing_channel,pickup_at,pickup_timezone,pickup_address,delivery_at,delivery_timezone,delivery_address,updated_at,actual_delivery_date,pod_received_at,final_pod_id,gross_cents,broker_rules';
 const active=['assigned','picked_up'];
@@ -22,7 +24,7 @@ let places;
 // their existing detail screens. Only request routes for a small working set.
 export async function readCompanyToday(client,operators){
   const ids=unique(operators.map(o=>o.id));
-  const result={operators,loads:[],drafts:[],billing:[],settlements:[],routes:{},documents:[],warnings:[]};
+  const result={operators,loads:[],drafts:[],billing:[],settlements:[],routes:{},stopWorkflows:{},documents:[],warnings:[]};
   if(!ids.length)return result;
   const warn=message=>{if(!result.warnings.includes(message))result.warnings.push(message);};
   async function read(request,warning){
@@ -91,11 +93,41 @@ export async function readCompanyToday(client,operators){
     .in('load_id',selectedIds).in('kind',['bol','pod']).eq('is_current',true).eq('is_ready',true).limit(301),
     'Document checks are incomplete.');
   const work=selected.slice();
+  async function stopStatus(load,stops){
+    const stop=stops.find(s=>s.terminalWorkflow&&!s.doneAt&&stopStillOpen(s,stops,load.status));
+    if(!stop?.terminalProgress?.handledAt)return;
+    const context={kind:stop.kind,office:true,checkedIn:stop.terminalProgress.checkedInAt,handled:stop.terminalProgress.handledAt,
+      done:false,fileState:'ready',pendingFiles:0,step:4,needsClearance:Boolean(stop.terminalRules?.awaitBrokerOk&&!stop.terminalProgress.brokerOkAt)};
+    try{
+      if(stop.kind==='pickup'){
+        const [saved,receipt]=await Promise.all([
+          client.rpc('rr_pickup_attachments',{p_load_id:load.id,p_stop_key:stop.key}),
+          client.rpc('rr_pickup_mail_status',{p_load_id:load.id,p_stop_key:stop.key}),
+        ]);
+        if(saved.error||!Array.isArray(saved.data)||receipt.error||!receipt.data?.status)throw Error();
+        const files=saved.data.filter(d=>d.load_id===load.id&&d.is_ready===true);
+        const mail=receipt.data,ids=new Set(mail.documentIds||[]);
+        Object.assign(context,{fileCount:files.length,hasRequiredFile:files.some(d=>d.kind==='bol'),
+          mailStatus:mail.status==='accepted'&&mail.source==='manual'?'manual':mail.status,reviewed:mail.status==='accepted',
+          unsentExtras:mail.status==='accepted'&&ids.size?files.filter(d=>!ids.has(d.id)).length:0,
+          receiptAt:mail.sentAt,needsClearance:context.needsClearance||Boolean(mail.awaitBrokerOk&&!stop.terminalProgress.brokerOkAt)});
+      }else{
+        const files=array(stop.pods).filter(p=>p.original!==false&&!p.rejected);
+        const response=await client.rpc('rr_pod_delivery_outcomes',{p_load_id:load.id,p_stop_key:stop.key});
+        if(response.error||!Array.isArray(response.data))throw Error();
+        const {returned,complete,receiptAt}=stopEmailCoverage(files.map(d=>d.id),response.data);
+        const manual=stop.terminalProgress.manuallySentAt&&files.length===1&&stop.terminalProgress.manuallySentDocumentId===files[0].id;
+        Object.assign(context,{fileCount:files.length,hasRequiredFile:files.length>0,
+          mailStatus:returned.length?'returned':complete?'accepted':manual?'manual':'ready',reviewed:complete||Boolean(manual),receiptAt});
+      }
+      result.stopWorkflows[load.id]={[stop.key]:context};
+    }catch{warn('Some stop paperwork and email checks are incomplete.');}
+  }
   async function routes(){
     while(work.length){
       const load=work.shift();
       const stops=await read(()=>client.rpc('rr_lease_driver_route',{p_load_id:load.id}),'Some stops could not be checked.');
-      if(stops?.length)result.routes[load.id]=stops;
+      if(stops?.length){result.routes[load.id]=stops;await stopStatus(load,stops);}
       else warn('Some stops could not be checked.');
     }
   }
@@ -161,7 +193,7 @@ function appointment(stop,now){
   return {title:label,detail:[stop.place||stop.address,time].filter(Boolean).join(' · '),tone:delta<0?'urgent':'warning'};
 }
 
-function loadIssues(load,name,stops,draft,coverage,nextStop,completed,now){
+function loadIssues(load,name,stops,draft,coverage,nextStop,completed,now,workflowChecks={}){
   if(load.status==='staging')return [];
   const out=[];
   function add(kind,title,detail,tone,target='load',stop=null){
@@ -170,6 +202,16 @@ function loadIssues(load,name,stops,draft,coverage,nextStop,completed,now){
   }
   const due=load.status!=='closed'&&appointment(nextStop,now);
   if(due)add('appointment',due.title,due.detail,due.tone,'load',nextStop);
+  for(const stop of stops){
+    const input=workflowChecks[stop.key];
+    if(!input||stop.doneAt||!input.handled)continue;
+    const workflow=deriveStopWorkflow(input);
+    const manual=input.mailStatus==='manual';
+    const summary=[stop.place||stop.address,input.fileCount+' saved '+(input.fileCount===1?'document':'documents'),
+      input.mailStatus==='accepted'?'Email accepted for sending':manual?'Email marked sent by driver':null].filter(Boolean).join(' · ');
+    add('stop-workflow:'+stop.key,workflow.title,summary,workflow.tone==='attention'?'urgent':'warning','load',stop);
+    Object.assign(out.at(-1),{action:workflow.next,owner:workflow.owner,lastConfirmedAt:input.receiptAt||input.handled});
+  }
   const {missing,missingPickup,corrections,verified,total,files}=coverage;
   const fileLabel=files+' file'+(files===1?'':'s');
   const ratio=total?verified+'/'+total+' deliveries verified':'Check delivery count';
@@ -234,7 +276,7 @@ export function companyToday(data,nowMs=Date.now()){
         (active.includes(load.status)||s.terminalWorkflow))||null;
       reports[load.id]={revision:load.updated_at||load,finished:completed,activity:stopActivity(stops),openTerminal};
       trips.set(load.id,{stops,coverage,nextStop,draft,docs:files});
-      issues.push(...loadIssues(load,name,stops,draft,coverage,nextStop,completed,nowMs));
+      issues.push(...loadIssues(load,name,stops,draft,coverage,nextStop,completed,nowMs,data.stopWorkflows?.[load.id]));
     }
     const {current,upcoming,planned}=driverItinerary(own,reports,{now:nowMs});
     // A second picked-up trip needs review. Keep the next assignment visible.

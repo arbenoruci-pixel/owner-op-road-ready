@@ -147,7 +147,7 @@ const pageArea = corners => Math.abs(corners.reduce((area,p,i) => {
   return area + p.x*q.y - q.x*p.y;
 }, 0))/2;
 
-export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture, previousCameraScene, assistCapture = false} = {}) {
+export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture, previousCameraScene, assistCapture = false, holdDurationMs} = {}) {
   const small = document.createElement('canvas'), probe = document.createElement('canvas');
   probe.width = probeWidth; probe.height = probeHeight;
   const probeContext = probe.getContext('2d', {alpha:false, willReadFrequently:true});
@@ -156,8 +156,9 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
   let steady = null, triggered = false;
   let previousPage = previousCameraScene, awaySince = null;
   let firstVideoAt, lastExposure;
-  const holdMs = previousCameraScene ? 700 : 900;
-  const warmupMs = previousCameraScene ? 650 : 1600;
+  const requestedHold = Number(holdDurationMs);
+  const holdMs = Number.isFinite(requestedHold) && requestedHold > 0 ? Math.max(700, Math.min(2400, requestedHold)) : previousCameraScene ? 700 : 900;
+  const warmupMs = Math.max(previousCameraScene ? 650 : 1600, Number.isFinite(requestedHold) && requestedHold > 0 ? holdMs + 800 : 0);
   let presented = 0, frameCallback;
   if (video.requestVideoFrameCallback) {
     const advanceFrame = () => {

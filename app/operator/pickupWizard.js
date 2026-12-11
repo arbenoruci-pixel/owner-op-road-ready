@@ -57,10 +57,10 @@ export function pickupDraft(key) {
   return {step:2,exclude:[]};
 }
 
-export function rememberPickup(key,step,exclude) {
+export function rememberPickup(key,step,exclude,reviewKey='') {
   try {
     if (!step) sessionStorage.removeItem(key);
-    else sessionStorage.setItem(key,JSON.stringify({version:2,step,exclude:[...exclude]}));
+    else sessionStorage.setItem(key,JSON.stringify({version:2,step,exclude:[...exclude],...(reviewKey?{reviewKey}:{})}));
   } catch {}
 }
 

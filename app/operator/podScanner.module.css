@@ -77,6 +77,18 @@
 .dialog .error { color: var(--warn); font-weight: 650; }
 .zoom { flex: 1; overflow: auto; overscroll-behavior: contain; background: #0b1015; }
 .zoom img { display: block; width: 185%; max-width: none; height: auto; }
+.pageTools { display:flex; align-items:center; flex-wrap:wrap; gap:.4rem; padding:.35rem .65rem; flex:none; }
+.pageTools strong { margin-right:auto; font-size:.85rem; }
+.dialog .pageTools button { min-height:44px; padding:.35rem .65rem; font-size:.85rem; }
+.draftStatus { flex:none; margin:0; padding:.35rem .8rem; color:var(--muted); font-size:.8rem; line-height:1.3; }
+.dialog .error button { margin:.3rem .5rem; min-height:44px; }
+.contactSheet { flex:1; min-height:0; overflow:auto; padding:1rem; }
+.contactSheet > div { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.7rem; margin:.7rem 0 1rem; }
+.dialog .contactSheet > div > button { display:flex; flex-direction:column; align-items:center; gap:.35rem; padding:.5rem; min-width:0; }
+.contactSheet img { width:100%; height:11rem; object-fit:contain; background:#0b1015; }
+.contactSheet small { color:var(--warn); }
+.dialog .contactSheet > button { min-height:48px; width:100%; }
+.cameraStage[data-live-document] [data-capture-hint="manual"] { color:#c9deff; }
 
 /* The guide is measured against this same contained video, including letterboxing. */
 .cameraStage { position: relative; height: 100%; background: black; color: white; }

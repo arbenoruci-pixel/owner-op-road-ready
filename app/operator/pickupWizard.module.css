@@ -91,3 +91,21 @@
 :global([data-demo-driver]) .wizard:is([data-pickup-wizard="2"],[data-pickup-wizard="3"]) {scroll-margin-top:0}
 .wizard:is([data-pickup-wizard="2"],[data-pickup-wizard="3"]) .actions {position:static}
 .wizard:is([data-delivery-wizard="2"],[data-delivery-wizard="3"]) .actions {position:static}
+
+.wizard .workflowStatus {display:grid;gap:8px;padding:12px;border:1px solid #40536a;border-radius:12px;background:#152131}
+.wizard .workflowStatus > strong {font-size:1.02rem;color:#edf5ff}
+.wizard .workflowStatus ul {display:grid;gap:5px;padding:0;margin:0;list-style:none;font-size:.88rem;line-height:1.35}
+.wizard .workflowStatus li {display:flex;align-items:baseline;gap:8px;color:#bdccdf}
+.wizard .workflowStatus li > span {display:inline-block;min-width:1em;font-weight:800}
+.wizard .workflowStatus li[data-state="done"] {color:#6de7c1}
+.wizard .workflowStatus li[data-state="attention"] {color:#ffce82}
+.wizard .workflowNext {display:grid;gap:3px;border-top:1px solid #3d5067;padding-top:9px}
+.wizard .workflowNext b {color:#ffd17c;line-height:1.35;font-size:1rem}
+.wizard .workflowStatus[data-tone="done"] .workflowNext b {color:#6de7c1}
+.wizard .workflowStatus[data-tone="attention"] {border-color:#9c743d}
+.wizard .workflowStatus[data-tone="working"] .workflowNext b {color:#a8ceff}
+.wizard button:active:not(:disabled) {filter:brightness(.88);transform:translateY(1px)}
+.wizard .actions {padding:4px 0}
+@media(min-height:741px) {
+  .wizard:is([data-pickup-wizard="2"],[data-pickup-wizard="3"],[data-delivery-wizard="2"],[data-delivery-wizard="3"]) .actions {position:sticky}
+}

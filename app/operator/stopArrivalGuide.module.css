@@ -3,6 +3,13 @@
   gap: 8px;
   min-width: 0;
 }
+.essentials {display:grid;gap:8px;padding:12px;border:1px solid #665535;border-radius:12px;background:#191e26;color:#e7eef8}
+.essentials > strong {color:#ffd07b;font-size:1rem}
+.essentials > small {color:#b8cbe0;font-size:.83rem}
+.essentials > div {display:grid;gap:3px}
+.essentials b {font-size:.82rem;color:#add0ff}
+.essentials p {margin:0;font-size:.91rem;line-height:1.45;white-space:pre-line}
+.essentials button {min-height:44px;text-align:left;border:0;background:transparent;color:#a8cfff;font-weight:700;padding:6px 0}
 .arrival { margin-top: 10px; }
 .guide, .confirm {
   background: var(--surface);

@@ -68,6 +68,8 @@ function Issue({item,open}){
     <span className={s.symbol}><Icon name={icon}/></span>
     <span className={s.lines}><span className={s.headline}><b>{item.title}</b><span>{item.loadNumber?'#'+item.loadNumber:item.driverName}</span></span>
       <span className={s.description}>{[item.loadNumber&&item.driverName,item.detail].filter(Boolean).join(' · ')}</span>
+      {item.action&&<span className={s.issueAction}>{item.owner} · {item.action}</span>}
+      {item.lastConfirmedAt&&<small>Last confirmed · {appointment(item.lastConfirmedAt,item.zone)}</small>}
     </span><Icon name="arrow" size={15}/>
   </button>;
 }
@@ -103,7 +105,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
   },[snapshot.value,edits,now]);
   // Re-check outstanding paperwork while this inbox is on screen. Leave
   // driver details and in-progress office reviews alone.
-  const watchPaperwork=today?.issues.some(item=>['missing-bol','missing-pod'].includes(item.kind));
+  const watchPaperwork=today?.issues.some(item=>['missing-bol','missing-pod'].includes(item.kind)||item.kind.startsWith('stop-workflow:'));
   useEffect(()=>{
     function tick(resuming){
       if(document.visibilityState!=='visible')return;
@@ -117,7 +119,8 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     const interval=setInterval(()=>tick(false),60000);
     const foreground=()=>tick(true);
     document.addEventListener('visibilitychange',foreground);
-    return ()=>{clearInterval(interval);document.removeEventListener('visibilitychange',foreground);};
+    window.addEventListener('online',foreground);
+    return ()=>{clearInterval(interval);document.removeEventListener('visibilitychange',foreground);window.removeEventListener('online',foreground);};
   },[target,watchPaperwork]);
   const waiting=!today&&!snapshot.error;
   const [linkNotice,setLinkNotice]=useState('');
