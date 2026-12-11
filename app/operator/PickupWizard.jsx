@@ -1,6 +1,6 @@
 'use client';
 
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {pickupOffice,pickupPacketMessage} from '../../supabase/functions/rr-pickup-packet/message.js';
 import {pickupDraft,pickupFiles,pickupKinds,pickupMailStatus,rememberPickup,selectedPacket,submitPickup} from './pickupWizard.js';
 import {stopArrivalTime} from './stopGuide.js';
@@ -44,7 +44,7 @@ function Routing({mail,parts,demo,testMail}) {
   </>;
 }
 
-export default function PickupWizard({client,load,stop,label,office=false,onChanged,onReceipt,transportFile,onFilePicked,detentionCheckIn,demoSamples}) {
+export default function PickupWizard({client,load,stop,label,office=false,onChanged,onReceipt,transportFile,onFilePicked,detentionCheckIn,demoSamples,refreshKey=0}) {
   const demo=client?.demoPickup===true;
   const testMail=demo && client.testMail===true;
   const progress=stop.terminalProgress || {};
@@ -71,8 +71,10 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   const [error,setError]=useState('');
   const [skip,setSkip]=useState(false);
   const [manualId,setManualId]=useState('');
-  const root=useRef(null),lock=useRef(false),mounted=useRef(true),check=useRef(0);
+  const root=useRef(null),lock=useRef(false),mounted=useRef(true),check=useRef(0),fileChanges=useRef(0);
   const blocked=!!(busy || uploading || preview);
+  const refreshBlocked=useRef(false),pendingRefresh=useRef(false),parentRefresh=useRef(refreshKey);
+  refreshBlocked.current=blocked || !!confirm;
   const interacting=useRef(false);
   const sent=mail.status==='accepted';
   const partial=!sent && mail.sentParts>0;
@@ -89,34 +91,64 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   const showReceipt=sent && step===4;
   const checking=mail.status==='checking';
   const stale=waiting(mail.status);
-  const reload=()=>setRefresh(n=>n+1);
+  const reload=useCallback(()=>{
+    // Returning from the camera or receiving a dispatch update must not replace
+    // an open scan, upload, preview or confirmation. Refresh once it is safe.
+    if (refreshBlocked.current || lock.current || document.visibilityState==='hidden') {
+      pendingRefresh.current=true;
+      return;
+    }
+    pendingRefresh.current=false;
+    setRefresh(n=>n+1);
+  },[]);
   useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;++check.current;};},[]);
   useEffect(()=>{
-    let current=true;
-    setFileState('loading');
-    (async()=>{
-      try {
-        const {data,error}=await client.rpc('rr_pickup_attachments',{p_load_id:load.id,p_stop_key:stop.key});
-        if (error || !Array.isArray(data)) throw Error();
-        if (current) {
-          setDocs(prev=>pickupFiles(load.id,[...prev,...data]));
-          setFileState('ready');
-        }
-      } catch { if (current) setFileState('error'); }
-    })();
-    return ()=>{current=false;};
-  },[client,load.id,stop.key,refresh]);
+    if (parentRefresh.current===refreshKey) return;
+    parentRefresh.current=refreshKey;
+    reload();
+  },[refreshKey,reload]);
   useEffect(()=>{
-    if (!handled && !done) return;
+    if (!blocked && !confirm && pendingRefresh.current) reload();
+  },[blocked,confirm,reload]);
+  useEffect(()=>{
+    if (demo) return;
+    const resume=()=>{if (document.visibilityState!=='hidden') reload();};
+    document.addEventListener('visibilitychange',resume);
+    window.addEventListener('online',resume);
+    return ()=>{
+      document.removeEventListener('visibilitychange',resume);
+      window.removeEventListener('online',resume);
+    };
+  },[demo,reload]);
+  useEffect(()=>{
     const version=++check.current;
-    setMail(previous=>previous.status==='accepted'?previous:{status:'checking'});
-    pickupMailStatus(client,load.id,stop.key).then(result=>{
+    if (refreshBlocked.current || lock.current) {pendingRefresh.current=true;return;}
+    const fileVersion=fileChanges.current;
+    setFileState('loading');
+    if (handled || done) setMail(previous=>previous.status==='accepted'?previous:{status:'checking'});
+    // Use one revision for both reads so a late file list cannot restore an old
+    // selection while the driver is saving or sending a newer packet.
+    Promise.all([
+      Promise.resolve().then(()=>client.rpc('rr_pickup_attachments',{p_load_id:load.id,p_stop_key:stop.key})).catch(()=>({error:true})),
+      handled || done ? pickupMailStatus(client,load.id,stop.key) : Promise.resolve(null),
+    ]).then(([files,result])=>{
       if (!mounted.current || version!==check.current) return;
-      setMail(prev=>prev.status==='accepted'?prev:result);
-      if (result.sentParts>0 && !done && !interacting.current && !reopened) setStep(4);
+      if (refreshBlocked.current || lock.current) {pendingRefresh.current=true;return;}
+      if (fileChanges.current!==fileVersion) {reload();return;}
+      if (files?.error || !Array.isArray(files?.data)) setFileState('error');
+      else {
+        setDocs(prev=>pickupFiles(load.id,[...prev,...files.data]));
+        setFileState('ready');
+      }
+      if (result) {
+        // A failed check cannot erase an acknowledged send. A fresh accepted
+        // receipt can include paperwork that dispatch submitted afterwards.
+        setMail(prev=>prev.status==='accepted' && result.status!=='accepted'?prev:result);
+        if (result.sentParts>0 && !done && !interacting.current && !reopened) setStep(4);
+      }
     });
     return ()=>{++check.current;};
-  },[client,load.id,stop.key,handled,done,refresh]);
+  },[client,load.id,stop.key,handled,done,refresh,reload]);
   useEffect(()=>{
     if (demo) return;
     if (summary) rememberPickup(key,null,excluded);
@@ -136,6 +168,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     setExcluded(prev=>{const next=new Set(prev); if (next.has(id)) next.delete(id);else next.add(id);return next;});
   }
   function savedFile(doc) {
+    ++fileChanges.current;
     setDocs(prev=>pickupFiles(load.id,[...prev,doc]));
     // Re-adding a removed file can return the existing document ID.
     if (sent || partial || stale) return;
@@ -190,6 +223,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     if (!canSend || packet.issue || fileState!=='ready' || sent || step!==4) return;
     await act('Sending…',async()=>{
       ++check.current;
+      pendingRefresh.current=true;
       const result=await submitPickup(client,load.id,stop.key,mail,packet.files,(part,parts)=>{
         if (mounted.current && parts>1) setBusy('Sending '+part+' of '+parts+'…');
       });
@@ -313,7 +347,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
         </> : sent ? <>
           {office && !done && <small>The driver completes the pickup.</small>}
           {unsentExtras.length>0 && <div className={ui.warn} role="status">The previous email does not include {unsentExtras.length} selected files. Ask dispatch to review these files. No additional email has been submitted.</div>}
-          {canFinish && receiptComplete && (!done || reopened) && primary('Finish pickup',()=>act('Saving…',()=>finish(mail)))}
+          {canFinish && receiptComplete && (!done || reopened) && primary('Finish pickup',()=>act('Saving…',()=>finish(mail)),fileState!=='ready')}
           <button type="button" disabled={blocked} onClick={()=>go(2)}>Review pickup files &amp; email</button>
         </> : confirm==='skip' ? <>
           <h4>Finish without email?</h4><p>Files stay on this load. No email will be sent.</p>
@@ -349,6 +383,9 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
         </>}
       </>}
     </>}
+    {!demo && <button type="button" className={ui.link} disabled={blocked || !!confirm || fileState==='loading'} onClick={reload}>
+      {fileState==='loading'?'Checking files & email…':'Refresh files & email'}
+    </button>}
     {error && <div className={ui.warn} role="alert">{error}</div>}
     {preview && <FiledOriginalPreview {...preview} close={()=>setPreview(null)}/>}
   </section>;

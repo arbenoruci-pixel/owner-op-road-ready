@@ -396,7 +396,7 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
      }} done={() => setRouteVersion(v => v+1)}>{waiting ? 'Waiting for arrival to sync…' : 'Complete ' + label.toLowerCase()}</Action>;
    const pickupWizard=guide && pickupUpload && !stop.arrivalNeedsReview &&
      (stop.arrivedAt || stop.terminalProgress?.checkedInAt || stop.pickupReopened) && <PickupWizard key={load.id+':'+stop.key} client={c}
-       load={load} stop={stop} label={label} office={driverPreview} transportFile={driverPreview?null:transportFile}
+       load={load} stop={stop} label={label} office={driverPreview} refreshKey={refresh+':'+routeVersion} transportFile={driverPreview?null:transportFile}
        onFilePicked={onFilePicked} onChanged={()=>setRouteVersion(v=>v+1)}
        onReceipt={receipt=>setPickupReceipt({loadId:load.id,label,receipt})}/>;
    const needsPodCorrection=stop.pods.some(p=>p.rejected) && !stop.pods.some(p=>!p.rejected);
