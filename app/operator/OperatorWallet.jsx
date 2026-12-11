@@ -1,8 +1,9 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { allRows, loadOriginal } from './portalData.js';
+import { allRows, loadSavedOriginal } from './portalData.js';
 import { usePortalClient } from './PortalSession.jsx';
+import {useSaveOfflineSnapshot} from './OperatorOfflineContext.jsx';
 import { emailReceiptText } from './walletReceipt.js';
 import { chicagoDay, formatDay, moveDay } from './financials.js';
 import { instructionsSlot, reviewDocuments, walletAttention } from './roadDocuments.js';
@@ -25,7 +26,7 @@ function WalletFile({ doc }) {
     if (!requested) return;
     let active = true;
     let url;
-    loadOriginal(client, { ...doc, storage_backend: 'database' }, 'rr_lease_wallet_download_chunk')
+    loadSavedOriginal(client, { ...doc, storage_backend: 'database' }, 'rr_lease_wallet_download_chunk')
       .then(async (blob) => {
         const receipt = doc.mime_type === 'application/json' ? JSON.parse(await blob.text()) : null;
         if (active) {
@@ -216,6 +217,7 @@ function WalletEntries({ operatorId, refresh, pilot, portal }) {
   const client = usePortalClient();
   const [wallet, setWallet] = useState(null);
   const [failed, setFailed] = useState(false);
+  useSaveOfflineSnapshot('wallet',wallet);
   useEffect(() => {
     let active = true;
     setFailed(false);

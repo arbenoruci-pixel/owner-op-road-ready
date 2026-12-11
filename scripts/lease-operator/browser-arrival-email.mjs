@@ -63,14 +63,14 @@ export async function podUploadBytes(req) {
 }
 
 export async function visit(browser, viewport, options = {}) {
-  const context = await browser.newContext({viewport, isMobile:true, hasTouch:true, serviceWorkers:'block'});
+  const context = options.context || await browser.newContext({viewport, isMobile:true, hasTouch:true, serviceWorkers:options.serviceWorkers || 'block'});
   if (options.capturePod) await capturePodUploads(context);
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   const office = options.profile === 'carrier';
   const sessionUser = {id:office ? carrierUserId : uid, email:office ? (options.officeEmail || 'office@example.test') : 'driver@example.test',
     aud:'authenticated', role:'authenticated', app_metadata:{}, user_metadata:{}};
-  await context.addInitScript(({sessionUser, arrivalPod}) => {
+  await context.addInitScript(({sessionUser, arrivalPod, seedSessionOnce, seedSession}) => {
     Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{window.fixtureClipboard=text;}}});
     if (arrivalPod) {
       Object.defineProperty(navigator,'canShare',{value:data=>Boolean(data.files?.length)});
@@ -88,11 +88,13 @@ export async function visit(browser, viewport, options = {}) {
         window.fixtureHandoffs = [...(window.fixtureHandoffs || []), anchor.href];
       }
     }, true);
+    if (!seedSession || (seedSessionOnce && localStorage.getItem('rr-fixture-session-seeded'))) return;
     const expires_at = Math.floor(Date.now()/1000) + 3600;
     const segment = data => btoa(JSON.stringify(data)).replaceAll('=', '').replaceAll('+', '-').replaceAll('/', '_');
     const token = segment({alg:'HS256',typ:'JWT'}) + '.' + segment({sub:sessionUser.id,exp:expires_at,role:'authenticated'}) + '.c3ludGhldGlj';
     localStorage.setItem('road-ready-leased-operator-v1',JSON.stringify({access_token:token,refresh_token:'fixture',token_type:'bearer',expires_in:3600,expires_at,user:sessionUser}));
-  }, {sessionUser,arrivalPod:Boolean(options.arrivalPod)});
+    if (seedSessionOnce) localStorage.setItem('rr-fixture-session-seeded','1');
+  }, {sessionUser,arrivalPod:Boolean(options.arrivalPod),seedSessionOnce:Boolean(options.seedSessionOnce),seedSession:options.seedSession!==false});
   const stops = [{...pickup}, {...delivery}];
   const deliveredAt = new Date().toISOString();
   const historyStops = [
@@ -347,12 +349,13 @@ export async function visit(browser, viewport, options = {}) {
     }
     return route.fulfill({json:data});
   });
+  await options.beforeNavigate?.({page,context,sessionUser});
   await page.goto(origin + '/operator',{waitUntil:'domcontentloaded',timeout:30000});
   const ready = options.emptyLoads || options.podDates || office ? 'No assigned loads.' : options.arrivalPod ? stops[2].place : pickup.place;
-  await page.getByText(ready,{exact:true}).first().waitFor({timeout:15000}).catch(async error => {
+  if (options.ready !== false) await page.getByText(ready,{exact:true}).first().waitFor({timeout:15000}).catch(async error => {
     console.error(await page.locator('body').innerText(), unexpected, errors); throw error;
   });
-  return {page, context, stops, completions, bolRequests, savedBols, attachmentRequests, reviewRequests, reviewUrl, podMailRequests, podStatusChecks, arrivals:() => arrivals, check() {
+  return {page, context, sessionUser, stops, completions, bolRequests, savedBols, attachmentRequests, reviewRequests, reviewUrl, podMailRequests, podStatusChecks, arrivals:() => arrivals, check() {
     assert.deepEqual(errors,[]);
     assert.deepEqual(unexpected,[]);
   }};

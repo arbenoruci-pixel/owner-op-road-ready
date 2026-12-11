@@ -17,7 +17,8 @@ const self = {
   clients:{matchAll:async()=>pages,openWindow:async url=>opened.push(url)},
   registration:{showNotification:async(title,options)=>notifications.push({title,...options})},
 };
-vm.runInNewContext(source,{self,URL});
+// Shell behavior is exercised separately with real IndexedDB and a worker.
+vm.runInNewContext(source,{self,URL,importScripts(){}});
 async function dispatch(type,data) {
   let work;
   handlers.get(type)({...data,waitUntil:task=>{work=task}});

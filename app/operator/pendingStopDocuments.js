@@ -80,17 +80,19 @@ function unpack(value) {
   return value;
 }
 
-export function createStopDocumentStore({indexedDB=()=>globalThis.indexedDB,now=()=>Date.now()}={}) {
+export function createStopDocumentStore({indexedDB=()=>globalThis.indexedDB,now=()=>Date.now(),timeoutMs=15000}={}) {
   let opening;
   async function database() {
     if (opening) return opening;
     opening=new Promise((resolve,reject)=>{
-      let request;
+      let request,settled=false;
+      const fail=error=>{if(settled)return;settled=true;clearTimeout(timer);reject(error);};
+      const timer=setTimeout(()=>fail(Error(LOCAL_ERROR)),timeoutMs);
       try {
         const factory=typeof indexedDB==='function'?indexedDB():indexedDB;
         if (!factory) throw Error(LOCAL_ERROR);
         request=factory.open(DB_NAME,DB_VERSION);
-      } catch {reject(Error(LOCAL_ERROR));return;}
+      } catch {fail(Error(LOCAL_ERROR));return;}
       request.onupgradeneeded=()=>{
         const db=request.result;
         if (!db.objectStoreNames.contains('pending')) {
@@ -99,10 +101,12 @@ export function createStopDocumentStore({indexedDB=()=>globalThis.indexedDB,now=
         }
         if (!db.objectStoreNames.contains('drafts')) db.createObjectStore('drafts',{keyPath:'scope'});
       };
-      request.onerror=()=>reject(Error(LOCAL_ERROR));
-      request.onblocked=()=>reject(Error('Close other MyLoad tabs, then reopen this stop to recover its pages.'));
+      request.onerror=()=>fail(Error(LOCAL_ERROR));
+      request.onblocked=()=>fail(Error('Close other MyLoad tabs, then reopen this stop to recover its pages.'));
       request.onsuccess=()=>{
         const db=request.result;
+        if(settled){db.close();return;}
+        settled=true;clearTimeout(timer);
         db.onversionchange=()=>{db.close();opening=undefined;};
         resolve(db);
       };
@@ -110,17 +114,28 @@ export function createStopDocumentStore({indexedDB=()=>globalThis.indexedDB,now=
     return opening;
   }
 
-  async function transact(storeName,mode,run) {
+  async function transaction(stores,mode,run) {
     const db=await database();
     return new Promise((resolve,reject)=>{
-      let tx,result;
+      let tx,result,settled=false;
+      const failed=()=>{
+        if(settled)return;settled=true;clearTimeout(timer);
+        try{tx?.abort();}catch{}
+        try{db.close();}catch{}
+        opening=undefined;reject(Error(LOCAL_ERROR));
+      };
+      const timer=setTimeout(failed,timeoutMs);
       try {
-        tx=db.transaction(storeName,mode);
-        tx.oncomplete=()=>resolve(result);
-        tx.onabort=tx.onerror=()=>reject(Error(LOCAL_ERROR));
-        run(tx.objectStore(storeName),value=>{result=value;});
-      } catch {try{tx?.abort();}catch{} reject(Error(LOCAL_ERROR));}
+        tx=db.transaction(stores,mode);
+        tx.oncomplete=()=>{if(settled)return;settled=true;clearTimeout(timer);resolve(result);};
+        tx.onabort=tx.onerror=failed;
+        run(tx,value=>{result=value;});
+      } catch {failed();}
     });
+  }
+
+  function transact(storeName,mode,run) {
+    return transaction(storeName,mode,(tx,set)=>run(tx.objectStore(storeName),set));
   }
 
   function record(scope,row) {
@@ -176,23 +191,15 @@ export function createStopDocumentStore({indexedDB=()=>globalThis.indexedDB,now=
     },
     async discardDraft(scope) {
       const key=stopDocumentScopeKey(scope);
-      return serialize(key,async()=>{
-        const db=await database();
-        return new Promise((resolve,reject)=>{
-          let tx;
-          try {
-            tx=db.transaction(['drafts','pending'],'readwrite');
-            tx.oncomplete=()=>resolve();tx.onerror=tx.onabort=()=>reject(Error(LOCAL_ERROR));
-            const drafts=tx.objectStore('drafts'),pending=tx.objectStore('pending'),read=drafts.get(key);
-            read.onsuccess=()=>{
-              for(const part of read.result?.value?.uploadBatch?.parts || []) {
-                if(typeof part.id==='string')pending.delete(JSON.stringify([key,part.id]));
-              }
-              drafts.delete(key);
-            };
-          }catch{try{tx?.abort();}catch{}reject(Error(LOCAL_ERROR));}
-        });
-      });
+      return serialize(key,()=>transaction(['drafts','pending'],'readwrite',tx=>{
+        const drafts=tx.objectStore('drafts'),pending=tx.objectStore('pending'),read=drafts.get(key);
+        read.onsuccess=()=>{
+          for(const part of read.result?.value?.uploadBatch?.parts || []) {
+            if(typeof part.id==='string')pending.delete(JSON.stringify([key,part.id]));
+          }
+          drafts.delete(key);
+        };
+      }));
     },
   };
 }

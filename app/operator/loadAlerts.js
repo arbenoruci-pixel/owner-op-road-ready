@@ -1,5 +1,6 @@
 const scope = '/operator';
-const workerPath = '/operator-load-alerts-sw.js?v=detention1';
+const workerPath = '/operator-load-alerts-sw.js?v=offline1';
+let registering;
 
 export function pushAvailable() {
   return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
@@ -40,8 +41,21 @@ export async function readPhoneAlertSettings(client, operatorId) {
   return {loads:false,notices:false,detention:false};
 }
 
-async function registrationForAlerts() {
-  // Ensure an installed legacy worker cannot label a new driver notice as an assigned load.
+export async function registerOperatorWorker() {
+  if (!('serviceWorker' in navigator)) throw new Error('Offline app storage is unavailable in this browser.');
+  if (navigator.onLine === false) {
+    const current = await ownRegistration();
+    if (current?.active) return current;
+    throw new Error('Open My Loads online once to prepare it for offline use.');
+  }
+  if (registering) return registering;
+  registering = registerCurrentWorker().catch(error => {registering = null;throw error;});
+  return registering;
+}
+
+async function registerCurrentWorker() {
+  // The same scoped worker supports saved app assets and existing phone alerts.
+  // Registering it never requests notification permission.
   const registration = await navigator.serviceWorker.register(workerPath, {scope,updateViaCache:'none'});
   const scriptURL = new URL(workerPath, location.origin).href;
   const worker = [registration.installing,registration.waiting,registration.active].find(candidate => candidate?.scriptURL === scriptURL);
@@ -53,7 +67,7 @@ async function registrationForAlerts() {
       if (error) reject(error); else resolve();
     };
     const check = () => {
-      if (registration.active?.scriptURL === scriptURL && registration.active.state === 'activated') finish();
+      if (registration.active === worker && worker.state === 'activated') finish();
       else if (worker.state === 'redundant') finish(new Error('Try enabling alerts again.'));
     };
     const timer = setTimeout(() => finish(new Error('Reopen My Loads and try enabling alerts again.')),15000);
@@ -66,7 +80,7 @@ async function registrationForAlerts() {
 export async function enablePhoneAlerts(client, operatorId, channel) {
   // Keep the permission prompt within the driver's tap, before any asynchronous lookup.
   if (Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') return false;
-  const registration = await registrationForAlerts();
+  const registration = await registerOperatorWorker();
   let subscription = await registration.pushManager.getSubscription();
   if (!subscription) {
     const key = await call(client,'rr_load_push_public_key');

@@ -8,10 +8,7 @@ import DriverPay, {OwnPay} from './DriverPay.jsx';
 import css from './step3.module.css';
 import inboxStyle from './companyInbox.module.css';
 
-export function officeLocation(search) {
-  const params = new URLSearchParams(search);
-  return params.get('company') === '1' || params.has('invite');
-}
+export {officeLocation} from './officeLocation.js';
 
 export default function CompanyOffice({session, renderOwnerTools}) {
   const client = usePortalClient();

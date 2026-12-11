@@ -3,17 +3,17 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
 import {PdfDialog} from './PilotRateconReview.jsx';
-import {loadOriginal} from './portalData.js';
+import {loadSavedOriginal} from './portalData.js';
 import css from './payWallet.module.css';
 
 export async function loadPayPdf(client, operatorId, documentId) {
-  const fields = 'id,file_name,mime_type,byte_size,sha256,chunk_count,is_ready';
+  const fields = 'id,operator_id,title,category,slot_key,issued_on,expires_on,is_current,revision,file_name,mime_type,byte_size,sha256,chunk_count,is_ready';
   const {data, error} = await client.from('rr_lease_wallet_documents').select(fields)
     .eq('operator_id', operatorId).eq('id', documentId).eq('is_ready', true)
     .eq('is_current', true).eq('category', 'other').eq('mime_type', 'application/pdf')
     .or('slot_key.like.relay.statement.%,slot_key.like.settlement.%').maybeSingle();
   if (error || !data) throw new Error('Could not open this settlement document. Refresh Pay and try again.');
-  const blob = await loadOriginal(client, {...data, storage_backend:'database'}, 'rr_lease_wallet_download_chunk');
+  const blob = await loadSavedOriginal(client, {...data, storage_backend:'database'}, 'rr_lease_wallet_download_chunk');
   return new File([blob], data.file_name || 'Settlement.pdf', {type:blob.type});
 }
 

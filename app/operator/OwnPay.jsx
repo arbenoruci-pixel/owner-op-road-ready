@@ -2,6 +2,7 @@
 
 import React from 'react';
 import {usePortalClient} from './PortalSession.jsx';
+import {useSaveOfflineSnapshot} from './OperatorOfflineContext.jsx';
 import {allRows} from './portalData.js';
 import {weekStart} from './financials.js';
 import {payWeek} from './payPresentation.js';
@@ -42,6 +43,10 @@ export default function OwnPay({operator, refresh, viewerId}) {
   const rows = ownPayWeeks(weeks.value || [],reports.value?.periods || [],reports.value?.originals || []);
   const active = rows.find(row => row.key === selectedWeek);
   const loading = (!weeks.value && !weeks.error) || (!reports.value && !reports.error);
+  const savedPay=React.useMemo(()=>!loading&&!weeks.error&&!reports.error
+    ? {kind:'owner',weeks:weeks.value||[],rows,reports:reports.value}:null,
+    [loading,weeks.value,weeks.error,reports.value,reports.error]);
+  useSaveOfflineSnapshot('pay',savedPay);
   const alerts = <>{weeks.error && <p role="alert">Could not load truck earnings. Tap Refresh to try again.</p>}
     {reports.error && <p role="alert">Could not load Amazon settlements. Tap Refresh to try again.</p>}</>;
   if (document?.walletId && active?.openDocument?.walletId === document.walletId) return <DirectPayPdf

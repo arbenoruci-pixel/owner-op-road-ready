@@ -120,6 +120,12 @@ export function warmDocAligner(){
   if(!engine)startEngine();
 }
 
+// Leaving the camera releases optional warmup memory. A still-photo request
+// already in progress keeps its worker until it finishes normally.
+export function releaseLiveDocAligner(){
+  if(!pendingPredictions)stopEngine();
+}
+
 // The next live frame is always a better input than a frame queued while the
 // model was loading or processing a still. Stills keep their existing priority.
 export function predictLiveDocCorners(imageData){

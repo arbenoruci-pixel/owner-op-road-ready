@@ -1,13 +1,17 @@
 'use client';
 
 import {useEffect, useId, useRef, useState} from 'react';
-import {driverSharedDocuments,loadOriginal} from './portalData.js';
+import {driverSharedDocuments,loadSavedOriginal} from './portalData.js';
 import {enablePdfPinchZoom} from './pdfPinchZoom.js';
+import {createPdfPageWindow} from './pdfPageWindow.js';
 import styles from './operator.module.css';
 
 export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading = "Rate confirmation", driverPreview=false, toolbarAction, renderToolbar, keepPinchZoom=false, initialPage=1}) {
   const dialog = useRef(null);
   const pages = useRef(null);
+  const scroll = useRef(null);
+  const reviewed = useRef(onReviewed);
+  reviewed.current=onReviewed;
   const title = useId();
   const [attempt, setAttempt] = useState(0);
   const [scale, setScale] = useState(1);
@@ -29,6 +33,7 @@ export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading
   useEffect(() => {
     let active = true;
     let task;
+    let pageWindow;
     const container = pages.current;
     container.replaceChildren();
     setMessage('Opening PDF…');
@@ -40,7 +45,7 @@ export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading
       }
       const [pdfjs, blob] = await Promise.all([
         import('pdfjs-dist/build/pdf.mjs'),
-        original.current || loadOriginal(client, doc),
+        original.current || loadSavedOriginal(client, doc),
       ]);
       if (!active) return;
       original.current = blob;
@@ -49,29 +54,12 @@ export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading
       if (!active) return;
       task = pdfjs.getDocument({data, isEvalSupported: false});
       const pdf = await task.promise;
-      for (let n = 1; active && n <= pdf.numPages; n++) {
-        const page = await pdf.getPage(n);
-        if (!active) return;
-        const width = Math.min(1400, Math.max(800, container.clientWidth * (window.devicePixelRatio || 1)));
-        const viewport = page.getViewport({scale: width / page.getViewport({scale: 1}).width});
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.ceil(viewport.width);
-        canvas.height = Math.ceil(viewport.height);
-        canvas.setAttribute('role', 'img');
-        canvas.setAttribute('aria-label', 'Page ' + n + ' of ' + pdf.numPages);
-        await page.render({canvasContext: canvas.getContext('2d'), viewport}).promise;
-        if (!active) return;
-        container.append(canvas);
-        // Include the following page in layout so a short corrected page can be centered.
-        if (initialPage > 1 && n === Math.min(initialPage+1,pdf.numPages)) {
-          container.children[initialPage-1]?.scrollIntoView({block:'center',behavior:'instant'});
-        }
-        page.cleanup();
-      }
-      if (active) {
-        setMessage('');
-        onReviewed?.({blob});
-      }
+      if(!active)return;
+      pageWindow=createPdfPageWindow({pdf,container,scrollRoot:scroll.current,initialPage,
+        onReady:()=>{if(active){setMessage('');reviewed.current?.({blob});}},
+        onError:()=>{if(active){setMessage('');setError('Could not open the PDF. Try again.');}},
+      });
+      await pageWindow.ready;
     }
     render().catch(e => {
       if (active) {
@@ -81,9 +69,10 @@ export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading
     });
     return () => {
       active = false;
+      pageWindow?.destroy();
       if (task) void task.destroy().catch(() => {});
     };
-  }, [client, doc, attempt, onReviewed, driverPreview, initialPage]);
+  }, [client, doc, attempt, driverPreview, initialPage]);
 
   return <dialog ref={dialog} className={styles.pdfDialog} aria-labelledby={title}
     onCancel={event => { event.preventDefault(); onClose(); }}>
@@ -96,7 +85,7 @@ export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading
         <button type="button" autoFocus onClick={onClose}>Close</button>
       </div></>}
     </header>
-    <div className={styles.pdfScroll} style={keepPinchZoom ? {touchAction:"pan-x pan-y"} : undefined}>
+    <div ref={scroll} className={styles.pdfScroll} style={keepPinchZoom ? {touchAction:"pan-x pan-y"} : undefined}>
       {message && <p role="status">{message}</p>}
       {error && <div role="alert"><p>{error}</p><button type="button" onClick={() => setAttempt(n => n + 1)}>Try again</button></div>}
       <div ref={pages} data-reading-surface={keepPinchZoom ? undefined : ''} className={styles.pdfPages} style={{width: (scale*100)+'%'}}/>

@@ -1,3 +1,11 @@
+import {requestWithDeadline} from './operatorRequestDeadline.js';
+
+const unconfirmedUpload='Upload status is not confirmed. Your file is still selected. Retry to check the same upload.';
+
+export function withPodUploadDeadline(send,options={}) {
+  return requestWithDeadline(send,{...options,message:unconfirmedUpload});
+}
+
 // Keep the exact reviewed bytes if the server stores them but the response is lost.
 // Edits, retakes, and reordering replace the pages array and produce a new PDF.
 export function prepareReviewedPod(cache, pages, prepare) {
@@ -33,12 +41,12 @@ export async function sendReservedPod(reservation, send) {
   }
 }
 
-export function uploadAssignedPod(api,client,row,loadId,stopKey) {
+export function uploadAssignedPod(api,client,row,loadId,stopKey,options={}) {
   const file=row.file;
-  return sendReservedPod(row,requestId=>api(client,'pod/save-assigned',file,{
+  return withPodUploadDeadline(signal=>sendReservedPod(row,requestId=>api(client,'pod/save-assigned',file,{
     'Content-Type':file.type,'X-Request-Id':requestId,'X-Load-Id':loadId,
     'X-File-Name':encodeURIComponent(file.name),...(stopKey?{'X-Stop-Key':stopKey}:{}),
-  }));
+  },{signal})),options);
 }
 
 const uploadMessages = {
@@ -64,6 +72,7 @@ const uploadMessages = {
 };
 
 export function podUploadMessage(error) {
+  if(error?.code==='OPERATOR_REQUEST_UNCONFIRMED')return unconfirmedUpload;
   if (error instanceof TypeError && /fetch|network|load failed/i.test(error.message)) {
     return 'Connection lost. Tap Upload POD to retry with the same document.';
   }
