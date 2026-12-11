@@ -303,7 +303,7 @@ steps.push('lease-operator/relay-draft-costs.test.mjs','lease-operator/relay-dra
   'lease-operator/relay-draft-costs-release.mjs','verify-isolation-locks-v110.mjs');
 steps.push('lease-operator/pod-scan-pdf.test.mjs','lease-operator/pod-upload-retry.test.mjs',
   'lease-operator/pod-upload-status-release.mjs','verify-isolation-locks-v110.mjs');
-steps.push('lease-operator/echo-rate-layout.test.mjs','lease-operator/echo-rate-integration.test.mjs',
+steps.push('lease-operator/echo-rate-layout.test.mjs','lease-operator/echo-rate-integration.test.mjs','lease-operator/lange-rate-integration.test.mjs',
   'lease-operator/company-rate-suggestions.test.mjs','lease-operator/echo-import-release.mjs','verify-isolation-locks-v110.mjs');
 steps.push('lease-operator/invoice-email-handoff.test.mjs','lease-operator/invoice-steps.test.mjs',
   'lease-operator/company-invoice-packet.test.mjs','lease-operator/company-packet-send.test.mjs',
