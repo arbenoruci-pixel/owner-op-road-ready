@@ -330,6 +330,7 @@ steps.push('scanner-paper/live-contour-worker.test.mjs','lease-operator/stop-doc
 steps.push('lease-operator/operator-workspace-selection.test.mjs',
   'lease-operator/operator-tap-recovery-release.mjs','verify-isolation-locks-v110.mjs');
 steps.push('lease-operator/operator-local-client.test.mjs','lease-operator/operator-workflow-queue.test.mjs',
+  'lease-operator/operator-workflow-arrivals.test.mjs',
   'lease-operator/operator-workflow-documents.test.mjs','lease-operator/operator-workflow-retention.test.mjs',
   'lease-operator/operator-local-first-release.mjs','verify-isolation-locks-v110.mjs');
 const runAnchor="function run(command,args=[]){const result=spawnSync(command,args,{stdio:'inherit',shell:false});";

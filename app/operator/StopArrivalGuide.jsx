@@ -321,7 +321,7 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
         <ActionIcon mail/> Email arrival update
       </button>
       {!readOnly && <ArrivalEmailSheet client={client} load={load} route={route} stop={stop} label={label}
-        at={reportedAt} synced={Boolean(arrivedAt)&&!stop.workflowPending&&(!pending||pending.state==='confirmed')} open={mailOpen} close={closeEmail} status={officeStatus}/>}
+        at={reportedAt} synced={Boolean(arrivedAt)&&!stop.localOnly&&(!pending||pending.state==='confirmed')} open={mailOpen} close={closeEmail} status={officeStatus}/>}
     </>}
     {pickupWizard ? pickupContacts : quickTools}
     {reportedAt && !useTerminal && finish}
@@ -354,7 +354,7 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
       <button type="button" onClick={()=>setOpen(true)}>Read all stop instructions</button>
     </section>}
     {pickupWizard ? React.cloneElement(pickupWizard,{detentionCheckIn}) : useTerminal && reportedAt && <StopTerminalProgress client={client} load={load} route={route} stop={stop} label={label}
-      synced={Boolean(arrivedAt)&&!stop.workflowPending&&(!pending||pending.state==='confirmed')} readOnly={readOnly} onChanged={onRecorded} openPaperwork={openPaperwork} canFile={canFile} detentionCheckIn={detentionCheckIn}/>}
+      synced={Boolean(arrivedAt)&&!stop.localOnly&&(!pending||pending.state==='confirmed')} readOnly={readOnly} onChanged={onRecorded} openPaperwork={openPaperwork} canFile={canFile} detentionCheckIn={detentionCheckIn}/>}
     {pickupWizard && <details className={css.pickupArrival}><summary>Arrival &amp; contacts</summary>
       {arrivalDetails}
     </details>}
@@ -371,7 +371,7 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
     </section>}
     <div className={css.stopFollowUp}>
       {arrivalReady && !readOnly && canArrive && !stop.doneAt && !stop.terminalProgress?.handledAt && !stop.pods?.length && <DetentionReminder
-        load={load} stop={stop} label={label} recordedAt={stop.terminalProgress?.checkedInAt || reportedAt} synced={Boolean(arrivedAt)&&!stop.workflowPending&&(!pending||pending.state==='confirmed')} onCheckInTime={setDetentionCheckIn}/>}
+        load={load} stop={stop} label={label} recordedAt={stop.terminalProgress?.checkedInAt || reportedAt} synced={Boolean(arrivedAt)&&!stop.localOnly&&(!pending||pending.state==='confirmed')} onCheckInTime={setDetentionCheckIn}/>}
     </div>
     {!reportedAt && !useTerminal && finish}
   </div>;

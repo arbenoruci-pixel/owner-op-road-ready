@@ -96,7 +96,7 @@ export async function loadOriginal(client, doc, chunkRpc = 'rr_lease_download_ch
   if(local&&doc.file instanceof Blob&&(!grant||!belongs||!await local.identity()))throw Error('Original unavailable in this workspace.');
   if(grant&&belongs){
     const saved=await operatorOfflineStore.readOriginal(scope,doc.id,{namespace});
-    if(saved?.document.sha256===doc.sha256&&saved.blob.size===doc.byte_size&&await operatorOfflineStore.validateWorkflowGrant(scope,grant.epoch))return saved.blob.slice(0,saved.blob.size,doc.mime_type);
+    if(saved?.document.sha256===doc.sha256&&saved.blob.size===doc.byte_size&&await operatorOfflineStore.validateWorkflowGrant(scope,grant.epoch)&&await local.identity())return saved.blob.slice(0,saved.blob.size,doc.mime_type);
   }
   let blob;
   if(local&&doc.file instanceof Blob)blob=doc.file;

@@ -72,7 +72,12 @@ export function createOperatorLocalClient({client,scope:input,session=()=>null,s
     try{onDenied(error);}catch{}
     emit();
   }
-  const valid=grant=>Boolean(grant)&&store.validateWorkflowGrant(scope,grant.epoch);
+  const current=()=>!closed&&currentSession()?.user?.id===scope.userId;
+  const valid=async grant=>{
+    if(!grant||!current())return false;
+    const allowed=await store.validateWorkflowGrant(scope,grant.epoch);
+    return Boolean(allowed)&&current();
+  };
   function rememberLoads(name,result){
     if(!Array.isArray(result?.data))return;
     if(name==='rr_lease_loads')for(const load of result.data){
@@ -189,7 +194,7 @@ export function createOperatorLocalClient({client,scope:input,session=()=>null,s
     return clone(response);
   }
   async function run(type,name,args,calls){
-    if(closed)return failed({message:'Workspace closed.',code:'42501'});
+    if(!current())return failed({message:'Workspace account changed.',code:'42501'});
     const allowed=await cacheable(type,name,args,calls);
     if(!allowed){if(!online())return failed(OFFLINE);return execute(type,name,args,calls);}
     const grant=await permission();

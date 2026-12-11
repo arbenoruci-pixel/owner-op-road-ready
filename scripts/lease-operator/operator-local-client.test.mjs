@@ -268,6 +268,31 @@ test('stopping a workspace discards in-flight reads before persisting or notifyi
   await delay(40);assert.equal(notifications,0);
 });
 
+test('cached reads reject a changed account before and during local grant validation',async t=>{
+  const f=fixture(t);await f.loads();f.state.online=false;
+  const original=copy(f.state.remembered);
+  f.state.remembered={user:{id:'driver-b'}};
+  const changed=await f.loads();assert.equal(changed.data,null);assert.equal(changed.error.code,'42501');
+  assert.equal(f.state.calls.length,1);
+  f.state.remembered=original;
+  const pending=deferred();let validating=false;
+  f.store.validateWorkflowGrant=()=>{validating=true;return pending.promise;};
+  const reading=Promise.resolve(f.loads());await until(()=>validating);
+  f.state.remembered={user:{id:'driver-b'}};pending.resolve(true);
+  const during=await reading;assert.equal(during.data,null);assert.equal(during.error.code,'42501');
+  assert.equal(f.state.calls.length,1);assert.equal(f.state.writes.length,1);
+});
+
+test('an in-flight read cannot save or display the old account after switching accounts',async t=>{
+  const pending=deferred(),f=fixture(t,{response:()=>pending.promise});let notifications=0;
+  f.adapter.operatorLocalFirst.subscribe(()=>notifications++);
+  const reading=Promise.resolve(f.loads());await until(()=>f.state.calls.length===1);
+  f.state.remembered={user:{id:'driver-b'}};
+  pending.resolve({data:[{id:'load-a',operator_id:f.scope.operatorId,status:'assigned'}],error:null,status:200});
+  const result=await reading;assert.equal(result.data,null);assert.equal(result.error.code,'42501');
+  assert.equal(f.state.writes.length,0);await delay(40);assert.equal(notifications,0);
+});
+
 test('normal-tab background warming is scoped, read-only and bounded even with cached refreshes',async t=>{
   let active=0,maximum=0;
   const f=fixture(t,{response:async request=>{
