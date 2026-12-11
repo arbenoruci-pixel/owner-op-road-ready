@@ -3,6 +3,7 @@
   "framework": "nextjs",
   "git": {
     "deploymentEnabled": {
+      "fix/lange-company-rate-reader": false,
       "fix/pod-send-upload-dec09": false,
       "fix/driver-logbook-device-handoff": false,
       "fix/dot-single-logbook-review": false,
