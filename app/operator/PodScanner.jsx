@@ -13,6 +13,7 @@ import {rememberReceiptPhotos,rememberReceiptPhotoSource} from './maintenanceRec
 import {prepareReviewedPod, uploadReviewedPod} from './podUpload.js';
 import {stopDocumentStore} from './pendingStopDocuments.js';
 import {readScannerCaptureMode,rememberScannerCaptureMode,restoredScannerDraft,scannerPageWarnings} from './scannerReview.js';
+import {scannerLaunchVisible} from './scannerLaunchVisibility.js';
 import css from './podScanner.module.css';
 
 export async function prepareReceiptImage(file) {
@@ -174,6 +175,14 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   useEffect(() => {
     mounted.current = true;
     const element = dialog.current;
+    if (!scannerLaunchVisible(element?.parentElement)) {
+      // Do not persist or discard here: recovery may still be reading its bytes.
+      // Let the caller unmount while retaining its existing saved-page notice.
+      draftClosing.current = true;
+      mounted.current = false;
+      onCancel();
+      return;
+    }
     element.showModal();
     return () => { mounted.current = false; element.close(); };
   }, []);

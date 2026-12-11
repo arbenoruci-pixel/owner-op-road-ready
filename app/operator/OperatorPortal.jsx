@@ -862,6 +862,12 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut, onRe
       active = false;
     };
   }, [client, officeEntry, carrierEntry, returningFromEmail, session.user.id, session.user.email, session.offlineOnly, retry, savedAllowed]);
+  useEffect(()=>{
+    if(!savedAllowed || showSaved || !operators?.some(operator=>operator.id===selected))return;
+    // Retain the verified workspace choice for a cold launch without a network.
+    // The store waits for this membership grant and rejects a revoked account.
+    void operatorOfflineStore.saveWorkspaceSelection({userId:session.user.id,operatorId:selected}).catch(()=>{});
+  },[savedAllowed,showSaved,operators,selected,session.user.id]);
   useEffect(() => {
     if (carrierEntry || !operators?.length) return;
     const isAccessible = target => target && operators.some(o => o.id === target.operatorId);
@@ -894,6 +900,7 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut, onRe
   }
   if(savedAllowed&&savedMembership?.operators.length&&(showSaved||operators===null&&!error&&!officeEntry))
     return <SavedOperatorWorkspace membership={savedMembership} initialOperatorId={selected} checking={checking}
+      onSelectOperator={setSelected}
       onSignOut={onSignOut} onRetry={()=>{onReconnect?.();setRetry(value=>value+1);}}/>;
   if(savedAllowed&&(session.offlineOnly||navigator.onLine===false)&&!savedMembership?.operators.length)
     return <section className={styles.notice}><p role="status">No saved workspace is available on this phone yet. Connect once to open and save your information.</p><button type="button" onClick={()=>{onReconnect?.();setRetry(value=>value+1);}}>Try connecting again</button><button type="button" onClick={onSignOut}>Sign out</button></section>;

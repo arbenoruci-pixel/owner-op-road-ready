@@ -11,6 +11,7 @@ const MAX_METADATA_BYTES = 12 * 1024 * 1024;
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_FILES = 64;
 const MAX_FILE_TOTAL = 64 * 1024 * 1024;
+const CORE_SNAPSHOTS = new Set(['loads','pay','wallet','truck']);
 const STORAGE_ERROR = 'This phone could not save information for offline use.';
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(value);
 const bindings = new WeakMap();
@@ -72,6 +73,8 @@ function originalMetadata(doc) {
 export function createOperatorOfflineStore({indexedDB=()=>globalThis.indexedDB, storage=()=>globalThis.localStorage, now=Date.now, timeoutMs=8000} = {}) {
   let opening;
   const memoryMarkers = new Map();
+  const membershipWrites = new Map();
+  const selectionWrites = new Map();
   const getStorage = () => typeof storage === 'function' ? storage() : storage;
   const newEpoch = () => globalThis.crypto?.randomUUID?.() || String(now())+'-'+Math.random();
 
@@ -174,8 +177,12 @@ export function createOperatorOfflineStore({indexedDB=()=>globalThis.indexedDB, 
   const scopeKey = scope => JSON.stringify([scope.userId,scope.operatorId]);
   const memberKey = userId => JSON.stringify(['membership',userId]);
 
-  async function permission(scope) {
-    const resolved=operatorOfflineScope(scope), epoch=marker(resolved.userId).epoch;
+  async function permission(scope,{afterMembership=false}={}) {
+    const resolved=operatorOfflineScope(scope);
+    const epoch=marker(resolved.userId).epoch;
+    // A verified server membership is saved without blocking the live view.
+    // Its first snapshots must wait for that same bounded write to finish.
+    if(afterMembership)await membershipWrites.get(resolved.userId);
     if (!sameEpoch(resolved.userId,epoch)) return null;
     const record=await get(memberKey(resolved.userId));
     if (!validRecord(record,resolved.userId,epoch) || !record.value.operators.some(operator=>operator.id===resolved.operatorId)) return null;
@@ -190,15 +197,23 @@ export function createOperatorOfflineStore({indexedDB=()=>globalThis.indexedDB, 
       if (blob) files.put({key:record.key,blob});
       const request=records.index('userId').getAll(record.userId);
       request.onsuccess=()=>{
-        const entries=request.result.sort((a,b)=>b.savedAt-a.savedAt || (a.key===record.key?-1:b.key===record.key?1:0));
+        // A history route refresh may write more than eighty optional records.
+        // Keep the four tab summaries ahead of route/document detail, while
+        // applying the same count, byte and age limits to the whole cache.
+        const core=item=>item.type==='snapshot'&&CORE_SNAPSHOTS.has(item.kind)?1:0;
+        const entries=request.result.sort((a,b)=>core(b)-core(a) || b.savedAt-a.savedAt || (a.key===record.key?-1:b.key===record.key?1:0));
         let snapshots=0,metadataBytes=0,originals=0,fileBytes=0;
         for (const item of entries) {
           if (item.type==='membership') continue;
           const expired=!validRecord(item,record.userId,record.epoch);
+          if(expired){records.delete(item.key);files.delete(item.key);continue;}
+          if(item.type==='selection'){
+            continue;
+          }
           const exceeds=item.type==='original'
             ? ++originals>MAX_FILES || (fileBytes+=item.byteSize)>MAX_FILE_TOTAL
             : ++snapshots>MAX_SNAPSHOTS || (metadataBytes+=item.byteSize)>MAX_METADATA_BYTES;
-          if (expired || exceeds) {records.delete(item.key);files.delete(item.key);}
+          if (exceeds) {records.delete(item.key);files.delete(item.key);}
         }
         set(true);
       };
@@ -209,6 +224,7 @@ export function createOperatorOfflineStore({indexedDB=()=>globalThis.indexedDB, 
   const store = {
     revokeUser(userId) {
       if (!validId(userId)) return;
+      selectionWrites.delete(userId);
       const value={epoch:newEpoch(),blocked:true};
       // Update memory before durable storage. Even a stalled IndexedDB purge
       // cannot expose old records; a new login keeps this new epoch.
@@ -221,24 +237,28 @@ export function createOperatorOfflineStore({indexedDB=()=>globalThis.indexedDB, 
         request.onsuccess=()=>{for(const key of request.result){records.delete(key);files.delete(key);}};
       });
     },
-    async saveMembership(userId,operators,{email=''}={}) {
-      const own=membersFor(userId,operators);
-      if (!own.length) {await store.forgetUser(userId);return null;}
-      const start=marker(userId),savedAt=now(),json=safeJson({operators:own,email:String(email).trim().toLowerCase()});
-      await transact('readwrite',(records,files)=>{
-        if (!sameEpoch(userId,start.epoch,true)) return;
-        records.put({key:memberKey(userId),type:'membership',userId,operatorId:'',scope:'',epoch:start.epoch,savedAt,value:json.value,byteSize:json.bytes});
-        const request=records.index('userId').getAll(userId);
-        request.onsuccess=()=>{
-          const ids=new Set(own.map(operator=>operator.id));
-          for(const record of request.result) if(record.type!=='membership'&&(!ids.has(record.operatorId)||record.epoch!==start.epoch)) {
-            records.delete(record.key);files.delete(record.key);
-          }
-        };
-      });
-      if (!sameEpoch(userId,start.epoch,true)) return null;
-      setMarker(userId,{epoch:start.epoch,blocked:false});
-      return {userId,email:json.value.email,operators:json.value.operators,verifiedAt:savedAt};
+    saveMembership(userId,operators,{email=''}={}) {
+      const operation=(async()=>{
+        const own=membersFor(userId,operators);
+        if (!own.length) {await store.forgetUser(userId);return null;}
+        const start=marker(userId),savedAt=now(),json=safeJson({operators:own,email:String(email).trim().toLowerCase()});
+        await transact('readwrite',(records,files)=>{
+          if (!sameEpoch(userId,start.epoch,true)) return;
+          records.put({key:memberKey(userId),type:'membership',userId,operatorId:'',scope:'',epoch:start.epoch,savedAt,value:json.value,byteSize:json.bytes});
+          const request=records.index('userId').getAll(userId);
+          request.onsuccess=()=>{
+            const ids=new Set(own.map(operator=>operator.id));
+            for(const record of request.result) if(record.type!=='membership'&&(!ids.has(record.operatorId)||record.epoch!==start.epoch)) {
+              records.delete(record.key);files.delete(record.key);
+            }
+          };
+        });
+        if (!sameEpoch(userId,start.epoch,true)) return null;
+        setMarker(userId,{epoch:start.epoch,blocked:false});
+        return {userId,email:json.value.email,operators:json.value.operators,verifiedAt:savedAt};
+      })();
+      membershipWrites.set(userId,operation);
+      return operation.finally(()=>{if(membershipWrites.get(userId)===operation)membershipWrites.delete(userId);});
     },
     async readMembership(userId) {
       if (!validId(userId)) return null;
@@ -250,7 +270,7 @@ export function createOperatorOfflineStore({indexedDB=()=>globalThis.indexedDB, 
     },
     async saveSnapshot(input,kind,value) {
       if (typeof kind!=='string' || !/^(loads|pay|wallet|truck|route:[A-Za-z0-9_-]{1,160}|docs:[A-Za-z0-9_-]{1,160})$/.test(kind)) throw Error('Unknown saved information section.');
-      const grant=await permission(input);if(!grant)return false;
+      const grant=await permission(input,{afterMembership:true});if(!grant)return false;
       const {scope,epoch}=grant,json=safeJson(value);
       return writeRecord({key:JSON.stringify(['snapshot',scope.userId,scope.operatorId,kind]),type:'snapshot',...scope,scope:scopeKey(scope),epoch,kind,savedAt:now(),value:json.value,byteSize:json.bytes});
     },
@@ -268,7 +288,7 @@ export function createOperatorOfflineStore({indexedDB=()=>globalThis.indexedDB, 
     async saveOriginal(input,doc,blob,{namespace='load'}={}) {
       if (!['load','wallet'].includes(namespace) || !validId(doc?.id) || doc.is_ready!==true || !/^[0-9a-f]{64}$/i.test(doc.sha256||'') ||
         !(blob instanceof Blob) || !Number.isSafeInteger(doc.byte_size) || blob.size!==doc.byte_size || blob.size<1 || blob.size>MAX_FILE_BYTES) throw Error('This original cannot be saved for offline use.');
-      const grant=await permission(input);if(!grant)return false;
+      const grant=await permission(input,{afterMembership:true});if(!grant)return false;
       const {scope,epoch}=grant;
       if(doc.operator_id && doc.operator_id!==scope.operatorId) throw Error('This original belongs to another workspace.');
       const sum=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());
@@ -294,6 +314,34 @@ export function createOperatorOfflineStore({indexedDB=()=>globalThis.indexedDB, 
       const {scope,epoch}=grant,entries=await all('scope',scopeKey(scope));
       return entries.filter(record=>record.type==='original'&&validRecord(record,scope.userId,epoch))
         .sort((a,b)=>b.savedAt-a.savedAt).map(record=>({document:record.document,savedAt:record.savedAt,namespace:record.namespace}));
+    },
+    async saveWorkspaceSelection(input) {
+      const scope=operatorOfflineScope(input),request={};
+      selectionWrites.set(scope.userId,request);
+      try {
+        const grant=await permission(scope,{afterMembership:true});
+        if(!grant||selectionWrites.get(scope.userId)!==request)return false;
+        const key=JSON.stringify(['selection',scope.userId]),existing=await get(key);
+        if(selectionWrites.get(scope.userId)!==request)return false;
+        if(validRecord(existing,scope.userId,grant.epoch)&&existing.operatorId===scope.operatorId)return true;
+        return await writeRecord({key,type:'selection',...scope,
+          scope:scopeKey(scope),epoch:grant.epoch,savedAt:now(),byteSize:0});
+      }finally{if(selectionWrites.get(scope.userId)===request)selectionWrites.delete(scope.userId);}
+    },
+    async readWorkspacePreferences(userId) {
+      const empty={selectedOperatorId:'',workspaces:[]};
+      const membership=await store.readMembership(userId);
+      if(!membership)return empty;
+      const epoch=marker(userId).epoch,allowed=new Set(membership.operators.map(operator=>operator.id));
+      const entries=(await all('userId',userId)).filter(record=>validRecord(record,userId,epoch)&&allowed.has(record.operatorId));
+      const saved=new Map();
+      for(const record of entries){
+        if(!['snapshot','original'].includes(record.type))continue;
+        const workspace=saved.get(record.operatorId)||{operatorId:record.operatorId,snapshotCount:0,fileCount:0,savedAt:0};
+        workspace[record.type==='snapshot'?'snapshotCount':'fileCount']++;
+        workspace.savedAt=Math.max(workspace.savedAt,record.savedAt);saved.set(record.operatorId,workspace);
+      }
+      return {selectedOperatorId:entries.find(record=>record.type==='selection')?.operatorId||'',workspaces:[...saved.values()]};
     },
   };
   return store;

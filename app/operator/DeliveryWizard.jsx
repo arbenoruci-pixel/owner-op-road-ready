@@ -11,6 +11,7 @@ import {prepareWizardFiles} from './pickupBol.js';
 import {reviewMailRequest} from './stopDocumentReview.js';
 import {deliveryDraft,rememberDelivery,deliveryReviewKey,deliveryPacket,deliveryPacketStatus,submitDeliveryPacket} from './deliveryWizard.js';
 import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocumentRecovery,readStopDocumentRecovery} from './pendingStopDocuments.js';
+import {scannerLaunchVisible} from './scannerLaunchVisibility.js';
 import {FiledOriginalPreview} from './PickupBol.jsx';
 import {FileGallery,FileSources} from './WizardDocuments.jsx';
 import PodDeliveryOutcomes from './PodDeliveryOutcomes.jsx';
@@ -338,12 +339,12 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     finally{if(alive.current){setStaging(value=>value-1);void drain();}}
   }
   async function openScanner(){
-    if(blocked || lock.current || (mailLocked && !scanDraftCount))return;
+    if(blocked || lock.current || (mailLocked && !scanDraftCount) || !scannerLaunchVisible(root.current))return;
     lock.current=true;setBusy('Opening scanner…');setError('');
     try{
       const {default:component}=await import('roadready-pod-scanner');
       if(!component)throw Error();
-      if(alive.current)setScanner(()=>component);
+      if(alive.current && scannerLaunchVisible(root.current))setScanner(()=>component);
     }catch{if(alive.current)setError('Scanner unavailable. Take a photo or import a file.');}
     finally{lock.current=false;if(alive.current)setBusy('');}
   }

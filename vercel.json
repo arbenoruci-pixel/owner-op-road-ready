@@ -3,6 +3,7 @@
   "framework": "nextjs",
   "git": {
     "deploymentEnabled": {
+      "fix/operator-tap-recovery": false,
       "fix/lange-company-rate-reader": false,
       "fix/operator-performance-offline": false,
       "fix/pod-send-upload-dec09": false,

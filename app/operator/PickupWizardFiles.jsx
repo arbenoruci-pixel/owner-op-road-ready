@@ -8,6 +8,7 @@ import {usePortalClient} from './PortalSession.jsx';
 import {loadOriginal} from './portalData.js';
 import {filePickupAttachment, prepareWizardFiles} from './pickupBol.js';
 import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocumentRecovery} from './pendingStopDocuments.js';
+import {scannerLaunchVisible} from './scannerLaunchVisibility.js';
 import ui from './pickupWizardFiles.module.css';
 
 export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBusy, excluded, onToggle,
@@ -29,7 +30,7 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
   const scopePromise=useRef(null),generation=useRef(0),failedRef=useRef(failed),retainedRef=useRef(retained);
   const pendingChangeRef=useRef(onPendingChange);pendingChangeRef.current=onPendingChange;
   failedRef.current=failed;retainedRef.current=retained;
-  const bol = useRef(null), cargo = useRef(null), seal = useRef(null);
+  const root = useRef(null), bol = useRef(null), cargo = useRef(null), seal = useRef(null);
   const pending = !!(progress || failed.length || opening || Scanner || preview || restoring || persisting || scannerPages || recoveryUnknown);
   const blocked = !!(disabled || opening || Scanner || preview || restoring);
   const relevant = (docs || []).filter(doc=>kind==='all' || (kind==='bol' ? doc.kind==='bol' : ['cargo','seal'].includes(doc.attachment_kind)));
@@ -214,14 +215,16 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
   }
 
   async function openScanner() {
+    if (!scannerLaunchVisible(root.current)) return;
+    const version=generation.current;
     setOpening(true); setError('');
     try {
       await getScope();
       const {default:component} = await import('roadready-pod-scanner');
       if (!component) throw Error();
-      if (mounted.current) setScanner(()=>component);
-    } catch { if (mounted.current) setError('Scanner unavailable. Take a photo or choose a file.'); }
-    finally { if (mounted.current) setOpening(false); }
+      if (active(version) && scannerLaunchVisible(root.current)) setScanner(()=>component);
+    } catch { if (active(version)) setError('Scanner unavailable. Take a photo or choose a file.'); }
+    finally { if (active(version)) setOpening(false); }
   }
 
   async function closeScanner() {
@@ -263,7 +266,7 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
     finally { if (mounted.current) setOpening(false); }
   }
 
-  return <div className={ui.files} data-operator-update-pending={pending}>
+  return <div ref={root} className={ui.files} data-operator-update-pending={pending}>
     {recoveryUnknown&&<div className={ui.failed} role="alert">
       <small>Could not verify this phone’s saved pages. Check again before continuing.</small>
       <button type="button" disabled={blocked||!!persisting} onClick={async()=>{setPersisting(value=>value+1);try{await recount(await getScope());}catch(cause){setError(cause.message);}finally{if(mounted.current)setPersisting(value=>Math.max(0,value-1));}}}>Retry saved-page check</button>
