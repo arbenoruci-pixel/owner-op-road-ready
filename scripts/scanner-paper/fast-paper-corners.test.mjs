@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {findLiveDocumentCorners} from '../../app/operator/liveDocCorners.js';
+import {findLiveDocumentCorners,findLivePageCorners} from '../../app/operator/liveDocCorners.js';
 import {readCapturedBoundary} from '../../app/operator/podCornerSuggestion.js';
 import {fastPaperCorners, findDocumentContour, findPaperContour, hasMultipleSheets} from '../../app/operator/fastPaperCorners.js';
 
@@ -184,4 +184,66 @@ test('thermal receipts keep their original proportions through live and saved co
   const pair=slips([108,248]);
   assert.equal(hasMultipleSheets(pair,true),true);
   assert.equal((await findLiveDocumentCorners(pair)).multipleSheets,true);
+});
+
+// A shaded gray form on folded magenta cloth has strong average brightness
+// contrast, but the bright folds join the paper in every luminance mask.
+// Keep customer photos private; reproduce those measured scene conditions here.
+function coloredClothScene({form=true,printed=true,phase=0,clipped=false}={}) {
+  const width=336,height=448;
+  const tips=[[.13,.13],[.82,.12],[.88,.84],[.10,.89]];
+  const corners=tips.map(([x,y])=>({x:x*width-(clipped?55:0),y:y*height}));
+  const data=new Uint8ClampedArray(width*height*4);
+  for(let y=0;y<height;y++) for(let x=0;x<width;x++) {
+    const inside=form&&corners.every((p,i)=>{
+      const q=corners[(i+1)%4];
+      return (q.x-p.x)*(y-p.y)-(q.y-p.y)*(x-p.x)>=0;
+    });
+    const fold=45+135*(.5+.5*Math.sin(x/41+y/71+phase))**2;
+    let rgb=[Math.min(255,fold*1.45),fold*.52,fold*1.03];
+    if(inside) {
+      let shade=158+24*x/width-35*(.5+.5*Math.sin(x/41+y/83));
+      if(printed&&x>50&&x<270&&y>75&&y<345&&y%21<3&&x%16<11) shade=49;
+      rgb=[shade,shade,shade];
+    }
+    data.set([...rgb,255],4*(y*width+x));
+  }
+  return {image:{width,height,data},tips};
+}
+
+test('colored folds cannot hide a complete printed sheet after luminance masks fail',async()=>{
+  for(const phase of [0,1,2,3,4,5]) {
+    const {image,tips}=coloredClothScene({phase}), before=image.data.slice();
+    const contour=findPaperContour(image);
+    assert.equal(contour?.clipped,false,'four physical sides are visible');
+    assertTips(contour.corners,tips,image);
+    assert.equal(hasMultipleSheets(image),false);
+    for(const [liveDetector,savedDetector] of [[findLivePageCorners,findPaperContour],[findLiveDocumentCorners,findDocumentContour]]) {
+      const live=await liveDetector(image);
+      assert.equal(live?.method,'paper-contour','BOL and receipt profiles find the outline without a model');
+      assert.equal(live.clipped,false);
+      const file={name:'form.jpg',size:24000,type:'image/jpeg',lastModified:1};
+      const capture={version:1,file,width:image.width,height:image.height,livePageCorners:live.corners};
+      const saved=await readCapturedBoundary(file,capture,image,savedDetector,async()=>null);
+      assert.deepEqual(saved.confirmed,live.corners,'saved photo independently confirms the same physical paper');
+    }
+    assert.deepEqual(image.data,before,'finding edges preserves all source pixels');
+  }
+});
+
+test('colored fabric, blank paper and missing sides still cannot confirm a document',()=>{
+  for(const options of [{form:false},{printed:false},{clipped:true}]) {
+    const {image}=coloredClothScene(options);
+    assert.equal(findPaperContour(image),null,JSON.stringify(options));
+    assert.equal(findDocumentContour(image),null,JSON.stringify(options));
+  }
+  const {image}=coloredClothScene({form:false});
+  for(const [left,top,right,bottom] of [[15,95,151,290],[168,94,304,289]]) {
+    for(let y=top;y<bottom;y++) for(let x=left;x<right;x++) {
+      const ink=x>left+9&&x<right-9&&y>top+9&&y<bottom-9&&y%18<3&&x%13<8;
+      image.data.fill(ink?30:218,4*(y*image.width+x),4*(y*image.width+x)+3);
+    }
+  }
+  assert.equal(findPaperContour(image),null,'color fallback cannot combine two sheets across a bright fold');
+  assert.equal(findDocumentContour(image),null,'neither profile can confirm two sheets as one physical paper');
 });

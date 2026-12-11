@@ -236,6 +236,16 @@ function measureContour(image, liveCorners, allowReceipt) {
   if(Math.min(w,h)<44) return null;
   const sample=samplePlane(image,w,h,allowReceipt);
   if(!sample) return null;
+  const measured=measureSample(sample,w,h,image,liveCorners,allowReceipt);
+  if(measured || sample.ink) return measured;
+  // Bright folds in colored fabric can connect to shaded paper even when the
+  // overall luminance contrast is strong. Try the existing color separation
+  // only after that reading fails; retain the same physical-edge/print checks.
+  const color=paperColorPlane(image,w,h,sample.light,allowReceipt);
+  return color ? measureSample(color,w,h,image,liveCorners,allowReceipt) : null;
+}
+
+function measureSample(sample,w,h,image,liveCorners,allowReceipt) {
   // A lighter segmentation breaks faint connections with cables and shadows.
   // Every candidate must still exhibit four physical edges and interior print.
   for(const fraction of [.42,.73,.88]) {
