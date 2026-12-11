@@ -58,6 +58,7 @@ try {
     db.close();
   },corners);
   await page.reload();
+  await button(page,'Resume saved BOL scan').tap();
   let scanner=page.getByRole('dialog',{name:'BOL scanner'});
   await scanner.waitFor({timeout:30000});
   await scanner.getByRole('heading',{name:'Page 1 of 2',exact:true}).waitFor({timeout:30000});
@@ -99,7 +100,7 @@ try {
   await button(page,'Smart Scan').first().tap();scanner=page.getByRole('dialog',{name:'BOL scanner'});
   await scanner.getByRole('heading',{name:'Page 2 of 2',exact:true}).waitFor();
   await verify('outline-reopened');
-  await page.reload();scanner=page.getByRole('dialog',{name:'BOL scanner'});
+  await page.reload();await button(page,'Resume saved BOL scan').tap();scanner=page.getByRole('dialog',{name:'BOL scanner'});
   await scanner.getByRole('heading',{name:'Page 2 of 2',exact:true}).waitFor({timeout:30000});
   await verify('outline-after-reload');
   fixture.check();

@@ -66,6 +66,7 @@ try {
   await scanner.getByRole('button',{name:'Capture mode: Manual. Switch to Automatic',exact:true}).waitFor();
   await button(scanner,'Review (3)').tap();
   await page.reload();
+  await button(page,'Resume saved BOL scan').tap();
   scanner=page.getByRole('dialog',{name:'BOL scanner'});
   await scanner.waitFor({timeout:30000});
   await scanner.getByRole('heading',{name:'Page 1 of 3',exact:true}).waitFor({timeout:30000});
@@ -74,6 +75,7 @@ try {
   assert.equal(fixture.bolRequests.length,1,'The interrupted upload reaches the synthetic endpoint once.');
   const firstId=fixture.bolRequests[0];
   await page.reload();
+  await button(page,'Resume saved BOL scan').tap();
   scanner=page.getByRole('dialog',{name:'BOL scanner'});
   await scanner.waitFor({timeout:30000});
   await scanner.getByRole('heading',{name:'Page 1 of 3',exact:true}).waitFor({timeout:30000});

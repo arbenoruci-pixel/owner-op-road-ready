@@ -118,7 +118,8 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       if(saved.hasPending){
         setSummary(false);setStep(2);setReviewStamp('');
         setPendingFiles(saved.pendingFiles+(saved.scannerPages>0?1:0));
-        if(saved.scannerPages>0)setLaunchScan(true);
+        // Recovery may run under a collapsed load or stop. Keep the saved scan
+        // available through Resume; only the driver's action opens its modal.
       }
       setRecoveryChecked(true);
     }).catch(()=>{if(current){setRecoveryChecked(true);setRecoveryError('Could not check this phone for unfinished pickup documents. Retry recovery before finishing.');}});
