@@ -9,7 +9,7 @@ import {confirmedPodMessage,podUploadMessage,uploadAssignedPod} from './podUploa
 import {trackPodUpload} from './operatorUpdate.js';
 import {prepareWizardFiles} from './pickupBol.js';
 import {reviewMailRequest} from './stopDocumentReview.js';
-import {deliveryDraft,rememberDelivery,deliveryReviewKey,deliveryPacket,deliveryPacketStatus,submitDeliveryPacket} from './deliveryWizard.js';
+import {deliveryDraft,rememberDelivery,deliveryReviewKey,deliveryPacket,deliveryPacketStatus,submitDeliveryPacket,oneTapDeliverySelection} from './deliveryWizard.js';
 import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocumentRecovery,readStopDocumentRecovery,stopDocumentLocallyReady} from './pendingStopDocuments.js';
 import {workflowFor,queueStopDocument,localStopDocuments,mergeStopDocuments,queueStopMail,queuedStopMail} from './operatorWorkflowDocuments.js';
 import {scannerLaunchVisible} from './scannerLaunchVisibility.js';
@@ -88,6 +88,8 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const selectionMissing=!!reviewedIds && reviewedIds.length!==selected.length;
   const outsideReview=reviewedIds?docs.filter(doc=>!reviewedIds.includes(doc.id) && !excluded.has(doc.id) && !knownAccepted.has(doc.id) && doc.id!==manuallySent):[];
   const packet=deliveryPacket(selected);
+  const oneTap=oneTapDeliverySelection(docs,excluded,knownAccepted,manuallySent);
+  const oneTapPacket=deliveryPacket(oneTap.pending);
   const tooLarge=!!packet.issue;
   const recipient=brokerEmail(load);
   const reviewKey=deliveryReviewKey(recipient,selected.length?selected:chosen);
@@ -98,7 +100,6 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const mailSaved=acknowledged || queued;
   const mailLocked=!!reviewedIds || ['unknown','review','preparing','sending','accepted','manual','queued'].includes(status);
   const needsClearance=!!stop.terminalRules?.awaitBrokerOk && !progress.brokerOkAt && !done;
-  const canSend=!!recipient && ['ready','retry'].includes(status) && selected.length>0 && !tooLarge;
   refreshBlocked.current=!!(busy || checkingDocument || uploading || staging || Scanner || preview || restoring || confirm);
   const refresh=useCallback((notifyParent=true)=>{
     if(refreshBlocked.current || lock.current || (typeof document!=='undefined' && document.visibilityState==='hidden')){
@@ -227,34 +228,63 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     if(alive.current)setImmediate(data);
     return data;
   }
-  async function finish(emailAccepted=accepted){
+  async function finish(emailAccepted=accepted,needsOfficeFollowup=false){
     await verifyRecoveryComplete();
     if(!done)await record('complete');
     if(!alive.current)return;
     setSummary(true);setConfirm('');setStep(4);
-    onReceipt?.(emailAccepted?'POD saved · Broker email submitted':'POD saved');
+    onReceipt?.(needsOfficeFollowup?'Delivery complete · Broker email needs office review':emailAccepted?'POD saved · Broker email submitted':'POD saved');
     onChanged?.();
   }
+  // One driver action reconciles the existing email, queues only unsubmitted
+  // originals and completes the stop. An old local review fingerprint cannot
+  // strand a newly filed POD on the final step.
   async function sendAndFinish(){
-    if(scanDraftCount || !chosen.length || selectionMissing || outsideReview.length || fileState!=='ready' || (!mailSaved && !emailWaived && !canSend))return;
+    const packetNow=oneTapDeliverySelection(docs,excluded,knownAccepted,manuallySent);
+    if(!packetNow.chosen.length || scanDraftCount || fileState!=='ready' || !recipient || deliveryPacket(packetNow.pending).issue)return;
     if(emailWaived){await act('Finishing delivery…',()=>finish(false));return;}
-    if(!mailSaved && reviewSignature!==reviewKey){setStep(3);setError('The selected files or broker changed. Review them before sending.');return;}
-    await act(mailSaved?'Finishing delivery…':'Saving reviewed email…',async()=>{
+    await act('Sending POD & finishing delivery…',async()=>{
       await verifyRecoveryComplete();
       ++statusVersion.current;
-      let result=status;
-      if(!mailSaved){
-        const ids=selected.map(doc=>doc.id);
-        if(!rememberDelivery(draftKey,excluded,ids,reviewSignature)&&!workflowFor(client))throw Error('This browser could not save the email retry details. Keep these files saved and ask dispatch to send them.');
-        setReviewedIds(ids);
-        const receipt=workflowFor(client) ? await queueStopMail(client,{load,stop,purpose:'delivery',recipient,files:selected}) : await submitDeliveryPacket(selected,(group,statusOnly)=>reviewMailRequest({client,loadId:load.id,stop,recipient,files:group.map(doc=>({id:doc.id,stopKey:stop.key})),statusOnly}),
-          (part,parts)=>{if(alive.current)setBusy(parts>1?'Submitting email '+part+' of '+parts+'…':'Submitting email…');});
+      const existing=queuedStopMail(client,load.id,stop.key,'delivery');
+      let result='accepted';
+      if(!packetNow.pending.length){
+        result=packetNow.chosen.every(doc=>knownAccepted.has(doc.id)||knownAccepted.has(doc.serverId))?'accepted':'manual';
+      }else if(existing){
+        const ids=new Set(packetNow.pending.map(doc=>doc.id));
+        const sameFiles=existing.documentIds?.length===ids.size && existing.documentIds.every(id=>ids.has(id));
+        const sameBroker=existing.recipient?.trim().toLowerCase()===recipient.trim().toLowerCase();
+        if(!sameFiles || !sameBroker)throw Error('A different POD email is already pending for this stop. The office must review that attempt before another email is sent.');
+        result=existing.status;
+        setMailProgress(existing);
+        setStatus(result);
+      }else{
+        const pending=packetNow.pending,ids=pending.map(doc=>doc.id);
+        const signature=deliveryReviewKey(recipient,pending);
+        if(!rememberDelivery(draftKey,excluded,ids,signature)&&!workflowFor(client))
+          throw Error('The email retry details could not be saved on this phone. Your POD remains safely filed.');
+        setReviewedIds(ids);setReviewSignature(signature);
+        const receipt=workflowFor(client)
+          ? await queueStopMail(client,{load,stop,purpose:'delivery',recipient,files:pending})
+          : await submitDeliveryPacket(pending,(group,statusOnly)=>reviewMailRequest({
+              client,loadId:load.id,stop,recipient,
+              files:group.map(doc=>({id:doc.id,stopKey:stop.key})),statusOnly,
+            }), (part,parts)=>{if(alive.current)setBusy(parts>1?'Submitting email '+part+' of '+parts+'…':'Submitting email…');});
         result=receipt.status;
         if(!alive.current)return;
-        setMailProgress(receipt);
-        setStatus(result);
+        setMailProgress(receipt);setStatus(result);
       }
-      if(['accepted','manual','queued'].includes(result) && !needsClearance)await finish(result==='accepted');
+      if(!alive.current)return;
+      if(['accepted','manual','queued'].includes(result)){
+        if(!needsClearance)await finish(result==='accepted');
+      }else if(!needsClearance && !stop.terminalRules?.sendDocument){
+        // Delivery completion is permitted by this stop's server rules.
+        // Keep the unresolved email visible for office follow-up; never claim
+        // it was submitted or blindly send a duplicate after a lost response.
+        await finish(false,true);
+      }else{
+        throw Error('POD is saved. The broker email needs office review before this stop can be completed. No duplicate email was sent.');
+      }
     });
   }
   async function verifyRecoveryComplete(){
@@ -446,7 +476,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       <button type="button" className={ui.secondary} onClick={()=>go(2)}>Review delivery files &amp; email</button>
     </> : <>
       <StopWizardSteps label={label} step={step} blocked={blocked} onStep={go} completedSteps={workflow.completedSteps}/>
-      <StopWorkflowStatus workflow={workflow}/>
+      {step!==4 && <StopWorkflowStatus workflow={workflow}/>}
       {error && <div className={ui.warn} role="alert">{error}</div>}
       {step===1 && <>
         <h4>{!progress.checkedInAt?'Check in':progress.handledAt?'Unloading done':'Unloading in progress'}</h4>
@@ -507,36 +537,39 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       </>}
       {step===4 && <>
         <h4>Finish delivery</h4>
-        <strong>{chosen.length} saved POD {chosen.length===1?'file':'files'} · {recipient || 'Broker email missing'}</strong>
-        {packet.groups.length>1 && <small className={ui.multipart}>The saved documents are grouped into {packet.groups.length} emails. One action submits each group once.</small>}
-        {mailProgress.sentParts>0 && mailProgress.sentParts<mailProgress.parts && <small role="status">{mailProgress.sentParts} of {mailProgress.parts} emails accepted. Continue with the remaining groups.</small>}
-        <small role="status">{emailWaived?'You confirmed finishing without email. The POD stays saved on this delivery.':messages[status]}</small>
-        {tooLarge && <small className={ui.hint}>{packet.issue}</small>}
-        {selectionMissing && <small className={ui.hint}>A reviewed file is unavailable. Ask dispatch to check this submission.</small>}
-        {outsideReview.length>0 && <small className={ui.hint}>{outsideReview.length} saved files are outside the reviewed email. Ask dispatch to review them.</small>}
-        {!mailSaved && !emailWaived && reviewSignature!==reviewKey && <small className={ui.hint}>The files or broker changed. Return to Review before sending.</small>}
-        <button type="button" disabled={blocked} onClick={()=>go(3)}>Review documents &amp; broker</button>
-        {waiting(status) && status!=='checking' && checkStatus}
-        {(mailSaved || emailWaived) && needsClearance ? <>
-          <p>Wait for the broker’s clearance before leaving.</p>
-          {confirm==='clearance' ? <div className={ui.actions}>{back}{primary('Yes, broker approved',()=>act('Finishing delivery…',async()=>{await record('broker_ok');await finish();}),!!scanDraftCount || selectionMissing || outsideReview.length>0 || fileState!=='ready')}</div>
+        <strong>{oneTap.chosen.length} saved POD {oneTap.chosen.length===1?'file':'files'} · {recipient || 'Broker email missing'}</strong>
+        {needsClearance && (mailSaved || emailWaived) ? <>
+          <p>Broker clearance is required before leaving this stop.</p>
+          {confirm==='clearance' ? <div className={ui.actions}>
+            {primary('Yes, broker approved',()=>act('Finishing delivery…',async()=>{await record('broker_ok');await finish();}),!!scanDraftCount || fileState!=='ready' || !oneTap.chosen.length)}
+            </div>
             : primary('Broker gave OK',()=>setConfirm('clearance'))}
         </> : confirm==='skip' ? <>
-          <p>Finish this delivery without sending email? The signed POD remains saved. This load allows completion without a broker email.</p>
-          <div className={ui.actions}>{back}{primary(needsClearance?'Continue to broker release':'Yes, finish without email',()=>act('Saving your choice…',async()=>{
+          <p>Finish without sending another email? The signed POD remains saved for dispatch.</p>
+          {primary('Yes, finish without email',()=>act('Finishing delivery…',async()=>{
             await verifyRecoveryComplete();setEmailWaived(true);setConfirm('');
-            if(!needsClearance)await finish(false);
-          }),!!scanDraftCount || fileState!=='ready' || !chosen.length)}</div>
-        </> : <div className={ui.actions}>{back}{primary(mailSaved || emailWaived?'Finish delivery':mailProgress.sentParts>0?'Send remaining & finish delivery':'Send POD & finish delivery',sendAndFinish,!!scanDraftCount || (!mailSaved && !emailWaived && (!canSend || reviewSignature!==reviewKey)) || selectionMissing || outsideReview.length>0 || fileState!=='ready')}</div>}
-        {!accepted && status==='retry' && <small>Your files are saved. Retrying submits the email without uploading the files again.</small>}
-        {!done && !mailSaved && !emailWaived && !stop.terminalRules?.sendDocument && !waiting(status) && !mailProgress.sentParts && chosen.length>0 && !selectionMissing && !outsideReview.length && confirm!=='skip' &&
-          <button type="button" className={ui.link} disabled={blocked || !!scanDraftCount || fileState!=='ready'} onClick={()=>setConfirm('skip')}>Finish without email</button>}
+            if(!needsClearance)await finish(false,true);
+          }),!!scanDraftCount || fileState!=='ready' || !oneTap.chosen.length)}
+        </> : primary(needsClearance?'Send POD & continue':'Send POD & Finish Delivery',sendAndFinish,
+          !!scanDraftCount || fileState!=='ready' || !oneTap.chosen.length || !recipient || !!oneTapPacket.issue)}
+        <details className={filesUI.files}>
+          <summary>Details or fix a problem</summary>
+          <small role="status">{emailWaived?'Finish without email confirmed.':messages[status] || 'The POD is saved.'}</small>
+          {oneTapPacket.issue && <small role="alert">{oneTapPacket.issue}</small>}
+          {!recipient && <small role="alert">Ask dispatch to confirm the broker email.</small>}
+          {mailProgress.sentParts>0 && mailProgress.sentParts<mailProgress.parts && <small>{mailProgress.sentParts} of {mailProgress.parts} emails accepted.</small>}
+          <button type="button" disabled={blocked} onClick={()=>go(3)}>Review documents &amp; broker</button>
+          {waiting(status) && status!=='checking' && checkStatus}
+          <button type="button" disabled={filesBusy} onClick={refresh}>Refresh files &amp; email</button>
+          {!done && !mailSaved && !emailWaived && !stop.terminalRules?.sendDocument &&
+            <button type="button" className={ui.link} disabled={blocked || !oneTap.chosen.length} onClick={()=>setConfirm('skip')}>Finish without email</button>}
+        </details>
       </>}
     </>}
     {(summary || step===4) && <PodDeliveryOutcomes key={load.id+stop.key} client={client} loadId={load.id} stopKey={stop.key} revision={status} onChanged={refresh}/>}
-    <button type="button" className={ui.link} disabled={filesBusy || !!confirm || fileState==='loading'} onClick={refresh}>
+    {(summary || step!==4) && <button type="button" className={ui.link} disabled={filesBusy || !!confirm || fileState==='loading'} onClick={refresh}>
       {fileState==='loading'?'Checking files & email…':'Refresh files & email'}
-    </button>
+    </button>}
     {fileState==='error' && <div className={ui.warn} role="alert">Could not verify the saved POD files.<button type="button" disabled={blocked} onClick={refresh}>Retry loading files</button></div>}
     {localWarning && <div className={ui.warn} role="alert">{localWarning}</div>}
     {summary && error && <div className={ui.warn} role="alert">{error}</div>}
