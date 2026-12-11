@@ -18,7 +18,7 @@ const editableAmount=cents=>Number.isSafeInteger(cents) ? (cents/100).toFixed(2)
 
 export default function TruckTools({operator,refresh,done,onChooseLoad,onScanStatus,driverPreview=false}) {
   const client=usePortalClient();
-  const state=useRead(()=>listMaintenanceReceipts(client,operator.id),[client,operator.id,refresh]);
+  const state=useRead(()=>listMaintenanceReceipts(client,operator.id),[client,operator.id,refresh],{keepWhileRefreshing:true,offlineKey:'truck'});
   const [draft,setDraft]=useState(null),[scan,setScan]=useState(null),[url,setUrl]=useState(null);
   const [Scanner,setScanner]=useState(null),[opening,setOpening]=useState(false),[progress,setProgress]=useState(null);
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');

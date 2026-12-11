@@ -1,26 +1,36 @@
 'use client';
 
 import {enableReadingZoom} from './readingZoom.js';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { allRows, appointment, loadFields, loadOriginal, operatorClient, rows, usd } from './portalData.js';
 import { PortalSession, usePortalClient } from './PortalSession.jsx';
 import DriverLoadAlerts from './DriverLoadAlerts.jsx';
 import DriverNotices from './DriverNotices.jsx';
 import Step3Workspace from './Step3Workspace.jsx';
-import DriverPay, { OwnPay } from './DriverPay.jsx';
 import workspaceStyles from './step3.module.css';
 import { rememberPodInvoice, takePodInvoice } from './podLoginIntent.js';
 import {noticeDestination,noticeFromUrl,rememberNoticeForEmail,takeNoticeForEmail} from './noticeLaunch.js';
 import { detentionFromUrl, forgetDriverPhoneAlerts, rememberDetentionForEmail, restoreDetentionForEmail } from './loadAlerts.js';
-import OperatorWallet, { WalletProof } from './OperatorWallet.jsx';
-import OwnerEarnings from './OwnerEarnings.jsx';
-import LegacyHistory from './LegacyHistory.jsx';
-import DriverTools from './DriverTools.jsx';
 import { activityDays, formatDay as dateOnly, paymentRecorded, recordedRevenue } from './financials.js';
 import styles from './operator.module.css';
-import CompanyOffice, {officeLocation} from './CompanyOffice.jsx';
+import {officeLocation} from './officeLocation.js';
 import RateconDriverTest from './RateconDriverTest.jsx';
-import CompanyActivation from './CompanyActivation.jsx';
+import {operatorOfflineStore,readStoredOperatorIdentity} from './operatorOfflineData.js';
+import {operatorAuthReturn,readDeadline,isReadConnectionFailure,isAccessDenied} from './operatorRead.js';
+import {watchOperatorOfflineShell} from './operatorOfflineShell.js';
+import SavedOperatorWorkspace from './SavedOperatorWorkspace.jsx';
+
+const deferredLoading=()=> <p role="status">Opening…</p>;
+const CompanyOffice=dynamic(()=>import('./CompanyOffice.jsx'),{loading:deferredLoading});
+const CompanyActivation=dynamic(()=>import('./CompanyActivation.jsx'),{loading:deferredLoading});
+const DriverPay=dynamic(()=>import('./DriverPay.jsx'),{loading:deferredLoading});
+const OwnPay=dynamic(()=>import('./OwnPay.jsx'),{loading:deferredLoading});
+const OperatorWallet=dynamic(()=>import('./OperatorWallet.jsx'),{loading:deferredLoading});
+const WalletProof=dynamic(()=>import('./OperatorWallet.jsx').then(module=>module.WalletProof),{loading:deferredLoading});
+const OwnerEarnings=dynamic(()=>import('./OwnerEarnings.jsx'),{loading:deferredLoading});
+const LegacyHistory=dynamic(()=>import('./LegacyHistory.jsx'),{loading:deferredLoading});
+const DriverTools=dynamic(()=>import('./DriverTools.jsx'),{loading:deferredLoading});
 
 const weekdays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const labels = {
@@ -758,7 +768,14 @@ function OpeningWorkspace() {
   return <p className={styles.opening} role="status">Opening your workspace…</p>;
 }
 
-function Membership({ session, carrierEntry, returningFromEmail, onSignOut }) {
+function revokeSavedUser(userId) {
+  if(!userId)return;
+  // The store blocks this account in memory before attempting durable storage.
+  // A storage failure must never prevent the current view from being cleared.
+  try{operatorOfflineStore.revokeUser(userId);}catch{}
+}
+
+function Membership({ session, carrierEntry, returningFromEmail, onSignOut, onReconnect }) {
   const client = usePortalClient();
   const [operators, setOperators] = useState(null);
   const [officeEntry] = useState(() => carrierEntry || (typeof window !== 'undefined' && officeLocation(window.location.search)));
@@ -766,14 +783,52 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut }) {
   const [openNotice, setOpenNotice] = useState(null);
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
+  const [savedMembership,setSavedMembership]=useState(null);
+  const [showSaved,setShowSaved]=useState(false);
+  const [checking,setChecking]=useState(false);
+  const [offlineStatus,setOfflineStatus]=useState(null);
+  const accessRevision=useRef(0);
+  const savedAllowed=!carrierEntry && typeof window!=='undefined' && !operatorAuthReturn(window.location.href);
+  useEffect(()=>{
+    if(!savedAllowed)return;
+    let active=true;const revision=accessRevision.current;
+    operatorOfflineStore.readMembership(session.user.id).then(value=>{
+      if(active&&revision===accessRevision.current&&value?.operators.length){setSavedMembership(value);if(navigator.onLine===false||session.offlineOnly)setShowSaved(true);}
+    }).catch(()=>{});
+    return()=>{active=false;};
+  },[session.user.id,savedAllowed]);
+  useEffect(()=>{
+    if(!savedAllowed || (!operators?.length&&!savedMembership?.operators.length))return;
+    const watcher=watchOperatorOfflineShell({build:process.env.NEXT_PUBLIC_OWNER_OP_APP_BUILD,onStatus:setOfflineStatus});
+    return()=>watcher.stop();
+  },[savedAllowed,session.user.id,Boolean(operators?.length||savedMembership?.operators.length)]);
+  useEffect(()=>{
+    const reconnect=()=>{if(document.visibilityState!=='hidden')setRetry(value=>value+1);};
+    window.addEventListener('online',reconnect);
+    return()=>window.removeEventListener('online',reconnect);
+  },[]);
   useEffect(() => {
     let active = true;
     async function resolve() {
       setError(false);
+      if(session.offlineOnly || navigator.onLine===false){setShowSaved(true);setChecking(false);return;}
       if (officeEntry) return;
-      const memberships = await rows(client.rpc('rr_lease_open_driver_workspace'));
+      setChecking(true);
+      const result=await readDeadline(client.rpc('rr_lease_open_driver_workspace'));
+      if(result.error)throw Object.assign(new Error(result.error.message||'Could not verify workspace access'),result.error,{status:result.status});
+      const memberships = result.data||[];
       const list = memberships.filter(o => o.carrier_user_id === session.user.id || o.driver_user_id === session.user.id);
       if (active) {
+        accessRevision.current++;
+        setChecking(false);
+        if(savedAllowed){
+          if(list.length){
+            const membership={userId:session.user.id,email:session.user.email||'',operators:list,verifiedAt:Date.now()};
+            setSavedMembership(membership);
+            void operatorOfflineStore.saveMembership(session.user.id,list,{email:session.user.email}).catch(()=>{});
+          }else{revokeSavedUser(session.user.id);setSavedMembership(null);}
+        }
+        setShowSaved(false);
         const own = list.find((o) => o.workspace_kind === 'carrier' && o.carrier_user_id === session.user.id);
         if (own && returningFromEmail) {
           const url = new URL(window.location.href);
@@ -796,13 +851,17 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut }) {
         setSelected((id) => (list.some((o) => o.id === id) ? id : assigned?.id || target?.id || own?.id || list[0]?.id || ''));
       }
     }
-    resolve().catch(() => {
-      if (active) setError(true);
+    resolve().catch(cause => {
+      if (!active)return;
+      setChecking(false);
+      if(isAccessDenied(cause)){accessRevision.current++;revokeSavedUser(session.user.id);setSavedMembership(null);setShowSaved(false);setOperators(null);}
+      else if(isReadConnectionFailure(cause))setShowSaved(true);
+      setError(true);
     });
     return () => {
       active = false;
     };
-  }, [client, officeEntry, carrierEntry, returningFromEmail, session.user.id, session.user.email, retry]);
+  }, [client, officeEntry, carrierEntry, returningFromEmail, session.user.id, session.user.email, session.offlineOnly, retry, savedAllowed]);
   useEffect(() => {
     if (carrierEntry || !operators?.length) return;
     const isAccessible = target => target && operators.some(o => o.id === target.operatorId);
@@ -833,6 +892,11 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut }) {
     clearNoticeLink(openNotice);
     setOpenNotice(null);
   }
+  if(savedAllowed&&savedMembership?.operators.length&&(showSaved||operators===null&&!error&&!officeEntry))
+    return <SavedOperatorWorkspace membership={savedMembership} initialOperatorId={selected} checking={checking}
+      onSignOut={onSignOut} onRetry={()=>{onReconnect?.();setRetry(value=>value+1);}}/>;
+  if(savedAllowed&&(session.offlineOnly||navigator.onLine===false)&&!savedMembership?.operators.length)
+    return <section className={styles.notice}><p role="status">No saved workspace is available on this phone yet. Connect once to open and save your information.</p><button type="button" onClick={()=>{onReconnect?.();setRetry(value=>value+1);}}>Try connecting again</button><button type="button" onClick={onSignOut}>Sign out</button></section>;
   if (officeEntry || (!error && operators?.length===0))
     return <CompanyOffice session={session}
       renderOwnerTools={carrierEntry ? operator=><Workspace key={operator.id} operator={operator} userId={session.user.id}/> : undefined}/>;
@@ -853,7 +917,8 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut }) {
         </label>
       );
   return operator && <Step3Workspace key={operator.id} operator={operator} session={session} operators={operators} workspacePicker={workspacePicker} onSignOut={onSignOut}
-    openNotice={openNotice} onNoticeOpened={clearNoticeLink} onDismissNotice={dismissNotice}/>;
+    openNotice={openNotice} onNoticeOpened={clearNoticeLink} onDismissNotice={dismissNotice} offlineStatus={offlineStatus}
+    onOpenSaved={savedMembership?.operators.length?()=>setShowSaved(true):undefined}/>;
 
 }
 
@@ -863,6 +928,10 @@ export default function OperatorPortal({ client, carrierEntry = false }) {
   const [activationActive,setActivationActive]=useState(false);
   const [passwordEntry,setPasswordEntry]=useState(false);
   const [signoutError, setSignoutError] = useState(false);
+  const [savedIdentity,setSavedIdentity]=useState(null);
+  const [authWaitError,setAuthWaitError]=useState(false);
+  const lastUser=useRef(null);
+  const signedOutLocally=useRef(false);
   const returningFromEmail = useRef(false);
   const readingRoot = useRef(null);
   useEffect(()=>{
@@ -874,18 +943,51 @@ export default function OperatorPortal({ client, carrierEntry = false }) {
   useEffect(() => {
     // The PKCE client removes the code from the URL as it completes sign-in.
     if (!carrierEntry && new URLSearchParams(window.location.search).has('code')) returningFromEmail.current = true;
+    if(!carrierEntry&&!operatorAuthReturn(window.location.href)){
+      const identity=readStoredOperatorIdentity();setSavedIdentity(identity);lastUser.current=identity?.userId||null;
+    }
+    const timeout=setTimeout(()=>setAuthWaitError(true),10000);
     const {
       data: { subscription },
     } = (client || operatorClient()).auth.onAuthStateChange((_event, session) => {
+      clearTimeout(timeout);setAuthWaitError(false);
+      if(signedOutLocally.current&&session&&_event!=='SIGNED_IN')return;
+      if(_event==='SIGNED_IN')signedOutLocally.current=false;
+      if(_event==='SIGNED_OUT'){
+        revokeSavedUser(lastUser.current);
+        setSavedIdentity(null);lastUser.current=null;
+      }else if(session?.user?.id){
+        if(lastUser.current&&lastUser.current!==session.user.id)revokeSavedUser(lastUser.current);
+        lastUser.current=session.user.id;
+        if(!carrierEntry&&!operatorAuthReturn(window.location.href))setSavedIdentity({userId:session.user.id,email:session.user.email||''});
+      }
       setAuth({ ready: true, session });
       setSignoutError(false);
     });
-    return () => subscription.unsubscribe();
+    return () => {clearTimeout(timeout);subscription.unsubscribe();};
   }, [client, carrierEntry]);
+  const reconnectAuth=useCallback(async()=>{
+    if(navigator.onLine===false||signedOutLocally.current)return;
+    try{
+      const result=await readDeadline((client||operatorClient()).auth.getSession(),8000);
+      if(result.error)throw result.error;
+      if(result.data?.session&&!signedOutLocally.current)setAuth({ready:true,session:result.data.session});
+    }catch(error){
+      if(isAccessDenied(error)){
+        revokeSavedUser(lastUser.current);
+        setSavedIdentity(null);setAuth({ready:true,session:null});
+      }
+    }
+  },[client]);
+  useEffect(()=>{window.addEventListener('online',reconnectAuth);return()=>window.removeEventListener('online',reconnectAuth);},[reconnectAuth]);
   async function signOut() {
     const portalClient = client || operatorClient();
-    await forgetDriverPhoneAlerts(portalClient).catch(() => {});
-    const { error } = await portalClient.auth.signOut({ scope: 'local' });
+    const userId=auth.session?.user?.id||savedIdentity?.userId||lastUser.current;
+    signedOutLocally.current=true;
+    if(userId){revokeSavedUser(userId);void operatorOfflineStore.forgetUser(userId).catch(()=>{});}
+    lastUser.current=null;setSavedIdentity(null);setAuth({ready:true,session:null});
+    await readDeadline(forgetDriverPhoneAlerts(portalClient),2500).catch(() => {});
+    const { error } = await readDeadline(portalClient.auth.signOut({ scope: 'local' }),8000).catch(error=>({error}));
     setSignoutError(Boolean(error));
     return !error;
   }
@@ -917,11 +1019,15 @@ export default function OperatorPortal({ client, carrierEntry = false }) {
         </p>
       )}
       {!auth.ready ? (
-        carrierEntry ? <p role="status" className={styles.notice}>Opening Road Ready…</p> : <OpeningWorkspace />
+        !carrierEntry&&savedIdentity ? <Membership key={savedIdentity.userId} session={{user:{id:savedIdentity.userId,email:savedIdentity.email},offlineOnly:true}} carrierEntry={false} returningFromEmail={false} onSignOut={signOut} onReconnect={reconnectAuth}/>
+          : authWaitError ? <section className={styles.notice}><p role="alert">The connection is taking too long. Try opening your workspace again.</p><button type="button" onClick={()=>window.location.reload()}>Retry opening</button></section>
+          : carrierEntry ? <p role="status" className={styles.notice}>Opening Road Ready…</p> : <OpeningWorkspace />
       ) : activationMode&&(!auth.session||activationActive) ? (
         <CompanyActivation back={leaveActivation} onSessionStarting={()=>setActivationActive(true)}/>
       ) : auth.session ? (
-        <Membership key={auth.session.user.id} session={auth.session} carrierEntry={carrierEntry} returningFromEmail={returningFromEmail.current} onSignOut={signOut} />
+        <Membership key={auth.session.user.id} session={auth.session} carrierEntry={carrierEntry} returningFromEmail={returningFromEmail.current} onSignOut={signOut} onReconnect={reconnectAuth} />
+      ) : !carrierEntry&&savedIdentity&&typeof navigator!=='undefined'&&navigator.onLine===false ? (
+        <Membership key={savedIdentity.userId} session={{user:{id:savedIdentity.userId,email:savedIdentity.email},offlineOnly:true}} carrierEntry={false} returningFromEmail={false} onSignOut={signOut} onReconnect={reconnectAuth}/>
       ) : carrierEntry ? (
         <Login carrier client={client} onActivation={openActivation} passwordEntry={passwordEntry}/>
       ) : (

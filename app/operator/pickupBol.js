@@ -1,5 +1,6 @@
 import {base64Bytes} from './dotCache.js';
 import {sha256} from './driverRecordUpload.js';
+import {requestWithDeadline} from './operatorRequestDeadline.js';
 
 export const MAX_BOL_BYTES = 2_900_000;
 export const bolFileTypes = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'];
@@ -18,20 +19,24 @@ export function bolMime(file) {
   return mime;
 }
 
-export function filePickupBol(client, loadId, stopKey, file, requestId) {
-  return filePickupAttachment(client,loadId,stopKey,file,requestId,'bol',true);
+export function filePickupBol(client, loadId, stopKey, file, requestId, options) {
+  return filePickupAttachment(client,loadId,stopKey,file,requestId,'bol',true,options);
 }
 
-export async function filePickupAttachment(client, loadId, stopKey, file, requestId, kind, legacy = false) {
+export async function filePickupAttachment(client, loadId, stopKey, file, requestId, kind, legacy = false, {timeoutMs=45000}={}) {
   if (!['bol','seal','cargo'].includes(kind)) throw Error('Choose BOL, Seal or Cargo.');
   const mime = bolMime(file);
   const bytes = new Uint8Array(await file.arrayBuffer());
   const digest = await sha256(bytes);
-  const {data, error} = await client.rpc(legacy ? 'rr_pickup_bol_file' : 'rr_pickup_attachment_file', {
+  const args={
     ...(!legacy && {p_kind:kind}),
     p_load_id:loadId, p_stop_key:stopKey, p_request_id:requestId, p_file_name:file.name,
     p_mime:mime, p_base64:base64Bytes(bytes), p_sha256:digest,
-  });
+  };
+  const {data, error} = await requestWithDeadline(signal=>{
+    const query=client.rpc(legacy ? 'rr_pickup_bol_file' : 'rr_pickup_attachment_file',args);
+    return typeof query.abortSignal==='function'?query.abortSignal(signal):query;
+  },{timeoutMs,message:'Upload status is not confirmed. Your file is still selected. Retry to check the same upload.'});
   if (error?.code === '23505') throw Error('Already filed or linked to other paperwork. Check this photo and pickup.');
   const currentKind=data?.attachment_kind || (legacy?'bol':undefined);
   const acknowledgedKind=(legacy && !data?.attachment_kind) || currentKind===kind || data?.submitted_attachment_kind===kind;

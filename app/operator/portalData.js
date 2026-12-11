@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 
 import {portalProject as project, portalPublicKey as publicKey} from '../../lib/rr-lease/portal-project.js';
+import {currentOperatorOfflineScope,operatorOfflineStore} from './operatorOfflineData.js';
 
 async function operatorFetch(input, init) {
   const url = new URL(typeof input === 'string' ? input : input.url || input.href);
@@ -126,4 +127,23 @@ export async function loadOriginal(client, doc, chunkRpc = 'rr_lease_download_ch
     ? doc.mime_type
     : 'application/octet-stream';
   return blob.slice(0, blob.size, type);
+}
+
+// Opt-in personal-workspace viewers keep verified originals for the separate
+// read-only offline view. Inspection/export paths continue using loadOriginal.
+export async function loadSavedOriginal(client, doc, chunkRpc = 'rr_lease_download_chunk') {
+  const scope=currentOperatorOfflineScope(client);
+  const blob=await loadOriginal(client,doc,chunkRpc);
+  if (scope && currentOperatorOfflineScope(client)===scope) {
+    void (async()=>{
+      const namespace=chunkRpc==='rr_lease_wallet_download_chunk'?'wallet':'load';
+      let belongs=doc.operator_id===scope.operatorId;
+      if (!belongs && namespace==='load' && doc.load_id) {
+        const saved=await operatorOfflineStore.readSnapshot(scope,'docs:'+doc.load_id);
+        belongs=Array.isArray(saved?.value) && saved.value.some(known=>known.id===doc.id && known.sha256===doc.sha256);
+      }
+      if (belongs && currentOperatorOfflineScope(client)===scope) await operatorOfflineStore.saveOriginal(scope,doc,blob,{namespace});
+    })().catch(()=>{ /* An unavailable local copy never blocks opening the verified original. */ });
+  }
+  return blob;
 }

@@ -1,6 +1,7 @@
 'use client';
 import React from 'react';
 import {usePortalClient} from './PortalSession.jsx';
+import {useSaveOfflineSnapshot} from './OperatorOfflineContext.jsx';
 import {allRows} from './portalData.js';
 import {chicagoDay, formatDay, weekStart} from './financials.js';
 import {settlementDisplay} from '../../lib/rr-lease/intake-contract.js';
@@ -169,6 +170,10 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
   const rows = settlementInbox(relayReports.value?.periods || [],weeks.value || [],work.value || [],payments.value || [],relayReports.value?.originals || []);
   const active = rows.find(row => row.key === selectedWeek);
   const loading = (!work.value && !work.error) || (!weeks.value && !weeks.error) || (!relayReports.value && !relayReports.error);
+  const savedPay=React.useMemo(()=>!company&&!loading&&!weeks.error&&!relayReports.error&&!work.error&&payments.value&&!payments.error
+    ? {kind:'driver',weeks:weeks.value||[],payments:payments.value||[],rows,relayReports:relayReports.value}:null,
+    [company,loading,weeks.value,weeks.error,payments.value,payments.error,relayReports.value,relayReports.error,work.value,work.error]);
+  useSaveOfflineSnapshot('pay',savedPay);
   const errors = <>{work.error && <p role="alert">Could not load all activity weeks. Tap Refresh to try again.</p>}
     {weeks.error && <p role="alert">Could not load RoadReady settlements. Tap Refresh to try again.</p>}
     {relayReports.error && <p role="alert">Could not load Amazon settlements. Tap Refresh to try again.</p>}</>;

@@ -5,7 +5,7 @@ import CameraAdapterV3 from '../../source/src/modules/scan/v3/CameraAdapterV3.js
 import ReviewScreenV3 from '../../source/src/modules/scan/v3/ReviewScreenV3.jsx';
 import {scannerEngineV3} from '../../source/src/modules/scan/v3/ScannerEngineV3.js';
 import {finalizePodCrop, findPodEdges, preparePodCrop, processPodPage} from './podPageClient.js';
-import {findLiveDocumentCorners, findLivePageCorners, warmLivePageCorners} from './liveDocCorners.js';
+import {findLiveDocumentCorners, findLivePageCorners, releaseLivePageCorners} from './liveDocCorners.js';
 import {MAX_PHOTO_PAGES, MAX_POD_PHOTO_PAGES, MAX_POD_SOURCE_BYTES, PHOTO_ACCEPT, normalizeScanFile, validateSelection} from '../../scripts/v110328/scanIntake.js';
 import {buildPodScanPdf} from './podScanPdf.js';
 import {buildPickupScanParts, preparePickupFiles} from './pickupBol.js';
@@ -168,7 +168,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   }
 
   useEffect(() => {
-    if (view === 'camera') void warmLivePageCorners();
+    if (view === 'camera') return releaseLivePageCorners;
   }, [view]);
 
   useEffect(() => {

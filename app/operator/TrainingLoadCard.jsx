@@ -123,7 +123,7 @@ function TrainingStop({label, kind, place, view, at, zone, schedule, note, guide
 
 export default function LoadCard({pickupReceipt,load, previous, route, routeError, stopControls, arrivalActive, status, podStatus,
   controls, initialOpen, gross, completed=false, correction=false, completionIssues=[], issueStopKeys, brokerAction, children,
-  displayMode, documents, pods, finishedAt, driverPreview=false}) {
+  displayMode, documents, pods, finishedAt, driverPreview=false, onOpenChange}) {
   const [detentionSummary,setDetentionSummary] = useState(null);
   const {queue, entries} = useArrivalSnapshot();
   const card = useRef(null);
@@ -245,6 +245,7 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
   const historyTools=stop=>stopControls?.(stop,stopLabel(stop),brokerAction?.(stop,stopPresentation(load,stop,stops).facilityCalls));
   return <details ref={card} className={css.card} open={cardOpen} data-queue={queued ? displayMode : undefined} data-compact={isCompact || undefined} data-complete={showCheck || undefined}
     onToggle={event => {
+      if(event.target===event.currentTarget)onOpenChange?.(event.currentTarget.open);
       if (event.target === event.currentTarget && event.currentTarget.open && !cardOpen) setCardDisclosure({category,open:true});
     }}>
     <summary className={css.summary} onClick={event => {
