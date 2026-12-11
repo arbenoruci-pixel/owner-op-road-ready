@@ -4,6 +4,9 @@ const originalFields = 'id,load_id,kind,file_name,mime_type,storage_backend,stor
 
 export async function loadCompletedOriginal(client, loadId, file, driverPreview) {
   if (!loadId || !file?.id || !file.original || !['pod','bol'].includes(file.kind)) throw Error('Original unavailable.');
+  if(client?.operatorLocalFirst&&!driverPreview&&file.localDocument?.load_id===loadId&&file.localDocument.id===file.id){
+    return {name:file.localDocument.file_name,blob:await loadOriginal(client,file.localDocument)};
+  }
   if (file.kind==='bol' && file.stopKey) {
     // A corrected BOL may have been filed originally as supporting evidence.
     // Recheck its effective role and exact stop without changing that original.
@@ -41,13 +44,13 @@ export function completedStopFiles(load, stops, stop, documents, podReviews = []
         .map(review => ({id:review.document_id,rejected:review.review_status === 'REJECTED'}));
     if (!pickup && load.final_pod_id) legacy.push({id:load.final_pod_id});
     for (const item of legacy) {
-      if (!matches.has(item.id)) {
+      if (!matches.has(item.id)&&![...matches.values()].some(file=>file.serverId===item.id)) {
         matches.set(item.id,{...item, kind, original:originals.some(doc => doc.id === item.id)});
       }
     }
   }
   return [...matches.values()].map(file => {
-    const doc = originals.find(row => row.id === file.id);
+    const doc = originals.find(row => row.id === file.id||row.id===file.serverId);
     return {...file,...(pickup && stop.key ? {stopKey:stop.key} : {}),name:file.name || doc?.file_name || kind.toUpperCase()};
   });
 }
@@ -67,12 +70,12 @@ export function completedStopEvents(stop, files, receipts) {
   add(stop.kind === 'pickup' ? 'Loaded' : 'Unloaded',progress.handledAt);
   for (const file of files) {
     add(file.kind.toUpperCase() + ' saved', file.attachedAt, file.name);
-    if (progress.manuallySentDocumentId === file.id) {
+    if ([file.id,file.serverId].includes(progress.manuallySentDocumentId)&&progress.manuallySentDocumentId) {
       add(file.kind.toUpperCase() + ' email marked sent by driver',progress.manuallySentAt,file.name);
     }
     for (const receipt of receipts || []) {
       if (receipt.status === 'accepted' && receipt.stopKey === stop.key &&
-          receipt.kind === file.kind && receipt.documentId === file.id) {
+          receipt.kind === file.kind && [file.id,file.serverId].includes(receipt.documentId)) {
         add(file.kind.toUpperCase() + ' submitted to broker',receipt.at,file.name);
       }
     }

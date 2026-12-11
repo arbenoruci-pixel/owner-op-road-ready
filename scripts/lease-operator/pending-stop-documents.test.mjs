@@ -37,3 +37,12 @@ test('Finish recovery checks include unsaved scanner pages and ignore deliberate
   assert.deepEqual(stopDocumentRecovery([{id:'pending'}],{pages:[{},{}],waiting:[{}]}),{pendingFiles:1,retainedFiles:0,scannerPages:3,hasPending:true});
   assert.deepEqual(stopDocumentRecovery([],{uploadBatch:{parts:[{count:4}]}}),{pendingFiles:0,retainedFiles:0,scannerPages:4,hasPending:true});
 });
+
+test('durable finalized files can be reviewed offline while unfinished scanner pages stay protected',()=>{
+  const ready={id:'local-original',file:new File(['original'],'BOL.pdf',{type:'application/pdf'}),ready:true,durable:true,queued:true,sha256:'a'.repeat(64)};
+  assert.equal(stopDocumentRecovery([ready]).hasPending,false);
+  assert.equal(stopDocumentRecovery([{...ready,queued:false}]).hasPending,true,'a local file without a durable send command remains recoverable');
+  assert.equal(stopDocumentRecovery([{...ready,durable:false}]).hasPending,true);
+  assert.equal(stopDocumentRecovery([{...ready,sha256:''}]).hasPending,true);
+  assert.equal(stopDocumentRecovery([ready],{pages:[{}]}).hasPending,true,'finished files cannot hide unfinished scanner pages');
+});

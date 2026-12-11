@@ -6,6 +6,25 @@ const cacheName='myload-doc-aligner-lc100-v1';
 let engine=null, queue=Promise.resolve(), idleTimer, retryAfter=0;
 let pendingPredictions=0;
 
+let preparingAssets;
+export function prepareDocAlignerAssets(){
+  if(typeof window==='undefined'||navigator.onLine===false)return Promise.resolve(false);
+  if(preparingAssets)return preparingAssets;
+  preparingAssets=(async()=>{
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),45000);
+    try{
+      const cache=await globalThis.caches?.open(cacheName);
+      if(!cache)return false;
+      const paths=[root+'predict-v1.mjs',runtime+'ort.wasm.min.mjs',runtime+'ort-wasm-simd-threaded.mjs',runtime+'ort-wasm-simd-threaded.wasm',model];
+      let index=0;
+      await Promise.all(Array.from({length:2},async()=>{while(index<paths.length){const path=paths[index++];await asset(path,cache,controller.signal);}}));
+      return true;
+    }catch{return false;}
+    finally{clearTimeout(timer);preparingAssets=null;}
+  })();
+  return preparingAssets;
+}
+
 async function asset(url,cache,signal){
   const cached=await cache?.match(url).catch(()=>null);
   if(cached)return cached.arrayBuffer();

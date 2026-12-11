@@ -89,8 +89,18 @@ export async function loadOriginal(client, doc, chunkRpc = 'rr_lease_download_ch
   ) {
     throw new Error('This original is still being verified.');
   }
+  const local=client?.operatorLocalFirst,scope=local?.scope;
+  const namespace=chunkRpc==='rr_lease_wallet_download_chunk'?'wallet':'load';
+  const grant=scope?await operatorOfflineStore.readWorkflowGrant(scope):null;
+  const belongs=scope&&(doc.operator_id===scope.operatorId||(namespace==='load'&&doc.load_id&&await local.ownsLoad(doc.load_id)));
+  if(local&&doc.file instanceof Blob&&(!grant||!belongs||!await local.identity()))throw Error('Original unavailable in this workspace.');
+  if(grant&&belongs){
+    const saved=await operatorOfflineStore.readOriginal(scope,doc.id,{namespace});
+    if(saved?.document.sha256===doc.sha256&&saved.blob.size===doc.byte_size&&await operatorOfflineStore.validateWorkflowGrant(scope,grant.epoch)&&await local.identity())return saved.blob.slice(0,saved.blob.size,doc.mime_type);
+  }
   let blob;
-  if (doc.storage_backend === 'database') {
+  if(local&&doc.file instanceof Blob)blob=doc.file;
+  else if (doc.storage_backend === 'database') {
     if (!Number.isInteger(doc.chunk_count) || doc.chunk_count < 1 || doc.chunk_count > doc.byte_size)
       throw new Error('The original is incomplete.');
     const parts = [];
@@ -126,12 +136,18 @@ export async function loadOriginal(client, doc, chunkRpc = 'rr_lease_download_ch
   const type = ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(doc.mime_type)
     ? doc.mime_type
     : 'application/octet-stream';
-  return blob.slice(0, blob.size, type);
+  const original=blob.slice(0,blob.size,type);
+  if(grant&&belongs){
+    if(!await operatorOfflineStore.validateWorkflowGrant(scope,grant.epoch)||!await local.identity())throw Error('Workspace account changed.');
+    await operatorOfflineStore.saveOriginal(scope,doc,original,{namespace,expectedEpoch:grant.epoch}).catch(()=>{});
+  }
+  return original;
 }
 
 // Opt-in personal-workspace viewers keep verified originals for the separate
 // read-only offline view. Inspection/export paths continue using loadOriginal.
 export async function loadSavedOriginal(client, doc, chunkRpc = 'rr_lease_download_chunk') {
+  if(client?.operatorLocalFirst)return loadOriginal(client,doc,chunkRpc);
   const scope=currentOperatorOfflineScope(client);
   const blob=await loadOriginal(client,doc,chunkRpc);
   if (scope && currentOperatorOfflineScope(client)===scope) {

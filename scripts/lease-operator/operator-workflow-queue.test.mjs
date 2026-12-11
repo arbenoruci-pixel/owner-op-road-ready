@@ -1,0 +1,224 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {createOperatorWorkflowQueue,overlayOperatorWorkflowRoute,bindOperatorWorkflowQueue,getOperatorWorkflowQueue,unbindOperatorWorkflowQueue} from '../../app/operator/operatorWorkflowQueue.js';
+import {createOperatorWorkflowStore,workflowJson} from '../../app/operator/operatorWorkflowStore.js';
+
+const copy=value=>structuredClone(value);
+function durableMemory(){
+  const rows=new Map(),leases=new Map();let sequence=0;
+  return {rows,failAppend:false,failAcknowledgement:false,
+    async list(scope,epoch){return [...rows.values()].filter(row=>row.userId===scope.userId&&row.operatorId===scope.operatorId&&row.epoch===epoch).map(copy).sort((a,b)=>a.sequence-b.sequence);},
+    async append(scope,epoch,input){
+      if(this.failAppend)throw Error('Storage full');
+      const current=await this.list(scope,epoch),existing=rows.get(input.requestId)||current.find(row=>row.dedupeKey===input.dedupeKey);
+      if(existing){
+        if(existing.userId!==scope.userId||existing.operatorId!==scope.operatorId||existing.epoch!==epoch||existing.signature!==input.signature)throw Error('Different saved step');
+        return copy(existing);
+      }
+      const predecessor=current.filter(row=>row.loadId===input.loadId&&row.state!=='confirmed').at(-1);
+      const row={...copy(input),...scope,epoch,sequence:++sequence,id:input.requestId,
+        dependencies:[...new Set([...input.dependencies,...(predecessor?[predecessor.requestId]:[])])]};
+      rows.set(row.requestId,row);return copy(row);
+    },
+    async update(scope,epoch,id,changes){
+      if(changes.state==='confirmed'&&this.failAcknowledgement){this.failAcknowledgement=false;throw Error('Acknowledgement storage interrupted');}
+      const row=rows.get(id);assert.equal(row.userId,scope.userId);assert.equal(row.operatorId,scope.operatorId);assert.equal(row.epoch,epoch);
+      rows.set(id,{...row,...copy(changes)});return copy(rows.get(id));
+    },
+    async acquireLease(scope,epoch,owner){const key=JSON.stringify([scope,epoch]);if(leases.has(key)&&leases.get(key)!==owner)return false;leases.set(key,owner);return true;},
+    async releaseLease(scope,epoch,owner){const key=JSON.stringify([scope,epoch]);if(leases.get(key)===owner)leases.delete(key);},
+    async hasRecoverable(scope,epoch){return [...rows.values()].some(row=>row.userId===scope.userId&&row.operatorId===scope.operatorId&&(row.epoch!==epoch||row.state==='blocked'));},
+    async recoverVerified(scope,epoch){let count=0;for(const [id,row] of rows)if(row.userId===scope.userId&&row.operatorId===scope.operatorId){rows.set(id,{...row,epoch,...(row.state==='blocked'?{state:'pending'}:{})});count++;}return count;},
+  };
+}
+function fixture(t,options={}){
+  const scope={userId:'driver-a',operatorId:'operator-a'},store=options.store||durableMemory();
+  const state={epoch:'grant-a',allowed:true,online:false,userId:scope.userId,liveMember:true,membershipReads:0,now:Date.parse('2026-12-11T18:00:00Z'),calls:[],receipts:new Map(),stops:new Map()};
+  const authority={
+    async readWorkflowGrant(input){return state.allowed&&input.userId===scope.userId&&input.operatorId===scope.operatorId?{...scope,epoch:state.epoch}:null;},
+    async validateWorkflowGrant(input,epoch){return state.allowed&&epoch===state.epoch&&input.userId===scope.userId&&input.operatorId===scope.operatorId;},
+    async readSnapshot(){return {value:[{key:'pickup',workflowRouteVersion:'route-a',workflowDriverVersion:'driver-a'}]};},
+  };
+  const client={auth:{getSession:async()=>({data:{session:{user:{id:state.userId}}}})},rpc:async(name,args)=>{
+    if(name==='rr_lease_open_driver_workspace'){state.membershipReads++;return {data:state.liveMember?[{id:scope.operatorId,workspace_kind:'leased',driver_user_id:scope.userId}]:[]};}
+    assert.equal(name,'rr_driver_workflow_apply');state.calls.push(copy(args));
+    if(options.rpc)return options.rpc(args,state);
+    if(state.receipts.has(args.p_request_id))return {data:copy(state.receipts.get(args.p_request_id)),error:null};
+    const key=args.p_load_id+':'+args.p_stop_key,stop=state.stops.get(key)||{key:args.p_stop_key,terminalProgress:{}};
+    if(args.p_action==='arrive')stop.arrivedAt=stop.arrivedAt||args.p_occurred_at;
+    const field={check_in:'checkedInAt',handled:'handledAt',broker_ok:'brokerOkAt'}[args.p_action];
+    if(field)stop.terminalProgress[field]=stop.terminalProgress[field]||args.p_occurred_at;
+    if(args.p_action==='complete')stop.doneAt=stop.doneAt||args.p_occurred_at;
+    if(args.p_action.startsWith('sent:')){stop.terminalProgress.manuallySentAt=args.p_occurred_at;stop.terminalProgress.manuallySentDocumentId=args.p_action.slice(5);}
+    state.stops.set(key,stop);
+    const data={requestId:args.p_request_id,action:args.p_action,stop:copy(stop)};state.receipts.set(args.p_request_id,data);
+    return {data,error:null};
+  }};
+  const create=()=>createOperatorWorkflowQueue({scope,store,authority,client,online:()=>state.online,now:()=>state.now,makeRequestId:randomUUID,events:null,document:null,operationTimeoutMs:1000});
+  const queue=create();t.after(()=>queue.stop());
+  return {queue,create,store,authority,client,state,scope};
+}
+async function replay(queue){queue.start();await queue.refresh();await queue.retry({force:true});await queue.retry({force:true});}
+
+test('the normal stop advances only after a durable save and preserves first tap time across reload',async t=>{
+  const {queue,create,store,state}=fixture(t);
+  const arrived=await queue.arrive('load-a','pickup',{notifyBroker:true});
+  assert.equal(arrived.arrivedAt,'2026-12-11T18:00:00.000Z');assert.equal(arrived.localOnly,true);
+  assert.equal(arrived.brokerArrivalNotice,undefined);assert.equal(state.calls.length,0);
+  const first=queue.entries()[0];state.now+=30*60000;
+  await queue.arrive('load-a','pickup',{notifyBroker:true});assert.equal(queue.entries().length,1);
+  const reopened=create();t.after(()=>reopened.stop());await reopened.refresh();
+  assert.equal(reopened.entries()[0].requestId,first.requestId);assert.equal(reopened.entries()[0].occurredAt,first.occurredAt);
+  state.online=true;await replay(reopened);
+  assert.equal(state.calls.length,1);assert.equal(state.calls[0].p_occurred_at,first.occurredAt);
+  assert.equal(store.rows.get(first.requestId).state,'confirmed');
+  const route=reopened.overlayRoute('load-a',[{key:'pickup'}]);assert.equal(route[0].localOnly,undefined);
+});
+
+test('storage failure never projects an unsaved driver step or sends it to the server',async t=>{
+  const {queue,store,state}=fixture(t);store.failAppend=true;
+  await assert.rejects(queue.record('load-a','pickup','handled'),/Storage full/);
+  assert.deepEqual(queue.entries(),[]);assert.equal(state.calls.length,0);
+  const unavailable=createOperatorWorkflowStore({indexedDB:()=>null});
+  await assert.rejects(unavailable.list({userId:'a',operatorId:'b'},'epoch'),/could not save/);
+});
+
+test('tap timestamps precede asynchronous cache and durability checks',async t=>{
+  const {queue,state}=fixture(t);
+  const instant=new Date(state.now).toISOString();
+  const pending=queue.record('load-a','pickup','check_in');state.now+=60000;
+  const result=await pending;assert.equal(result.terminalProgress.checkedInAt,instant);
+  const captured=new Date(state.now).toISOString();
+  const document=queue.enqueue({kind:'document',loadId:'load-a',stopKey:'pickup',payload:{id:'photo'}});state.now+=60000;
+  assert.equal((await document).occurredAt,captured);
+});
+
+test('a lost server response retries the same request and original time after reopen',async t=>{
+  let lost=true;
+  const f=fixture(t,{rpc:(args,state)=>{
+    if(!state.receipts.has(args.p_request_id))state.receipts.set(args.p_request_id,{requestId:args.p_request_id,stop:{key:args.p_stop_key,terminalProgress:{handledAt:args.p_occurred_at}}});
+    if(lost){lost=false;throw Error('Connection lost after commit');}
+    return {data:state.receipts.get(args.p_request_id)};
+  }});
+  await f.queue.record('load-a','pickup','handled');f.state.online=true;
+  f.queue.start();await f.queue.refresh();await f.queue.retry({force:true});
+  const request=f.queue.entries()[0];assert.equal(f.state.receipts.size,1);
+  f.queue.stop();f.state.now+=86400000;const reopened=f.create();t.after(()=>reopened.stop());await replay(reopened);
+  assert.equal(reopened.entries()[0].state,'confirmed');assert.equal(f.state.receipts.size,1);
+  assert.ok(f.state.calls.every(call=>call.p_request_id===request.requestId&&call.p_occurred_at===request.occurredAt));
+});
+
+test('file, reviewed send, completion and the next stop replay in order while another load can continue',async t=>{
+  const {queue,state}=fixture(t);let sendReady=false;const order=[];
+  const document=await queue.enqueue({kind:'document',loadId:'load-a',stopKey:'pickup',payload:{id:'page-a'}});
+  const send=await queue.enqueue({kind:'send',loadId:'load-a',stopKey:'pickup',payload:{documentIds:[document.requestId]}});
+  await queue.record('load-a','pickup','complete');await queue.arrive('load-a','delivery');await queue.arrive('load-b','pickup');
+  queue.register('document',async()=>{order.push('document');return {id:'server-document'};});
+  queue.register('send',async()=>{order.push('send');if(!sendReady)throw Error('Network unavailable');return {status:'accepted'};});
+  state.online=true;await replay(queue);
+  assert.equal(queue.list({kind:'document'})[0].state,'confirmed');assert.equal(queue.list({kind:'send'})[0].state,'pending');
+  assert.deepEqual(state.calls.map(call=>[call.p_load_id,call.p_stop_key,call.p_action]),[['load-b','pickup','arrive']]);
+  assert.ok(queue.list({loadId:'load-a'}).find(row=>row.action==='complete').dependencies.includes(send.requestId));
+  sendReady=true;await queue.retry({force:true});
+  assert.deepEqual(state.calls.map(call=>[call.p_load_id,call.p_stop_key,call.p_action]),[['load-b','pickup','arrive'],['load-a','pickup','complete'],['load-a','delivery','arrive']]);
+  assert.equal(order[0],'document');assert.equal(queue.entries().every(row=>row.state==='confirmed'),true);
+});
+
+test('document cleanup follows durable server acknowledgement and survives acknowledgement-storage failure',async t=>{
+  const {queue,store,state}=fixture(t);let bytesRemain=true,cleanups=0,uploads=0;
+  await queue.enqueue({kind:'document',loadId:'load-a',stopKey:'pickup',payload:{id:'original-a'}});
+  queue.register('document',async()=>{uploads++;assert.equal(bytesRemain,true);return {id:'server-document',sha256:'a'.repeat(64)};},
+    {confirmed:async command=>{assert.equal(store.rows.get(command.requestId).state,'confirmed');cleanups++;bytesRemain=false;}});
+  store.failAcknowledgement=true;state.online=true;queue.start();await queue.refresh();await queue.retry({force:true});
+  if(queue.entries()[0].state!=='confirmed'){
+    assert.equal(bytesRemain,true);assert.equal(cleanups,0);await queue.retry({force:true});
+  }
+  assert.equal(queue.entries()[0].state,'confirmed');assert.equal(cleanups,1);assert.ok(uploads>=1);
+});
+
+test('an unmounted queue retains original bytes and resumes only its acknowledged cleanup on the next mount',async t=>{
+  const {queue,create,state}=fixture(t);let cleanups=0,uploads=0;
+  await queue.enqueue({kind:'document',loadId:'load-a',stopKey:'pickup',payload:{id:'original-a'}});
+  queue.register('document',async()=>{uploads++;queue.stop();return {id:'server-original'};},{confirmed:async()=>{cleanups++;}});
+  state.online=true;queue.start();await queue.refresh();await queue.retry({force:true});
+  assert.equal(queue.entries()[0].state,'confirmed');assert.equal(cleanups,0);
+  const reopened=create();t.after(()=>reopened.stop());
+  reopened.register('document',async()=>{throw Error('Already acknowledged documents must not upload again');},
+    {confirmed:async(_command,_result,context)=>{assert.equal(await context.isCurrent(),true);cleanups++;}});
+  await replay(reopened);assert.equal(cleanups,1);assert.equal(uploads,1);assert.equal(reopened.entries()[0].cleanupDone,true);
+});
+
+test('a new account grant cannot revive old pending work and an unauthenticated replay makes no mutation',async t=>{
+  const {queue,create,state}=fixture(t);await queue.record('load-a','pickup','check_in');
+  state.online=true;state.userId='different-driver';await replay(queue);assert.equal(state.calls.length,0);
+  state.allowed=false;await queue.refresh();assert.equal(queue.entries().length,0);
+  state.allowed=true;state.epoch='new-login';state.userId='driver-a';const reopened=create();t.after(()=>reopened.stop());await replay(reopened);
+  assert.equal(reopened.entries().length,0);assert.equal(state.calls.length,0);
+});
+
+test('same-account pending work can be recovered only after fresh server membership verification',async t=>{
+  const {queue,create,state}=fixture(t);await queue.record('load-a','pickup','handled');const original=queue.entries()[0];
+  state.epoch='new-login';const reopened=create();t.after(()=>reopened.stop());await reopened.refresh();
+  assert.equal(reopened.entries().length,0);assert.equal(await reopened.recoverVerified(),false);assert.equal(state.membershipReads,0);
+  state.online=true;state.liveMember=false;assert.equal(await reopened.recoverVerified(),false);assert.equal(reopened.entries().length,0);
+  state.liveMember=true;assert.equal(await reopened.recoverVerified(),true);
+  assert.equal(reopened.entries()[0].requestId,original.requestId);assert.equal(reopened.entries()[0].occurredAt,original.occurredAt);
+  assert.equal(reopened.entries()[0].epoch,'new-login');await replay(reopened);assert.equal(state.calls[0].p_request_id,original.requestId);
+  const reads=state.membershipReads;assert.equal(await reopened.recoverVerified(),false);assert.equal(state.membershipReads,reads);
+});
+
+test('a route conflict holds dependent commands and cannot create a broker-send success',async t=>{
+  const {queue,state}=fixture(t,{rpc:()=>({error:{code:'22023',message:'Stop assignment changed'}})});
+  await queue.arrive('load-a','pickup');await queue.record('load-a','pickup','check_in');
+  state.online=true;await replay(queue);assert.equal(state.calls.length,1);
+  assert.equal(queue.entries()[0].state,'review');assert.equal(queue.entries()[1].state,'pending');
+  assert.equal(queue.entries()[0].result,undefined);
+});
+
+test('switching accounts during one replay prevents the next saved operation from sending',async t=>{
+  const {queue,state}=fixture(t,{rpc:(args,current)=>{
+    current.userId='different-driver';return {data:{requestId:args.p_request_id,stop:{key:args.p_stop_key,arrivedAt:args.p_occurred_at}}};
+  }});
+  await queue.arrive('load-a','pickup');await queue.record('load-a','pickup','check_in');state.online=true;await replay(queue);
+  assert.equal(state.calls.length,1);assert.equal(queue.entries()[1].state,'pending');
+});
+
+test('manual-send evidence resolves its exact confirmed document without changing saved intent',async t=>{
+  const {queue,state}=fixture(t);const serverId=randomUUID(),localId=randomUUID();
+  const document=await queue.enqueue({kind:'document',requestId:localId,loadId:'load-a',stopKey:'pickup',payload:{id:localId}});
+  await queue.record('load-a','pickup','sent:'+localId,{payload:{confirmed:true,documentRequestId:document.requestId}});
+  queue.register('document',async()=>({id:serverId}));state.online=true;await replay(queue);
+  assert.equal(state.calls[0].p_action,'sent:'+serverId);assert.equal(state.calls[0].p_payload.documentRequestId,undefined);
+  assert.equal(queue.list({kind:'workflow'})[0].action,'sent:'+localId);
+});
+
+test('a second active tab cannot send concurrently with the first lease owner',async t=>{
+  let unblock;const paused=new Promise(resolve=>{unblock=resolve;});
+  const {queue,create,state}=fixture(t,{rpc:async args=>{await paused;return {data:{requestId:args.p_request_id,stop:{key:args.p_stop_key,arrivedAt:args.p_occurred_at}}};}});
+  await queue.arrive('load-a','pickup');state.online=true;queue.start();
+  for(let i=0;i<30&&state.calls.length===0;i++)await new Promise(resolve=>setTimeout(resolve,2));
+  assert.equal(state.calls.length,1);
+  const second=create();t.after(()=>second.stop());await replay(second);assert.equal(state.calls.length,1);
+  unblock();await queue.retry();assert.equal(queue.entries()[0].state,'confirmed');
+});
+
+test('an unchanged refresh keeps its snapshot identity and stale acknowledged routes cannot replace newer server progress',async t=>{
+  const {queue}=fixture(t);await queue.refresh();const initial=queue.snapshot();await queue.refresh();assert.equal(queue.snapshot(),initial);
+  const command={kind:'workflow',loadId:'load-a',stopKey:'pickup',sequence:1,action:'handled',state:'confirmed',occurredAt:'2026-12-11T19:00:00Z',payload:{routeVersion:'route-a'},result:{key:'pickup',arrivedAt:'2026-12-11T18:00:00Z',terminalProgress:{handledAt:'2026-12-11T19:00:00Z'}}};
+  const projected=overlayOperatorWorkflowRoute([{key:'pickup',workflowRouteVersion:'route-a',terminalProgress:{handledAt:'2026-12-11T19:05:00Z'}}],[command],'load-a');
+  assert.equal(projected[0].terminalProgress.handledAt,'2026-12-11T19:05:00Z');
+  const changed=overlayOperatorWorkflowRoute([{key:'pickup',workflowRouteVersion:'route-b',terminalProgress:{}}],[command],'load-a');
+  assert.equal(changed[0].terminalProgress.handledAt,undefined);
+});
+
+test('foreign account document references, unowned dependencies and secrets fail before saving',async t=>{
+  const {queue}=fixture(t);
+  await assert.rejects(queue.enqueue({kind:'document',loadId:'load-a',stopKey:'pickup',payload:{scope:{userId:'other',operatorId:'operator-a'}}}),/different workspace/);
+  await assert.rejects(queue.enqueue({kind:'send',loadId:'load-a',stopKey:'pickup',payload:{},dependencies:['missing']}),/unavailable/);
+  assert.throws(()=>workflowJson({access_token:'secret'}),/credentials/);
+  assert.throws(()=>workflowJson({file:new Blob(['original'])}),/document bytes/);
+  assert.equal(queue.entries().length,0);
+  const wrapper={};bindOperatorWorkflowQueue(wrapper,queue);const replacement={};bindOperatorWorkflowQueue(wrapper,replacement);
+  unbindOperatorWorkflowQueue(wrapper,queue);assert.equal(getOperatorWorkflowQueue(wrapper),replacement);
+});

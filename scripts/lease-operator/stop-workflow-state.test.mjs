@@ -27,3 +27,13 @@ test('delivery uses the same evidence without inventing provider receipt for a m
   assert.equal(state.rows.find(row=>row.key==='email').label,'Email marked sent by driver');
   assert.match(deriveStopWorkflow({...ready,kind:'delivery',mailStatus:'ready'}).next,/Send POD/);
 });
+
+test('a durable reviewed email allows local completion while provider acceptance remains pending',()=>{
+  const state=deriveStopWorkflow({...ready,mailStatus:'queued'});
+  assert.equal(state.next,'Finish pickup');assert.equal(state.completedSteps[3],false);
+  const email=state.rows.find(row=>row.key==='email');
+  assert.equal(email.state,'pending');assert.match(email.label,/Submission pending/);assert.doesNotMatch(email.label,/accepted/i);
+  assert.equal(deriveStopWorkflow({...ready,mailStatus:'queued',needsClearance:true}).title,'Waiting for broker release');
+  const done=deriveStopWorkflow({...ready,kind:'delivery',mailStatus:'queued',done:true});
+  assert.equal(done.completedSteps[3],true);assert.match(done.detail,/updates automatically/);
+});

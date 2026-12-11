@@ -6,8 +6,8 @@ const MARKER_PREFIX = 'rr:operator-offline:account:';
 const DAY = 24 * 60 * 60 * 1000;
 const RETENTION = 30 * DAY;
 const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024;
-const MAX_SNAPSHOTS = 80;
-const MAX_METADATA_BYTES = 12 * 1024 * 1024;
+const MAX_SNAPSHOTS = 240;
+const MAX_METADATA_BYTES = 24 * 1024 * 1024;
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_FILES = 64;
 const MAX_FILE_TOTAL = 64 * 1024 * 1024;
@@ -197,7 +197,7 @@ export function createOperatorOfflineStore({indexedDB=()=>globalThis.indexedDB, 
       if (blob) files.put({key:record.key,blob});
       const request=records.index('userId').getAll(record.userId);
       request.onsuccess=()=>{
-        // A history route refresh may write more than eighty optional records.
+        // A history route refresh may write many optional records.
         // Keep the four tab summaries ahead of route/document detail, while
         // applying the same count, byte and age limits to the whole cache.
         const core=item=>item.type==='snapshot'&&CORE_SNAPSHOTS.has(item.kind)?1:0;
@@ -268,9 +268,22 @@ export function createOperatorOfflineStore({indexedDB=()=>globalThis.indexedDB, 
       return validRecord(record,userId,current.epoch)
         ? {userId,...record.value,verifiedAt:record.savedAt} : null;
     },
-    async saveSnapshot(input,kind,value) {
-      if (typeof kind!=='string' || !/^(loads|pay|wallet|truck|route:[A-Za-z0-9_-]{1,160}|docs:[A-Za-z0-9_-]{1,160})$/.test(kind)) throw Error('Unknown saved information section.');
+    // A queued action belongs to the exact local account grant that captured
+    // it. Re-verifying membership after sign-out creates a different epoch;
+    // it must never silently revive an older account's pending actions.
+    async readWorkflowGrant(input) {
+      const grant=await permission(input,{afterMembership:true});
+      return grant ? Object.freeze({...grant.scope,epoch:grant.epoch}) : null;
+    },
+    async validateWorkflowGrant(input,epoch) {
+      if(!validId(input?.userId)||typeof epoch!=='string' || !sameEpoch(input.userId,epoch))return false;
+      const grant=await permission(input);
+      return !!grant && grant.epoch===epoch && sameEpoch(grant.scope.userId,epoch);
+    },
+    async saveSnapshot(input,kind,value,{epoch:expectedEpoch}={}) {
+      if (typeof kind!=='string' || !/^(loads|pay|wallet|truck|route:[A-Za-z0-9_-]{1,160}|docs:[A-Za-z0-9_-]{1,160}|query:[a-f0-9]{64})$/.test(kind)) throw Error('Unknown saved information section.');
       const grant=await permission(input,{afterMembership:true});if(!grant)return false;
+      if(expectedEpoch!==undefined&&grant.epoch!==expectedEpoch)return false;
       const {scope,epoch}=grant,json=safeJson(value);
       return writeRecord({key:JSON.stringify(['snapshot',scope.userId,scope.operatorId,kind]),type:'snapshot',...scope,scope:scopeKey(scope),epoch,kind,savedAt:now(),value:json.value,byteSize:json.bytes});
     },
@@ -285,10 +298,11 @@ export function createOperatorOfflineStore({indexedDB=()=>globalThis.indexedDB, 
       return entries.filter(record=>record.type==='snapshot'&&validRecord(record,scope.userId,epoch))
         .map(record=>({kind:record.kind,value:record.value,savedAt:record.savedAt}));
     },
-    async saveOriginal(input,doc,blob,{namespace='load'}={}) {
+    async saveOriginal(input,doc,blob,{namespace='load',expectedEpoch}={}) {
       if (!['load','wallet'].includes(namespace) || !validId(doc?.id) || doc.is_ready!==true || !/^[0-9a-f]{64}$/i.test(doc.sha256||'') ||
         !(blob instanceof Blob) || !Number.isSafeInteger(doc.byte_size) || blob.size!==doc.byte_size || blob.size<1 || blob.size>MAX_FILE_BYTES) throw Error('This original cannot be saved for offline use.');
       const grant=await permission(input,{afterMembership:true});if(!grant)return false;
+      if(expectedEpoch!==undefined&&grant.epoch!==expectedEpoch)return false;
       const {scope,epoch}=grant;
       if(doc.operator_id && doc.operator_id!==scope.operatorId) throw Error('This original belongs to another workspace.');
       const sum=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer());

@@ -151,10 +151,10 @@ try {
 
     for(const kind of ['loads','pay','wallet','truck'])await reopened.saveSnapshot(a,kind,{confirmed:kind});
     await reopened.saveWorkspaceSelection(a);
-    for(let i=0;i<121;i++) {now++;await reopened.saveSnapshot(a,'route:load-'+i,[{key:'pickup-'+i}]);}
-    check((await reopened.readSnapshots(a)).length===80,'Snapshot count remains bounded');
+    for(let i=0;i<281;i++) {now++;await reopened.saveSnapshot(a,'route:load-'+i,[{key:'pickup-'+i}]);}
+    check((await reopened.readSnapshots(a)).length===240,'Snapshot count remains bounded');
     check(await reopened.readSnapshot(a,'route:load-0')===null,'Oldest snapshot evicted');
-    check((await reopened.readSnapshot(a,'route:load-120')).value[0].key==='pickup-120','Newest snapshot retained');
+    check((await reopened.readSnapshot(a,'route:load-280')).value[0].key==='pickup-280','Newest snapshot retained');
     for(const kind of ['loads','pay','wallet','truck'])check((await reopened.readSnapshot(a,kind))?.value.confirmed===kind,'Core tab snapshot survives a large history route refresh: '+kind);
     check((await reopened.readWorkspacePreferences(a.userId)).selectedOperatorId===a.operatorId,'Remembered workspace does not compete with the bounded snapshot count');
     for(let i=0;i<66;i++) {now++;await reopened.saveOriginal(a,{...doc,id:'document-'+i},blob);}

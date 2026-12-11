@@ -1,4 +1,5 @@
 'use client';
+import {queuedStopMail} from './operatorWorkflowDocuments.js';
 
 import React, {useEffect, useRef, useState} from 'react';
 import PodDeliveryOutcomes from './PodDeliveryOutcomes.jsx';
@@ -50,6 +51,7 @@ function HistoryFile({file,loadId,driverPreview,label}) {
 function StopHistory({client,refreshMail,driverPreview,load,stops,stop,documents,files,mail,expanded,select,renderIssue,renderTools}) {
   const type = stop.kind === 'pickup' ? 'Pickup' : 'Delivery';
   const kind = stop.kind === 'pickup' ? 'BOL' : 'POD';
+  const pendingMail=queuedStopMail(client,load.id,stop.key,stop.kind);
   const place = stopPresentation(load,stop,stops);
   const events = completedStopEvents(stop,files,mail.receipts);
   const zone = stop.zone || load[stop.kind+'_timezone'];
@@ -77,17 +79,18 @@ function StopHistory({client,refreshMail,driverPreview,load,stops,stop,documents
       </ol> : <p className={css.pending}>No recorded stop times.</p>}
       {singleLegacyPod && !timedAttachment && <p>POD received · {stopArrivalTime(singleLegacyPod,zone)}</p>}
       {files.map(file=>{
-        const submitted=mail.receipts?.some(receipt=>receipt.stopKey===stop.key && receipt.documentId===file.id &&
+        const submitted=mail.receipts?.some(receipt=>receipt.stopKey===stop.key && [file.id,file.serverId].includes(receipt.documentId) &&
           receipt.kind===file.kind && receipt.status==='accepted' && Number.isFinite(Date.parse(receipt.at)));
-        const reported=stop.terminalProgress?.manuallySentDocumentId===file.id && Boolean(stop.terminalProgress?.manuallySentAt);
-        const missingSend=mail.receipts && !submitted && !reported;
+        const reported=Boolean(stop.terminalProgress?.manuallySentDocumentId)&&[file.id,file.serverId].includes(stop.terminalProgress?.manuallySentDocumentId) && Boolean(stop.terminalProgress?.manuallySentAt);
+        const missingSend=mail.receipts && !submitted && !reported && !pendingMail;
         return (!file.original || missingSend) && <div key={file.id} className={css.pending}>
           {!file.original && <p>{file.name} · Original unavailable</p>}
           {missingSend && <p>{file.name} · Broker email submission needs verification</p>}
         </div>;
       })}
       {!files.length && <p className={css.pending}>{documents == null ? 'Originals unavailable' : singleLegacyPod ? 'POD original unavailable' : 'No '+kind+' on file for this stop'}</p>}
-      {files.length>0 && mail.receipts===null && <p className={css.pending}>{mail.failed ? 'Broker email status unavailable' : 'Checking broker email status…'}</p>}
+      {pendingMail&&<p className={css.pending}>Reviewed email saved · submission updates automatically.</p>}
+      {files.length>0 && !pendingMail && mail.receipts===null && <p className={css.pending}>{mail.failed ? 'Broker email status unavailable' : 'Checking broker email status…'}</p>}
       {!stop.terminalProgress?.brokerOkAt && <p className={css.pending}>Broker OK · No confirmation recorded</p>}
       {expanded && stop.kind==='delivery' && files.length>0 && <PodDeliveryOutcomes client={client} loadId={load.id} stopKey={stop.key} onChanged={refreshMail} driverPreview={driverPreview}/>}
       {issueActions || (otherActions && <details><summary>Stop paperwork and contact</summary>{otherActions}</details>)}
@@ -112,7 +115,8 @@ export default function CompletedLoadDetail({load,stops,documents,pods=[],finish
       }
     }
     void read();
-    return ()=>{active=false;};
+    const unsubscribe=client.operatorLocalFirst?.subscribe(read);
+    return ()=>{active=false;unsubscribe?.();};
   },[client,load.id,revision]);
   if (!stops?.length) return null;
   const mail=receiptResult?.id===load.id ? receiptResult : {receipts:null,failed:false};
@@ -125,7 +129,7 @@ export default function CompletedLoadDetail({load,stops,documents,pods=[],finish
   const shortcuts=stops.flatMap((stop,i)=>stopFiles[i].filter(file=>file.original).map(file=>({
     file,label:(stop.kind==='pickup'?'Pickup ':'Delivery ')+stop.number
   })));
-  const attributed=new Set(stopFiles.flat().map(file=>file.id));
+  const attributed=new Set(stopFiles.flat().flatMap(file=>[file.id,file.serverId].filter(Boolean)));
   for (const doc of documents || []) {
     if (doc.load_id===load.id && doc.is_ready && ['bol','pod'].includes(doc.kind) && !attributed.has(doc.id)) {
       shortcuts.push({file:{id:doc.id,kind:doc.kind,name:doc.file_name,original:true},label:'Load document · Stop unassigned'});

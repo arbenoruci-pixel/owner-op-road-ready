@@ -10,7 +10,8 @@ import {trackPodUpload} from './operatorUpdate.js';
 import {prepareWizardFiles} from './pickupBol.js';
 import {reviewMailRequest} from './stopDocumentReview.js';
 import {deliveryDraft,rememberDelivery,deliveryReviewKey,deliveryPacket,deliveryPacketStatus,submitDeliveryPacket} from './deliveryWizard.js';
-import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocumentRecovery,readStopDocumentRecovery} from './pendingStopDocuments.js';
+import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocumentRecovery,readStopDocumentRecovery,stopDocumentLocallyReady} from './pendingStopDocuments.js';
+import {workflowFor,queueStopDocument,localStopDocuments,mergeStopDocuments,queueStopMail,queuedStopMail} from './operatorWorkflowDocuments.js';
 import {scannerLaunchVisible} from './scannerLaunchVisibility.js';
 import {FiledOriginalPreview} from './PickupBol.jsx';
 import {FileGallery,FileSources} from './WizardDocuments.jsx';
@@ -28,6 +29,7 @@ const messages={
   checking:'Checking the broker email and saved POD…',
   ready:'The reviewed files are ready to send.',
   accepted:'Outlook accepted the email for sending. Broker receipt is unconfirmed.',
+  queued:'Delivery and reviewed files saved. Email submission will update automatically.',
   manual:'POD marked sent by the driver. Email provider submission is not verified.',
   retry:'Email was not submitted. Your POD is saved. Retry the email below.',
   unknown:'Email status is unknown. Check its status before sending another copy.',
@@ -91,8 +93,10 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const reviewKey=deliveryReviewKey(recipient,selected.length?selected:chosen);
   const blocked=!!(busy || checkingDocument || uploading || staging || failed.length || Scanner || preview || restoring);
   const accepted=status==='accepted';
+  const queued=status==='queued';
   const acknowledged=accepted || status==='manual';
-  const mailLocked=!!reviewedIds || ['unknown','review','preparing','sending','accepted','manual'].includes(status);
+  const mailSaved=acknowledged || queued;
+  const mailLocked=!!reviewedIds || ['unknown','review','preparing','sending','accepted','manual','queued'].includes(status);
   const needsClearance=!!stop.terminalRules?.awaitBrokerOk && !progress.brokerOkAt && !done;
   const canSend=!!recipient && ['ready','retry'].includes(status) && selected.length>0 && !tooLarge;
   refreshBlocked.current=!!(busy || checkingDocument || uploading || staging || Scanner || preview || restoring || confirm);
@@ -116,16 +120,22 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       if(!current)return;
       const pendingScan=stopDocumentRecovery(rows,scannerDraft).scannerPages;
       const scanIds=new Set((scannerDraft?.uploadBatch?.parts||[]).map(part=>part.id));
-      const uploads=rows.filter(row=>!scanIds.has(row.id));
+      const uploads=rows.filter(row=>!scanIds.has(row.id)&&!stopDocumentLocallyReady(row));
+      const localFiles=await localStopDocuments(client,load,stop,'delivery');
+      if(!current)return;
+      setDocs(previous=>mergeStopDocuments(previous,localFiles));
       setScope(savedScope);
       setScanDraftCount(pendingScan);
       setRetained(uploads.filter(row=>row.deferred));
-      setFailed(uploads.filter(row=>!row.deferred).map(row=>({...row,error:'Saved on this phone. Resume this page to save it to the load.'})));
+      const unfinished=uploads.filter(row=>!row.deferred);
+      if(workflowFor(client) && !stop.doneAt){queue.current.push(...unfinished);setFailed([]);}
+      else setFailed(unfinished.map(row=>({...row,error:'Saved on this phone. Resume this page to save it to the load.'})));
       if(pendingScan || uploads.some(row=>!row.deferred)){setStep(2);setSummary(false);}
     })().catch(cause=>{if(current)setLocalWarning(cause.message || 'Could not recover the pages saved on this phone. Keep this screen open.');})
       .finally(()=>{if(current)setRestoring(false);});
     return()=>{current=false;};
   },[client,load.id,stop.key]);
+  useEffect(()=>{if(scope&&!restoring&&queue.current.length)void drain();},[scope,restoring]);
   useEffect(()=>{
     if(parentRefresh.current===refreshKey)return;
     parentRefresh.current=refreshKey;refresh(false);
@@ -144,16 +154,17 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   useEffect(()=>{rememberDelivery(draftKey,excluded,reviewedIds,reviewSignature);},[draftKey,excludedKey,reviewedKey,reviewSignature]);
   useEffect(()=>{
     const ids=JSON.parse(sourceIds);
-    if(!ids.length){setFileState('ready');return;}
     let current=true;setFileState('loading');
-    driverSharedDocuments(client,fields).eq('load_id',load.id).eq('kind','pod').in('id',ids).then(({data,error:failure})=>{
+    Promise.all([
+      ids.length?driverSharedDocuments(client,fields).eq('load_id',load.id).eq('kind','pod').in('id',ids):Promise.resolve({data:[]}),
+      localStopDocuments(client,load,stop,'delivery'),
+    ]).then(([{data,error:failure},localFiles])=>{
       if(!current)return;
-      if(failure || !Array.isArray(data) || ids.some(id=>!data.some(doc=>doc.id===id && doc.is_ready && doc.operator_visible))){setFileState('error');return;}
-      setDocs(previous=>{
-        const known=new Map(previous.map(doc=>[doc.id,doc]));
-        for(const doc of data)known.set(doc.id,{...known.get(doc.id),...doc,attachment_kind:'pod'});
-        return [...known.values()];
-      });
+      const remote=Array.isArray(data)?data:[];
+      const availableLocally=id=>localFiles.some(doc=>doc.id===id||doc.serverId===id);
+      if(((failure || !Array.isArray(data)) && ids.some(id=>!availableLocally(id))) ||
+        ids.some(id=>!availableLocally(id)&&!remote.some(doc=>doc.id===id&&doc.is_ready&&doc.operator_visible))){setFileState('error');return;}
+      setDocs(previous=>mergeStopDocuments(previous,[...remote.map(doc=>({...doc,attachment_kind:'pod'})),...localFiles]));
       setFileState('ready');
     }).catch(()=>{if(current)setFileState('error');});
     return()=>{current=false;};
@@ -164,18 +175,31 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     if(fileState!=='ready')return;
     if(!docs.length){setStatus('missing');return;}
     if(!recipient){setStatus('unavailable');return;}
+    const savedMail=queuedStopMail(client,load.id,stop.key,'delivery');
+    if(savedMail){
+      setStatus(savedMail.status);setMailProgress(savedMail);
+      if(Array.isArray(savedMail.documentIds)&&JSON.stringify(savedMail.documentIds)!==JSON.stringify(reviewedIds))setReviewedIds(savedMail.documentIds);
+      if(savedMail.status==='accepted')setKnownAccepted(new Set(savedMail.documentIds));
+      return;
+    }
     if(selectionMissing){setStatus('stale');return;}
+    // The immutable send intent reconciles existing receipts before replay.
+    // Reviewing locally saved originals does not require a network roundtrip.
+    if(workflowFor(client) && (navigator.onLine===false || selected.some(doc=>doc.pendingSync))) {
+      setStatus('ready');setMailProgress({sentParts:0,parts:packet.groups.length});return;
+    }
     setStatus('checking');
     (async()=>{
       const {data,error:failure}=await client.rpc('rr_driver_stop_mail_receipts',{p_load_id:load.id});
       if(failure || !Array.isArray(data))throw Error();
-      const sent=new Set(data.filter(row=>row.stopKey===stop.key && row.kind==='pod' && row.status==='accepted').map(row=>row.documentId));
+      const sent=new Set(data.filter(row=>row.stopKey===stop.key && row.kind==='pod' && row.status==='accepted')
+        .map(row=>docs.find(doc=>doc.serverId===row.documentId)?.id || row.documentId));
       if(!alive.current || version!==statusVersion.current)return;
       setKnownAccepted(sent);
       const pending=reviewedIds ? selected : chosen.filter(doc=>!sent.has(doc.id) && doc.id!==manuallySent);
       const result=pending.length ? await deliveryPacketStatus(pending,(group,statusOnly)=>reviewMailRequest({client,loadId:load.id,stop,recipient,files:group.map(doc=>({id:doc.id,stopKey:stop.key})),statusOnly})) : {status:chosen.length?(chosen.every(doc=>sent.has(doc.id))?'accepted':'manual'):'missing',sentParts:0,parts:0};
       if(alive.current && version===statusVersion.current){setStatus(result.status);setMailProgress(result);}
-    })().catch(()=>{if(alive.current && version===statusVersion.current)setStatus('unknown');});
+    })().catch(()=>{if(alive.current && version===statusVersion.current)setStatus(workflowFor(client)?'ready':'unknown');});
     return()=>{++statusVersion.current;};
   },[client,load.id,stop.key,recipient,filesKey,excludedKey,reviewedKey,fileState,revision,manuallySent]);
 
@@ -193,7 +217,10 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     finally{lock.current=false;if(alive.current)setBusy('');}
   }
   async function record(action){
-    const {data,error:failure}=await client.rpc('rr_driver_terminal_step',{p_load_id:load.id,p_stop_key:stop.key,p_action:action});
+    const durableWorkflow=workflowFor(client);
+    const {data,error:failure}=durableWorkflow ? {data:await durableWorkflow.record(load.id,stop.key,action,{
+      basis:{...stop,...immediate,terminalProgress:progress},payload:action==='broker_ok'?{confirmed:true}:{},
+    })} : await client.rpc('rr_driver_terminal_step',{p_load_id:load.id,p_stop_key:stop.key,p_action:action});
     const expected=action==='check_in'?'checkedInAt':action==='handled'?'handledAt':action==='broker_ok'?'brokerOkAt':null;
     if(failure || data?.key!==stop.key || (expected && !data.terminalProgress?.[expected]) || (action==='complete' && !data.doneAt))
       throw Error(failure?.message || 'Could not confirm this step. Your saved files are still on the load.');
@@ -209,25 +236,25 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     onChanged?.();
   }
   async function sendAndFinish(){
-    if(scanDraftCount || !chosen.length || selectionMissing || outsideReview.length || fileState!=='ready' || (!acknowledged && !emailWaived && !canSend))return;
+    if(scanDraftCount || !chosen.length || selectionMissing || outsideReview.length || fileState!=='ready' || (!mailSaved && !emailWaived && !canSend))return;
     if(emailWaived){await act('Finishing delivery…',()=>finish(false));return;}
-    if(!acknowledged && reviewSignature!==reviewKey){setStep(3);setError('The selected files or broker changed. Review them before sending.');return;}
-    await act(acknowledged?'Finishing delivery…':'Submitting email…',async()=>{
+    if(!mailSaved && reviewSignature!==reviewKey){setStep(3);setError('The selected files or broker changed. Review them before sending.');return;}
+    await act(mailSaved?'Finishing delivery…':'Saving reviewed email…',async()=>{
       await verifyRecoveryComplete();
       ++statusVersion.current;
       let result=status;
-      if(!acknowledged){
+      if(!mailSaved){
         const ids=selected.map(doc=>doc.id);
-        if(!rememberDelivery(draftKey,excluded,ids,reviewSignature))throw Error('This browser could not save the email retry details. Keep these files saved and ask dispatch to send them.');
+        if(!rememberDelivery(draftKey,excluded,ids,reviewSignature)&&!workflowFor(client))throw Error('This browser could not save the email retry details. Keep these files saved and ask dispatch to send them.');
         setReviewedIds(ids);
-        const receipt=await submitDeliveryPacket(selected,(group,statusOnly)=>reviewMailRequest({client,loadId:load.id,stop,recipient,files:group.map(doc=>({id:doc.id,stopKey:stop.key})),statusOnly}),
+        const receipt=workflowFor(client) ? await queueStopMail(client,{load,stop,purpose:'delivery',recipient,files:selected}) : await submitDeliveryPacket(selected,(group,statusOnly)=>reviewMailRequest({client,loadId:load.id,stop,recipient,files:group.map(doc=>({id:doc.id,stopKey:stop.key})),statusOnly}),
           (part,parts)=>{if(alive.current)setBusy(parts>1?'Submitting email '+part+' of '+parts+'…':'Submitting email…');});
         result=receipt.status;
         if(!alive.current)return;
         setMailProgress(receipt);
         setStatus(result);
       }
-      if(['accepted','manual'].includes(result) && !needsClearance)await finish(result==='accepted');
+      if(['accepted','manual','queued'].includes(result) && !needsClearance)await finish(result==='accepted');
     });
   }
   async function verifyRecoveryComplete(){
@@ -237,7 +264,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     const scanIds=new Set((draft?.uploadBatch?.parts||[]).map(part=>part.id));
     if(alive.current){
       setScanDraftCount(recovery.scannerPages);setSummary(false);setStep(2);
-      setFailed(rows.filter(row=>!row.deferred && !scanIds.has(row.id)).map(row=>({...row,error:'Saved on this phone. Resume this page to save it to the load.'})));
+      setFailed(rows.filter(row=>!row.deferred && !scanIds.has(row.id) && !stopDocumentLocallyReady(row)).map(row=>({...row,error:'Saved on this phone. Resume this page to save it to the load.'})));
     }
     throw Error('Unfinished pages are saved on this phone. Resume them or explicitly continue with the complete saved POD before finishing.');
   }
@@ -245,6 +272,14 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     if(!scope)throw Error('Sign in and reopen this stop before saving the POD.');
     await verifyDocumentQueueScope(client,scope);
     if(!row.durable)Object.assign(row,await stopDocumentStore.put(scope,row));
+    if(workflowFor(client)) {
+      const document=await queueStopDocument(client,scope,{...row,ready:true});
+      if(alive.current){
+        setDocs(previous=>mergeStopDocuments(previous,[document]));
+        setExcluded(previous=>{const next=new Set(previous);next.delete(document.id);return next;});
+      }
+      return document;
+    }
     row.onRequestIdChanged=async(next,previous)=>{
       await row.persistScannerRequest?.(next,previous);
       await stopDocumentStore.replace(scope,previous,[{...row,id:next}]);
@@ -275,12 +310,13 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
             if(!scope)throw Error('Sign in and reopen this stop before saving the POD.');
             if(!row.durable)Object.assign(row,await stopDocumentStore.put(scope,row));
             const files=await prepareWizardFiles(row.file);
-            const prepared=await stopDocumentStore.replace(scope,row.id,files.map((file,index)=>({file,id:index?crypto.randomUUID():row.id,category:'pod',ready:true})));
+            const prepared=await stopDocumentStore.replace(scope,row.id,files.map((file,index)=>({file,id:index?crypto.randomUUID():row.id,category:'pod',ready:true,
+              ...(index===0&&file!==row.file&&{originalFile:row.originalFile||row.file})})));
             if(!alive.current)return;
             queue.current.unshift(...prepared);
             continue;
           }
-          setUploading('Uploading '+row.file.name+' · '+(queue.current.length+1)+' remaining…');
+          setUploading((workflowFor(client)?'Saving ':'Uploading ')+row.file.name+' · '+(queue.current.length+1)+' remaining…');
           await save(row);
         }catch(cause){if(alive.current)setFailed(previous=>[...previous.filter(item=>item.id!==row.id),{...row,error:/phone|storage|account|Sign in|recovery/i.test(cause.message)?cause.message:row.ready?podUploadMessage(cause):cause.message || 'Could not prepare this file.'}]);}
       }
@@ -386,7 +422,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const workflow=deriveStopWorkflow({kind:'delivery',office:false,checkedIn:progress.checkedInAt,handled:progress.handledAt,
     done,fileState,fileCount:chosen.length,hasRequiredFile:chosen.some(doc=>doc.kind==='pod' && doc.is_ready),
     pendingFiles:failed.length+queue.current.length+(uploading?1:0)+staging+scanDraftCount,mailStatus:status,
-    reviewed:acknowledged || reviewSignature===reviewKey,needsClearance,unsentExtras:outsideReview.length,busy:busy || uploading || (checkingDocument?'Checking document…':''),step,emailWaived});
+    reviewed:mailSaved || reviewSignature===reviewKey,needsClearance,unsentExtras:outsideReview.length,busy:busy || uploading || (checkingDocument?'Checking document…':''),step,emailWaived});
   const review=<>
     <dl className={ui.routing}><dt>Load</dt><dd>#{load.load_number}</dd><dt>Stop</dt><dd>{label} · {stop.place || stop.address}</dd><dt>To</dt><dd>{recipient || 'Broker email missing · Ask dispatch'}</dd></dl>
     <strong>{chosen.length} saved POD {chosen.length===1?'file':'files'} selected</strong>
@@ -406,7 +442,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       <strong className={ui.done}>✓ Delivery complete</strong>
       <small>{docs.length} POD files saved</small>
       <small role="status">{messages[status]}</small>
-      {fileState==='ready' && (!docs.length || !acknowledged || outsideReview.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}
+      {fileState==='ready' && (!docs.length || !mailSaved || outsideReview.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}
       <button type="button" className={ui.secondary} onClick={()=>go(2)}>Review delivery files &amp; email</button>
     </> : <>
       <StopWizardSteps label={label} step={step} blocked={blocked} onStep={go} completedSteps={workflow.completedSteps}/>
@@ -478,10 +514,10 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
         {tooLarge && <small className={ui.hint}>{packet.issue}</small>}
         {selectionMissing && <small className={ui.hint}>A reviewed file is unavailable. Ask dispatch to check this submission.</small>}
         {outsideReview.length>0 && <small className={ui.hint}>{outsideReview.length} saved files are outside the reviewed email. Ask dispatch to review them.</small>}
-        {!acknowledged && !emailWaived && reviewSignature!==reviewKey && <small className={ui.hint}>The files or broker changed. Return to Review before sending.</small>}
+        {!mailSaved && !emailWaived && reviewSignature!==reviewKey && <small className={ui.hint}>The files or broker changed. Return to Review before sending.</small>}
         <button type="button" disabled={blocked} onClick={()=>go(3)}>Review documents &amp; broker</button>
         {waiting(status) && status!=='checking' && checkStatus}
-        {(acknowledged || emailWaived) && needsClearance ? <>
+        {(mailSaved || emailWaived) && needsClearance ? <>
           <p>Wait for the broker’s clearance before leaving.</p>
           {confirm==='clearance' ? <div className={ui.actions}>{back}{primary('Yes, broker approved',()=>act('Finishing delivery…',async()=>{await record('broker_ok');await finish();}),!!scanDraftCount || selectionMissing || outsideReview.length>0 || fileState!=='ready')}</div>
             : primary('Broker gave OK',()=>setConfirm('clearance'))}
@@ -491,9 +527,9 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
             await verifyRecoveryComplete();setEmailWaived(true);setConfirm('');
             if(!needsClearance)await finish(false);
           }),!!scanDraftCount || fileState!=='ready' || !chosen.length)}</div>
-        </> : <div className={ui.actions}>{back}{primary(acknowledged || emailWaived?'Finish delivery':mailProgress.sentParts>0?'Send remaining & finish delivery':'Send POD & finish delivery',sendAndFinish,!!scanDraftCount || (!acknowledged && !emailWaived && (!canSend || reviewSignature!==reviewKey)) || selectionMissing || outsideReview.length>0 || fileState!=='ready')}</div>}
+        </> : <div className={ui.actions}>{back}{primary(mailSaved || emailWaived?'Finish delivery':mailProgress.sentParts>0?'Send remaining & finish delivery':'Send POD & finish delivery',sendAndFinish,!!scanDraftCount || (!mailSaved && !emailWaived && (!canSend || reviewSignature!==reviewKey)) || selectionMissing || outsideReview.length>0 || fileState!=='ready')}</div>}
         {!accepted && status==='retry' && <small>Your files are saved. Retrying submits the email without uploading the files again.</small>}
-        {!done && !acknowledged && !emailWaived && !stop.terminalRules?.sendDocument && !waiting(status) && !mailProgress.sentParts && chosen.length>0 && !selectionMissing && !outsideReview.length && confirm!=='skip' &&
+        {!done && !mailSaved && !emailWaived && !stop.terminalRules?.sendDocument && !waiting(status) && !mailProgress.sentParts && chosen.length>0 && !selectionMissing && !outsideReview.length && confirm!=='skip' &&
           <button type="button" className={ui.link} disabled={blocked || !!scanDraftCount || fileState!=='ready'} onClick={()=>setConfirm('skip')}>Finish without email</button>}
       </>}
     </>}

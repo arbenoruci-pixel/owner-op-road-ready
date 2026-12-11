@@ -37,12 +37,12 @@ export async function filePickupAttachment(client, loadId, stopKey, file, reques
     const query=client.rpc(legacy ? 'rr_pickup_bol_file' : 'rr_pickup_attachment_file',args);
     return typeof query.abortSignal==='function'?query.abortSignal(signal):query;
   },{timeoutMs,message:'Upload status is not confirmed. Your file is still selected. Retry to check the same upload.'});
-  if (error?.code === '23505') throw Error('Already filed or linked to other paperwork. Check this photo and pickup.');
+  if (error?.code === '23505') throw Object.assign(Error('Already filed or linked to other paperwork. Check this photo and pickup.'),{code:error.code});
   const currentKind=data?.attachment_kind || (legacy?'bol':undefined);
   const acknowledgedKind=(legacy && !data?.attachment_kind) || currentKind===kind || data?.submitted_attachment_kind===kind;
   if (error || !data?.id || data.load_id !== loadId || !['bol','seal','cargo'].includes(currentKind)
     || data.kind !== (currentKind==='bol'?'bol':'supporting') || !acknowledgedKind || data.sha256 !== digest) {
-    throw Error('Could not confirm the upload. Check your connection and retry.');
+    throw Object.assign(Error('Could not confirm the upload. Check your connection and retry.'),error?.code?{code:error.code}:{});
   }
   return data;
 }

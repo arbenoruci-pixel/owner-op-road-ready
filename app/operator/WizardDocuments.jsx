@@ -66,7 +66,7 @@ export function FileGallery({kind,docs,client,recent,excluded,onToggle,onCategor
       return <div key={doc.id} className={ui.document} data-pickup-saved={pod?undefined:category} data-delivery-saved={pod?category:undefined}>
         <button type="button" className={ui.view} aria-label={'Preview '+label} title={doc.file_name}
           disabled={disabled || uploading} onClick={()=>onPreview(doc)}>
-          <PickupThumbnail client={client} doc={doc} file={pod ? doc.file : recent?.get(doc.id)} onPageCount={onPageCount}/>
+          <PickupThumbnail client={client} doc={doc} file={doc.file || recent?.get(doc.id)} onPageCount={onPageCount}/>
           <span className={ui.fileName}>{label}{pageCounts.get(doc.id)>1 && <small>{pageCounts.get(doc.id)} pages</small>}</span>
           <Icon name="preview"/>
         </button>
