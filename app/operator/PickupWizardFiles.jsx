@@ -25,6 +25,8 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
   const pending = !!(progress || failed.length || opening || Scanner || preview);
   const blocked = !!(disabled || opening || Scanner || preview);
   const relevant = (docs || []).filter(doc=>kind==='all' || (kind==='bol' ? doc.kind==='bol' : ['cargo','seal'].includes(doc.attachment_kind)));
+  const savedFiles = relevant.filter(doc=>doc.id && doc.load_id===load.id && doc.is_ready===true && !excluded?.has(doc.id));
+  const hasSavedBol = savedFiles.some(doc=>doc.kind==='bol' && (!doc.attachment_kind || doc.attachment_kind==='bol'));
   useEffect(()=>{
     mounted.current = true;
     return ()=>{ mounted.current = false; queue.current = []; };
@@ -104,6 +106,13 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
     if (retry) { queue.current.push(row); void drain(); }
   }
 
+  function continueWithSavedFiles() {
+    if (blocked || progress || running.current || queue.current.length || !hasSavedBol) return;
+    // Dismiss only unsuccessful local attempts. Saved originals and the
+    // driver's existing file selection remain available for review.
+    setFailed([]);
+  }
+
   async function openScanner() {
     setOpening(true); setError('');
     try {
@@ -145,6 +154,12 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
     </>}
     {(progress || opening) && <small role="status" data-pickup-queued={progress?.category}>{progress?.label || 'Opening…'}</small>}
     {error && <small role="alert">{error}</small>}
+    {failed.length>0 && <div className={ui.files} role="group" aria-label="Unsaved pickup files">
+      <small role="status">{failed.length} {failed.length===1?'file was':'files were'} not saved. Retry or remove the failed uploads below.</small>
+      <small>{savedFiles.length} saved {savedFiles.length===1?'file is':'files are'} selected on this pickup.</small>
+      <small>{hasSavedBol ? 'You can continue with the saved files. The failed files will not be included.' : 'Add or retry a BOL before continuing with saved files.'}</small>
+      <button type="button" disabled={blocked || !!progress || !hasSavedBol} onClick={continueWithSavedFiles}>Continue with saved files</button>
+    </div>}
     {failed.map(row=><div className={ui.failed} key={row.id} data-pickup-queued={row.category}>
       <small role="alert">{names[row.category]} · {row.file.name} · {row.error}</small>
       <button type="button" disabled={blocked} aria-label={'Retry '+row.file.name} onClick={()=>resolveFailure(row,true)}>Retry</button>

@@ -219,7 +219,7 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
         ['assigned','picked_up','delivered'].includes(load.status) &&
         route.filter(stop=>stop.kind==='pickup').map(stop=>
           (stop.terminalProgress?.handledAt || stop.doneAt) && !stop.arrivalNeedsReview ?
-          <PickupWizard key={load.id+':'+stop.key} client={c} office load={load} stop={stop} label={stopName(stop)}
+          <PickupWizard key={load.id+':'+stop.key} client={c} office load={load} stop={stop} label={stopName(stop)} refreshKey={refresh+':'+version}
             onChanged={()=>setVersion(v=>v+1)}/> :
           <PickupBol key={stop.key} office load={load} stop={stop} label={stopName(stop)}
             autoOpen={Boolean(stop.pickupReopened || (stop.key===stopKey && target?.issue==='missing-bol'))}
