@@ -5,7 +5,7 @@ import {invoiceSteps,completedDeliveryDay,oneTapInvoiceReady,finalProofsMatch} f
 const podId='ac5a3abf-d601-460b-9b73-99957ae828b0';
 const terminal=[
  {kind:'pickup',number:1,doneAt:'2026-12-10T16:54:24Z',zone:'America/New_York',pods:[]},
- {kind:'delivery',number:1,doneAt:'2026-12-11T22:55:59Z',zone:'America/Indiana/Indianapolis',pods:[{id:podId}]},
+ {kind:'delivery',number:1,terminalWorkflow:true,doneAt:'2026-12-11T22:55:59Z',zone:'America/Indiana/Indianapolis',pods:[{id:podId}]},
 ];
 const pending={
  gross_cents:200000,load_number:'70299718',broker_name:'Echo Global Logistics',
