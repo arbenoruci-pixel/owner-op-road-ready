@@ -525,7 +525,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
             </div>}
             <button type="button" className={css.paper} disabled={Boolean(busy)} onClick={() => setView('zoom')} aria-label="Enlarge selected page">
               <PagePhoto file={current.preview} alt={'Scanned ' + documentLabel + ' page ' + (selected + 1)}/>
-              {current.hasSuggestedCrop && <svg className={css.suggestedOutline} aria-hidden="true" viewBox={'0 0 '+current.width+' '+current.height}>
+              {current.hasSuggestedCrop && <svg className={css.suggestedOutline} aria-hidden="true" viewBox={'0 0 '+current.width+' '+current.height} preserveAspectRatio="xMidYMid meet">
                 <polygon points={current.suggestedCorners.map(p=>(p.x*current.width)+','+(p.y*current.height)).join(' ')} fill="none" stroke="currentColor" strokeWidth="3" vectorEffect="non-scaling-stroke"/>
               </svg>}
             </button>
