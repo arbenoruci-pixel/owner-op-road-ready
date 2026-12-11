@@ -86,14 +86,14 @@ async function fixture(serviceWorkers='allow',hideScannerOnCommit=false,startAct
         'rr_lease_own_pay_weeks'].includes(name)){
         await route.fulfill({json:[]});return true;
       }
-      if(startAction&&name==='rr_driver_terminal_step'){
+      if(startAction&&['rr_driver_terminal_step','rr_driver_workflow_apply'].includes(name)){
         const stop=stops[startAction==='pod'?1:0],body=req.postDataJSON();
-        assert.deepEqual(body,{p_load_id:firstId,p_stop_key:stop.key,p_action:'handled'});
+        assert.equal(body.p_load_id,firstId);assert.equal(body.p_stop_key,stop.key);assert.equal(body.p_action,'handled');
         startActions.push(body);
-        stop.terminalProgress.handledAt=new Date().toISOString();
-        await route.fulfill({json:stop});return true;
+        stop.terminalProgress.handledAt=body.p_occurred_at||new Date().toISOString();
+        await route.fulfill({json:name==='rr_driver_workflow_apply'?{requestId:body.p_request_id,stop}:stop});return true;
       }
-      if(['rr_driver_terminal_step','rr-pickup-packet','rr_lease_driver_stop_done','rr_lease_driver_stop_arrive',
+      if(['rr_driver_terminal_step','rr_driver_workflow_apply','rr-pickup-packet','rr_lease_driver_stop_done','rr_lease_driver_stop_arrive',
         'rr_driver_stop_arrive_notify','rr_pickup_attachment_file'].includes(name))throw Error('No server mutation permitted: '+name);
       if(req.method()==='POST'&&/^\/api\/operator\/(bol|pod)/.test(url.pathname))throw Error('No file upload permitted.');
       return false;

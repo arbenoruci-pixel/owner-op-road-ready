@@ -8,7 +8,7 @@ export function completedPODs(load,stops,stopFiles,documents){
     if(stop.kind!=='delivery')continue;
     for(const file of stopFiles[index]||[]){
       if(!file.id||seen.has(file.id))continue;
-      seen.add(file.id);
+      seen.add(file.id);if(file.serverId)seen.add(file.serverId);
       entries.push({file,label:'Delivery '+stop.number});
     }
   }

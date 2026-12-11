@@ -12,6 +12,7 @@ import StopWorkflowStatus from './StopWorkflowStatus.jsx';
 import StopDocumentCheck from './StopDocumentCheck.jsx';
 import {deriveStopWorkflow} from './stopWorkflow.js';
 import {readStopDocumentRecovery} from './pendingStopDocuments.js';
+import {workflowFor,localStopDocuments,mergeStopDocuments,queueStopMail,queuedStopMail,changeLocalDocumentCategory,localPickupMailContext} from './operatorWorkflowDocuments.js';
 import ui from './pickupWizard.module.css';
 
 const waiting=state=>['preparing','sending','review','unknown'].includes(state);
@@ -88,18 +89,19 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   refreshBlocked.current=blocked || !!confirm;
   const interacting=useRef(false);
   const sent=mail.status==='accepted';
+  const queued=mail.status==='queued';
   const partial=!sent && mail.sentParts>0;
-  const frozen=partial ? (mail.documentIds || []) : null;
+  const frozen=partial || queued ? (mail.documentIds || []) : null;
   const packet=selectedPacket(docs,excluded,frozen);
   const receiptIds=Array.isArray(mail.documentIds)?new Set(mail.documentIds):null;
-  const unsentExtras=sent && receiptIds ? packet.files.filter(doc=>!receiptIds.has(doc.id)) : [];
-  const receiptComplete=sent && !unsentExtras.length;
+  const unsentExtras=(sent || queued) && receiptIds ? packet.files.filter(doc=>!receiptIds.has(doc.id)) : [];
+  const receiptComplete=(sent || queued) && !unsentExtras.length;
   const required=!!stop.terminalRules?.sendDocument;
   const approval=!!(stop.terminalRules?.awaitBrokerOk || mail.awaitBrokerOk) && !cleared && !done;
   const canFinish=!office || reopened;
   const officeCompletion=office && !demo && !done && !reopened;
-  const officeReady=officeCompletion && checkedIn && handled && receiptComplete && packet.hasBol && fileState==='ready' && !approval && recoveryChecked && !recoveryError && !pendingFiles;
-  const showRelease=approval && !office && (sent || skip);
+  const officeReady=officeCompletion && checkedIn && handled && sent && receiptComplete && packet.hasBol && fileState==='ready' && !approval && recoveryChecked && !recoveryError && !pendingFiles;
+  const showRelease=approval && !office && (sent || queued || skip);
   const canSend=['ready','retry'].includes(mail.status) && mail.recipient && mail.cc;
   const showReceipt=sent && step===4;
   const checking=mail.status==='checking';
@@ -115,6 +117,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     let current=true;setRecoveryChecked(false);setRecoveryError('');
     readStopDocumentRecovery(client,load,stop,'pickup').then(saved=>{
       if(!current)return;
+      setPendingFiles(saved.pendingFiles+(saved.scannerPages>0?1:0));
       if(saved.hasPending){
         setSummary(false);setStep(2);setReviewStamp('');
         setPendingFiles(saved.pendingFiles+(saved.scannerPages>0?1:0));
@@ -165,20 +168,23 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     Promise.all([
       Promise.resolve().then(()=>client.rpc('rr_pickup_attachments',{p_load_id:load.id,p_stop_key:stop.key})).catch(()=>({error:true})),
       handled || done ? pickupMailStatus(client,load.id,stop.key) : Promise.resolve(null),
-    ]).then(([files,result])=>{
+      localStopDocuments(client,load,stop,'pickup').catch(()=>[]),
+    ]).then(([files,result,localFiles])=>{
       if (!mounted.current || version!==check.current) return;
       if (refreshBlocked.current || lock.current) {pendingRefresh.current=true;return;}
       if (fileChanges.current!==fileVersion) {reload();return;}
-      if (files?.error || !Array.isArray(files?.data)) setFileState('error');
+      if ((files?.error || !Array.isArray(files?.data)) && !localFiles.length) setFileState('error');
       else {
-        setDocs(prev=>pickupFiles(load.id,[...prev,...files.data]));
+        setDocs(prev=>pickupFiles(load.id,mergeStopDocuments(prev,[...(Array.isArray(files?.data)?files.data:[]),...localFiles])));
         setFileState('ready');
       }
-      if (result) {
+      const savedMail=queuedStopMail(client,load.id,stop.key,'pickup');
+      if (savedMail || result) {
         // A failed check cannot erase an acknowledged send. A fresh accepted
         // receipt can include paperwork that dispatch submitted afterwards.
-        setMail(prev=>prev.status==='accepted' && result.status!=='accepted'?prev:result);
-        if (result.sentParts>0 && !done && !interacting.current && !reopened) setStep(4);
+        const latest=savedMail || localPickupMailContext(client,result,{handled:!!handled});
+        setMail(prev=>prev.status==='accepted' && latest.status!=='accepted'?prev:latest);
+        if ((latest.sentParts>0 || latest.status==='queued') && !done && !interacting.current && !reopened) setStep(4);
       }
     });
     return ()=>{++check.current;};
@@ -204,9 +210,9 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   }
   function savedFile(doc) {
     ++fileChanges.current;
-    setDocs(prev=>pickupFiles(load.id,[...prev,doc]));
+    setDocs(prev=>pickupFiles(load.id,mergeStopDocuments(prev,[doc])));
     // Re-adding a removed file can return the existing document ID.
-    if (sent || partial || stale) return;
+    if (sent || queued || partial || stale) return;
     setExcluded(prev=>{
       if (!prev.has(doc.id)) return prev;
       const next=new Set(prev);
@@ -215,8 +221,11 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     });
   }
   async function changeCategory(doc,kind){
-    if (kind===doc.attachment_kind || sent || partial || stale || checking) return;
+    if (kind===doc.attachment_kind || sent || queued || partial || stale || checking) return;
     await act('Saving file type…',async()=>{
+      if(doc.localId && workflowFor(client)) {
+        savedFile(await changeLocalDocumentCategory(client,load,stop,doc,kind));return;
+      }
       const {data,error:failure}=await client.rpc('rr_pickup_attachment_reclassify',{
         p_load_id:load.id,p_stop_key:stop.key,p_document_id:doc.id,p_kind:kind,p_expected_kind:doc.attachment_kind,
       });
@@ -248,7 +257,13 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     if (office && !(action==='complete' && officeConfirmed && confirm==='office-complete' && officeReady)) {
       throw Error('Confirm the driver has completed this pickup first.');
     }
-    const {data,error}=await client.rpc('rr_driver_terminal_step',{p_load_id:load.id,p_stop_key:stop.key,p_action:action});
+    const durableWorkflow=workflowFor(client);
+    const document=action.startsWith('sent:')?docs.find(doc=>doc.id===action.slice(5)):null;
+    const {data,error}=durableWorkflow && !office ? {data:await durableWorkflow.record(load.id,stop.key,action,{
+      basis:{...stop,...immediate,terminalProgress:{...progress,...immediate.terminalProgress}},
+      payload:{...((action==='broker_ok'||action.startsWith('sent:'))&&{confirmed:true}),
+        ...(document?.workflowRequestId&&{documentRequestId:document.workflowRequestId})},
+    })} : await client.rpc('rr_driver_terminal_step',{p_load_id:load.id,p_stop_key:stop.key,p_action:action});
     if (error || data?.key!==stop.key || (action==='complete' && !data.doneAt)) {
       throw Error(error?.message || 'Could not verify this step. Refresh the pickup.');
     }
@@ -259,8 +274,12 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     if(!recoveryChecked||recoveryError||pendingFiles)throw Error('Recover or review the unfinished documents before finishing this pickup.');
     await verifyRecoveredDocuments();
     if (reopened) {
-      const {data,error}=await client.rpc('rr_pickup_loading',{p_load_id:load.id,p_stop_key:stop.key,p_open:false});
-      if (error || data!==true) throw Error('Files saved. Refresh to finish this pickup.');
+      const durableWorkflow=workflowFor(client);
+      if(durableWorkflow&&!office)await durableWorkflow.record(load.id,stop.key,'pickup_close',{basis:{...stop,...immediate}});
+      else {
+        const {data,error}=await client.rpc('rr_pickup_loading',{p_load_id:load.id,p_stop_key:stop.key,p_open:false});
+        if (error || data!==true) throw Error('Files saved. Refresh to finish this pickup.');
+      }
     } else if (!done && !office) await record('complete');
     if (!mounted.current) return;
     setConfirm('');setSummary(true);setStep(4);
@@ -274,12 +293,12 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       await verifyRecoveredDocuments();
       ++check.current;
       pendingRefresh.current=true;
-      const result=await submitPickup(client,load.id,stop.key,mail,packet.files,(part,parts)=>{
+      const result=workflowFor(client)&&!office ? await queueStopMail(client,{load,stop,purpose:'pickup',review:mail,files:packet.files}) : await submitPickup(client,load.id,stop.key,mail,packet.files,(part,parts)=>{
         if (mounted.current && parts>1) setBusy('Sending '+part+' of '+parts+'…');
       });
       if (!mounted.current) return;
       setMail(result);
-      if (result.status==='accepted' && !approval && canFinish) await finish(result);
+      if (['accepted','queued'].includes(result.status) && !approval && canFinish) await finish(result);
     });
   }
   function nextOrFinish(receipt) {
@@ -288,7 +307,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   }
   function previewFile(doc) {
     void act('Opening…',async()=>{
-      const blob=await loadOriginal(client,doc);
+      const blob=doc.file || await loadOriginal(client,doc);
       if (mounted.current) setPreview({blob,name:doc.file_name});
     });
   }
@@ -308,7 +327,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     {partial ? <small className={ui.hint} role="status">{mail.sentParts} of {mail.parts} emails submitted. Only the remaining parts will go out.</small>
       : packet.parts>1 && <small className={ui.multipart}>One tap sends all files in {packet.parts} numbered emails. Keep this screen open.</small>}
     <div className={ui.reviewRows}>{(partial?packet.files:docs).map(doc=><div key={doc.id}>
-      <input type="checkbox" checked={partial || !excluded.has(doc.id)} disabled={blocked || stale || partial || sent || step===4}
+      <input type="checkbox" checked={partial || !excluded.has(doc.id)} disabled={blocked || stale || partial || sent || queued || step===4}
         aria-label={'Include '+doc.file_name} onChange={()=>toggle(doc.id)}/>
       <button type="button" disabled={blocked} onClick={()=>previewFile(doc)}><b>{pickupKinds[doc.attachment_kind]}</b>{doc.file_name}</button>
     </div>)}</div>
@@ -324,8 +343,8 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     {recoveryError&&<div className={ui.warn} role="alert">{recoveryError}<button type="button" onClick={()=>setRecoveryRevision(n=>n+1)}>Retry document recovery</button></div>}
     {summary ? <>
       <strong className={ui.done}>✓ Pickup complete</strong>
-      {fileState==='ready' && (!packet.hasBol || !sent || unsentExtras.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}
-      {sent ? <Receipt mail={mail} zone={stop.zone}/> : stale ? warning :
+      {fileState==='ready' && (!packet.hasBol || (!sent&&!queued) || unsentExtras.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}
+      {sent ? <Receipt mail={mail} zone={stop.zone}/> : queued ? <small role="status">Pickup and reviewed files saved. Email submission will update automatically.</small> : stale ? warning :
         <small>{checking?'Checking email…':docs.length ? docs.length+' files saved · Email not submitted' : 'No pickup files confirmed'}</small>}
       {!packet.hasBol && fileState==='ready' && <small>No file is labeled BOL. Review the saved files and correct the file type.</small>}
       {unsentExtras.length>0 && <small>{unsentExtras.length} saved files are outside the previous email receipt.</small>}
@@ -364,12 +383,12 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
         <p>Add your BOL, then cargo and seal photos. Every file must show as saved before review. Email is sent in step 4.</p>
         {reopened && <small>Adding paperwork · Original pickup times saved</small>}
         {fileState==='error' && <div role="alert" className={ui.warn}>Could not load saved files.<button type="button" onClick={reload}>Retry</button></div>}
-        <PickupWizardFiles demoSamples={demo?demoSamples:undefined} kind="all" load={load} stop={stop} office={office} docs={docs}
+        <PickupWizardFiles client={client} demoSamples={demo?demoSamples:undefined} kind="all" load={load} stop={stop} office={office} docs={docs}
           launchScan={launchScan}
           onSaved={savedFile} onBusy={setUploading} onPendingChange={pendingChanged}
-          transportFile={transportFile} onFilePicked={onFilePicked} disabled={!!busy}
-          onCategoryChange={!demo && !sent && !partial && !stale && !checking ? changeCategory : null}
-          excluded={sent?new Set():excluded} onToggle={sent||partial||stale||(checking && !!handled)?null:toggle}/>
+          transportFile={transportFile} onFilePicked={onFilePicked} disabled={!!busy||queued}
+          onCategoryChange={!demo && !sent && !queued && !partial && !stale && !checking ? changeCategory : null}
+          excluded={sent?new Set():excluded} onToggle={sent||queued||partial||stale||(checking && !!handled)?null:toggle}/>
         {!packet.hasBol && fileState==='ready' && <small role="status" className={ui.hint}>BOL missing. Add it above, or change an uploaded file’s Type to BOL. Cargo and seal photos do not count as a BOL.</small>}
         {partial && <small>Sending has started. Only the files from your original review will go out.</small>}
         <div className={ui.actions}>{back()}
@@ -380,7 +399,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       {step===3 && <>
         <h4>Review pickup</h4>
         <p>Check the BOL, cargo and seal files and the broker address. This step does not send email.</p>
-        {canSend ? <Routing mail={mail} parts={packet.parts} demo={demo} testMail={testMail}/> : sent ? <Receipt mail={mail} zone={stop.zone}/> : checking ? <small role="status">Checking broker details…</small> : warning}
+        {canSend ? <Routing mail={mail} parts={packet.parts} demo={demo} testMail={testMail}/> : sent ? <Receipt mail={mail} zone={stop.zone}/> : queued ? <small role="status">Reviewed email saved. Submission will update automatically.</small> : checking ? <small role="status">Checking broker details…</small> : warning}
         {fileState==='ready' ? reviewFiles : <small role="status">Checking saved files…</small>}
         {!demo&&fileState==='ready'&&<StopDocumentCheck client={client} load={load} stop={stop} docs={packet.files} kind="bol"
           disabled={!!busy||uploading||!!preview||!recoveryChecked} onBusy={setCheckingDocument}/>}
@@ -399,6 +418,11 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
             <p>Wait for approval before leaving.</p>
             {primary('Broker gave OK',()=>setConfirm('release'))}
           </>}
+        </> : queued ? <>
+          <h4>Pickup saved</h4>
+          <p>Your reviewed files and email request are saved. Submission will update automatically.</p>
+          {canFinish && receiptComplete && (!done || reopened) && primary('Finish pickup',()=>act('Saving…',()=>finish(mail)),fileState!=='ready'||!!recoveryError||pendingFiles>0)}
+          <button type="button" disabled={blocked} onClick={()=>go(2)}>Review pickup files &amp; email</button>
         </> : sent ? <>
           {officeCompletion && (confirm==='office-complete' ? <>
             <h4>Confirm pickup for driver</h4>
@@ -420,7 +444,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
           <div className={ui.actions}>{back()}{primary(approval?'Continue':'Finish pickup',()=>act('Saving…',()=>nextOrFinish()))}</div>
         </> : <>
           <h4>Finish pickup</h4>
-          <p>Send the reviewed files to the broker. Pickup completion is confirmed after the email submission is acknowledged.</p>
+          <p>Finish with these reviewed files. Your progress is saved immediately and the email submission updates automatically.</p>
           {busy && mail.status==='sending' ? <small role="status">{busy}</small> : checking ? <small role="status">Checking addresses…</small> : canSend ?
             <dl className={ui.routing}><dt>To</dt><dd>{testMail?pickupOffice:mail.recipient}</dd>{!testMail&&<><dt>CC</dt><dd>{mail.cc}<small>Office copy included</small></dd></>}</dl> : warning}
           {fileState==='error' ? <button type="button" onClick={reload}>Retry loading files</button> :

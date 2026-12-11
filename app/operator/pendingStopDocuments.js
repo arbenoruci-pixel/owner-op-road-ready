@@ -4,6 +4,23 @@ const DB_NAME = 'road-ready-stop-documents-v1';
 const DB_VERSION = 1;
 const LOCAL_ERROR = 'This phone could not save a recovery copy. Keep this screen open and try again, or free some storage.';
 const jobs = new Map();
+const DAY=24*60*60*1000;
+
+// Pure selection keeps the retention policy reviewable. Pending work and
+// currently used originals are exempt even when they exceed the cache budget.
+export function confirmedOriginalsToPrune(rows,{eligibleLoadIds=[],protectedLoadIds=[],now=Date.now(),maxFiles=100,maxBytes=128*1024*1024,retentionMs=30*DAY,minAgeMs=DAY}={}){
+  const eligible=new Set(eligibleLoadIds),protectedLoads=new Set(protectedLoadIds);
+  const lastUse=row=>Math.max(Number(row.createdAt)||0,Number(row.syncedAt)||0,Number(row.lastUsedAt)||0);
+  const bytes=row=>(Number(row.byteSize)||0)+(Number(row.originalByteSize)||0);
+  const acknowledged=rows.filter(row=>row.synced===true&&row.ready===true&&row.serverDocument?.id&&/^[0-9a-f]{64}$/i.test(row.sha256||''))
+    .sort((a,b)=>lastUse(b)-lastUse(a)||a.key.localeCompare(b.key));
+  let count=0,total=0;
+  return acknowledged.filter(row=>{
+    count++;total+=bytes(row);
+    if(!eligible.has(row.loadId)||protectedLoads.has(row.loadId)||now-lastUse(row)<minAgeMs)return false;
+    return count>maxFiles||total>maxBytes||now-lastUse(row)>retentionMs;
+  });
+}
 
 export function stopDocumentScopeKey(scope) {
   const fields = ['userId','operatorId','loadId','stopKey','purpose'];
@@ -16,7 +33,10 @@ export function stopDocumentScopeKey(scope) {
 export async function documentQueueScope(client,load,stop,purpose) {
   let userId;
   if (client?.demoPickup) userId='training-demo';
-  else {
+  else if(client?.operatorLocalFirst){
+    const identity=await client.operatorLocalFirst.identity();
+    userId=identity?.operatorId===load?.operator_id?identity.userId:null;
+  }else {
     try {
       const {data,error}=await client.auth.getSession();
       userId=!error && data?.session?.user?.id;
@@ -29,6 +49,11 @@ export async function documentQueueScope(client,load,stop,purpose) {
 
 export async function verifyDocumentQueueScope(client,scope) {
   if (client?.demoPickup && scope?.userId==='training-demo') return;
+  if(client?.operatorLocalFirst){
+    const identity=await client.operatorLocalFirst.identity();
+    if(identity?.userId!==scope?.userId||identity?.operatorId!==scope?.operatorId)throw Error('Sign in to the same workspace to resume these saved pages.');
+    return;
+  }
   let matches=false;
   try {const {data,error}=await client.auth.getSession();matches=!error&&data?.session?.user?.id===scope?.userId;}catch{}
   if (!matches) throw Error('Sign in to the same account to resume these saved pages.');
@@ -37,12 +62,20 @@ export async function verifyDocumentQueueScope(client,scope) {
 // Called before showing Finish after a reload, even while the Files component
 // is unmounted. It reads state only; the driver keeps control of sending/finishing.
 export function stopDocumentRecovery(rows=[],draft=null) {
-  const pending=rows.filter(row=>!row.deferred),retained=rows.filter(row=>row.deferred);
+  // A finished file committed to the durable workflow outbox is ready for
+  // review. Only unfinished preparations and scanner drafts need recovery.
+  // `synced` is set exclusively after an acknowledged server result.
+  const pending=rows.filter(row=>!row.deferred && !stopDocumentLocallyReady(row)),retained=rows.filter(row=>row.deferred);
   const pages=Array.isArray(draft?.pages)?draft.pages.length:0;
   const waiting=Array.isArray(draft?.waiting)?draft.waiting.length:0;
   const batch=Array.isArray(draft?.uploadBatch?.parts)?draft.uploadBatch.parts:[];
   const scannerPages=Math.max(pages+waiting,batch.reduce((count,part)=>count+(Number(part.count)||1),0));
   return {pendingFiles:pending.length,retainedFiles:retained.length,scannerPages,hasPending:pending.length>0||scannerPages>0};
+}
+
+export function stopDocumentLocallyReady(row) {
+  return row?.ready===true && row?.durable===true && (row.queued===true || row.synced===true) &&
+    /^[0-9a-f]{64}$/i.test(row.sha256 || '') && row.file instanceof Blob && row.file.size>0;
 }
 
 export async function readStopDocumentRecovery(client,load,stop,purpose) {
@@ -145,6 +178,11 @@ export function createStopDocumentStore({indexedDB=()=>globalThis.indexedDB,now=
     }
     return {key:JSON.stringify([key,row.id]),scope:key,id:row.id,file:pack(row.file),
       category:row.category,ready:row.ready===true,deferred:row.deferred===true,
+      queued:row.queued===true,synced:row.synced===true,sha256:row.sha256 || '',
+      ...(row.synced===true&&{syncedAt:Number(row.syncedAt)||now()}),
+      ...(Number.isFinite(row.lastUsedAt)&&{lastUsedAt:row.lastUsedAt}),
+      ...(row.serverDocument && {serverDocument:pack(row.serverDocument)}),
+      ...(row.originalFile instanceof Blob && {originalFile:pack(row.originalFile)}),
       createdAt:Number(row.createdAt)||now()};
   }
 
@@ -152,15 +190,47 @@ export function createStopDocumentStore({indexedDB=()=>globalThis.indexedDB,now=
     async put(scope,row) {
       const item=record(scope,row);
       return serialize(item.scope,()=>transact('pending','readwrite',(store,set)=>{
-        store.put(item);set({...row,createdAt:item.createdAt,durable:true});
+        store.put(item);set({...row,createdAt:item.createdAt,...(item.syncedAt&&{syncedAt:item.syncedAt}),durable:true});
       }));
     },
     async list(scope) {
       const key=stopDocumentScopeKey(scope);
       return serialize(key,()=>transact('pending','readonly',(store,set)=>{
         const request=store.index('scope').getAll(key);
-        request.onsuccess=()=>set(request.result.map(({key:_,scope:__,...row})=>({...row,file:unpack(row.file),durable:true})).sort((a,b)=>a.createdAt-b.createdAt || a.id.localeCompare(b.id)));
+        request.onsuccess=()=>set(request.result.map(({key:_,scope:__,...row})=>({...unpack(row),durable:true})).sort((a,b)=>a.createdAt-b.createdAt || a.id.localeCompare(b.id)));
       }));
+    },
+    async touch(scope,ids){
+      const key=stopDocumentScopeKey(scope),selected=[...new Set(ids||[])];
+      if(!selected.length)return;
+      return serialize(key,()=>transact('pending','readwrite',store=>{
+        for(const id of selected){
+          const read=store.get(JSON.stringify([key,id]));
+          read.onsuccess=()=>{if(read.result?.synced&&now()-(Number(read.result.lastUsedAt)||0)>60*60*1000)store.put({...read.result,lastUsedAt:now()});};
+        }
+      }));
+    },
+    async pruneConfirmed(workspace,options={}){
+      if(!workspace?.userId||!workspace.operatorId)throw Error('Open the verified workspace before managing saved originals.');
+      return transaction(['pending','drafts'],'readwrite',(tx,set)=>{
+        const pending=tx.objectStore('pending'),drafts=tx.objectStore('drafts');
+        const files=pending.getAll(),draftRead=drafts.getAll();let rows,draftRows;
+        const belongs=key=>{try{const fields=JSON.parse(key);return fields[0]===workspace.userId&&fields[1]===workspace.operatorId?fields:null;}catch{return null;}};
+        const select=()=>{
+          if(!rows||!draftRows)return;
+          const protectedLoadIds=new Set(options.protectedLoadIds||[]);
+          for(const draft of draftRows){const fields=belongs(draft.scope);if(fields)protectedLoadIds.add(fields[2]);}
+          const owned=rows.flatMap(row=>{
+            const fields=belongs(row.scope);if(!fields)return [];
+            return [{...row,loadId:fields[2],byteSize:row.file?.blob?.size||0,originalByteSize:row.originalFile?.blob?.size||0}];
+          });
+          const removals=confirmedOriginalsToPrune(owned,{...options,protectedLoadIds:[...protectedLoadIds],now:now()});
+          let removedBytes=0;
+          for(const row of removals){pending.delete(row.key);removedBytes+=row.byteSize+row.originalByteSize;}
+          set({removedFiles:removals.length,removedBytes});
+        };
+        files.onsuccess=()=>{rows=files.result||[];select();};draftRead.onsuccess=()=>{draftRows=draftRead.result||[];select();};
+      });
     },
     async remove(scope,id) {
       const key=stopDocumentScopeKey(scope);
@@ -172,7 +242,7 @@ export function createStopDocumentStore({indexedDB=()=>globalThis.indexedDB,now=
       return serialize(key,()=>transact('pending','readwrite',(store,set)=>{
         store.delete(JSON.stringify([key,parentId]));
         for(const item of items)store.put(item);
-        set(items.map(({key:_,scope:__,...row})=>({...row,file:unpack(row.file),durable:true})));
+        set(items.map(({key:_,scope:__,...row})=>({...unpack(row),durable:true})));
       }));
     },
     async readDraft(scope) {
@@ -195,7 +265,10 @@ export function createStopDocumentStore({indexedDB=()=>globalThis.indexedDB,now=
         const drafts=tx.objectStore('drafts'),pending=tx.objectStore('pending'),read=drafts.get(key);
         read.onsuccess=()=>{
           for(const part of read.result?.value?.uploadBatch?.parts || []) {
-            if(typeof part.id==='string')pending.delete(JSON.stringify([key,part.id]));
+            if(typeof part.id==='string') {
+              const fileKey=JSON.stringify([key,part.id]),saved=pending.get(fileKey);
+              saved.onsuccess=()=>{if(!saved.result?.queued && !saved.result?.synced)pending.delete(fileKey);};
+            }
           }
           drafts.delete(key);
         };

@@ -258,7 +258,7 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
   const notice = stop.officeNotice || pending?.officeNotice || saved?.officeNotice;
   const reportedAt = arrivedAt || pending?.reportedAt;
   const arrivalReady = Boolean(reportedAt && !stop.arrivalNeedsReview && pending?.state !== 'review');
-  const officeStatus = arrivedAt ? noticeStatus[notice] : pending?.state === 'review' ? pending.reason :
+  const officeStatus = queue?.localFirst&&pending?.state!=='confirmed'&&pending?'Saved · updates send automatically':arrivedAt ? noticeStatus[notice] : pending?.state === 'review' ? pending.reason :
     pending?.durable === false ? 'Keep RoadReady open. This phone could not save the arrival for later sync.' :
       pending?.state === 'local' ? 'Saved on this phone · dispatch not yet notified.' : 'Saved on this phone · dispatch confirmation pending.';
   const facility = stop.kind === 'pickup' ? 'shipper' : 'receiver';
@@ -272,7 +272,8 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
     try {
       if (beforeArrival && !await beforeArrival()) return;
       if (queue && stop.arrivalTimeEnabled) {
-        queue.capture(load.id, stop.key, stop.autoBrokerArrivalEnabled === true);
+        await queue.capture(load.id, stop.key, stop.autoBrokerArrivalEnabled === true,stop);
+        onRecorded?.();
       } else {
         const result = await recordArrival();
         if (!result?.arrivedAt) throw Error('Arrival could not be confirmed.');
@@ -283,7 +284,7 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
     } catch (failure) {
       setError(/route changed|arrival.*review|stop.*changed/i.test(failure?.message || '') ?
         'This stop changed. Refresh the route before recording arrival.' :
-        'Arrival could not be confirmed. Check your connection and retry.');
+        queue?.localFirst?(failure?.message||'Could not save this arrival on this phone. Try again.'):'Arrival could not be confirmed. Check your connection and retry.');
     } finally {
       lock.current = false;
       setBusy(false);
@@ -320,7 +321,7 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
         <ActionIcon mail/> Email arrival update
       </button>
       {!readOnly && <ArrivalEmailSheet client={client} load={load} route={route} stop={stop} label={label}
-        at={reportedAt} synced={Boolean(arrivedAt)} open={mailOpen} close={closeEmail} status={officeStatus}/>}
+        at={reportedAt} synced={Boolean(arrivedAt)&&!stop.workflowPending&&(!pending||pending.state==='confirmed')} open={mailOpen} close={closeEmail} status={officeStatus}/>}
     </>}
     {pickupWizard ? pickupContacts : quickTools}
     {reportedAt && !useTerminal && finish}
@@ -353,7 +354,7 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
       <button type="button" onClick={()=>setOpen(true)}>Read all stop instructions</button>
     </section>}
     {pickupWizard ? React.cloneElement(pickupWizard,{detentionCheckIn}) : useTerminal && reportedAt && <StopTerminalProgress client={client} load={load} route={route} stop={stop} label={label}
-      synced={Boolean(arrivedAt)} readOnly={readOnly} onChanged={onRecorded} openPaperwork={openPaperwork} canFile={canFile} detentionCheckIn={detentionCheckIn}/>}
+      synced={Boolean(arrivedAt)&&!stop.workflowPending&&(!pending||pending.state==='confirmed')} readOnly={readOnly} onChanged={onRecorded} openPaperwork={openPaperwork} canFile={canFile} detentionCheckIn={detentionCheckIn}/>}
     {pickupWizard && <details className={css.pickupArrival}><summary>Arrival &amp; contacts</summary>
       {arrivalDetails}
     </details>}
@@ -370,7 +371,7 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
     </section>}
     <div className={css.stopFollowUp}>
       {arrivalReady && !readOnly && canArrive && !stop.doneAt && !stop.terminalProgress?.handledAt && !stop.pods?.length && <DetentionReminder
-        load={load} stop={stop} label={label} recordedAt={stop.terminalProgress?.checkedInAt || reportedAt} synced={Boolean(arrivedAt)} onCheckInTime={setDetentionCheckIn}/>}
+        load={load} stop={stop} label={label} recordedAt={stop.terminalProgress?.checkedInAt || reportedAt} synced={Boolean(arrivedAt)&&!stop.workflowPending&&(!pending||pending.state==='confirmed')} onCheckInTime={setDetentionCheckIn}/>}
     </div>
     {!reportedAt && !useTerminal && finish}
   </div>;

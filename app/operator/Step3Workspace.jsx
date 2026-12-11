@@ -5,7 +5,7 @@ import {flushSync} from 'react-dom';
 import {trackPodUpload} from './operatorUpdate.js';
 import {confirmedPodMessage, podUploadMessage, sendReservedPod, uploadAssignedPod, withPodUploadDeadline} from './podUpload.js';
 import PilotRateconReview, {PdfDialog} from './PilotRateconReview.jsx';
-import {usePortalClient} from './PortalSession.jsx';
+import {PortalSession,usePortalClient} from './PortalSession.jsx';
 import {allRows,rows,loadSavedOriginal,appointment,loadFields,driverSharedDocuments} from './portalData.js';
 import {currentWeek,moveDay,formatDay,weekStart,chicagoDay} from './financials.js';
 import StopArrivalGuide from './StopArrivalGuide.jsx';
@@ -36,6 +36,8 @@ import {readDeadline,requireOperatorConnection} from './operatorRead.js';
 import {OperatorOfflineContext,useSaveOfflineSnapshot} from './OperatorOfflineContext.jsx';
 import {bindOperatorOfflineScope,unbindOperatorOfflineScope} from './operatorOfflineData.js';
 import css from './step3.module.css';
+import {warmOperatorReads} from './operatorWarmReads.js';
+function ExistingDotOffline(props){const client=usePortalClient();return <PortalSession.Provider value={client.networkClient||client}><DotOffline {...props}/></PortalSession.Provider>;}
 const loadingView=()=> <p role="status">Opening…</p>;
 const DriverPay=dynamic(()=>import('./DriverPay.jsx'),{loading:loadingView});
 const OwnPay=dynamic(()=>import('./OwnPay.jsx'),{loading:loadingView});
@@ -51,7 +53,7 @@ export const money=v=>{
  return (n<0n?'-':'')+'$'+whole+'.'+String(a%100n).padStart(2,'0');
 };
 export const docFields='id,load_id,kind,file_name,storage_path,storage_backend,byte_size,mime_type,chunk_count,is_ready,sha256,revision,is_current';
-export async function rpc(client,name,args={}){requireOperatorConnection();const {data,error}=await client.rpc(name,args);if(error)throw Error(error.message||'Request rejected');return data;}
+export async function rpc(client,name,args={}){if(!client.operatorLocalFirst)requireOperatorConnection();const {data,error}=await client.rpc(name,args);if(error)throw Error(error.message||'Request rejected');return data;}
 export async function api(client,path,body,headers={},options={}){
  requireOperatorConnection();
  const {data,error}=await client.auth.getSession();const token=data?.session?.access_token;if(error||!token)throw Error('Sign in again');
@@ -60,9 +62,11 @@ export async function api(client,path,body,headers={},options={}){
  const result=await response.json();if(!response.ok)throw Error(result.error||'Request rejected');return result;
 }
 export function useRead(reader,deps,{keepWhileRefreshing=false,enabled=true,offlineKey=null}={}){
+ const client=usePortalClient(),[localRevision,setLocalRevision]=useState(0);
+ useEffect(()=>client?.operatorLocalFirst?.subscribe(()=>setLocalRevision(n=>n+1)),[client]);
  const [state,setState]=useState({value:null,error:''});
  useEffect(()=>{let active=true;if(!enabled)return()=>{active=false;};if(!keepWhileRefreshing)setState({value:null,error:''});
-   readDeadline(Promise.resolve().then(reader)).then(value=>{if(active)setState({value,error:''})},e=>{if(active)setState(previous=>({value:keepWhileRefreshing?previous.value:null,error:e.message||'Could not load records'}))});return()=>{active=false}},[...deps,enabled]);
+   readDeadline(Promise.resolve().then(reader)).then(value=>{if(active)setState({value,error:''})},e=>{if(active)setState(previous=>({value:keepWhileRefreshing?previous.value:null,error:e.message||'Could not load records'}))});return()=>{active=false}},[...deps,enabled,localRevision]);
  useSaveOfflineSnapshot(offlineKey,state.value,{enabled:enabled&&!state.error});
  return state;
 }
@@ -71,7 +75,7 @@ export function Action({children,run,done,className,disabled=false}){
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');const lock=useRef(false);
  return <div className={css.action}><button className={className||css.primary} type="button" disabled={busy||disabled} onClick={async()=>{if(lock.current)return;lock.current=true;setBusy(true);setError('');setMessage('');try{await run();setMessage('Saved');done?.()}catch(e){setError(e.message||'Review required')}finally{lock.current=false;setBusy(false)}}}>{busy?'Working…':children}</button>{error&&<p role="alert">{error}</p>}{message&&<p role="status">{message}</p>}</div>;
 }
-export function OriginalLink({id,operatorId,wallet=false,driverPreview=false,label='Open original'}){
+export function OriginalLink({id,document:localDocument,operatorId,wallet=false,driverPreview=false,label='Open original'}){
  const c=usePortalClient(),[file,setFile]=useState(null),[err,setErr]=useState(''),[busy,setBusy]=useState(false);
  useEffect(()=>()=>{if(file)URL.revokeObjectURL(file.url)},[file]);
  if(!id)return <small>Carrier report or authorization · original not shared</small>;
@@ -80,7 +84,7 @@ export function OriginalLink({id,operatorId,wallet=false,driverPreview=false,lab
  if(wallet) q=c.from('rr_lease_wallet_documents').select('id,operator_id,file_name,mime_type,byte_size,sha256,chunk_count,is_ready').eq('operator_id',operatorId);
  else if(driverPreview) q=driverSharedDocuments(c,docFields);
  else q=c.from('rr_lease_documents').select(docFields);
- const {data,error}=await q.eq('id',id).eq('is_ready',true).single();if(error||!data)throw Error('Original unavailable');
+ const {data,error}=localDocument&&!driverPreview?{data:localDocument,error:null}:await q.eq('id',id).eq('is_ready',true).single();if(error||!data)throw Error('Original unavailable');
  const blob=await loadSavedOriginal(c,wallet?{...data,storage_backend:'database'}:data,wallet?'rr_lease_wallet_download_chunk':undefined);
  setFile({url:URL.createObjectURL(blob),name:data.file_name,type:blob.type});
  }catch(e){setErr(e.message)}finally{setBusy(false)}}}>{busy?'Opening…':label}</button>}{err&&<p role="alert">{err}</p>}</div>;
@@ -435,7 +439,7 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
      {!guide && <>{quickTools}{completion()}</>}
      {!personalLayout && stop.doneAt && <strong className={css.green}>{label} done ✓</strong>}
      {stop.pods.map(p=><div key={p.id}>
-       {p.original ? <OriginalLink id={p.id} driverPreview={driverPreview} label={(p.rejected ? 'Rejected POD · ' : 'View POD · ') + p.name}/> : <small>{p.name} · Received for review</small>}
+       {p.original ? <OriginalLink id={p.id} document={p.localDocument} driverPreview={driverPreview} label={(p.rejected ? 'Rejected POD · ' : p.pending?'Saved POD · ':'View POD · ') + p.name}/> : <small>{p.name} · Received for review</small>}
      </div>)}
      {personalLayout && !driverPreview && canUpload && stop.kind==='delivery' && !deliveryWizard && <PodUpload loadId={load.id} loadNumber={load.load_number} brokerName={load.broker_name}
        assignedLoad={completed ? null : load} stop={stop} stopLabel={label} needsCorrection={stop.pods.some(p=>p.rejected) && !stop.pods.some(p=>!p.rejected)}
@@ -499,6 +503,8 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
    }
    return {loads,pods,openTerminalIds,terminalError};
  },[c,operator.id,refresh,driverPreview,personalLayout],{keepWhileRefreshing:true,offlineKey:'loads'});
+ const warmKey=JSON.stringify((state.value?.loads||[]).filter(load=>['assigned','picked_up'].includes(load.status)||(state.value?.openTerminalIds||[]).includes(load.id)).map(load=>[load.id,load.updated_at,load.status]));
+ useEffect(()=>{if(!c.operatorLocalFirst||!state.value)return;const job=warmOperatorReads(c,operator,state.value.loads.filter(load=>['assigned','picked_up'].includes(load.status)||(state.value.openTerminalIds||[]).includes(load.id)),{driverPreview});return()=>job.cancel();},[c,operator.id,warmKey,driverPreview]);
  const emptyOrigins=React.useMemo(()=>previousDeliveries(state.value?.loads || []),[state.value]);
  const corrections = useRead(async () => {
    const {data, error} = await c.rpc('rr_lease_pod_correction_loads', {p_operator_id:operator.id});
@@ -612,7 +618,7 @@ const driverTabs = [
   {key:'truck', label:'TRUCK', icon:<path d="M14.5 6.6a5.2 5.2 0 0 0-6.4 6.5l-4.9 4.8a2.1 2.1 0 1 0 3 3l4.8-4.9A5.2 5.2 0 0 0 17.5 9l-3.1 3.1-2.6-2.6 3.1-3.1z"/>},
 ];
 
-export default function Step3Workspace({operator,session,operators,workspacePicker,onSignOut,openNotice,onNoticeOpened,onDismissNotice,onOpenSaved,offlineStatus}){
+export default function Step3Workspace({operator,session,operators,workspacePicker,onSignOut,openNotice,onNoticeOpened,onDismissNotice,onOpenSaved,offlineStatus,saveStatus}){
  const arrivalClient=usePortalClient();
  const offlineScope=React.useMemo(()=>({userId:session.user.id,operatorId:operator.id}),[session.user.id,operator.id]);
  useEffect(()=>{const binding=bindOperatorOfflineScope(arrivalClient,offlineScope);return()=>unbindOperatorOfflineScope(arrivalClient,binding);},[arrivalClient,offlineScope]);
@@ -681,7 +687,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  const [receipt,setReceipt]=useState(null);
  const [transportFile,setTransportFile]=useState(null);
  const [truckScan,setTruckScan]=useState(null);
- const reload=()=>setRefresh(n=>n+1);
+ const reload=()=>{arrivalClient.operatorLocalFirst?.invalidate();setRefresh(n=>n+1);};
  function selectTab(key){
    clearPodLoad();
    if (profile.current) profile.current.open=false;
@@ -713,7 +719,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
        {own && <DriverPhoneAlertSettings operatorId={operator.id} detentionOnly/>}
        <button type="button" onClick={()=>setDark(v=>!v)}>{dark?'Light mode':'Dark mode'}</button>
        <button type="button" onClick={reload}>Refresh</button>
-       {onOpenSaved&&<button type="button" onClick={onOpenSaved}>Saved information{offlineStatus?.ready?' · Offline ready':''}</button>}
+       {offlineStatus?.ready&&<small>App ready on this phone</small>}
        {driverView && <DriverLoadAlerts key={operator.id} operatorId={operator.id} onRefresh={reload} noticeTarget={noticeTarget}/>}
        {company&&<button type="button" onClick={()=>selectTab('company')}>Company control</button>}
        {driverView&&adminOffice&&<a href="/operator?company=1">Company control</a>}
@@ -747,7 +753,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    <DriverNotices key={noticeWorkspace.id} operatorId={noticeWorkspace.id} driverPreview={noticeWorkspace.workspace_kind==='leased' && noticeWorkspace.driver_user_id!==session.user.id} openNotice={openNotice} onNoticeOpened={onNoticeOpened}/>
  </aside>}
  <div className={css.content}>{!personalLayout&&<div className={css.bar}><small>{tab==='company'?'Private carrier controls':operator.company_name}</small><button type="button" onClick={reload}>Refresh</button></div>}
- {!connected&&<aside className={css.podReceipt} role="status"><div><strong>Offline</strong><small>Your saved information is available on this phone. Reconnect to send or finish a stop.</small></div>{onOpenSaved&&<button type="button" onClick={onOpenSaved}>Open saved information</button>}</aside>}
+ {saveStatus}
  <PendingArrivalStatus/>
  {receipt && <aside className={css.podReceipt} aria-label="POD upload receipt">
    <div role="status"><strong>{receipt.message}</strong><small>Load #{receipt.loadNumber} · {receipt.fileName}</small></div>
@@ -759,8 +765,8 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  {tab==='docs' && (driverView || driverPreview ? <>
    <OperatorWallet operatorId={operator.id} refresh={refresh} portal/>
    {driverPreview ? <section className={css.panel}><div className={css.detail}><h2>DOT inspection</h2><p>The offline inspection pack is on the driver’s device.</p></div></section>
-     : <DotOffline operator={operator} userId={session.user.id} refresh={refresh} walletShown/>}
- </> : <><DotOffline operator={operator} userId={session.user.id} refresh={refresh}/><OperatorWallet operatorId={operator.id} refresh={refresh}/></>)}
+     : <ExistingDotOffline operator={operator} userId={session.user.id} refresh={refresh} walletShown/>}
+ </> : <><ExistingDotOffline operator={operator} userId={session.user.id} refresh={refresh}/><OperatorWallet operatorId={operator.id} refresh={refresh}/></>)}
  {tab!=='truck' && truckScan && <aside className={css.podReceipt} aria-label="Maintenance receipt">
    <div role="status">{truckScan.phase==='saved' ? truckScan.message : truckScan.phase==='reading' ? 'Reading receipt…' :
      truckScan.phase==='saving' ? 'Saving receipt…' : 'Maintenance receipt needs your attention.'}</div>

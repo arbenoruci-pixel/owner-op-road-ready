@@ -76,5 +76,21 @@ try {
   assert.equal(await page.evaluate(()=>pending.stopDocumentStore.readDraft(scope)),null);
   assert.deepEqual(await page.evaluate(async()=> (await pending.stopDocumentStore.list(scope)).map(row=>row.id)),['page-3','page-4','page-5']);
   checks.push('explicit scan discard removes only its unfinished PDF parts and preserves other phone files');
+  await page.evaluate(async()=>{
+    const file=new File(['durable reviewed scan'],'reviewed-scan.pdf',{type:'application/pdf',lastModified:789});
+    const digest=await crypto.subtle.digest('SHA-256',await file.arrayBuffer());
+    const sha256=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+    await pending.stopDocumentStore.put(scope,{id:'queued-original',file,originalFile:new File(['uncropped camera original'],'camera.jpg',{type:'image/jpeg'}),category:'bol',ready:true,queued:true,sha256});
+    await pending.stopDocumentStore.saveDraft(scope,{pages:[],uploadBatch:{parts:[{id:'queued-original',file,count:1}]}});
+    await pending.stopDocumentStore.discardDraft(scope);
+  });
+  await page.close();page=await open();
+  assert.deepEqual(await page.evaluate(async()=>{
+    const row=(await pending.stopDocumentStore.list(scope)).find(row=>row.id==='queued-original');
+    return {id:row.id,ready:row.ready,queued:row.queued,durable:row.durable,name:row.file.name,modified:row.file.lastModified,
+      contents:await row.file.text(),camera:await row.originalFile.text(),pending:pending.stopDocumentRecovery([row]).hasPending};
+  }),{id:'queued-original',ready:true,queued:true,durable:true,name:'reviewed-scan.pdf',modified:789,contents:'durable reviewed scan',camera:'uncropped camera original',pending:false});
+  checks.push('queued originals and camera sources survive cold reopen and remain ready for the ordinary offline review');
+  checks.push('discarding a scanner draft cannot delete originals already committed to the durable workflow');
   console.log(JSON.stringify({passed:checks.length,checks},null,2));
 } finally {await context.close();await browser.close();}

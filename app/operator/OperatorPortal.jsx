@@ -19,7 +19,8 @@ import RateconDriverTest from './RateconDriverTest.jsx';
 import {operatorOfflineStore,readStoredOperatorIdentity} from './operatorOfflineData.js';
 import {operatorAuthReturn,readDeadline,isReadConnectionFailure,isAccessDenied} from './operatorRead.js';
 import {watchOperatorOfflineShell} from './operatorOfflineShell.js';
-import SavedOperatorWorkspace from './SavedOperatorWorkspace.jsx';
+import OperatorLocalWorkspace from './OperatorLocalWorkspace.jsx';
+import {chooseOperatorWorkspace} from './operatorWorkspaceSelection.js';
 
 const deferredLoading=()=> <p role="status">Opening…</p>;
 const CompanyOffice=dynamic(()=>import('./CompanyOffice.jsx'),{loading:deferredLoading});
@@ -784,6 +785,7 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut, onRe
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
   const [savedMembership,setSavedMembership]=useState(null);
+  const [savedChecked,setSavedChecked]=useState(false);
   const [showSaved,setShowSaved]=useState(false);
   const [checking,setChecking]=useState(false);
   const [offlineStatus,setOfflineStatus]=useState(null);
@@ -792,9 +794,9 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut, onRe
   useEffect(()=>{
     if(!savedAllowed)return;
     let active=true;const revision=accessRevision.current;
-    operatorOfflineStore.readMembership(session.user.id).then(value=>{
-      if(active&&revision===accessRevision.current&&value?.operators.length){setSavedMembership(value);if(navigator.onLine===false||session.offlineOnly)setShowSaved(true);}
-    }).catch(()=>{});
+    Promise.all([operatorOfflineStore.readMembership(session.user.id),operatorOfflineStore.readWorkspacePreferences(session.user.id)]).then(([value,preferences])=>{
+      if(active&&revision===accessRevision.current&&value?.operators.length){setSavedMembership(value);setSelected(id=>chooseOperatorWorkspace(value,{requestedId:id,...preferences,preferSaved:true}));if(navigator.onLine===false||session.offlineOnly)setShowSaved(true);}
+    }).catch(()=>{}).finally(()=>{if(active)setSavedChecked(true);});
     return()=>{active=false;};
   },[session.user.id,savedAllowed]);
   useEffect(()=>{
@@ -863,11 +865,11 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut, onRe
     };
   }, [client, officeEntry, carrierEntry, returningFromEmail, session.user.id, session.user.email, session.offlineOnly, retry, savedAllowed]);
   useEffect(()=>{
-    if(!savedAllowed || showSaved || !operators?.some(operator=>operator.id===selected))return;
+    if(!savedAllowed || !(operators||savedMembership?.operators)?.some(operator=>operator.id===selected))return;
     // Retain the verified workspace choice for a cold launch without a network.
     // The store waits for this membership grant and rejects a revoked account.
     void operatorOfflineStore.saveWorkspaceSelection({userId:session.user.id,operatorId:selected}).catch(()=>{});
-  },[savedAllowed,showSaved,operators,selected,session.user.id]);
+  },[savedAllowed,showSaved,operators,savedMembership,selected,session.user.id]);
   useEffect(() => {
     if (carrierEntry || !operators?.length) return;
     const isAccessible = target => target && operators.some(o => o.id === target.operatorId);
@@ -898,24 +900,24 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut, onRe
     clearNoticeLink(openNotice);
     setOpenNotice(null);
   }
-  if(savedAllowed&&savedMembership?.operators.length&&(showSaved||operators===null&&!error&&!officeEntry))
-    return <SavedOperatorWorkspace membership={savedMembership} initialOperatorId={selected} checking={checking}
-      onSelectOperator={setSelected}
-      onSignOut={onSignOut} onRetry={()=>{onReconnect?.();setRetry(value=>value+1);}}/>;
+  const cachedWorkspace=savedAllowed&&!officeEntry&&savedMembership?.operators.length&&(showSaved||operators===null);
+  const availableOperators=cachedWorkspace?savedMembership.operators:operators;
+  if(savedAllowed&&!savedChecked&&!operators&&!error)return <OpeningWorkspace/>;
   if(savedAllowed&&(session.offlineOnly||navigator.onLine===false)&&!savedMembership?.operators.length)
     return <section className={styles.notice}><p role="status">No saved workspace is available on this phone yet. Connect once to open and save your information.</p><button type="button" onClick={()=>{onReconnect?.();setRetry(value=>value+1);}}>Try connecting again</button><button type="button" onClick={onSignOut}>Sign out</button></section>;
   if (officeEntry || (!error && operators?.length===0))
     return <CompanyOffice session={session}
       renderOwnerTools={carrierEntry ? operator=><Workspace key={operator.id} operator={operator} userId={session.user.id}/> : undefined}/>;
-  if (!error && operators === null) return <OpeningWorkspace />;
-  if (error) return <section className={styles.notice}><p role="alert">Could not verify your operator access.</p>
+  if (!error && availableOperators === null) return <OpeningWorkspace />;
+  if (error&&!cachedWorkspace) return <section className={styles.notice}><p role="alert">Could not verify your operator access.</p>
     <button type="button" onClick={()=>setRetry(v=>v+1)}>Check access again</button></section>;
-  const operator = operators.find(o=>o.id===selected);
-  const workspacePicker = operators.length > 1 && (
+  const chosen=chooseOperatorWorkspace({userId:session.user.id,operators:availableOperators},{requestedId:selected});
+  const operator = availableOperators?.find(o=>o.id===chosen);
+  const workspacePicker = availableOperators?.length > 1 && (
         <label className={styles.select}>
           Workspace
-          <select value={selected} onChange={(e) => { dismissNotice(); setSelected(e.target.value); }}>
-            {operators.map((o) => (
+          <select value={chosen} onChange={(e) => { dismissNotice(); setSelected(e.target.value); }}>
+            {availableOperators.map((o) => (
               <option key={o.id} value={o.id}>
                 {o.company_name} · {o.driver_name}
               </option>
@@ -923,9 +925,9 @@ function Membership({ session, carrierEntry, returningFromEmail, onSignOut, onRe
           </select>
         </label>
       );
-  return operator && <Step3Workspace key={operator.id} operator={operator} session={session} operators={operators} workspacePicker={workspacePicker} onSignOut={onSignOut}
+  return operator && <OperatorLocalWorkspace key={operator.id} operator={operator} session={session} operators={availableOperators} workspacePicker={workspacePicker} onSignOut={onSignOut}
     openNotice={openNotice} onNoticeOpened={clearNoticeLink} onDismissNotice={dismissNotice} offlineStatus={offlineStatus}
-    onOpenSaved={savedMembership?.operators.length?()=>setShowSaved(true):undefined}/>;
+    onAccessDenied={()=>{accessRevision.current++;revokeSavedUser(session.user.id);setSavedMembership(null);setOperators(null);setShowSaved(false);setError(true);}}/>;
 
 }
 

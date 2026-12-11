@@ -1,6 +1,8 @@
 'use client';
 import React, {createContext, useContext, useEffect, useMemo, useSyncExternalStore} from 'react';
 import {arrivalQueue} from './pendingStopArrivals.js';
+import {getOperatorWorkflowQueue} from './operatorWorkflowQueue.js';
+import {workflowArrivalQueue} from './operatorWorkflowArrivals.js';
 import {stopArrivalTime} from './stopGuide.js';
 
 const ArrivalContext = createContext(null);
@@ -20,9 +22,9 @@ export function usePendingStop(loadId, stopKey) {
 }
 
 export function PendingArrivalProvider({userId, operatorId, enabled, client, children}) {
-  const queue = useMemo(() => enabled && userId && operatorId ? arrivalQueue({
+  const queue = useMemo(() => enabled && userId && operatorId ? (getOperatorWorkflowQueue(client)?workflowArrivalQueue(getOperatorWorkflowQueue(client)):arrivalQueue({
     userId, operatorId, client, storage:() => window.localStorage, online:() => window.navigator.onLine !== false,
-  }) : null, [userId, operatorId, enabled, client]);
+  })) : null, [userId, operatorId, enabled, client]);
   useEffect(() => {
     if (!queue) return;
     queue.start();
@@ -49,7 +51,7 @@ export function PendingArrivalStatus() {
   const entries = useSyncExternalStore(queue?.subscribe || subscribe, queue?.snapshot || snapshot, snapshot);
   const waiting = Object.values(entries).filter(e => e.state === 'local' || e.state === 'checking');
   const reviews = Object.entries(entries).filter(([,e]) => e.state === 'review');
-  if (!waiting.length && !reviews.length) return null;
+  if (queue?.localFirst || !waiting.length && !reviews.length) return null;
   return <aside aria-label="Arrival updates" data-operator-update-pending={Object.values(entries).some(e => e.durable === false) ? 'true' : undefined}>
     {waiting.length > 0 && <p role="status">{waiting.length} {waiting.length === 1 ? 'arrival awaits' : 'arrivals await'} dispatch confirmation. <button type="button" onClick={() => queue.retry()}>Retry sync</button></p>}
     {reviews.map(([key,entry]) => <div key={key}><p role="status">Arrival reported {stopArrivalTime(entry.reportedAt, Intl.DateTimeFormat().resolvedOptions().timeZone)}. {entry.reason}</p>

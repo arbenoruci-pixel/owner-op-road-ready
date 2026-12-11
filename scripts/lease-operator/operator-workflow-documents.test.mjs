@@ -1,0 +1,198 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {stopDocumentStore,stopDocumentScopeKey,stopDocumentRecovery} from '../../app/operator/pendingStopDocuments.js';
+import {bindOperatorWorkflowQueue,unbindOperatorWorkflowQueue} from '../../app/operator/operatorWorkflowQueue.js';
+import {queueStopDocument,localStopDocuments,mergeStopDocuments,queueStopMail,queuedStopMail,installOperatorDocumentExecutors,changeLocalDocumentCategory,projectOperatorWorkflowDocuments,localPickupMailContext} from '../../app/operator/operatorWorkflowDocuments.js';
+import {driverLoadProgress} from '../../app/operator/driverLoadProgress.js';
+
+function fixture(t,{purpose='pickup'}={}) {
+  const userId=randomUUID(),operatorId=randomUUID(),load={id:randomUUID(),operator_id:operatorId,load_number:'OFFLINE-TEST'},
+    stop={key:purpose==='pickup'?'pickup-1':'delivery-1',kind:purpose,terminalRules:{sendDocument:true}};
+  const scope={userId,operatorId,loadId:load.id,stopKey:stop.key,purpose};
+  const rows=new Map(),entries=[],handlers=new Map(),original={put:stopDocumentStore.put,list:stopDocumentStore.list,touch:stopDocumentStore.touch};
+  const state={failStorage:false,mailStatus:'ready',mailRecipient:'broker@example.test',mailCc:'driver@example.test',
+    uploads:[],sends:[],documents:new Map(),accepted:null,dropUpload:false,dropMail:false};
+  stopDocumentStore.put=async(input,row)=>{
+    if(state.failStorage)throw Error('Storage full');
+    const saved={...row,durable:true};rows.set(stopDocumentScopeKey(input)+':'+row.id,saved);return {...saved};
+  };
+  stopDocumentStore.list=async input=>[...rows].filter(([key])=>key.startsWith(stopDocumentScopeKey(input)+':')).map(([,row])=>({...row}));
+  stopDocumentStore.touch=async(input,ids)=>{
+    for(const id of ids){const row=rows.get(stopDocumentScopeKey(input)+':'+id);if(row?.synced)row.lastUsedAt=Date.now();}
+  };
+  const queue={scope,entries:()=>entries,snapshot:()=>({entries,ready:true}),forStop:(loadId,stopKey)=>entries.filter(op=>op.loadId===loadId&&op.stopKey===stopKey),
+    async enqueue(input){
+      const requestId=input.requestId||randomUUID(),prior=entries.find(op=>op.requestId===requestId);
+      if(prior)return prior;
+      const operation={...input,requestId,id:requestId,state:'pending',occurredAt:new Date().toISOString()};entries.push(operation);return operation;
+    },
+    register(kind,execute,options){handlers.set(kind,{execute,...options});return()=>handlers.delete(kind);},
+  };
+  const client={auth:{getSession:async()=>({data:{session:{user:{id:userId}}}})},rpc:async(name,args)=>{
+    if(name==='rr_pickup_attachment_file') {
+      state.uploads.push({...args});
+      if(!state.documents.has(args.p_request_id))state.documents.set(args.p_request_id,{
+        id:randomUUID(),load_id:load.id,kind:args.p_kind==='bol'?'bol':'supporting',attachment_kind:args.p_kind,
+        file_name:args.p_file_name,mime_type:args.p_mime,byte_size:Buffer.from(args.p_base64,'base64').length,
+        sha256:args.p_sha256,is_ready:true,operator_visible:true,
+      });
+      if(state.dropUpload){state.dropUpload=false;throw Error('Connection disappeared after upload commit');}
+      return {data:state.documents.get(args.p_request_id)};
+    }
+    if(name==='rr_pickup_mail_status')return {data:state.accepted||{status:state.mailStatus,recipient:state.mailRecipient,cc:state.mailCc,loadNumber:load.load_number,sentParts:0}};
+    if(name==='rr_pickup_attachment_reclassify') {
+      const document=[...state.documents.values()].find(doc=>doc.id===args.p_document_id);
+      assert.ok(document);Object.assign(document,{attachment_kind:args.p_kind,kind:args.p_kind==='bol'?'bol':'supporting'});return {data:{...document}};
+    }
+    throw Error('Unexpected test RPC: '+name);
+  },functions:{invoke:async(name,{body})=>{
+    if(name==='rr-pickup-packet') {
+      state.sends.push({name,body});state.accepted={status:'accepted',recipient:body.recipient,cc:body.cc,documentIds:body.documentIds,sentParts:1,parts:1};
+      if(state.dropMail){state.dropMail=false;throw Error('Email receipt was lost');}
+      return {data:state.accepted};
+    }
+    if(name==='rr-arrival-pod-mail') {
+      if(body.statusOnly)return {data:{recipient:body.recipient,status:state.accepted?'accepted':'ready'}};
+      state.sends.push({name,body});state.accepted={status:'accepted'};return {data:{recipient:body.recipient,status:'accepted'}};
+    }
+    throw Error('Unexpected test function: '+name);
+  }}};
+  const requestApi=async(_client,path,file,headers)=>{
+    assert.equal(path,'pod/save-assigned');state.uploads.push({id:headers['X-Request-Id'],file});
+    return {documentId:randomUUID(),loadId:load.id,stopKey:stop.key,review_status:'PENDING'};
+  };
+  bindOperatorWorkflowQueue(client,queue);
+  const uninstall=installOperatorDocumentExecutors(queue,{client,requestApi});
+  t.after(()=>{uninstall();unbindOperatorWorkflowQueue(client,queue);Object.assign(stopDocumentStore,original);});
+  async function acknowledge(operation){
+    const handler=handlers.get(operation.kind),result=await handler.execute(operation,{client,scope,queue});
+    operation.result=result;operation.state='confirmed';await handler.confirmed?.(operation,result,{client,scope,queue});return result;
+  }
+  return {client,scope,load,stop,queue,entries,handlers,state,rows,acknowledge};
+}
+const original=()=>new File(['%PDF-1.4\nreviewed original bytes\n%%EOF'],'signed-original.pdf',{type:'application/pdf',lastModified:123});
+
+test('offline photo save commits exact bytes before a command and remains reviewable across a new read',async t=>{
+  const f=fixture(t),file=original(),id=randomUUID();
+  const doc=await queueStopDocument(f.client,f.scope,{id,file,category:'bol',ready:true});
+  assert.equal(doc.id,id);assert.equal(doc.pendingSync,true);assert.equal(doc.is_ready,true);assert.equal(doc.serverId,null);
+  assert.equal(f.state.uploads.length,0);assert.equal(f.entries.length,1);
+  const [reopened]=await localStopDocuments(f.client,f.load,f.stop,'pickup');
+  assert.equal(reopened.id,id);assert.equal(await reopened.file.text(),await file.text());assert.equal(reopened.file.name,file.name);
+  assert.equal(stopDocumentRecovery(await stopDocumentStore.list(f.scope)).hasPending,false,'a committed file is ready for the ordinary review step');
+  assert.equal((await localStopDocuments(f.client,{...f.load,id:randomUUID()},f.stop,'pickup')).length,0);
+});
+
+test('storage failure cannot create a queued save or a completed file',async t=>{
+  const f=fixture(t);f.state.failStorage=true;
+  await assert.rejects(queueStopDocument(f.client,f.scope,{id:randomUUID(),file:original(),category:'bol',ready:true}),/Storage full/);
+  assert.equal(f.entries.length,0);assert.equal(f.state.uploads.length,0);
+});
+
+test('cached pickup routing becomes reviewable after local loading while all other unavailable reasons stay intact',t=>{
+  const f=fixture(t),mail={status:'unavailable',reason:'Confirm loading first.',recipient:f.state.mailRecipient,cc:f.state.mailCc,loadNumber:f.load.load_number};
+  assert.equal(localPickupMailContext(f.client,mail).status,'unavailable');
+  const local=localPickupMailContext(f.client,mail,{handled:true});
+  assert.equal(local.status,'ready');assert.equal(local.localEligibility,true);assert.equal(local.recipient,mail.recipient);
+  assert.equal(localPickupMailContext(f.client,{...mail,reason:'Broker email disabled.'},{handled:true}).status,'unavailable');
+  assert.equal(localPickupMailContext(f.client,{...mail,status:'review'},{handled:true}).status,'review');
+  assert.equal(localPickupMailContext(f.client,{...mail,cc:''},{handled:true}).status,'unavailable');
+  assert.equal(localPickupMailContext({},mail,{handled:true}).status,'unavailable');
+  assert.equal(mail.status,'unavailable','the cached server observation itself remains unchanged');
+});
+
+test('lost upload acknowledgement retries the original request and keeps offline originals after confirmation',async t=>{
+  const f=fixture(t),file=original(),id=randomUUID();
+  await queueStopDocument(f.client,f.scope,{id,file,category:'bol',ready:true});
+  f.state.dropUpload=true;
+  await assert.rejects(f.acknowledge(f.entries[0]),/Connection disappeared/);
+  assert.equal(f.entries[0].state,'pending');assert.equal((await stopDocumentStore.list(f.scope))[0].synced,undefined);
+  const receipt=await f.acknowledge(f.entries[0]);
+  assert.equal(f.state.documents.size,1);assert.deepEqual(f.state.uploads.map(call=>call.p_request_id),[id,id]);
+  assert.equal(f.state.uploads[0].p_base64,f.state.uploads[1].p_base64);
+  const [doc]=await localStopDocuments(f.client,f.load,f.stop,'pickup');
+  assert.equal(doc.id,id);assert.equal(doc.serverId,receipt.id);assert.equal(doc.pendingSync,false);
+  assert.equal(await doc.file.text(),await file.text());
+  assert.deepEqual(mergeStopDocuments([receipt],[doc]).map(item=>item.id),[id],'server IDs do not duplicate a reviewed local original');
+});
+
+test('a partial server document receipt cannot release the queued email or discard the saved original',async t=>{
+  const f=fixture(t),file=original(),doc=await queueStopDocument(f.client,f.scope,{id:randomUUID(),file,category:'bol',ready:true});
+  const rpc=f.client.rpc;f.client.rpc=async(name,args)=>{
+    const response=await rpc(name,args);
+    return name==='rr_pickup_attachment_file'?{...response,data:{...response.data,is_ready:false}}:response;
+  };
+  await assert.rejects(f.acknowledge(f.entries[0]),/complete server copy/);
+  assert.equal(f.entries[0].state,'pending');assert.equal(f.state.sends.length,0);
+  const [saved]=await localStopDocuments(f.client,f.load,f.stop,'pickup');
+  assert.equal(saved.id,doc.id);assert.equal(await saved.file.text(),await file.text());assert.equal(saved.pendingSync,true);
+});
+
+test('a workspace switch stops late document replay and retains unconfirmed originals',async t=>{
+  const f=fixture(t),doc=await queueStopDocument(f.client,f.scope,{id:randomUUID(),file:original(),category:'bol',ready:true});
+  const handler=f.handlers.get('document'),inactive={isCurrent:async()=>false};
+  await assert.rejects(handler.execute(f.entries[0],inactive),/no longer active/);assert.equal(f.state.uploads.length,0);
+  await assert.rejects(handler.confirmed(f.entries[0],{id:randomUUID(),load_id:f.load.id},inactive),/no longer active/);
+  const [saved]=await localStopDocuments(f.client,f.load,f.stop,'pickup');
+  assert.equal(saved.id,doc.id);assert.equal(saved.pendingSync,true);
+});
+
+test('reviewed pickup send uses acknowledged server IDs, reconciles lost email receipt and never claims acceptance while queued',async t=>{
+  const f=fixture(t),doc=await queueStopDocument(f.client,f.scope,{id:randomUUID(),file:original(),category:'bol',ready:true});
+  const review={status:'ready',recipient:f.state.mailRecipient,cc:f.state.mailCc,loadNumber:f.load.load_number};
+  const queued=await queueStopMail(f.client,{load:f.load,stop:f.stop,purpose:'pickup',files:[doc],review});
+  assert.equal(queued.status,'queued');assert.equal(queued.sentParts,0);assert.equal(f.state.sends.length,0);
+  assert.deepEqual(f.entries[1].dependencies,[doc.id]);
+  const acknowledged=await f.acknowledge(f.entries[0]);f.state.dropMail=true;
+  const receipt=await f.acknowledge(f.entries[1]);
+  assert.equal(receipt.status,'accepted');assert.deepEqual(receipt.documentIds,[doc.id]);assert.deepEqual(receipt.serverDocumentIds,[acknowledged.id]);
+  assert.deepEqual(f.state.sends[0].body.documentIds,[acknowledged.id]);assert.equal(f.state.sends.length,1);
+  assert.equal(queuedStopMail(f.client,f.load.id,f.stop.key,'pickup').status,'accepted');
+  await f.handlers.get('send').execute(f.entries[1]);assert.equal(f.state.sends.length,1,'an acknowledged packet is not sent twice');
+});
+
+test('changed broker routing holds a queued packet and uncertain server status remains retryable',async t=>{
+  const f=fixture(t),doc=await queueStopDocument(f.client,f.scope,{id:randomUUID(),file:original(),category:'bol',ready:true});
+  await queueStopMail(f.client,{load:f.load,stop:f.stop,purpose:'pickup',files:[doc],review:{status:'ready',recipient:f.state.mailRecipient,cc:f.state.mailCc}});
+  await f.acknowledge(f.entries[0]);f.state.mailRecipient='changed@example.test';
+  await assert.rejects(f.acknowledge(f.entries[1]),error=>error.reviewRequired===true&&/email changed/.test(error.message));
+  assert.equal(f.state.sends.length,0);
+  f.state.mailStatus='unknown';
+  await assert.rejects(f.acknowledge(f.entries[1]),error=>!error.reviewRequired&&/confirm/.test(error.message));
+  assert.equal(f.state.sends.length,0);
+});
+
+test('delivery originals enter the same durable queue and only real provider acceptance becomes an accepted receipt',async t=>{
+  const f=fixture(t,{purpose:'delivery'}),doc=await queueStopDocument(f.client,f.scope,{id:randomUUID(),file:original(),category:'pod',ready:true});
+  const saved=await queueStopMail(f.client,{load:f.load,stop:f.stop,purpose:'delivery',files:[doc],recipient:f.state.mailRecipient});
+  assert.equal(saved.status,'queued');
+  const upload=await f.acknowledge(f.entries[0]);assert.notEqual(upload.id,doc.id);
+  const receipt=await f.acknowledge(f.entries[1]);assert.equal(receipt.status,'accepted');
+  assert.deepEqual(f.state.sends[0].body.documentIds,[upload.id]);assert.equal(f.state.sends.length,1);
+  assert.equal((await localStopDocuments(f.client,f.load,f.stop,'delivery'))[0].file.name,'signed-original.pdf');
+});
+
+test('locally completed delivery keeps its POD in the ordinary itinerary without inventing office or email receipts',async t=>{
+  const f=fixture(t,{purpose:'delivery'}),doc=await queueStopDocument(f.client,f.scope,{id:randomUUID(),file:original(),category:'pod',ready:true});
+  const route=await projectOperatorWorkflowDocuments(f.client,f.load.id,[{...f.stop,terminalWorkflow:true,doneAt:'2026-12-11T18:00:00Z',pods:[]}]);
+  assert.equal(route[0].pods[0].id,doc.id);assert.equal(route[0].pods[0].pendingSync,true);
+  assert.equal(route[0].pods[0].original,true);assert.equal(route[0].pods[0].officeNotice,undefined);
+  assert.equal(route[0].pods[0].emailAccepted,undefined);assert.equal(await route[0].pods[0].localDocument.file.text(),await doc.file.text());
+  const progress=driverLoadProgress({...f.load,load_type:'FREIGHT',status:'assigned',billing_channel:'FIRSTLINE_FACTORED'},route);
+  assert.equal(progress.finished,true);assert.deepEqual(progress.issues,[]);
+  const result=await f.acknowledge(f.entries[0]);
+  const reconciled=await projectOperatorWorkflowDocuments(f.client,f.load.id,[{...f.stop,pods:[{id:result.id,original:true,rejected:true}]}]);
+  assert.equal(reconciled[0].pods.length,1);assert.equal(reconciled[0].pods[0].rejected,true,'a real office rejection survives local projection');
+});
+
+test('an offline file type change follows its original upload and preserves the reviewed local ID',async t=>{
+  const f=fixture(t),doc=await queueStopDocument(f.client,f.scope,{id:randomUUID(),file:original(),category:'cargo',ready:true});
+  const changed=await changeLocalDocumentCategory(f.client,f.load,f.stop,doc,'bol');
+  assert.equal(changed.id,doc.id);assert.equal(changed.kind,'bol');
+  assert.equal(f.entries[0].payload.category,'cargo');assert.equal(f.entries[1].payload.mode,'reclassify');
+  await f.acknowledge(f.entries[0]);await f.acknowledge(f.entries[1]);
+  await queueStopMail(f.client,{load:f.load,stop:f.stop,purpose:'pickup',files:[changed],review:{status:'ready',recipient:f.state.mailRecipient,cc:f.state.mailCc}});
+  const receipt=await f.acknowledge(f.entries[2]);assert.equal(receipt.status,'accepted');
+  assert.equal(f.state.sends.length,1);
+});

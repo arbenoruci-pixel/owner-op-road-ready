@@ -1,5 +1,16 @@
 import {registerOperatorWorker} from './loadAlerts.js';
 
+let preparedModules;
+async function prepareOperatorModules(){
+  if(typeof window==='undefined')return;
+  if(!preparedModules)preparedModules=Promise.all([
+    import('./DriverPay.jsx'),import('./OwnPay.jsx'),import('./OperatorWallet.jsx'),import('./Step3Truck.jsx'),
+    import('./LegacyHistory.jsx'),import('roadready-pod-scanner'),import('pdf-lib'),import('pdfjs-dist/build/pdf.mjs'),
+  ]).catch(error=>{preparedModules=null;throw error;});
+  await preparedModules;
+  void import('./docAligner.js').then(module=>module.prepareDocAlignerAssets()).catch(()=>{});
+}
+
 function shellAsset(value,origin) {
   try {
     const url = new URL(value,origin);
@@ -40,6 +51,7 @@ export function watchOperatorOfflineShell({build,onStatus=()=>{},win=window,doc=
       registration = await registerOperatorWorker();
       const worker = registration.active;
       if (!worker) throw new Error('The offline app is still preparing.');
+      if(win.navigator.onLine!==false)await prepareOperatorModules();
       const assets = operatorShellAssets(win), key = assets.join('\n');
       const status = await operatorShellMessage(worker,{type:'RR_OPERATOR_OFFLINE_STATUS',build},5000);
       if (status.ready && (key === previousKey || win.navigator.onLine === false)) {
