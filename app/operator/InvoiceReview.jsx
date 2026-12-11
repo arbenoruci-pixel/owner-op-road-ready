@@ -11,7 +11,7 @@ import FirstLineDelivery,{deliveryTone} from './FirstLineDelivery.jsx';
 import InvoiceWizard,{RateEvidence} from './InvoiceWizard.jsx';
 import SavedInvoiceActions from './SavedInvoiceActions.jsx';
 import {invoiceReview,withOfficeBilling} from './officeInvoices.js';
-import {invoiceSteps,invoiceDay,completedDeliveryDay,finalProofsMatch} from './invoiceSteps.js';
+import {invoiceSteps,invoiceDay,completedDeliveryDay,finalProofsMatch,oneTapInvoiceReady} from './invoiceSteps.js';
 import css from './invoiceReview.module.css';
 
 const detailFields='id,operator_id,status,gross_cents,broker_name,load_number,billing_channel,load_type,actual_delivery_date,final_pod_id,pickup_address,delivery_address,cancelled_at';
@@ -163,7 +163,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
       throw Error('Review the latest delivery and billing details.');
     await finalize(client);
   }
-  async function save(run,approval=null){
+  async function save(run,approval=null,successMessage=''){
     if(lock.current||!work)return;
     lock.current=true;setBusy(true);setError('');
     let saved=false;
@@ -174,7 +174,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
       await run(client);
       saved=true;
       if(approval&&date&&date<=maxDay)await finishApproved(approval);
-      onRefresh();
+      onRefresh(successMessage);
     }catch(e){
       if(saved)onRefresh('Approval saved. '+(e.message||'Check the delivery date to finish the invoice.'));
       else setError(e.message||'Refresh and check the last decision.');
@@ -183,7 +183,8 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
   const proofsReady=work&&finalProofsMatch(draft,load,route);
   const canFinish=proofsReady&&rate;
   const completeWithRate=needsRate&&proofsReady&&suggestedDay&&suggestedDay<=maxDay;
-  const completeWithPod=work&&rate&&ratecon&&suggestedDay&&suggestedDay<=maxDay&&model.finalNeeded&&model.pending===1&&verifiedCount===total-1;
+  const completeWithPod=work&&ratecon&&oneTapInvoiceReady(model,suggestedDay)&&suggestedDay<=maxDay;
+  const oneTapPod=completeWithPod?model.nextFile:null;
   function deliveryField(combined){
     return <div className={css.finish}>
       <label>Actual delivery date<input ref={dateField} type="date" required max={maxDay} value={date} disabled={busy} onChange={e=>setDate(e.target.value)}/></label>
@@ -197,6 +198,18 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
       if(await rpc(c,'rr_company_confirm_rate',{p_load_id:load.id,p_document_id:ratecon.id,p_sha256:ratecon.sha256,p_gross_cents:load.gross_cents,p_total:total})!==true)
         throw Error('Refresh the invoice to check whether the rate was verified.');
     },completeWithRate?{}:null);
+  }
+  async function approveOneTapPod(){
+    const doc=oneTapPod;
+    if(lock.current||!doc||file?.shownId!==doc.document_id||file?.corrected||!date||date>maxDay)return;
+    // The exact original has been opened and verified in this preview.
+    // The server independently checks its hash and the carrier's authority.
+    setFile(null);
+    return save(async c=>{
+      const linked=await rpc(c,'rr_company_confirm_pod',{p_load_id:load.id,p_document_id:doc.document_id,
+        p_sha256:doc.sha256,p_delivery:1,p_total:1,p_previous_document_id:null});
+      if(linked!==true)throw Error('The POD approval was not confirmed. Refresh this load and check the original.');
+    },{delivery:1,id:doc.document_id},'Signed POD approved. Delivery confirmed. Invoice ready to prepare.');
   }
   const approvalDisabled=busy||!read||conflict||!(load?.gross_cents>0)||Boolean(completeWithRate&&(!date||date>maxDay));
   const reviewNext=work&&ratecon&&!duplicateRates&&rate&&model.nextFile&&onOpenOriginal;
@@ -240,7 +253,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
       {uploadStage==='PDF selected'?'Not saved yet. Review the PDF, then tap Attach rate con.':uploadStage}
     </div>}
     {reviewNext?<button type="button" className={css.primary} disabled={busy}
-      onClick={()=>nextPod.current?.click()}>{model.hint}<span aria-hidden="true"> ›</span></button>:
+      onClick={()=>nextPod.current?.click()}>{completeWithPod?'Review signed POD & approve':model.hint}<span aria-hidden="true"> ›</span></button>:
       canFinish?<button type="button" className={css.primary} disabled={busy}
         onClick={()=>{dateField.current?.scrollIntoView({block:'center'});dateField.current?.focus();}}>Review delivery date</button>:
       !needsRate&&!uncertain&&!recorded&&!filed&&!blocked&&load&&!(work&&!ratecon&&uploadStage)&&<div className={css.notice}>{!safe?'Check the broker, load and delivery count before continuing.':
@@ -266,7 +279,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     <div className={css.proofs}><b>{recorded?'Delivery files':'Signed PODs'}</b><small>{recorded?(draft.notifications||[]).length+((draft.notifications||[]).length===1?' file':' files'):
         total?verifiedCount+' of '+total+' verified':'Check delivery count'}</small></div>
     {!recorded&&total>0&&<div className={css.track} aria-hidden="true">{groups.filter(g=>g.delivery).map(g=><i key={g.delivery} data-ok={g.verified}/>)}</div>}
-    {!recorded&&!filed&&model.pending>0&&<small data-tone="amber">{model.pending} {model.pending===1?'file needs':'files need'} review before sending. Open each POD, then close the preview to approve or reject it.</small>}
+    {!recorded&&!filed&&model.pending>0&&<small data-tone="amber">{completeWithPod?'Open the signed POD, check the signature, then approve it inside the preview.':`${model.pending} ${model.pending===1?'file needs':'files need'} review before sending. Open each POD, then approve or reject it.`}</small>}
     {groups.map(g=><div key={g.delivery||'unfiled'} className={css.group}>
       <div className={css.line}><Marker checked={g.verified&&!recorded}>{g.delivery||'?'}</Marker>
         <div><b>{g.delivery?'Delivery '+g.delivery:'Unassigned files'}{g.final&&total>1?' · Final':''}</b>
@@ -285,8 +298,9 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
             <span>{doc.addendum?'Correction':doc.review_status==='REJECTED'?'Rejected':open?'Reopen':'Open'} ›</span>
           </button>}
           {open&&<small className={css.filename}>{doc.file_name}</small>}
-          {work&&open&&pending&&(!seen.has(id)?
-            <button type="button" onClick={e=>show(e,doc,false,true)}>Check original before approval</button>:
+          {work&&open&&pending&&(oneTapPod?.document_id===id
+            ? <small>Approve the signed POD inside its preview. Reopen the file above to finish.</small>
+            : !seen.has(id)?<button type="button" onClick={e=>show(e,doc,false,true)}>Check original before approval</button>:
             <FileDecision doc={doc} group={g} model={model} draft={draft} busy={busy} save={save} completion={completeWithPod&&deliveryField(true)}/>)}
           {work&&doc.verified_for_billing&&!doc.assigned&&!doc.addendum&&coverageAction?.(doc)}
           {doc.addendum&&<small>Post-billing correction</small>}
@@ -302,11 +316,25 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     {!recorded&&!filed&&Boolean(children)&&<details className={css.more}><summary>Draft &amp; review details</summary>
       {(rate||preview)?children:<small>Confirm the rate to preview the invoice amount.</small>}{(draft.blocking_reasons||[]).map(r=><p key={r}>{r}</p>)}</details>}
     </>}
-    {file&&<CompanyDocumentViewer {...file}
-      reviewAction={needsRate&&file.shownId===ratecon.id&&!conflict&&
+    {file&&<CompanyDocumentViewer key={file.shownId+'-'+(file.corrected?'corrected':'original')} {...file}
+      reviewAction={needsRate&&file.shownId===ratecon.id&&!conflict?
         <button type="button" disabled={approvalDisabled} onClick={approveRate}>
           {read?'Approve rate con · '+usd(load.gross_cents):'Reading rate…'}{completeWithRate&&date?' · '+date:''}
-        </button>}
+        </button>
+        :oneTapPod?.document_id===file.shownId&&work?
+          file.corrected&&file.original?
+            <button type="button" onClick={()=>{
+              setSeen(previous=>new Set([...previous,file.shownId]));
+              setFile(previous=>({...previous,file:previous.original,corrected:false,source:null}));
+            }}>Show signed original to approve</button>
+            :!file.corrected?<div className={css.viewerApproval}>
+              <label>Actual delivery date
+                <input type="date" value={date} max={maxDay} onChange={event=>setDate(event.target.value)}/>
+              </label>
+              <button type="button" disabled={busy||!date||date>maxDay} onClick={approveOneTapPod}>
+                {busy?'Confirming POD…':'Approve signed POD & prepare invoice'}
+              </button>
+            </div>:null:null}
       onChange={()=>setDirty(true)} onClose={()=>{
       setFile(null);if(dirty){bump(v=>v+1);setDirty(false);}
       requestAnimationFrame(()=>{

@@ -78,3 +78,15 @@ export function finalProofsMatch(draft,load,route){
     Boolean(load.final_pod_id)&&draft.deliveries.covered.some(s=>s.delivery===model.total&&s.document_id===load.final_pod_id)&&
     !route.some(s=>s.terminalWorkflow&&!s.doneAt);
 }
+
+/**
+ * A simple owner-reviewed one-delivery invoice may be approved directly
+ * inside the verified original viewer. Missing delivery completion, extra
+ * pending files or conflicting stop counts always retain the full review.
+ */
+export function oneTapInvoiceReady(model,confirmedDay){
+  return Boolean(model?.total===1&&!model?.conflict&&model?.rate&&
+    model?.finalNeeded&&model?.pending===1&&model?.verifiedCount===0&&
+    model?.nextFile?.number===1&&model?.nextFile?.review_status==='PENDING'&&
+    /^\d{4}-\d{2}-\d{2}$/.test(confirmedDay||''));
+}
