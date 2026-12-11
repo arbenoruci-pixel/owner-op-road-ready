@@ -11,6 +11,8 @@ import {buildPodScanPdf} from './podScanPdf.js';
 import {buildPickupScanParts, preparePickupFiles} from './pickupBol.js';
 import {rememberReceiptPhotos,rememberReceiptPhotoSource} from './maintenanceReceiptPhotos.js';
 import {prepareReviewedPod, uploadReviewedPod} from './podUpload.js';
+import {stopDocumentStore} from './pendingStopDocuments.js';
+import {readScannerCaptureMode,rememberScannerCaptureMode,restoredScannerDraft,scannerPageWarnings} from './scannerReview.js';
 import css from './podScanner.module.css';
 
 export async function prepareReceiptImage(file) {
@@ -59,8 +61,15 @@ function scannedPage(original, result, corners, rotation, smallPrintReview) {
   };
 }
 
-export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel, purpose = 'pod', continuousBol = false, brokerRecipient = ''}) {
+export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel, purpose = 'pod', continuousBol = false, brokerRecipient = '', draftScope = null}) {
   const receipt = purpose === 'maintenance';
+  const recoverable = Boolean(draftScope) && !receipt;
+  const [captureMode,setCaptureMode] = useState(readScannerCaptureMode);
+  const [draftReady,setDraftReady] = useState(!recoverable);
+  const [draftState,setDraftState] = useState(recoverable?'loading':'off');
+  const [draftError,setDraftError] = useState('');
+  const [recoveryRevision,setRecoveryRevision] = useState(0);
+  const draftClosing = useRef(false), draftSequence = useRef(0);
   const bol = purpose === 'bol';
   const continuous = bol && continuousBol;
   const pageLimit = receipt || bol ? MAX_PHOTO_PAGES : MAX_POD_PHOTO_PAGES;
@@ -75,6 +84,9 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   const working = useRef(false);
   const submitting = useRef(false);
   const reviewedPdf = useRef(null);
+  const uploadBatch = useRef(null), uploadBatchPages = useRef(null);
+  const acknowledgedUpload = useRef(false), acknowledgedContinue = useRef(false);
+  const [serverAcked,setServerAcked] = useState(false);
   const lastCameraScene = useRef(null);
   const [pages, setPages] = useState([]);
   const [selected, setSelected] = useState(0);
@@ -84,12 +96,76 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   const hasWaiting = waiting.length > 0;
   const failedPhoto = waiting[failedIndex];
   const [replaceIndex, setReplaceIndex] = useState(null);
-  const [view, setView] = useState('camera');
+  const [view, setView] = useState(recoverable?'recovery':'camera');
   const [crop, setCrop] = useState(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const current = pages[selected];
   const replacing = replaceIndex !== null;
+
+  async function persistDraft(nextPages=pages,nextWaiting=waiting,nextSelected=selected,nextFailed=failedIndex,nextReplace=replaceIndex) {
+    if (!recoverable || draftClosing.current) return;
+    if (uploadBatch.current && uploadBatchPages.current!==nextPages) {uploadBatch.current=null;uploadBatchPages.current=null;}
+    const sequence=++draftSequence.current;
+    if (mounted.current) {setDraftState('saving');setDraftError('');}
+    try {
+      if (nextPages.length || nextWaiting.length) await stopDocumentStore.saveDraft(draftScope,{
+        pages:nextPages,waiting:nextWaiting,selected:nextSelected,failedIndex:nextFailed,replaceIndex:nextReplace,uploadBatch:uploadBatch.current,
+      });
+      else await stopDocumentStore.removeDraft(draftScope);
+      if (mounted.current && sequence===draftSequence.current) setDraftState('saved');
+    } catch (cause) {
+      if (mounted.current && sequence===draftSequence.current) {
+        setDraftState('error');setDraftError(cause.message || 'This scan could not be saved on this phone. Keep the scanner open and retry.');
+      }
+      throw cause;
+    }
+  }
+
+  useEffect(()=>{
+    if (!recoverable) return;
+    let active=true;
+    setDraftReady(false);setDraftState('loading');setDraftError('');
+    void stopDocumentStore.readDraft(draftScope).then(value=>{
+      if (!active) return;
+      const recovered=restoredScannerDraft(value);
+      if (recovered) {
+        setPages(recovered.pages);setWaiting(recovered.waiting);setSelected(recovered.selected);
+        if (recovered.uploadBatch) {
+          uploadBatch.current=recovered.uploadBatch;uploadBatchPages.current=recovered.pages;
+          reviewedPdf.current=continuous ? {pages:recovered.pages,parts:recovered.uploadBatch.parts} :
+            {pages:recovered.pages,ready:true,promise:Promise.resolve(recovered.uploadBatch.parts[0].file)};
+        }
+        setFailedIndex(recovered.failedIndex);setReplaceIndex(recovered.replaceIndex);
+        setView(recovered.pages.length || recovered.waiting.length ? 'pages' : 'camera');
+      } else setView('camera');
+      setDraftReady(true);setDraftState('saved');
+    }).catch(cause=>{if(active){setDraftState('error');setDraftError(cause.message || 'Could not recover this scan. Try again.');setView('recovery');}});
+    return()=>{active=false;};
+  },[recoveryRevision]);
+
+  useEffect(()=>{
+    if (!recoverable || !draftReady || busy || working.current || acknowledgedUpload.current || draftClosing.current) return;
+    void persistDraft().catch(()=>{});
+  },[pages,waiting,selected,failedIndex,replaceIndex,busy,draftReady]);
+
+  async function keepForLater() {
+    if (working.current) return;
+    await run('Saving scan on this phone…',async()=>{
+      await persistDraft();
+      draftClosing.current=true;
+      onCancel();
+    });
+  }
+
+  async function discardDraft() {
+    if (!recoverable) {onCancel();return;}
+    await run('Removing this unfinished scan…',async()=>{
+      draftClosing.current=true;
+      try {await stopDocumentStore.discardDraft(draftScope);onCancel();}
+      catch (cause) {draftClosing.current=false;throw cause;}
+    });
+  }
 
   useEffect(() => {
     if (view === 'camera') void warmLivePageCorners();
@@ -130,10 +206,14 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
 
   function leave() {
     if (submitting.current) return;
+    if (serverAcked) return onCancel();
     if (working.current) {
+      if (recoverable) {setError('Wait for the current page to finish. Its recovery copy stays on this phone.');return;}
       if (window.confirm('Discard this scan and close?')) onCancel();
       return;
     }
+    if (view === 'recovery') return onCancel();
+    if (view === 'contact') return setView('pages');
     if (view === 'discard') return setView('pages');
     if (view === 'import') {
       setView(pages.length && !replacing ? 'pages' : 'camera');
@@ -167,6 +247,11 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     if (!guidedShot) setView('pages');
     setReplaceIndex(null);
     const addedToScan = await run('Preparing page…', async () => {
+      if (recoverable) {
+        // Commit original bytes before image processing or camera navigation.
+        setWaiting(files);setFailedIndex(0);
+        try {await persistDraft(base,files,selected,0,replacing?replaceIndex:null);} catch { /* Keep bytes in memory and show the failed recovery-copy status. */ }
+      }
       const incoming = [];
       for (const [i,file] of batch.entries()) {
         index = i;
@@ -191,13 +276,16 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
       const next = base.slice();
       const at = replacing ? replaceIndex : next.length;
       next.splice(at, replacing ? 1 : 0, ...added);
+      if (recoverable) {
+        try {await persistDraft(next,importing?files.slice(batch.length):[],at,null,null);} catch { /* Originals remain in the current scanner if phone storage fails. */ }
+      }
       lastCameraScene.current = cameraScene;
       setPages(next);
       setSelected(at);
       setReplaceIndex(null);
     });
-    if (importing && mounted.current) {
-      setWaiting(addedToScan ? files.slice(batch.length) : files);
+    if ((importing || recoverable) && mounted.current) {
+      setWaiting(addedToScan ? (importing ? files.slice(batch.length) : []) : files);
       setFailedIndex(addedToScan ? null : index);
     }
     if (guidedShot && mounted.current) setView('pages');
@@ -262,38 +350,73 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
 
   async function savePickupBatch(keepScanning) {
     if (reviewedPdf.current?.pages !== pages) {
-      reviewedPdf.current = {pages, parts:await buildPickupScanParts(pages,loadLabel,buildPodScanPdf)};
+      reviewedPdf.current = {pages, parts:(await buildPickupScanParts(pages,loadLabel,buildPodScanPdf)).map(part=>({...part,id:crypto.randomUUID()}))};
     }
     const batch = reviewedPdf.current;
+    if (recoverable) {
+      uploadBatch.current={kind:purpose,parts:batch.parts};uploadBatchPages.current=batch.pages;
+      // Persist the exact rendered PDF and request ID before the server can accept it.
+      await persistDraft(batch.pages,waiting,selected,failedIndex,null);
+    }
     while (mounted.current && batch.parts.length) {
       const part = batch.parts[0];
-      await onUpload(part.file,keepScanning || batch.parts.length > 1);
+      await onUpload(part.file,keepScanning || batch.parts.length > 1,recoverable?{scannerManagedClose:true,requestId:part.id,onRequestIdChanged:async nextId=>{part.id=nextId;await persistDraft(batch.pages,waiting,selected,failedIndex,null);}}:undefined);
       batch.parts.shift();
-      // Preserve exact bytes for retry and remove only acknowledged pages.
-      if (mounted.current && batch.parts.length) {
-        batch.pages = batch.pages.slice(part.count);
-        setPages(batch.pages); setSelected(0);
+      batch.pages = batch.pages.slice(part.count);
+      if (mounted.current) {setPages(batch.pages);setSelected(0);}
+      if (recoverable && !batch.parts.length) {acknowledgedUpload.current=true;setServerAcked(true);}
+      if (recoverable) {
+        uploadBatch.current=batch.parts.length?{kind:purpose,parts:batch.parts}:null;uploadBatchPages.current=batch.pages;
+        await persistDraft(batch.pages,waiting,0,failedIndex,null);
       }
+      // Preserve exact bytes for retry and remove only acknowledged pages.
     }
   }
 
   async function upload(continueScanning = false) {
     if (working.current) return;
     submitting.current = true;
+    acknowledgedContinue.current=continueScanning;
     try {
-      const saved = await run(submitStatus, () => continuous ? savePickupBatch(continueScanning) : uploadReviewedPod(
+      const saved = await run(submitStatus, async () => {
+        if (!acknowledgedUpload.current) {
+        if (continuous) await savePickupBatch(continueScanning);
+        else await uploadReviewedPod(
         reviewedPdf, pages, signal => buildPodScanPdf(pages, loadLabel, purpose, signal),
-        file => {
+        async file => {
           if (!mounted.current) return;
           if (receipt) rememberReceiptPhotos(file, pages.map(page => {
             rememberReceiptPhotoSource(page.preview,page);
             return page.preview;
           }));
-          return bol ? onUpload(file,continueScanning) : onUpload(file);
+          let options;
+          if (recoverable) {
+            if (!uploadBatch.current || uploadBatchPages.current!==pages) {
+              uploadBatch.current={kind:purpose,parts:[{id:crypto.randomUUID(),file,count:pages.length}]};uploadBatchPages.current=pages;
+            }
+            await persistDraft();
+            options={scannerManagedClose:true,requestId:uploadBatch.current.parts[0].id,onRequestIdChanged:async nextId=>{
+              uploadBatch.current.parts[0].id=nextId;await persistDraft();
+            }};
+          }
+          return bol ? onUpload(file,continueScanning,options) : recoverable ? onUpload(file,false,options) : onUpload(file);
         },
-      ));
+        );
+        if (recoverable) {acknowledgedUpload.current=true;setServerAcked(true);}
+        }
+        if (recoverable) {
+          uploadBatch.current=null;uploadBatchPages.current=null;
+          await persistDraft([],continueScanning?waiting:[],0,continueScanning?failedIndex:null,null);
+        }
+      });
+      if (saved && recoverable && !continueScanning) {
+        draftClosing.current=true;
+        onCancel();
+        return;
+      }
       // Free the last batch only after every page has been acknowledged.
       if (saved && bol && continueScanning && mounted.current) {
+        acknowledgedUpload.current=false;setServerAcked(false);
         reviewedPdf.current = null;
         lastCameraScene.current = null;
         setPages([]);
@@ -308,7 +431,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
 
   const review = view === 'pages' && current;
   const uploading = busy === submitStatus;
-  const flagged = purpose === 'pod' && pages.length > 1
+  const flagged = (recoverable || purpose === 'pod' && pages.length > 1)
     ? pages.flatMap((page, i) => checkPage(page) ? [i] : []) : [];
   const nextFlag = flagged.find(i=>i>selected) ?? flagged[0];
   const canAdd = !hasWaiting && pages.length < pageLimit;
@@ -324,6 +447,8 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     onCancel={event => { event.preventDefault(); leave(); }}>
     {view === 'camera' ? <div className={css.cameraStage} data-live-document>
       <CameraAdapterV3 profile="pod" onCancel={leave} assistCapture={!receipt}
+        showCaptureMode={recoverable} initialCaptureMode={captureMode} holdDurationMs={recoverable?1200:undefined}
+        onCaptureModeChange={mode=>setCaptureMode(rememberScannerCaptureMode(mode))}
         previousCameraScene={pages.length && !replacing ? lastCameraScene.current : null}
         pageCount={pages.length - (replacing ? 1 : 0)}
         maxPages={pageLimit}
@@ -346,7 +471,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     : <div className={css.sheet}>
       <header className={css.header}>
         <div><small>{receipt ? 'Maintenance receipt' : loadLabel ? 'Load ' + loadLabel : bol ? 'Bill of lading' : 'Proof of delivery'}</small>
-          <h2>{review ? 'Page ' + (selected + 1) + ' of ' + pages.length : view === 'import' ? (receipt ? 'Import receipt' : 'Import ' + documentLabel) : scanLabel}</h2></div>
+          <h2>{view==='contact' ? 'Review all '+pages.length+' pages' : review ? 'Page ' + (selected + 1) + ' of ' + pages.length : view === 'import' ? (receipt ? 'Import receipt' : 'Import ' + documentLabel) : scanLabel}</h2></div>
         {review && !uploading && !failedPhoto && <details ref={pageOptions} className={css.reviewMenu}>
           <summary>More</summary>
           <div className={css.menuItems} onClick={() => { if (pageOptions.current) pageOptions.current.open = false; }}>
@@ -360,14 +485,32 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
             <button type="button" disabled={Boolean(busy)} onClick={removePage}>Remove page</button>
           </div>
         </details>}
-        <button type="button" disabled={uploading} onClick={leave}>{view === 'zoom' || view === 'import' ? 'Back' : 'Close'}</button>
+        <button type="button" disabled={uploading || (recoverable && Boolean(busy))} onClick={leave}>{view === 'zoom' || view === 'import' || view==='contact' ? 'Back' : 'Close'}</button>
       </header>
-      {view === 'discard' ? <section className={css.body}>
-        <h3>Discard this scan?</h3><p>Your {unsaved === 1 ? 'page has' : 'pages have'} not been attached.</p>
+      {view === 'recovery' ? <section className={css.body}>
+        <h3>{draftState==='loading'?'Checking for an unfinished scan…':'Your scan needs recovery'}</h3>
+        <p role={draftState==='error'?'alert':'status'}>{draftError || 'Saved pages will reopen here.'}</p>
+        {draftState==='error' && <button type="button" onClick={()=>setRecoveryRevision(value=>value+1)}>Retry recovery</button>}
+      </section> : serverAcked && error ? <section className={css.body}>
+        <h3>Documents saved to load</h3>
+        <p>The upload is confirmed. The recovery copy on this phone still needs cleanup.</p>
+        <p role="alert">{error}</p>
+        <button type="button" disabled={Boolean(busy)} className={css.primary} onClick={()=>upload(acknowledgedContinue.current)}>Retry phone cleanup</button>
+      </section> : view === 'discard' ? <section className={css.body}>
+        <h3>{recoverable?'Keep this scan for later?':'Discard this scan?'}</h3><p>{recoverable ? 'Your '+unsaved+(unsaved===1?' page is':' pages are')+' still awaiting upload.' : 'Your '+(unsaved===1?'page has':'pages have')+' not been attached.'}</p>
         <div className={css.actions}>
           <button type="button" className={css.primary} onClick={() => setView('pages')}>Keep editing</button>
-          <button type="button" onClick={onCancel}>Discard scan</button>
+          {recoverable && <button type="button" disabled={Boolean(busy)} onClick={keepForLater}>Save &amp; close</button>}
+          <button type="button" disabled={Boolean(busy)} onClick={discardDraft}>Discard scan</button>
         </div>
+      </section>
+      : view === 'contact' ? <section className={css.contactSheet} aria-label="All scanned pages">
+        <p>Check the order, edges, and signature before saving. Tap a page to inspect or retake it.</p>
+        <div>{pages.map((page,i)=><button type="button" key={i} onClick={()=>{setSelected(i);setView('pages');}}>
+          <PagePhoto file={page.preview} alt={'Page '+(i+1)}/><strong>Page {i+1}</strong>
+          <small>{scannerPageWarnings(page).length?'Check scan':'Check readability'}</small>
+        </button>)}</div>
+        <button type="button" className={css.primary} onClick={()=>setView('pages')}>Return to page review</button>
       </section>
       : view === 'zoom' ? <div className={css.zoom} tabIndex={0} aria-label="Enlarged page, scroll to inspect">
         <PagePhoto file={current.preview} alt={'Enlarged ' + documentLabel + ' page ' + (selected + 1)}/>
@@ -375,6 +518,11 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
       : <>
         <main className={review ? css.reviewBody : css.body}>
           {review ? <section className={css.review} aria-label="Page review">
+            {recoverable && <div className={css.pageTools}>
+              <strong>{pages.length} {pages.length===1?'page':'pages'}</strong>
+              <button type="button" disabled={Boolean(busy)} onClick={()=>setView('contact')}>Review all</button>
+              <button type="button" disabled={Boolean(busy)} onClick={()=>openCamera(true)}>Retake page {selected+1}</button>
+            </div>}
             <button type="button" className={css.paper} disabled={Boolean(busy)} onClick={() => setView('zoom')} aria-label="Enlarge selected page">
               <PagePhoto file={current.preview} alt={'Scanned ' + documentLabel + ' page ' + (selected + 1)}/>
               {current.hasSuggestedCrop && <svg className={css.suggestedOutline} aria-hidden="true" viewBox={'0 0 '+current.width+' '+current.height}>
@@ -391,7 +539,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
                 onClick={() => { setError(''); setSelected(nextFlag); }}>
                 Check page {nextFlag + 1}{flagged.length > 1 ? ' · ' + flagged.length + ' pages flagged' : ''}
               </button>}
-            {pages.length > 1 && <div className={css.pages} aria-label="Scanned pages">
+            {(pages.length > 1 || recoverable) && <div className={css.pages} aria-label="Scanned pages">
               {pages.map((page, i) => <button type="button" key={i} data-check={flagged.includes(i)||undefined}
                 aria-label={'Select page ' + (i + 1) + (flagged.includes(i) ? ' · Check scan' : '')} aria-pressed={selected === i} disabled={Boolean(busy)} onClick={() => { setError(''); setSelected(i); }}>
                 <PagePhoto file={page.preview}/><span>{i + 1}</span>
@@ -404,6 +552,10 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
           </div>}
           {busy && <p className={css.status} role="status">{busy}</p>}
         </main>
+        {recoverable && draftReady && unsaved>0 && <p className={draftState==='error'?css.error:css.draftStatus} role="status">
+          {draftState==='error' ? draftError : draftState==='saving' ? 'Saving recovery copy on this phone…' : 'Saved on this phone · upload to share with the office'}
+          {draftState==='error' && <button type="button" disabled={Boolean(busy)} onClick={()=>void persistDraft().catch(()=>{})}>Retry phone save</button>}
+        </p>}
         {error && <p className={css.error} role="alert">{error}</p>}
         {failedPhoto && !busy && <>
           <p className={css.note}>{failedPhoto.name} · {waiting.length} waiting</p>
@@ -417,10 +569,10 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
           <p className={css.note} style={{overflowWrap:'anywhere'}}>Email {documentLabel} to <strong>{brokerRecipient}</strong></p>}
         {review && !failedPhoto && <footer className={css.footer}>
           <button type="button" disabled={Boolean(busy)} onClick={adjust}><ScanIcon name="frame"/>Adjust edges</button>
-          {canAdd && <button type="button" className={css.primary} disabled={Boolean(busy)} onClick={() => openCamera()}><ScanIcon name="camera"/>Add more</button>}
+          {canAdd && <button type="button" className={recoverable?undefined:css.primary} disabled={Boolean(busy)} onClick={() => openCamera()}><ScanIcon name="camera"/>Add more</button>}
           {hasWaiting && <button type="button" className={css.primary} disabled={Boolean(busy)} onClick={()=>upload(true)}>Save &amp; review next</button>}
           {bol && !canAdd && !hasWaiting && <button type="button" disabled={Boolean(busy)} onClick={() => upload(true)}>Save &amp; scan more</button>}
-          {!hasWaiting && <button type="button" disabled={Boolean(busy)} className={!canAdd || brokerRecipient ? css.primary : undefined} onClick={() => upload()}>{receipt ? (uploading ? 'Preparing…' : 'Use receipt') : brokerRecipient ? (uploading ? 'Uploading…' : 'Upload & email broker') : bol ? (uploading ? 'Saving…' : 'Save BOL') : (uploading ? 'Uploading…' : 'Upload POD')}</button>}
+          {!hasWaiting && <button type="button" disabled={Boolean(busy)} className={recoverable || !canAdd || brokerRecipient ? css.primary : undefined} onClick={() => upload()}>{receipt ? (uploading ? 'Preparing…' : 'Use receipt') : brokerRecipient ? (uploading ? 'Uploading…' : 'Upload & email broker') : bol ? (uploading ? 'Saving…' : 'Save BOL') : (uploading ? 'Uploading…' : 'Upload POD')}</button>}
         </footer>}
       </>}
     </div>}

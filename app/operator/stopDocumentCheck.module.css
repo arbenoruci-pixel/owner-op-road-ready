@@ -1,0 +1,7 @@
+.check{margin:16px 0;padding:14px;border:1px solid #344758;border-radius:14px;background:#101b28;color:#f5f8fd}
+.check summary{min-height:44px;display:flex;align-items:center;font-weight:800;cursor:pointer;color:#9fc9ff;background:transparent}
+.check p{line-height:1.5}.check label{display:grid;gap:7px;margin:12px 0;font-weight:700}
+.check select,.check input,.check button{font:inherit;min-height:48px;padding:10px 12px;border:1px solid #344758;border-radius:10px;color:#f5f8fd;background:#0b121b;max-width:100%}
+.check button{font-weight:800;cursor:pointer;margin:6px 0;width:100%}.check button:disabled{opacity:.55;cursor:default}.check button:active:not(:disabled){transform:translateY(1px)}
+.check small{display:block;line-height:1.5;opacity:.85;overflow-wrap:anywhere}.preview{display:block;width:100%;max-height:320px;object-fit:contain;background:#fff;border-radius:8px;margin:12px 0}
+.warning{border-left:3px solid #ffc354;padding:8px 12px;line-height:1.5}.result{margin-top:14px;border-top:1px solid var(--border,#344758);padding-top:12px}.result dl{display:grid;gap:12px}.result dt{font-weight:800}.result dd{margin:4px 0;overflow-wrap:anywhere}

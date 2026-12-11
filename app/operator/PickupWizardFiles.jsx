@@ -7,10 +7,11 @@ import {fileLabels as names, FileSources, FileGallery} from './WizardDocuments.j
 import {usePortalClient} from './PortalSession.jsx';
 import {loadOriginal} from './portalData.js';
 import {filePickupAttachment, prepareWizardFiles} from './pickupBol.js';
+import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocumentRecovery} from './pendingStopDocuments.js';
 import ui from './pickupWizardFiles.module.css';
 
 export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBusy, excluded, onToggle,
-  onCategoryChange,transportFile, onFilePicked, disabled=false, demoSamples, launchScan=false}) {
+  onCategoryChange,transportFile, onFilePicked, disabled=false, demoSamples, launchScan=false,onPendingChange}) {
   const client = usePortalClient();
   const [progress,setProgress] = useState(null);
   const [failed,setFailed] = useState([]);
@@ -19,28 +20,85 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
   const [Scanner,setScanner] = useState(null);
   const [preview,setPreview] = useState(null);
   const [opening,setOpening] = useState(false);
+  const [restoring,setRestoring] = useState(true),[persisting,setPersisting]=useState(0);
+  const [retained,setRetained]=useState([]),[localCount,setLocalCount]=useState(0),[draftScope,setDraftScope]=useState(null);
+  const [scannerPages,setScannerPages]=useState(0),[discardScan,setDiscardScan]=useState(false);
+  const [recoveryUnknown,setRecoveryUnknown]=useState(false);
   const launched=useRef(false);
   const mounted = useRef(true), running = useRef(false), queue = useRef([]), scan = useRef(null);
+  const scopePromise=useRef(null),generation=useRef(0),failedRef=useRef(failed),retainedRef=useRef(retained);
+  const pendingChangeRef=useRef(onPendingChange);pendingChangeRef.current=onPendingChange;
+  failedRef.current=failed;retainedRef.current=retained;
   const bol = useRef(null), cargo = useRef(null), seal = useRef(null);
-  const pending = !!(progress || failed.length || opening || Scanner || preview);
-  const blocked = !!(disabled || opening || Scanner || preview);
+  const pending = !!(progress || failed.length || opening || Scanner || preview || restoring || persisting || scannerPages || recoveryUnknown);
+  const blocked = !!(disabled || opening || Scanner || preview || restoring);
   const relevant = (docs || []).filter(doc=>kind==='all' || (kind==='bol' ? doc.kind==='bol' : ['cargo','seal'].includes(doc.attachment_kind)));
   const savedFiles = relevant.filter(doc=>doc.id && doc.load_id===load.id && doc.is_ready===true && !excluded?.has(doc.id));
   const hasSavedBol = savedFiles.some(doc=>doc.kind==='bol' && (!doc.attachment_kind || doc.attachment_kind==='bol'));
   useEffect(()=>{
     mounted.current = true;
-    return ()=>{ mounted.current = false; queue.current = []; };
-  },[]);
+    const version=++generation.current;
+    setRestoring(true);
+    scopePromise.current=null;
+    void (async()=>{
+      try {
+        const scope=await getScope();
+        const [rows,draft]=await Promise.all([stopDocumentStore.list(scope),stopDocumentStore.readDraft(scope)]);
+        if (!active(version)) return;
+        setRecoveryUnknown(false);
+        setLocalCount(rows.length);setRetained(rows.filter(row=>row.deferred));
+        setScannerPages(stopDocumentRecovery(rows,draft).scannerPages);
+        const scanIds=new Set(draft?.uploadBatch?.parts?.map(part=>part.id)||[]);
+        const waiting=rows.filter(row=>!row.deferred&&!scanIds.has(row.id));
+        if (stop.doneAt) {
+          setFailed(waiting.map(row=>({...row,error:'This stop is already complete. Review these saved pages with the office.'})));
+        } else {
+          queue.current.push(...waiting);
+          if (waiting.length) void drain(version);
+        }
+      } catch (cause) { if(active(version)){setRecoveryUnknown(true);setError(cause.message || 'Could not check this phone for saved pages. Try again before leaving.');} }
+      finally { if(active(version))setRestoring(false); }
+    })();
+    return ()=>{ mounted.current = false; ++generation.current;queue.current = []; };
+  },[client,load.id,stop.key]);
   useEffect(()=>{ onBusy(pending); },[onBusy,pending]);
+  useEffect(()=>{pendingChangeRef.current?.({count:Math.max(0,localCount-retained.length)+failed.filter(row=>!row.durable).length,
+    retained:retained.length,scannerPages,recovering:restoring || !!persisting || recoveryUnknown});},[localCount,retained.length,failed,restoring,persisting,scannerPages,recoveryUnknown]);
+  useEffect(()=>{
+    const resume=()=>{if(mounted.current && !blocked && !running.current && !stop.doneAt && navigator.onLine!==false)void resumeFiles(failedRef.current.filter(row=>row.durable));};
+    window.addEventListener('online',resume);
+    return()=>window.removeEventListener('online',resume);
+  },[blocked,stop.doneAt]);
   useEffect(()=>{
     if (!launchScan || launched.current || !['bol','all'].includes(kind) || process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER==='false') return;
     launched.current=true;
     void openScanner();
   },[launchScan,kind]);
 
-  async function upload(row) {
-    const doc = await filePickupAttachment(client,load.id,stop.key,row.file,row.id,row.category);
-    if (!mounted.current) return;
+  function active(version) {return mounted.current && version===generation.current;}
+  async function getScope() {
+    if (!scopePromise.current) scopePromise.current=documentQueueScope(client,load,stop,'pickup').then(scope=>{
+      if(mounted.current)setDraftScope(scope);return scope;
+    }).catch(error=>{scopePromise.current=null;throw error;});
+    return scopePromise.current;
+  }
+  async function recount(scope,version=generation.current) {
+    try {
+      const [rows,draft]=await Promise.all([stopDocumentStore.list(scope),stopDocumentStore.readDraft(scope)]);
+      if(active(version)){setRecoveryUnknown(false);setLocalCount(rows.length);setRetained(rows.filter(row=>row.deferred));setScannerPages(stopDocumentRecovery(rows,draft).scannerPages);}
+      return true;
+    }
+    catch {if(active(version))setRecoveryUnknown(true);return false;}
+  }
+  async function upload(row,version=generation.current) {
+    const scope=await getScope();
+    await verifyDocumentQueueScope(client,scope);
+    if(!active(version))return;
+    const doc = await filePickupAttachment(client,scope.loadId,scope.stopKey,row.file,row.id,row.category);
+    try {await stopDocumentStore.remove(scope,row.id);}
+    catch {if(active(version))setError('Saved to the load. A recovery copy remains on this phone; reopening will verify that same saved file.');}
+    await recount(scope,version);
+    if (!active(version)) return doc;
     // Reuse freshly uploaded bytes for thumbnails. Older files remain available on the load.
     recent.current.set(doc.id,row.file);
     if (recent.current.size>8) recent.current.delete(recent.current.keys().next().value);
@@ -50,45 +108,60 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
 
   // Taking another photo can resume immediately. Only one file at a time
   // is resized, encoded and uploaded, even when the driver adds more.
-  async function drain() {
-    if (running.current) return;
-    running.current = true;
+  async function drain(version=generation.current) {
+    if (running.current===version) return;
+    running.current = version;
     let completed = 0;
     try {
-      while (mounted.current && queue.current.length) {
+      while (active(version) && queue.current.length) {
         const row = queue.current.shift();
         const count = (completed+1)+' of '+(completed+1+queue.current.length);
         try {
+          const scope=await getScope();
+          if (navigator.onLine===false) throw Error('Saved on this phone — waiting for connection.');
           if (!row.ready) {
             setProgress({category:row.category,label:'Preparing '+count+'…'});
             const parts = await prepareWizardFiles(row.file);
-            if (!mounted.current) return;
+            if (!active(version)) return;
             // A split PDF needs one stable retry ID per part. Never re-upload
             // the successful pages when the connection fails halfway through.
-            queue.current.unshift(...parts.map((file,i)=>({
-              file,category:row.category,id:i ? crypto.randomUUID() : row.id,ready:true,
+            const prepared=await stopDocumentStore.replace(scope,row.id,parts.map((file,i)=>({
+              file,category:row.category,id:i ? crypto.randomUUID() : row.id,ready:true,createdAt:row.createdAt+i/1000,
             })));
+            await recount(scope,version);
+            if(!active(version))return;
+            queue.current.unshift(...prepared);
             continue;
           }
-          setProgress({category:row.category,label:'Saving '+names[row.category]+' · '+count+'…'});
-          await upload(row);
+          setProgress({category:row.category,label:'Uploading '+names[row.category]+' · '+count+'…'});
+          await upload(row,version);
         } catch (cause) {
-          if (mounted.current) setFailed(previous=>[...previous,{...row,error:cause.message || 'Check your connection and retry.'}]);
+          if (active(version)) setFailed(previous=>[...previous.filter(item=>item.id!==row.id),{...row,error:cause.message || 'Check your connection and retry.'}]);
         }
         completed++;
       }
     } finally {
-      running.current = false;
-      if (mounted.current) setProgress(null);
+      if(running.current===version)running.current = false;
+      if (active(version)) setProgress(null);
     }
   }
 
-  function choose(files,category) {
+  async function choose(files,category) {
     if (!files.length || disabled) return;
-    setError('');
-    for (const file of files) queue.current.push({file,category,id:crypto.randomUUID()});
-    void drain();
-    if (transportFile && files.includes(transportFile)) onFilePicked?.();
+    const version=generation.current;setError('');setPersisting(value=>value+1);
+    try {
+      for(const file of files) {
+        let row={file,category,id:crypto.randomUUID(),ready:false,createdAt:Date.now()};
+        try {
+          const scope=await getScope();row=await stopDocumentStore.put(scope,row);
+          await recount(scope,version);
+          if(!active(version))return;
+          queue.current.push(row);
+          if(file===transportFile)onFilePicked?.();
+        } catch(cause) {if(active(version))setFailed(previous=>[...previous,{...row,error:cause.message || 'This photo is still only in the open screen. Retry saving it.'}]);}
+      }
+      if(active(version))void drain(version);
+    } finally {if(active(version))setPersisting(value=>Math.max(0,value-1));}
   }
 
   async function useSample() {
@@ -101,21 +174,49 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
     finally { if (mounted.current) setOpening(false); }
   }
 
-  function resolveFailure(row,retry) {
-    setFailed(previous=>previous.filter(item=>item.id!==row.id));
-    if (retry) { queue.current.push(row); void drain(); }
+  async function resumeFiles(rows) {
+    if(!rows.length || running.current || persisting || stop.doneAt)return;
+    const version=generation.current;setPersisting(value=>value+1);setError('');
+    try {
+      const scope=await getScope();
+      for(const row of rows) {
+        const saved=await stopDocumentStore.put(scope,{...row,deferred:false});
+        if(!active(version))return;
+        setFailed(previous=>previous.filter(item=>item.id!==row.id));
+        if(!queue.current.some(item=>item.id===row.id))queue.current.push(saved);
+      }
+      await recount(scope,version);
+      if(active(version))void drain(version);
+    } catch(cause) {if(active(version))setError(cause.message);}
+    finally {if(active(version))setPersisting(value=>Math.max(0,value-1));}
+  }
+  async function resolveFailure(row,retry) {
+    if(retry){await resumeFiles([row]);return;}
+    setError('');
+    try {
+      const scope=await getScope();
+      if(row.durable)await stopDocumentStore.remove(scope,row.id);
+      setFailed(previous=>previous.filter(item=>item.id!==row.id));
+      await recount(scope);
+    } catch(cause){if(mounted.current)setError(cause.message);}
   }
 
-  function continueWithSavedFiles() {
+  async function continueWithSavedFiles() {
     if (blocked || progress || running.current || queue.current.length || !hasSavedBol) return;
-    // Dismiss only unsuccessful local attempts. Saved originals and the
-    // driver's existing file selection remain available for review.
-    setFailed([]);
+    setPersisting(value=>value+1);setError('');
+    try {
+      const scope=await getScope();
+      // Retain excluded attempts locally. The next review uses only server-saved originals.
+      for(const row of failedRef.current)await stopDocumentStore.put(scope,{...row,deferred:true});
+      setFailed([]);await recount(scope);
+    } catch(cause){if(mounted.current)setError(cause.message);}
+    finally{if(mounted.current)setPersisting(value=>Math.max(0,value-1));}
   }
 
   async function openScanner() {
     setOpening(true); setError('');
     try {
+      await getScope();
       const {default:component} = await import('roadready-pod-scanner');
       if (!component) throw Error();
       if (mounted.current) setScanner(()=>component);
@@ -123,13 +224,34 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
     finally { if (mounted.current) setOpening(false); }
   }
 
-  async function saveScan(file,keepScanning) {
-    if (scan.current?.file!==file) scan.current = {file,category:'bol',id:crypto.randomUUID()};
+  async function closeScanner() {
+    scan.current=null;setScanner(null);setDiscardScan(false);setPersisting(value=>value+1);
+    try {await recount(await getScope());}
+    catch(cause){if(mounted.current){setRecoveryUnknown(true);setError(cause.message);}}
+    finally{if(mounted.current)setPersisting(value=>Math.max(0,value-1));}
+  }
+  async function discardSavedScan() {
+    setPersisting(value=>value+1);setError('');
+    try {
+      const scope=await getScope();await stopDocumentStore.discardDraft(scope);
+      scan.current=null;setDiscardScan(false);await recount(scope);
+    }catch(cause){if(mounted.current)setError(cause.message);}
+    finally{if(mounted.current)setPersisting(value=>Math.max(0,value-1));}
+  }
+
+  async function saveScan(file,keepScanning,options) {
+    const scope=await getScope();
+    if (scan.current?.file!==file) scan.current = {file,category:'bol',id:options?.requestId || crypto.randomUUID(),ready:true};
+    if(scan.current.acknowledged)return scan.current.acknowledged;
+    if(!scan.current.durable)scan.current=await stopDocumentStore.put(scope,scan.current);
+    await recount(scope);
     const doc=await upload(scan.current);
     if (!doc || !mounted.current) return;
+    if(options?.scannerManagedClose){scan.current={...scan.current,acknowledged:doc};return doc;}
     scan.current = null;
-    if (keepScanning) return;
+    if (keepScanning) return doc;
     setScanner(null);
+    return doc;
   }
 
   async function openSaved(doc) {
@@ -142,6 +264,22 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
   }
 
   return <div className={ui.files} data-operator-update-pending={pending}>
+    {recoveryUnknown&&<div className={ui.failed} role="alert">
+      <small>Could not verify this phone’s saved pages. Check again before continuing.</small>
+      <button type="button" disabled={blocked||!!persisting} onClick={async()=>{setPersisting(value=>value+1);try{await recount(await getScope());}catch(cause){setError(cause.message);}finally{if(mounted.current)setPersisting(value=>Math.max(0,value-1));}}}>Retry saved-page check</button>
+    </div>}
+    {scannerPages>0&&!Scanner&&<div className={ui.failed} role="group" aria-label="Saved BOL scan">
+      <strong>{scannerPages} scanned {scannerPages===1?'page saved':'pages saved'} on this phone</strong>
+      <small>Resume this BOL scan to finish saving its pages to the load.</small>
+      {discardScan?<>
+        <p>Discard this saved scan and its unfinished uploads? Documents already saved to the load stay available.</p>
+        <button type="button" disabled={blocked||!!persisting} onClick={discardSavedScan}>Yes, discard saved scan</button>
+        <button type="button" disabled={blocked||!!persisting} onClick={()=>setDiscardScan(false)}>Keep saved scan</button>
+      </>:<>
+        <button type="button" disabled={blocked||!!progress||!!persisting} onClick={openScanner}>Resume saved BOL scan</button>
+        <button type="button" disabled={blocked||!!progress||!!persisting} onClick={()=>setDiscardScan(true)}>Discard saved scan</button>
+      </>}
+    </div>}
     {['bol','all'].includes(kind) && <>
       {kind==='all' && <strong>BOL · Required for broker email</strong>}
       <FileSources category="bol" choose={choose} disabled={blocked} picker={bol} scan={openScanner} uploading={!!progress}/>
@@ -152,25 +290,32 @@ export default function PickupWizardFiles({load, stop, kind, docs, onSaved, onBu
       <FileSources category="cargo" choose={choose} disabled={blocked} picker={cargo}/>
       <FileSources category="seal" choose={choose} disabled={blocked} picker={seal}/>
     </>}
-    {(progress || opening) && <small role="status" data-pickup-queued={progress?.category}>{progress?.label || 'Opening…'}</small>}
+    {(progress || opening || restoring || persisting>0) && <small role="status" data-pickup-queued={progress?.category}>{progress?.label || (restoring?'Checking this phone for saved pages…':persisting?'Saving a recovery copy on this phone…':'Opening…')}</small>}
+    {localCount>0 && <small role="status">{localCount} {localCount===1?'file saved':'files saved'} on this phone · {Math.max(0,localCount-retained.length)} waiting to upload</small>}
     {error && <small role="alert">{error}</small>}
     {failed.length>0 && <div className={ui.files} role="group" aria-label="Unsaved pickup files">
       <small role="status">{failed.length} {failed.length===1?'file was':'files were'} not saved. Retry or remove the failed uploads below.</small>
       <small>{savedFiles.length} saved {savedFiles.length===1?'file is':'files are'} selected on this pickup.</small>
       <small>{hasSavedBol ? 'You can continue with the saved files. The failed files will not be included.' : 'Add or retry a BOL before continuing with saved files.'}</small>
-      <button type="button" disabled={blocked || !!progress || !hasSavedBol} onClick={continueWithSavedFiles}>Continue with saved files</button>
+      <button type="button" disabled={blocked || !!progress || !!persisting || !!stop.doneAt} onClick={()=>resumeFiles(failed)}>Resume upload</button>
+      <button type="button" disabled={blocked || !!progress || !!persisting || !hasSavedBol} onClick={continueWithSavedFiles}>Continue with saved files</button>
     </div>}
     {failed.map(row=><div className={ui.failed} key={row.id} data-pickup-queued={row.category}>
       <small role="alert">{names[row.category]} · {row.file.name} · {row.error}</small>
-      <button type="button" disabled={blocked} aria-label={'Retry '+row.file.name} onClick={()=>resolveFailure(row,true)}>Retry</button>
-      <button type="button" disabled={blocked} aria-label={'Remove '+row.file.name} onClick={()=>resolveFailure(row,false)}>Remove</button>
+      <small>{row.durable?'Saved on this phone. The office will see it after upload.':'Recovery copy not saved. Keep this screen open and retry.'}</small>
+      <button type="button" disabled={blocked || !!persisting || !!stop.doneAt} aria-label={'Retry '+row.file.name} onClick={()=>resolveFailure(row,true)}>Retry</button>
+      <button type="button" disabled={blocked || !!persisting} aria-label={'Remove '+row.file.name} onClick={()=>resolveFailure(row,false)}>Remove</button>
     </div>)}
+    {retained.length>0 && <div className={ui.failed}>
+      <small>{retained.length} {retained.length===1?'file is':'files are'} saved on this phone outside the current review.</small>
+      <button type="button" disabled={blocked || !!progress || !!persisting || !!stop.doneAt} onClick={()=>resumeFiles(retainedRef.current)}>Recover saved files</button>
+    </div>}
     <FileGallery kind={kind} client={client} docs={relevant} recent={recent.current} excluded={excluded} onToggle={onToggle}
       onCategoryChange={onCategoryChange}
       disabled={blocked} uploading={!!progress} onPreview={openSaved} onSample={client?.demoPickup && demoSamples ? useSample : null}/>
     {preview && <FiledOriginalPreview {...preview} close={()=>setPreview(null)}/>}
-    {Scanner && <Scanner purpose="bol" continuousBol loadLabel={load.load_number+' · Pickup'}
-      onCancel={()=>{scan.current=null; setScanner(null);}}
-      onChooseFile={()=>{scan.current=null; flushSync(()=>setScanner(null)); bol.current?.click();}} onUpload={saveScan}/>}
+    {Scanner && <Scanner purpose="bol" continuousBol draftScope={draftScope} loadLabel={load.load_number+' · Pickup'}
+      onCancel={closeScanner}
+      onChooseFile={()=>{scan.current=null; flushSync(()=>setScanner(null)); bol.current?.click();void recount(draftScope);}} onUpload={saveScan}/>}
   </div>;
 }

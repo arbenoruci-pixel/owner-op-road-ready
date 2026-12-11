@@ -10,9 +10,82 @@ export function deliveryDraft(key){
   return {version:1,excluded:[],reviewed:null};
 }
 
-export function rememberDelivery(key,excluded,reviewed){
+export function rememberDelivery(key,excluded,reviewed,reviewKey=''){
   try{
-    localStorage.setItem(key,JSON.stringify({version:1,excluded:[...excluded],reviewed}));
+    localStorage.setItem(key,JSON.stringify({version:1,excluded:[...excluded],reviewed,...(reviewKey?{reviewKey}:{})}));
     return true;
   }catch{return false;}
+}
+
+export function deliveryReviewKey(recipient,files){
+  return JSON.stringify([String(recipient||'').trim().toLowerCase(),files.map(file=>file.id).sort()]);
+}
+
+export const deliveryMailMaxFiles=16;
+export const deliveryMailMaxBytes=3*1024*1024;
+
+// Every group keeps its exact reviewed membership. Existing server claims
+// protect each disjoint group from replay across devices and lost responses.
+export function deliveryPacket(files){
+  const groups=[];
+  let bytes=0,totalBytes=0;
+  const seen=new Set();
+  for(const file of files){
+    if(!file?.id || seen.has(file.id))return {groups:[],bytes:totalBytes,issue:'The reviewed document selection changed. Review the saved POD files.'};
+    seen.add(file.id);
+    const size=Number(file.byte_size||0);
+    if(!Number.isFinite(size) || size<0 || size>deliveryMailMaxBytes)
+      return {groups:[],bytes:totalBytes,issue:'A saved original is too large for broker email. Ask dispatch to send that original.'};
+    if(!groups.length || groups.at(-1).length>=deliveryMailMaxFiles || bytes+size>deliveryMailMaxBytes){groups.push([]);bytes=0;}
+    groups.at(-1).push(file);bytes+=size;totalBytes+=size;
+  }
+  return {groups,bytes:totalBytes,issue:''};
+}
+
+function packetResult(states,parts){
+  const sentParts=states.filter(state=>state==='accepted').length;
+  if(sentParts===parts && parts)return {status:'accepted',sentParts,parts};
+  for(const status of ['review','unknown','stale','unavailable','attachment_limit','preparing','sending'])
+    if(states.includes(status))return {status,sentParts,parts};
+  return {status:states.includes('retry') || sentParts?'retry':'ready',sentParts,parts};
+}
+
+const partStates=new Set(['ready','accepted','review','preparing','sending','retry','unavailable','attachment_limit','stale','unknown']);
+async function checkPart(request,group,statusOnly){
+  try{const status=await request(group,statusOnly);return partStates.has(status)?status:'unknown';}
+  catch{return 'unknown';}
+}
+
+export async function deliveryPacketStatus(files,request){
+  const packet=deliveryPacket(files),parts=packet.groups.length;
+  if(packet.issue)return {status:'attachment_limit',sentParts:0,parts:0};
+  if(!parts)return {status:'missing',sentParts:0,parts:0};
+  const states=[];
+  for(const group of packet.groups){
+    states.push(await checkPart(request,group,true));
+  }
+  return packetResult(states,parts);
+}
+
+export async function submitDeliveryPacket(files,request,onProgress=()=>{}){
+  const packet=deliveryPacket(files),parts=packet.groups.length;
+  if(packet.issue)return {status:'attachment_limit',sentParts:0,parts:0};
+  if(!parts)return {status:'missing',sentParts:0,parts:0};
+  const states=[];
+  for(let index=0;index<parts;index++){
+    const group=packet.groups[index];
+    let state=await checkPart(request,group,true);
+    if(['ready','retry'].includes(state)){
+      onProgress(index+1,parts);
+      state=await checkPart(request,group,false);
+      // A lost response can follow provider acceptance. Reconcile the exact
+      // group once; another send always needs a confirmed unsent state.
+      if(state==='unknown'){
+        state=await checkPart(request,group,true);
+      }
+    }
+    states.push(state);
+    if(state!=='accepted')return packetResult(states,parts);
+  }
+  return packetResult(states,parts);
 }

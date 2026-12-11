@@ -9,6 +9,7 @@ import DetentionReminder from './DetentionReminder.jsx';
 import ArrivalPodEmail from './ArrivalPodEmail.jsx';
 import {arrivalPods} from './arrivalPods.js';
 import css from './stopArrivalGuide.module.css';
+import {stopEssentials} from './stopEssentials.js';
 
 function readPosition(key, count) {
   try {
@@ -305,6 +306,7 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
     requestAnimationFrame(() => launcher.current?.focus({preventScroll:true}));
   }
   const finish = completionAction?.(Boolean(!arrivedAt && ['local','checking'].includes(pending?.state)));
+  const essentials=stopEssentials(items,stop);
   const useTerminal = Boolean(Object.hasOwn(stop,'terminalRules') && !stop.arrivalNeedsReview && (reportedAt || available));
   const brokerNotice = stop.brokerArrivalNotice || saved?.brokerArrivalNotice || pending?.brokerArrivalNotice;
   const brokerStatus = ({queued:'Broker arrival email queued.',submitted:'Broker arrival email submitted.',review:'Broker arrival email needs office review.',missing:brokerEmail(load)?'Broker email was missing at arrival. A contact is now available.':'Broker email missing · ask dispatch.'})[brokerNotice];
@@ -344,6 +346,12 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
         <ActionIcon/>{busy ? 'Saving arrival…' : 'Arrive at ' + facility}
       </button>)}
     {error && <p role="alert">{error}</p>}
+    {!stop.doneAt&&essentials.length>0&&<section className={css.essentials} aria-label="Important at this stop">
+      <strong>{stop.terminalProgress?.handledAt?'Before finishing '+(stop.kind==='pickup'?'pickup':'delivery'):'Important at this stop'}</strong>
+      {stop.at&&<small>Appointment · {stopArrivalTime(stop.at,stop.zone)}{stop.zone?' · Facility time':' · Verify facility time zone'}</small>}
+      {essentials.map(item=><div key={item.text}><b>{item.label}</b><p>{item.text.length<=280?item.text:'Open the full '+item.label.toLowerCase()+' instruction before continuing.'}</p></div>)}
+      <button type="button" onClick={()=>setOpen(true)}>Read all stop instructions</button>
+    </section>}
     {pickupWizard ? React.cloneElement(pickupWizard,{detentionCheckIn}) : useTerminal && reportedAt && <StopTerminalProgress client={client} load={load} route={route} stop={stop} label={label}
       synced={Boolean(arrivedAt)} readOnly={readOnly} onChanged={onRecorded} openPaperwork={openPaperwork} canFile={canFile} detentionCheckIn={detentionCheckIn}/>}
     {pickupWizard && <details className={css.pickupArrival}><summary>Arrival &amp; contacts</summary>

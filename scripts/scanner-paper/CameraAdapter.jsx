@@ -38,7 +38,7 @@ function frameCanvas(video,maxSide=4096){const s=Math.min(1,maxSide/Math.max(vid
 function timeout(promise,ms){let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Camera took too long')),ms);})]).finally(()=>clearTimeout(timer));}
 async function nextFrame(video){await new Promise(resolve=>{let id;const finish=()=>{clearTimeout(timer);if(id!=null)video.cancelVideoFrameCallback?.(id);resolve();};const timer=setTimeout(finish,120);if(video.requestVideoFrameCallback)id=video.requestVideoFrameCallback(finish);});}
 
-export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,previousCameraScene,assistCapture=false,pageCount=0,maxPages=20,lastPage=null,profile}){
+export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,previousCameraScene,assistCapture=false,pageCount=0,showCaptureMode=false,initialCaptureMode='auto',onCaptureModeChange,holdDurationMs,maxPages=20,lastPage=null,profile}){
   const podMode=profile==='pod';
   const guided=typeof findLivePageCorners==='function';
   const assisted=guided && assistCapture;
@@ -50,9 +50,9 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
   const cancelLatest=useRef(onCancel);
   cancelLatest.current=onCancel;
   const sampleInterval=podMode?POD_SAMPLE_INTERVAL_MS:LIVE_ANALYSIS_INTERVAL_MS;
-  const videoRef=useRef(null),containerRef=useRef(null),streamRef=useRef(null),nativeInput=useRef(null),alive=useRef(true),busy=useRef(false),autoRef=useRef(true),captureRef=useRef(null),tracking=useRef(null),captureWindow=useRef(null),pageLock=useRef(null),observation=useRef(null),limit=useRef(false),finishRequested=useRef(false);
+  const videoRef=useRef(null),containerRef=useRef(null),streamRef=useRef(null),nativeInput=useRef(null),alive=useRef(true),busy=useRef(false),autoRef=useRef(!showCaptureMode || initialCaptureMode!=='manual'),captureRef=useRef(null),tracking=useRef(null),captureWindow=useRef(null),pageLock=useRef(null),observation=useRef(null),limit=useRef(false),finishRequested=useRef(false);
   const [liveMode,setLiveMode]=useState(()=>guided||!preferNativeCamera()),[retryKey,setRetryKey]=useState(0);
-  const [corners,setCorners]=useState(null),[frame,setFrame]=useState({x:0,y:0,width:0,height:0}),[ready,setReady]=useState(false),[opened,setOpened]=useState(false),[capturing,setCapturing]=useState(false),[guidance,setGuidance]=useState('Opening camera…'),[error,setError]=useState(''),[auto,setAuto]=useState(true),[torch,setTorch]=useState(false),[hasTorch,setHasTorch]=useState(false),[thumbnail,setThumbnail]=useState(''),[options,setOptions]=useState(false),[capturePreview,setCapturePreview]=useState(''),[finishing,setFinishing]=useState(false);
+  const [corners,setCorners]=useState(null),[frame,setFrame]=useState({x:0,y:0,width:0,height:0}),[ready,setReady]=useState(false),[opened,setOpened]=useState(false),[capturing,setCapturing]=useState(false),[guidance,setGuidance]=useState('Opening camera…'),[error,setError]=useState(''),[auto,setAuto]=useState(!showCaptureMode || initialCaptureMode!=='manual'),[torch,setTorch]=useState(false),[hasTorch,setHasTorch]=useState(false),[thumbnail,setThumbnail]=useState(''),[options,setOptions]=useState(false),[capturePreview,setCapturePreview]=useState(''),[finishing,setFinishing]=useState(false);
   const previousPage=useRef(lastPage),previewTimer=useRef(null);
   const analyzer=useRef(null);
   limit.current=pageCount>=maxPages;
@@ -67,7 +67,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
     setCorners(null);setReady(false);setHoldProgress(0);
   }
   function startLiveScanner(){
-    autoRef.current=true;setAuto(true);setLiveMode(true);setRetryKey(n=>n+1);setError('');
+    autoRef.current=showCaptureMode ? auto : true;setAuto(autoRef.current);setLiveMode(true);setRetryKey(n=>n+1);setError('');
   }
   useEffect(()=>{
     if(!lastPage)return;const url=URL.createObjectURL(lastPage);setThumbnail(url);
@@ -152,20 +152,22 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
       if(multipleSheets)setGuidance('Move closer to one page');
       else if(clipped)setGuidance('Move back to show all four corners');
       else if(samePage)setGuidance('Show the next page or tap Take photo');
+      else if(showCaptureMode && !auto)setGuidance(points ? 'Ready · tap Take photo' : 'Fit the whole page, then tap Take photo');
       else if(assisted)setGuidance(!points?'Align document':progress>0?'Hold steady':'Focusing…');
       else setGuidance(points ? (sharp ? 'Hold steady' : 'Hold steady to focus') : 'Fit the whole page in view');
     }, {
       assistCapture:assisted,
+      holdDurationMs:showCaptureMode ? holdDurationMs : undefined,
       previousCameraScene:lastAcceptedScene || previousCameraScene,
       isSharp:(image,corners)=>guidedPageIsSharp(assessDocumentQuality,image,corners),
-      onAutoCapture:()=>captureRef.current?.({automatic:true}) ?? false,
+      onAutoCapture:!showCaptureMode || auto ? ()=>captureRef.current?.({automatic:true}) ?? false : undefined,
     });
     livePreview.current=preview;
     return ()=>{
       preview.stop();livePreview.current=null;
       video.removeEventListener('resize',reposition);
     };
-  },[guided,assisted,opened,capturing,findLivePageCorners,lastAcceptedScene,previousCameraScene,retryKey]);
+  },[guided,assisted,opened,capturing,findLivePageCorners,lastAcceptedScene,previousCameraScene,retryKey,showCaptureMode,auto,holdDurationMs]);
   useEffect(()=>{
     if(!liveMode||guided)return undefined;
     let cancelled=false,timer;const sample=document.createElement('canvas');
@@ -323,7 +325,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
     if(!busy.current)finishClose();
   }
   const points=corners?.map(p=>`${frame.x+p.x*frame.width},${frame.y+p.y*frame.height}`).join(' ');
-  const hint=assisted && opened && !error ? (capturing?'capture':guidance==='Hold steady'?'hold':guidance==='Focusing…'?'focus':'align') : undefined;
+  const hint=assisted && opened && !error ? (capturing?'capture':showCaptureMode&&!auto?'manual':guidance==='Hold steady'?'hold':guidance==='Focusing…'?'focus':'align') : undefined;
   return <section data-smart-camera="110329" className="scan-camera-v333" aria-label="Document camera">
     <header>
       {guided&&pageCount>0
@@ -354,7 +356,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
     </div>
     <footer>
       <div className="scan-camera-controls-v333">
-        {!guided&&<button type="button" disabled={capturing} aria-pressed={auto} onClick={()=>{autoRef.current=!auto;setAuto(!auto);captureWindow.current=null;}}><Icon name="auto"/><span>{auto?'Auto':'Manual'}</span></button>}
+        {(!guided||showCaptureMode)&&<button type="button" disabled={capturing} aria-pressed={auto} aria-label={showCaptureMode ? 'Capture mode: '+(auto?'Automatic. Switch to Manual':'Manual. Switch to Automatic') : undefined} onClick={()=>{const next=!auto;autoRef.current=next;setAuto(next);captureWindow.current=null;setHoldProgress(0);onCaptureModeChange?.(next?'auto':'manual');setGuidance(next?'Align document':'Ready · tap Take photo');}}><Icon name="auto"/><span>{auto?'Auto':'Manual'}</span></button>}
         {hasTorch&&<button type="button" disabled={capturing} aria-label={torch?'Flash on':'Flash off'} aria-pressed={torch} onClick={toggleTorch}><Icon name="flash"/><span>Flash</span></button>}
         {!guided&&<button type="button" disabled={capturing} aria-label="Camera options" aria-expanded={options} onClick={()=>setOptions(!options)}><Icon name="more"/><span>More</span></button>}
       </div>

@@ -204,7 +204,7 @@ test('MyLoad waits for visible, focused, steady camera frames without delaying m
   t.mock.timers.enable({apis:['setTimeout']});
   const shots = [];
   let preview, report;
-  const start = async previousCameraScene => {
+  const start = async (previousCameraScene,options={}) => {
     preview?.stop();
     reading = {corners:points};
     sharp = true;
@@ -212,7 +212,7 @@ test('MyLoad waits for visible, focused, steady camera frames without delaying m
     preview = watchLivePage(video, async sample => { measured = sample; return reading; }, (...event) => { report = event; }, {
       assistCapture:true, previousCameraScene,
       isSharp:sample => sharp && (!nearShutterBlur || sample === measured),
-      onAutoCapture:() => shots.push(now),
+      onAutoCapture:() => shots.push(now),...options,
     });
     await Promise.resolve();
   };
@@ -283,6 +283,15 @@ test('MyLoad waits for visible, focused, steady camera frames without delaying m
     nearShutterBlur = false;
     await hold(7);
     assert.equal(shots.length,5,'focus recovery permits a fresh hold');
+    await start(undefined,{holdDurationMs:1200});
+    await hold(15);
+    assert.equal(shots.length,5,'driver mode gives two seconds to position a page before its first capture');
+    await step();
+    assert.equal(shots.length,6,'the explicit 1200ms hold eventually captures a stable page');
+    await start(undefined,{holdDurationMs:1200,onAutoCapture:undefined});
+    await hold(25);
+    assert.equal(shots.length,6,'manual mode keeps detecting edges without triggering a shutter');
+    assert.equal(preview.cornersFor({width:120,height:160})?.length,4,'manual shutter retains current detected corners');
   } finally {
     preview?.stop();
     t.mock.timers.reset();

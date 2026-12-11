@@ -132,8 +132,8 @@ async function completedPickup(){
     assert.equal(await panel.getByRole('navigation').getByRole('button').count(),4);
     await phone(page);await shot(panel,'pickup-corrected-review-phone');
     await button(panel,'Continue to finish').tap();
-    await button(panel,'Finish & send to broker').tap();
-    await panel.getByText(/Email submitted to broker/).waitFor();
+    await button(panel,'Send documents & finish pickup').tap();
+    await panel.getByText(/Email accepted for sending/).first().waitFor();
     assert.equal(packets.length,1);assert.deepEqual(mutations,[]);
     assert.ok(stops.every(stop=>stop.doneAt===completionTime),'Reviewing completed paperwork never changes stop times.');
     fixture.check();
@@ -195,6 +195,11 @@ async function deliveryRecovery({uncertain=false}={}){
     },
   });
   const {page,context,stops}=fixture;
+  async function waitForCompletion(){
+    const end=Date.now()+8000;
+    while(!stops[1].doneAt && Date.now()<end)await new Promise(resolve=>setTimeout(resolve,25));
+    assert.ok(stops[1].doneAt,'Finish waits for durable recovery checks and confirmed completion.');
+  }
   async function finishScreen(){
     const panel=await visiblePanel(page,'[data-delivery-wizard]');
     if(await button(panel,'Review delivery files & email').count())await button(panel,'Review delivery files & email').tap();
@@ -216,28 +221,30 @@ async function deliveryRecovery({uncertain=false}={}){
     panel=await finishScreen();
     assert.equal(await panel.getByRole('navigation').getByRole('button').count(),4);
     assert.deepEqual(mailPosts,[],'Files and review never send broker email.');
-    await button(panel,'Finish & send to broker').tap();
+    await button(panel,'Send POD & finish delivery').tap();
     await panel.getByText(uncertain?/Email submission needs review/:/Email was not submitted/).waitFor();
     assert.equal(stops[1].doneAt,null);assert.deepEqual(completions,[]);
     await phone(page);await shot(panel,uncertain?'delivery-uncertain-phone':'delivery-mail-retry-phone');
     await page.reload();
     panel=await finishScreen();
-    assert.equal(await panel.getByRole('button',{name:'Finish & send to broker',disabled:false}).count(),uncertain?0:1);
+    assert.equal(await panel.getByRole('button',{name:'Send POD & finish delivery',disabled:false}).count(),uncertain?0:1);
     assert.equal(mailPosts.length,1,'Reload does not submit mail or broaden the reviewed file set.');
     assert.equal(commits.length,3,'Reload does not upload any saved file again.');
     if(uncertain){
       mailStatus='accepted';
       await button(panel,'Check email status').tap();
       await button(panel,'Finish delivery').tap();
+      await waitForCompletion();
       assert.equal(mailPosts.length,1);
     }else{
-      await button(panel,'Finish & send to broker').tap();
+      await button(panel,'Send POD & finish delivery').tap();
       await panel.getByRole('alert').filter({hasText:'Fixture completion could not be confirmed.'}).waitFor();
       assert.equal(mailPosts.length,2);assert.equal(completions.length,1);assert.equal(stops[1].doneAt,null);
       await shot(panel,'delivery-completion-retry-phone');
       await page.reload();
       panel=await finishScreen();
       await button(panel,'Finish delivery').tap();
+      await waitForCompletion();
       assert.equal(mailPosts.length,2,'Only completion is retried after an accepted mail receipt.');
       assert.equal(completions.length,2);
     }

@@ -402,7 +402,7 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
    const needsPodCorrection=stop.pods.some(p=>p.rejected) && !stop.pods.some(p=>!p.rejected);
    const deliveryWizard=guide && !pickup && !driverPreview && canUpload && !acceptsAddendum && !needsPodCorrection &&
      stop.arrivedAt && !stop.arrivalNeedsReview && <DeliveryWizard key={load.id+':'+stop.key} client={c} requestApi={api}
-       load={load} stop={stop} label={label} onChanged={()=>setRouteVersion(v=>v+1)}
+       load={load} stop={stop} label={label} refreshKey={refresh+':'+routeVersion} onChanged={()=>setRouteVersion(v=>v+1)}
        onReceipt={message=>done({message,loadNumber:load.load_number})}/>;
    const pickupPanelView = !pickupWizard && pickupUpload && <PickupBol key={'bol-'+load.id+'-'+stop.key} office={driverPreview}
        autoOpen={Boolean(stop.pickupReopened || pickupPanel===stop.key)}
