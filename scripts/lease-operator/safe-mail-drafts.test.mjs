@@ -94,7 +94,7 @@ test('all freight transports are gated and invoice UI uses draft first',()=>{
     const source=read('supabase/functions/'+worker+'/worker.js');
     assert.match(source,/outgoingMailMode\(deps\.getEnv\('RR_MAIL_MODE'\)\)/);
     assert.match(source,/createVerifiedOfficeDraft\(/);
-    assert.match(source,/mark\('review'/);
+    assert.match(source,/(?:mark|record)\('review'/);
   }
   const invoiceWorker=read('supabase/functions/rr-company-packet-send/worker.js');
   assert.match(invoiceWorker,/outgoingMailMode\(deps\.getEnv\('RR_MAIL_MODE'\)\)==='drafts'\)return result\('retry'\)/);
