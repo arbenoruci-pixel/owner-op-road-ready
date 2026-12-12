@@ -34,6 +34,7 @@ jobs:
       - name: Transport, validation and no duplicate synthetic checks
         run: |
           node --test scripts/lease-operator/resend-transport.test.mjs
+          node --test scripts/lease-operator/resend-webhook.test.mjs
           node --test scripts/lease-operator/safe-mail-drafts.test.mjs
           node --test scripts/lease-operator/safe-mail-driver-journey.test.mjs
       - name: No regression in legacy broker, pickup and invoice workflows
