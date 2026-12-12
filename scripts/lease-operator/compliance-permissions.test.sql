@@ -280,6 +280,25 @@ do $$begin
  begin perform public.rr_compliance_smart_sources('10000000-0000-0000-0000-000000000002');raise exception 'Driver accessed owner review';exception when insufficient_privilege then null;end;
  begin perform public.rr_compliance_claim_ai('10000000-0000-0000-0000-000000000002');raise exception 'Driver claimed AI review';exception when insufficient_privilege then null;end;
 end $$;
+
+-- Learning memory is per carrier, exact issue signature, versioned and revocable.
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claim.sub','20000000-0000-0000-0000-000000000001',true);
+do $$declare a jsonb:='[{"code":"SYNC_LOGBOOK","priority":"urgent","count":1},{"code":"UCR_RENEWAL","priority":"soon","count":1}]'; b jsonb:='[{"code":"SYNC_LOGBOOK","rationale":"recover_source"},{"code":"UCR_RENEWAL","rationale":"deadline"}]'; v jsonb;begin
+ if public.rr_compliance_learning('10000000-0000-0000-0000-000000000001','smart-priority-v1',a) is not null then raise exception 'Unexpected learned plan';end if;
+ v:=public.rr_compliance_learning('10000000-0000-0000-0000-000000000001','smart-priority-v1',a,'approve',b);
+ if v->'priorities' is distinct from b then raise exception 'Approval not saved';end if;
+ v:=public.rr_compliance_learning('10000000-0000-0000-0000-000000000002','smart-priority-v1',jsonb_build_array(a->1,a->0));
+ if v->'priorities' is distinct from b then raise exception 'Carrier exact reuse failed';end if;
+ if public.rr_compliance_learning('10000000-0000-0000-0000-000000000001','smart-priority-v1','[{"code":"SYNC_LOGBOOK","priority":"urgent","count":2}]') is not null then raise exception 'Incompatible reuse';end if;
+ begin perform public.rr_compliance_learning('10000000-0000-0000-0000-000000000001','smart-priority-v1','[{"code":null,"priority":"urgent","count":1}]');raise exception 'Null code accepted';exception when raise_exception then if sqlerrm='Null code accepted' then raise;end if;end;
+ if public.rr_compliance_learning('10000000-0000-0000-0000-000000000001','smart-priority-v1',a,'revoke') is not null then raise exception 'Revocation did not take effect';end if;
+end $$;
+select set_config('request.jwt.claim.sub','30000000-0000-0000-0000-000000000001',true);
+do $$begin
+ begin perform public.rr_compliance_learning('10000000-0000-0000-0000-000000000002','smart-priority-v1','[{"code":"SYNC_LOGBOOK","priority":"urgent","count":1}]');raise exception 'Driver could access learning';exception when insufficient_privilege then null;end;
+end $$;
 reset role;
 set local role anon;
 do $$begin

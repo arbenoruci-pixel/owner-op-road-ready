@@ -655,7 +655,7 @@ create function rr_compliance_private.smart_sources(p_operator_id uuid)
 returns jsonb language plpgsql stable security definer set search_path='' as $$
 declare caller uuid:=auth.uid(); o public.rr_lease_operators%rowtype;
  w public.road_ready_account_workspaces%rowtype; rec jsonb:='{}'; wallet jsonb:='[]'; logs jsonb:=null;
- legacy_count integer:=0; loads jsonb:='[]'; proof jsonb:='[]'; today date:=(now() at time zone 'America/Chicago')::date;
+ legacy_count integer:=0; loads jsonb:='[]'; proof jsonb:='[]'; ucr jsonb:='[]'; today date:=(now() at time zone 'America/Chicago')::date;
  cutoff date:=(today-interval '6 months')::date; 
 begin
  select * into o from public.rr_lease_operators where id=p_operator_id;
@@ -688,6 +688,10 @@ begin
       )),'[]'::jsonb)) into logs from days;
   end if;
  end if;
+ if o.workspace_kind='carrier' then
+  select coalesce(jsonb_agg(jsonb_build_object('id',d.id,'slot_key',d.slot_key,'file_name',d.file_name,'issued_on',d.issued_on,'expires_on',d.expires_on,'is_ready',d.is_ready,'is_current',d.is_current) order by d.expires_on desc nulls last,d.created_at desc),'[]'::jsonb) into ucr
+  from public.rr_lease_wallet_documents d where d.operator_id=o.id and d.category='permit' and d.slot_key ~ '^permit[.]ucr[.][0-9]{4}$';
+ end if;
  select coalesce(jsonb_agg(jsonb_build_object('category',d.category,'count',d.n) order by d.category),'[]'::jsonb)
  into proof from (select category,count(*) n from public.rr_lease_wallet_documents where operator_id=o.id and is_ready and is_current group by category) d;
  select coalesce(jsonb_agg(to_jsonb(x) order by x.actual_delivery_date desc nulls last,x.id),'[]'::jsonb) into loads from (
@@ -701,7 +705,7 @@ begin
   order by l.actual_delivery_date desc nulls last,l.id limit 1001
  ) x;
  if jsonb_array_length(loads)>1000 then raise exception 'Source review exceeds load limit';end if;
- return jsonb_build_object('legacy_wallet',wallet,'legacy_document_count',legacy_count,'logbook',logs,'loads',loads,'wallet_counts',proof,
+ return jsonb_build_object('legacy_wallet',wallet,'legacy_document_count',legacy_count,'logbook',logs,'loads',loads,'wallet_counts',proof,'ucr_candidates',ucr,
   'maintenance_count',(select count(*) from public.rr_driver_tool_records t where t.operator_id=o.id and t.kind='maintenance' and t.record_date>=cutoff));
 end $$;
 revoke all on function rr_compliance_private.smart_sources(uuid) from public,anon,authenticated;
@@ -735,5 +739,76 @@ create function public.rr_compliance_claim_ai(p_operator_id uuid) returns boolea
 language sql security invoker set search_path='' as $$select rr_compliance_private.claim_ai(p_operator_id)$$;
 revoke all on function public.rr_compliance_claim_ai(uuid) from public,anon,authenticated;
 grant execute on function public.rr_compliance_claim_ai(uuid) to authenticated;
+
+
+-- Human-approved prioritization memory, scoped to the carrier. No source edits,
+-- exception creation, finding suppression, or automatic legal clearance.
+create table rr_compliance_private.learning_reviews(
+ id uuid primary key default gen_random_uuid(),
+ carrier_user_id uuid not null,
+ rule_version text not null,
+ issue_signature text not null check(issue_signature ~ '^[0-9a-f]{64}$'),
+ issues jsonb not null,
+ plan jsonb,
+ decision text not null check(decision in ('approve','revoke')),
+ created_at timestamptz not null default now(),
+ check((decision='approve' and plan is not null) or (decision='revoke' and plan is null))
+);
+create index rr_compliance_learning_latest on rr_compliance_private.learning_reviews(carrier_user_id,rule_version,issue_signature,created_at desc,id desc);
+alter table rr_compliance_private.learning_reviews enable row level security;
+revoke all on rr_compliance_private.learning_reviews from public,anon,authenticated;
+create function rr_compliance_private.learning(p_operator_id uuid,p_version text,p_issues jsonb,p_action text,p_plan jsonb)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare caller uuid:=auth.uid(); canonical jsonb; sig text; item jsonb; seen text[]:='{}'; result jsonb; rec rr_compliance_private.learning_reviews%rowtype;
+begin
+ if caller is null or not exists(select 1 from public.rr_lease_operators o where o.id=p_operator_id and o.carrier_user_id=caller) then
+  raise exception 'Learning review access denied' using errcode='42501';
+ end if;
+ if p_version is distinct from 'smart-priority-v1' or p_action not in ('lookup','approve','revoke')
+    or jsonb_typeof(p_issues) is distinct from 'array' or jsonb_array_length(p_issues)<1 or jsonb_array_length(p_issues)>16 then
+  raise exception 'Invalid learning input';
+ end if;
+ for item in select value from jsonb_array_elements(p_issues) loop
+  if jsonb_typeof(item) is distinct from 'object'
+   or (select count(*) from jsonb_object_keys(item))<>3
+   or not (item ?& array['code','priority','count'])
+   or jsonb_typeof(item->'code') is distinct from 'string' or item->>'code' not in ('SYNC_LOGBOOK','CERTIFICATION','SOURCE_RECONSTRUCTION','SOURCE_COVERAGE','UCR_RENEWAL','INSPECTION_PROOF','INSPECTION_DATE','DOCUMENT_EXPIRY','REUSE_WALLET','CHECK_QUALIFICATION','CHECK_BOL_POD','CHECK_LOAD_STATUS','INDEPENDENT_BACKUP','EXTERNAL_ELD','VERIFY_COMPANY','CHECK_MAINTENANCE')
+   or jsonb_typeof(item->'priority') is distinct from 'string' or item->>'priority' not in ('urgent','soon','review')
+   or jsonb_typeof(item->'count') is distinct from 'number'
+   or (item->>'count') !~ '^[1-9][0-9]?$'
+   or item->>'code'=any(seen) then raise exception 'Invalid learning issue'; end if;
+  seen:=array_append(seen,item->>'code');
+ end loop;
+ select jsonb_agg(value order by value->>'code') into canonical from jsonb_array_elements(p_issues);
+ sig:=encode(sha256(convert_to(canonical::text,'UTF8')),'hex');
+ if p_action='approve' then
+  if jsonb_typeof(p_plan) is distinct from 'array' or jsonb_array_length(p_plan)<>jsonb_array_length(canonical) then raise exception 'Invalid learning plan';end if;
+  seen:='{}';
+  for item in select value from jsonb_array_elements(p_plan) loop
+   if jsonb_typeof(item) is distinct from 'object' or (select count(*) from jsonb_object_keys(item))<>2
+    or not (item ?& array['code','rationale'])
+    or not exists(select 1 from jsonb_array_elements(canonical) i where i->>'code'=item->>'code')
+    or jsonb_typeof(item->'rationale') is distinct from 'string' or item->>'rationale' not in ('safety','deadline','recover_source','verify_before_change','avoid_duplicate','routine_review')
+    or item->>'code'=any(seen) then raise exception 'Invalid learning advice';end if;
+   seen:=array_append(seen,item->>'code');
+  end loop;
+  insert into rr_compliance_private.learning_reviews(carrier_user_id,rule_version,issue_signature,issues,plan,decision)
+  values(caller,p_version,sig,canonical,p_plan,'approve');
+ elsif p_action='revoke' then
+  if p_plan is not null then raise exception 'Invalid revoke input';end if;
+  insert into rr_compliance_private.learning_reviews(carrier_user_id,rule_version,issue_signature,issues,decision)
+  values(caller,p_version,sig,canonical,'revoke');
+ elsif p_plan is not null then raise exception 'Unexpected lookup plan';end if;
+ select * into rec from rr_compliance_private.learning_reviews where carrier_user_id=caller and rule_version=p_version and issue_signature=sig
+ order by created_at desc,id desc limit 1;
+ if not found or rec.decision<>'approve' or rec.created_at<now()-interval '90 days' then return null;end if;
+ return jsonb_build_object('priorities',rec.plan,'approved_at',rec.created_at,'rule_version',rec.rule_version);
+end $$;
+revoke all on function rr_compliance_private.learning(uuid,text,jsonb,text,jsonb) from public,anon,authenticated;
+grant execute on function rr_compliance_private.learning(uuid,text,jsonb,text,jsonb) to authenticated;
+create function public.rr_compliance_learning(p_operator_id uuid,p_version text,p_issues jsonb,p_action text default 'lookup',p_plan jsonb default null)
+returns jsonb language sql security invoker set search_path='' as $$select rr_compliance_private.learning(p_operator_id,p_version,p_issues,p_action,p_plan)$$;
+revoke all on function public.rr_compliance_learning(uuid,text,jsonb,text,jsonb) from public,anon,authenticated;
+grant execute on function public.rr_compliance_learning(uuid,text,jsonb,text,jsonb) to authenticated;
 
 commit;

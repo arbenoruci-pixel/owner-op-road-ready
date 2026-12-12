@@ -51,3 +51,5 @@ insert into rr_lease_private.driver_stop_arrivals values
  ('60000000-0000-0000-0000-000000000003','50000000-0000-0000-0000-000000000003','20000000-0000-0000-0000-000000000002','pickup','pickup','Other driver','30000000-0000-0000-0000-000000000002','2026-01-01T16:00:00Z','2026-01-01T16:01:00Z','accepted');
 
 alter table public.rr_lease_documents add column kind text;
+
+alter table public.rr_lease_wallet_documents add column slot_key text;

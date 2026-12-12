@@ -1,5 +1,6 @@
 import {validDay,dayShift,yearDue,checklist} from './complianceCore.js';
 
+export const LEARNING_VERSION='smart-priority-v1';
 export const ISSUE_CODES=['SYNC_LOGBOOK','CERTIFICATION','SOURCE_RECONSTRUCTION','SOURCE_COVERAGE','UCR_RENEWAL','INSPECTION_PROOF','INSPECTION_DATE','DOCUMENT_EXPIRY','REUSE_WALLET','CHECK_QUALIFICATION','CHECK_BOL_POD','CHECK_LOAD_STATUS','INDEPENDENT_BACKUP','EXTERNAL_ELD','VERIFY_COMPANY','CHECK_MAINTENANCE'];
 export const LEGACY_LABELS={driver_license:'CDL',medical_certificate:'Medical certificate',irp_cab_card:'IRP cab card',truck_registration:'Truck registration',trailer_registration:'Trailer registration',truck_annual_inspection:'Truck annual inspection',trailer_annual_inspection:'Trailer annual inspection',insurance_card:'Insurance card',mcs90_endorsement:'MCS-90',ucr_registration:'UCR',operating_authority:'Operating authority',supporting_permits:'Supporting permits'};
 const mapped={cdl:'driver_license',medical:'medical_certificate',company_financial:'mcs90_endorsement'};
@@ -11,6 +12,10 @@ export function smartReview(operator,data,source,today){
  const wallet=Array.isArray(source.legacy_wallet)?source.legacy_wallet:[];
  const byKey=new Map(wallet.map(w=>[w.key,w]));
  const logs=source.logbook, loads=Array.isArray(source.loads)?source.loads:[];
+ const ucrCandidates=Array.isArray(source.ucr_candidates)?source.ucr_candidates:[];
+ const nextUcrYear=Number(today.slice(0,4))+(today.slice(5,7)>='11'?1:0);
+ const renewalCandidate=ucrCandidates.filter(d=>d.slot_key==='permit.ucr.'+nextUcrYear&&d.expires_on===nextUcrYear+'-12-31').sort((a,b)=>Number(!!b.is_ready&&!!b.is_current)-Number(!!a.is_ready&&!!a.is_current))[0];
+ const verifiedRenewal=renewalCandidate?.is_ready&&renewalCandidate.is_current&&(data.entries||[]).some(e=>e.requirement==='company_ucr'&&e.wallet_document_id===renewalCandidate.id&&e.uploaded&&e.decision==='verified'&&e.due_on===renewalCandidate.expires_on&&validDay(e.verified_on)&&e.verified_on<=today);
  if(operator.workspace_kind==='carrier'){
   if(!logs||!logs.last_day||!validDay(logs.last_day)||logs.last_day<dayShift(today,-1)){
    push('SYNC_LOGBOOK','urgent','Reconcile cloud logbook','Latest saved day: '+(logs?.last_day||'Unavailable')+'. This does not establish missing device logs.','Open original logbook, verify sync, retain a separate verified backup and recheck the source.');
@@ -30,10 +35,11 @@ export function smartReview(operator,data,source,today){
     const anniversary=yearDue(d.inspection_date);
     if(!validDay(d.expiry)||d.expiry!==anniversary)push('INSPECTION_DATE','soon',label+' · verify dates','Recorded inspection '+d.inspection_date+'; conservative anniversary '+anniversary+'; saved expiry '+(d.expiry||'unrecorded')+'.','Confirm the actual report and applicable inspection rule; correct only inaccurate metadata with evidence.');
     if(anniversary<=dayShift(today,60))push('DOCUMENT_EXPIRY',anniversary<today?'urgent':'soon',label+' · renewal review','Conservative reminder: '+anniversary+'.','Verify applicable due date and schedule inspection before required expiry.');
-   }else if(d.key==='ucr_registration'&&validDay(d.expiry)&&d.expiry<=dayShift(today,60)){
-    push('UCR_RENEWAL',d.expiry<today?'urgent':'soon','UCR renewal','Recorded expiry '+d.expiry+'.','Check official renewal status, link the current registration and retain the prior record.');
+   }else if(d.key==='ucr_registration'){
+    if(!renewalCandidate&&validDay(d.expiry)&&d.expiry<=dayShift(today,60))push('UCR_RENEWAL',d.expiry<today?'urgent':'soon','UCR renewal','Recorded expiry '+d.expiry+'.','Check official renewal status, link the current registration and retain the prior record.');
    }else if(validDay(d.expiry)&&d.expiry<=dayShift(today,60))push('DOCUMENT_EXPIRY',d.expiry<today?'urgent':'soon',label+' · expiry','Recorded expiry '+d.expiry+'.','Verify the original and renew if applicable.');
   }
+  if(renewalCandidate&&!verifiedRenewal)push('UCR_RENEWAL',renewalCandidate.is_ready?'review':'soon','UCR '+nextUcrYear+' · '+(renewalCandidate.is_ready?'verify original':'original upload pending'),'Existing receipt reference · recorded expiry '+renewalCandidate.expires_on+'.','Complete the original upload and verify the actual receipt before confirming compliance. Do not pay again solely because the older wallet record expires.',[renewalCandidate.file_name]);
   if(!byKey.has('mcs90_endorsement')||!byKey.get('mcs90_endorsement').attachment)push('VERIFY_COMPANY','urgent','Financial responsibility proof','Original endorsement not located in the old wallet metadata.','Find MCS-90 or applicable evidence of financial responsibility and verify coverage.');
  }
  const items=checklist(operator,data.entries||[],today,data.conditions||[],data.service_history||null).filter(x=>!x.operational);
@@ -84,4 +90,14 @@ export function validateAiPlan(value,issues){
  const byCode=new Map(issues.map(x=>[x.code,x]));
  // Model may order within severity groups only. Never downgrade a high-priority source issue.
  return [...rows].sort((a,b)=>priorityOrder[byCode.get(a.code).priority]-priorityOrder[byCode.get(b.code).priority]);
+}
+
+export function learnedPlan(value,issues){
+ if(!value||value.rule_version!==LEARNING_VERSION||!value.approved_at)return null;
+ return validateAiPlan(value,issues);
+}
+export function learnedOrder(actions,plan){
+ if(!plan)return actions;
+ const order=new Map(plan.map((x,i)=>[x.code,i]));
+ return [...actions].sort((a,b)=>priorityOrder[a.priority]-priorityOrder[b.priority]||(order.get(a.code)??999)-(order.get(b.code)??999));
 }
