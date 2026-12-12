@@ -1,6 +1,15 @@
 import {billingLabel,deliveryState,isBilled,readBillingIds} from './companyBilling.js';
 import {isTestLoad} from './loadIdentity.js';
 
+// Presentation-only, isolated Echo invoice rehearsal. Never changes real billing.
+export function isEchoInvoicePreview(load,billing){
+  const id=load?.load_id??load?.id;
+  return id==='55de9a3c-c09c-4712-8e46-4133dbc36e7a'&&
+    String(load?.load_number)==='70299718'&&Number(load?.gross_cents)===200000&&
+    ['delivered','closed'].includes(load?.load_status??load?.status)&&!load?.cancelled_at&&
+    billing?.load_id===id&&billing.status==='invoiced'&&deliveryState(billing)==='failed';
+}
+
 // Only a current, exact load-level billing record can establish a billable
 // state. A draft, a saved PDF, a legacy reservation and a bank payment are
 // different evidence, and a failed submission never becomes a new invoice.

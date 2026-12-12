@@ -4,16 +4,24 @@ import {chicagoDay} from './financials.js';
 import {usd} from './portalData.js';
 import {invoiceSource,mailLimit} from './invoiceWizard.js';
 import {sha256} from './driverRecordUpload.js';
+import {isEchoInvoicePreview} from './officeInvoices.js';
 import CompanyDocumentViewer from './CompanyDocumentViewer.jsx';
 import css from './invoiceReview.module.css';
 
 const recipient='arbenoruci@gmail.com';
-const echo='55de9a3c-c09c-4712-8e46-4133dbc36e7a';
 export default function EchoInvoiceTest({client,load,draft,ratecon,documents}){
-  const [packet,setPacket]=useState(null),[viewing,view]=useState(false),[reviewed,review]=useState(false);
+  const [packet,setPacket]=useState(null),[viewing,view]=useState(null),[reviewed,review]=useState(false);
   const [busy,working]=useState(''),[outcome,setOutcome]=useState(''),[error,setError]=useState('');
   const lock=useRef(false);
-  if(load.id!==echo||load.gross_cents!==200000||draft.officeBilling?.firstlineDelivery!=='failed')return null;
+  if(!isEchoInvoicePreview(load,draft.officeBilling))return null;
+  const pods=(draft.deliveries?.covered||[]).map(stop=>documents.find(d=>d.id===stop.document_id)).filter(Boolean);
+  async function openDocument(doc){
+    if(lock.current)return;
+    lock.current=true;working('Opening…');setError('');
+    try{view((await invoiceSource(client,doc)).file);}
+    catch(e){setError(e.message||'Could not open the document. Try again.');}
+    finally{lock.current=false;working('');}
+  }
   async function generate(){
     if(lock.current||packet)return;
     lock.current=true;working('Preparing…');setError('');
@@ -34,7 +42,7 @@ export default function EchoInvoiceTest({client,load,draft,ratecon,documents}){
         const {compactInvoicePacket}=await import('./compactInvoicePacket.js');
         file=await compactInvoicePacket(file,{maxBytes:mailLimit});
       }
-      setPacket({...result,file,date,sources});view(true);
+      setPacket({...result,file,date,sources});review(false);view('packet');
     }catch(e){setError(e.message||'Could not prepare the test invoice.');}
     finally{lock.current=false;working('');}
   }
@@ -50,24 +58,36 @@ export default function EchoInvoiceTest({client,load,draft,ratecon,documents}){
         sha256:await sha256(bytes),pdf:btoa(parts.join('')),approved:true};
       const {data,error}=await client.functions.invoke('rr-company-packet-send',{body,timeout:65000});
       if(!error&&data?.status==='test_submitted'&&data.recipient===recipient)setOutcome('submitted');
-      else if(error?.context?.status===409||error?.context?.status===400)setError('The source changed or the test is unavailable. Reopen the load.');
+      else if(error?.context?.status===409||error?.context?.status===400)setError('The documents changed. Reopen the load and try again.');
       else setOutcome('review');
     }catch{setOutcome('review');}
     finally{lock.current=false;working('');}
   }
   return <section className={css.savedEmail} aria-label="Invoice test" data-operator-update-pending={busy||undefined}>
-    <strong data-tone="amber">TEST · Ready to invoice</strong>
-    <div className={css.hero}><div><small>Echo · #70299718</small><strong>{usd(load.gross_cents)}</strong></div><span data-tone="green">Delivered</span></div>
-    <small>Rate confirmation + signed POD · same invoice generator</small>
-    <small>To: {recipient} only · FirstLine disabled for this test</small>
-    {!packet?<button type="button" className={css.primary} disabled={!!busy} onClick={generate}>{busy||'Generate test invoice'}</button>:<>
-      <div className={css.actions}><button type="button" disabled={!!busy} onClick={()=>view(true)}>View test invoice · {packet.pageCount} pages</button></div>
-      {!outcome&&<button type="button" className={css.primary} disabled={!!busy||!reviewed} onClick={send}>{busy||'Send test to Gmail'}</button>}
+    <div className={css.hero}><div><small>Freight total</small><strong>{usd(load.gross_cents)}</strong></div><span data-tone="green">Delivered</span></div>
+    {load.actual_delivery_date&&<small>Delivered · {load.actual_delivery_date}</small>}
+    {!packet?<>
+      <div className={css.proofs}><b>1 · Review documents</b></div>
+      <div className={css.file}><button type="button" disabled={!!busy} onClick={()=>openDocument(ratecon)}>
+        <span>Rate confirmation</span><span>View ›</span></button></div>
+      {pods.map((doc,i)=><div className={css.file} key={doc.id}><button type="button" disabled={!!busy} onClick={()=>openDocument(doc)}>
+        <span>Signed POD{pods.length>1?' '+(i+1):''}</span><span>View ›</span></button></div>)}
+      <div className={css.line}><span>Lumper · No receipt</span><b>{usd(0)}</b></div>
+      <button type="button" className={css.primary} disabled={!!busy||!pods.length} onClick={generate}>{busy||'Generate invoice'}</button>
+    </>:<>
+      <div className={css.proofs}><b>2 · Review invoice</b>{reviewed&&<small data-tone="green">Reviewed</small>}</div>
+      <div className={css.line}><b>{packet.number}</b><b>{usd(packet.totalCents)}</b></div>
+      <small>Invoice · Rate confirmation · Signed POD · {packet.pageCount} pages</small>
+      <div className={css.file}><button type="button" disabled={!!busy} onClick={()=>view('packet')}>
+        <span>Preview invoice &amp; documents</span><span>View ›</span></button></div>
+      <div className={css.line}><small>To (test)</small><b>{recipient}</b></div>
+      {!reviewed&&<small>Approve the PDF in the preview to send.</small>}
+      {!outcome&&<button type="button" className={css.primary} disabled={!!busy||!reviewed} onClick={send}>{busy||'Send invoice'}</button>}
     </>}
-    {viewing&&packet&&<CompanyDocumentViewer previewOnly file={packet.file} onClose={()=>{view(false);review(true);}}/>}
+    {viewing&&<CompanyDocumentViewer previewOnly file={viewing==='packet'?packet.file:viewing}
+      onClose={()=>view(null)} reviewAction={viewing==='packet'?<button type="button" onClick={()=>{review(true);view(null);}}>Approve invoice</button>:null}/>}
     {outcome==='submitted'&&<strong data-tone="green" role="status">Test submitted · Check Gmail for receipt.</strong>}
     {outcome==='review'&&<p role="alert">Submission not confirmed. Check Gmail before another attempt.</p>}
     {error&&<p role="alert">{error}</p>}
-    <small>Original invoice, billing and settlement remain unchanged.</small>
   </section>;
 }

@@ -159,7 +159,7 @@ function DraftCard({draft,preview,focused,onOpenOriginal,onRecordCoverage,onRefr
       <small>{draft.driver_name}{draft.actual_delivery_date?' · '+draft.actual_delivery_date:''}</small>
       <small data-delivery={!preview&&phase==='recorded'&&draft.officeBilling?.load_id===draft.load_id?deliveryState(draft.officeBilling):undefined}>{preview?invoiceStatuses[draft.status]||'Office review':label}{amount>0?' · '+money(amount):''}</small></span>
   </summary>
-    {expanded&&<InvoiceReview draft={draft} onOpenOriginal={onOpenOriginal} onRefresh={onRefresh} preview={preview}
+    {expanded&&<InvoiceReview draft={draft} onOpenOriginal={onOpenOriginal} onRefresh={onRefresh} preview={preview} focused={focused}
       mailAction={onResolveMail?doc=><MailReconciliation documentId={doc.document_id} onResolve={onResolveMail}/>:null}
       coverageAction={onRecordCoverage?doc=><DeliveryCoverage draft={draft} document={doc} onRecord={onRecordCoverage}/>:null}>
       {working&&(preview||phase!=='unknown')&&<DraftDocument draft={draft} preview={preview}/>}
