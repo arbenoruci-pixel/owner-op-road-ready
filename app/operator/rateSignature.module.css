@@ -1,0 +1,16 @@
+.toolbar{position:sticky;top:0;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px;background:#111722;color:#f4f6fa;border-bottom:1px solid #30394a}
+.scroll{overflow:auto;flex:1;min-height:0;padding:12px;background:#10151e;color:#f4f6fa}
+.panel{display:grid;gap:12px;max-width:720px;margin:auto}
+.row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.toolbar button,.panel button{min-height:44px;padding:9px 13px;border:1px solid #394456;border-radius:10px;background:#181f2a;color:#b6cdff;font-weight:700;font-size:15px}
+.panel button.primary{background:#225ed5;border:0;color:#fff}
+.panel button:disabled{opacity:.45}
+.pad{width:100%;height:auto;aspect-ratio:900/280;background:#fff;border-radius:8px;touch-action:none;display:block}
+.remember{display:flex;align-items:center;gap:9px;font-size:14px}
+.remember input{width:20px;height:20px}
+.sample{max-width:140px;max-height:48px;background:white;padding:4px;border-radius:6px}
+.paper{position:relative;width:100%;line-height:0;background:#fff;cursor:crosshair}
+.paper canvas{width:100%;height:auto;display:block}
+.stamp{position:absolute;object-fit:contain;pointer-events:none;outline:1px dashed #225ed5}
+.panel input[type=range]{display:block;width:100%;min-height:38px}
+.panel small{color:#c0c8d5;font-size:13px}

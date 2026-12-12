@@ -4,6 +4,9 @@ on:
     branches: [main]
     paths:
       - 'app/operator/EchoInvoiceTest.jsx'
+      - 'app/operator/RateSignatureEditor.jsx'
+      - 'app/operator/rateInvoiceSignature.js'
+      - 'app/operator/rateSignature.module.css'
       - 'app/operator/InvoiceReview.jsx'
       - 'app/operator/companyInvoicePacket.js'
       - 'supabase/functions/rr-company-packet-send/**'
