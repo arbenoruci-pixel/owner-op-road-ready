@@ -130,7 +130,7 @@ export function WeeklyWorkSummary({summary, rates, operatorId, report}) {
         <dd>{money(String(load.gross_cents))} <small>pending</small></dd>
       </div>)}
     </section>}
-    {rates.error && <small role="status">Scheduled rates unavailable.</small>
+    {rates.error && <small role="status">Scheduled rates unavailable.</small>}
     {pending > 0 && <p>{pending} fuel {pending === 1 ? 'record awaits' : 'records await'} amount verification.</p>}
     {fuel.incompleteVolumes > 0 && <small>Gallons are incomplete on {fuel.incompleteVolumes} {fuel.incompleteVolumes === 1 ? 'purchase' : 'purchases'}.</small>}
     {report && <div className={detail.detail}><WeekSummaryPdf title="Weekly activity" heading="Weekly activity PDF"
