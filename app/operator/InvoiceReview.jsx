@@ -10,6 +10,7 @@ import {deliveryState} from './companyBilling.js';
 import FirstLineDelivery,{deliveryTone} from './FirstLineDelivery.jsx';
 import InvoiceWizard,{RateEvidence} from './InvoiceWizard.jsx';
 import SavedInvoiceActions from './SavedInvoiceActions.jsx';
+import {canSignSavedRate,checkSavedInvoiceForEmail} from './savedInvoice.js';
 import RateSignatureEditor from './RateSignatureEditor.jsx';
 import {invoiceSource,packetStatus,canStart} from './invoiceWizard.js';
 import {saveCompanyScan} from './companyScanStore.js';
@@ -82,7 +83,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
   const [editedDay,setDate]=useState(null),[reading,setReading]=useState(null);
   const [uploadStage,setUploadStage]=useState('');
   const [checkingFile,setCheckingFile]=useState(null);
-  const [signatureEditor,setSignatureEditor]=useState(null);
+  const [signatureEditor,setSignatureEditor]=useState(null),[signatureNotice,setSignatureNotice]=useState('');
   const lock=useRef(false),opener=useRef(null),verifyButton=useRef(null),nextPod=useRef(null),dateField=useRef(null);
   const {phase,label,number}=invoiceReview(draft,draft.officeBilling);
   const recorded=phase==='recorded'||phase==='correction';
@@ -102,6 +103,8 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
   const filed=invoices.length>0;
   const duplicateRates=documents.filter(doc=>doc.kind==='ratecon').length>1;
   const work=Boolean(draft.draft_id)&&!uncertain&&!filed&&safe&&!recorded&&!preview&&!blocked&&Boolean(onRefresh);
+  const signExisting=!preview&&!refreshing&&!source.error&&invoices.length===1&&canSignSavedRate(load,draft.officeBilling,invoices[0],ratecon);
+  const canSignRate=Boolean(work||signExisting);
   const ready=work&&phase==='ready'&&ratecon;
   const needsRate=Boolean(work&&ratecon&&!rate&&!ready);
   const reviewedRate=needsRate&&seen.has(ratecon.id+'|'+ratecon.sha256);
@@ -113,28 +116,39 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
   const date=editedDay??(suggestedDay<=maxDay?suggestedDay:'');
   const drops=total+' '+(total===1?'delivery':'deliveries');
   async function beginRateSignature(){
-    if(!work||!ratecon||lock.current||refreshing)return;
+    if(!canSignRate||!ratecon||lock.current||refreshing)return;
     lock.current=true;setBusy(true);setError('');
     try{
       const [access,identity]=await Promise.all([packetStatus(client,load.id),client.auth.getUser()]);
-      if(!access.owner||!canStart(access)||identity.error||!identity.data?.user?.id)throw Error('Sign in as the company owner to add your signature.');
+      if(!access.owner||(!signExisting&&!canStart(access))||identity.error||!identity.data?.user?.id)throw Error('Sign in as the company owner to add your signature.');
+      if(signExisting)await checkSavedInvoiceForEmail(client,load,invoices[0],draft.officeBilling);
       const current=await invoiceSource(client,ratecon);
       if(current.file.type!=='application/pdf')throw Error('Choose a PDF rate confirmation.');
-      setFile(null);setSignatureEditor({...current,ownerId:identity.data.user.id,document:ratecon});
+      setFile(null);setSignatureEditor({...current,ownerId:identity.data.user.id,document:ratecon,existingInvoice:signExisting?invoices[0]:null});
     }catch(e){setError(e.message||'Could not open the rate confirmation.');}
     finally{lock.current=false;setBusy(false);}
   }
   async function applyRateSignature(stamp,pageCount){
     const editor=signatureEditor;
-    if(!editor||!work||lock.current)throw Error('Reopen the rate confirmation.');
+    if(!editor||!canSignRate||lock.current)throw Error('Reopen the rate confirmation.');
     lock.current=true;setBusy(true);
     try{
       const [fresh,access,identity]=await Promise.all([sourceData(client,load.id,draft.operatorId),packetStatus(client,load.id),client.auth.getUser()]);
-      if(!sameSource(fresh)||!access.owner||!canStart(access)||identity.data?.user?.id!==editor.ownerId||identity.error)
+      if(!sameSource(fresh,Boolean(editor.existingInvoice))||!access.owner||
+        (!editor.existingInvoice&&!canStart(access))||identity.data?.user?.id!==editor.ownerId||identity.error)
         throw Error('The invoice changed. Reopen the rate confirmation.');
+      if(editor.existingInvoice){
+        const filed=fresh.documents.filter(d=>d.kind==='invoice');
+        if(filed.length!==1||filed[0].id!==editor.existingInvoice.id||filed[0].sha256!==editor.existingInvoice.sha256||
+          !canSignSavedRate(fresh.load,draft.officeBilling,filed[0],fresh.ratecon))
+          throw Error('The saved invoice changed. Reopen it before signing.');
+        await checkSavedInvoiceForEmail(client,fresh.load,filed[0],draft.officeBilling);
+      }
       const signed=await stampRateSignature(editor.file,stamp,{pageCount});
       await saveCompanyScan(client,editor.document,editor.revision,signed);
-      setSignatureEditor(null);setFile(null);setReading(null);bump(v=>v+1);
+      setSignatureEditor(null);setFile(null);setReading(null);
+      setSignatureNotice(editor.existingInvoice?'Signature saved. Use Resend invoice to include the updated RateCon.':'Signature saved. The updated RateCon will be included in the invoice.');
+      bump(v=>v+1);
     }finally{lock.current=false;setBusy(false);}
   }
   async function viewInvoice(e,doc){
@@ -160,13 +174,13 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     }catch(cause){setError(cause.message||'Could not open this file.');}
     finally{lock.current=false;setBusy(false);}
   }
-  function sameSource(now){
+  function sameSource(now,allowFiled=false){
     return routeKey(now.route)===routeKey(route)&&now.load.gross_cents===load.gross_cents&&
       now.ratecon?.id===ratecon?.id&&now.ratecon?.sha256===ratecon?.sha256&&
       now.load.load_number===load.load_number&&now.load.broker_name===load.broker_name&&
       now.load.operator_id===load.operator_id&&now.load.actual_delivery_date===load.actual_delivery_date&&
       now.load.billing_channel===load.billing_channel&&!now.load.cancelled_at&&
-      !now.documents.some(d=>d.kind==='invoice');
+      (allowFiled||!now.documents.some(d=>d.kind==='invoice'));
   }
   async function finalize(c){
     return rpc(c,'rr_lease_step3_finalize',{p_load_id:load.id,p_delivery_date:date,
@@ -253,6 +267,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     {delivery&&<FirstLineDelivery billing={draft.officeBilling} showTitle={phase==='correction'} onRefresh={preview?undefined:onRefresh}/>}
     {recorded&&(!delivery||phase==='correction')&&<p className={css.note}>Invoice already recorded.{phase==='correction'?' Review the new file separately.':''}</p>}
     </>}
+    {signatureNotice&&<p role="status" data-tone="green">{signatureNotice}</p>}
     {checking&&refreshing&&<p role="status">Checking saved PDF…</p>}
     {source.error&&<p role="alert">{source.error}</p>}
     {uncertain&&!refreshing&&<div role="alert">
@@ -268,8 +283,8 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     {blocked&&!recorded&&!preview&&<p className={css.notice}>Refresh to verify billing. Check Sent Items before preparing this invoice.</p>}
     {filed&&<>
       {!recorded&&<p className={css.notice}>An invoice PDF is already on this load. Check Hotmail Sent Items and your inbox for a FirstLine receipt or an Undeliverable notice before updating Billing.</p>}
-      {invoices.map(doc=><SavedInvoiceActions key={[doc.id,doc.sha256,draft.officeBilling?.revision,delivery].join(':')}
-        client={client} load={load} doc={doc} billing={draft.officeBilling} onRefresh={onRefresh} busy={busy} single={invoices.length===1}
+      {invoices.map(doc=><SavedInvoiceActions key={[doc.id,doc.sha256,draft.officeBilling?.revision,delivery,version].join(':')}
+        client={client} load={load} doc={doc} billing={draft.officeBilling} onRefresh={onRefresh} busy={busy} single={invoices.length===1} ratecon={invoices.length===1?ratecon:null}
         onView={e=>viewInvoice(e,doc)}/>)}
     </>}
     {recorded&&!filed&&load&&!source.error&&!refreshing&&<div className={css.notice}>
@@ -299,6 +314,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
       <div><b>Rate confirmation</b><small>{recorded?'On file':rate?'Rate verified':amount>0?usd(amount)+' · '+drops:'Check the broker amount'}</small></div>
       {ratecon?<button type="button" disabled={busy} onClick={e=>show(e,ratecon,true,needsRate)}>View</button>:<small>{duplicateRates?'Multiple files':uploadStage||'Missing PDF'}</small>}
     </div>}
+    {canSignRate&&ratecon&&ratecon.mime_type==='application/pdf'&&<button type="button" className={css.primary} disabled={busy||refreshing} onClick={beginRateSignature}>Add Signature to RateCon</button>}
     {work&&!ratecon&&!duplicateRates&&(!load.pickup_address?.trim()||!load.delivery_address?.trim())&&
       <p role="alert">Add the missing {load.pickup_address?.trim()?'delivery':'pickup'} address in Intake before attaching the PDF.</p>}
     {work&&!ratecon&&!duplicateRates&&load.pickup_address?.trim()&&load.delivery_address?.trim()&&<InvoiceRateUpload key={load.id} client={client} load={load} total={total}
@@ -353,7 +369,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     </>}
     {signatureEditor&&<RateSignatureEditor file={signatureEditor.file} ownerId={signatureEditor.ownerId} onClose={()=>setSignatureEditor(null)} onApply={applyRateSignature}/>}
     {file&&<CompanyDocumentViewer key={file.shownId+'-'+(file.corrected?'corrected':'original')} {...file}
-      reviewAction={<>{work&&ratecon?.id===file.shownId&&file.file?.type==='application/pdf'&&<button type="button" disabled={busy} onClick={beginRateSignature}>Add Signature</button>}{needsRate&&file.shownId===ratecon.id&&!conflict?
+      reviewAction={<>{canSignRate&&ratecon?.id===file.shownId&&file.file?.type==='application/pdf'&&<button type="button" disabled={busy} onClick={beginRateSignature}>Add Signature</button>}{needsRate&&file.shownId===ratecon.id&&!conflict?
         <button type="button" disabled={approvalDisabled} onClick={approveRate}>
           {read?'Approve rate con · '+usd(load.gross_cents):'Reading rate…'}{completeWithRate&&date?' · '+date:''}
         </button>
