@@ -1,0 +1,38 @@
+name: RoadReady unified invoice index
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/operator/**'
+      - 'supabase/migrations/*invoice_index*'
+      - 'scripts/lease-operator/office-invoices.test.mjs'
+      - '.github/workflows/invoice-index.yml'
+permissions:
+  contents: read
+jobs:
+  invoice-index:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Disposable SQL fixture dependency (CI only)
+        run: npm install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund @electric-sql/pglite@0.3.16
+      - name: Invoice lifecycle, company inbox and settlement regressions
+        run: |
+          node --test \
+            scripts/lease-operator/office-invoices.test.mjs \
+            scripts/lease-operator/company-billing.test.mjs \
+            scripts/lease-operator/company-today.test.mjs \
+            scripts/lease-operator/company-invoice-review.test.mjs \
+            scripts/lease-operator/invoice-one-tap.test.mjs \
+            scripts/lease-operator/invoice-steps.test.mjs \
+            scripts/lease-operator/freight-week.test.mjs \
+            scripts/lease-operator/company-freight-week.test.mjs \
+            scripts/lease-operator/week-invoice-order.test.mjs

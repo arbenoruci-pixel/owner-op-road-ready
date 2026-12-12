@@ -1,19 +1,20 @@
 import {driverItinerary,stopActivity} from './driverItinerary.js';
 import {currentWeek,formatDay} from './financials.js';
 import {companyTripStatus,companyTripStops} from './companyTripStatus.js';
-import {isBilled,readCompanyBilling} from './companyBilling.js';
+import {deliveryState,isBilled,readCompanyBilling} from './companyBilling.js';
+import {isTestLoad} from './loadIdentity.js';
 import {stopStillOpen} from './stopGuide.js';
 import {cityIndex,previousDeliveries,ratePerMile,tripMileage} from './tripMileage.js';
 import {deriveStopWorkflow} from './stopWorkflow.js';
 import {stopEmailCoverage} from './stopEmailCoverage.js';
 
-const fields='id,operator_id,load_number,broker_name,status,load_type,billing_channel,pickup_at,pickup_timezone,pickup_address,delivery_at,delivery_timezone,delivery_address,updated_at,actual_delivery_date,pod_received_at,final_pod_id,gross_cents,broker_rules';
+const fields='id,operator_id,load_number,broker_name,status,load_type,billing_channel,pickup_at,pickup_timezone,pickup_address,delivery_at,delivery_timezone,delivery_address,updated_at,actual_delivery_date,pod_received_at,final_pod_id,gross_cents,broker_rules,cancelled_at';
 const active=['assigned','picked_up'];
 const history=['delivered','closed'];
 const array=value=>Array.isArray(value)?value:[];
 const unique=values=>[...new Set(values.filter(Boolean))];
 const byPickup=(a,b)=>(Date.parse(a.pickup_at)||Infinity)-(Date.parse(b.pickup_at)||Infinity);
-const freight=load=>load?.id && load.load_type==='FREIGHT' && !load.cancelled_at;
+const freight=load=>load?.id && load.load_type==='FREIGHT' && !load.cancelled_at&&!isTestLoad(load);
 // Older snapshots may only include the invoice record. An explicit tracking
 // state always wins, including a corrected or still-unsent invoice.
 const recorded=draft=>draft?.status==='factoring_recorded'||
@@ -219,7 +220,9 @@ function loadIssues(load,name,stops,draft,coverage,nextStop,completed,now,workfl
   const billed=isBilled(load.billing);
   const firstGap=corrections[0]||missing[0];
   const drop=stops.find(s=>s.kind==='delivery'&&s.number===firstGap);
-  if(draft?.status==='correction_review'){
+  if(billed&&deliveryState(load.billing)==='failed'){
+    add('invoice-delivery','Invoice delivery failed','Resend the existing invoice · '+load.broker_name,'urgent','invoice');
+  }else if(draft?.status==='correction_review'){
     add('review-pod','Review POD correction','Check the existing invoice and packet','warning','invoice');
   }else if(draft?.status==='ready'&&!billed){
     add('invoice','Ready to invoice','Review invoice draft · '+load.broker_name,'info','invoice');
@@ -247,6 +250,9 @@ function loadIssues(load,name,stops,draft,coverage,nextStop,completed,now,workfl
     // A signed delivery can complete the trip before dispatch updates its raw status.
     if(!completed&&missingPickup&&active.includes(load.status)&&(!billed||missingPickup.terminalRules?.sendDocument))add('missing-bol','Missing BOL',
       'Pickup '+missingPickup.number+' · '+(missingPickup.place||missingPickup.address||'Check documents'),'warning','load',missingPickup);
+  }
+  if(billed&&active.includes(load.status)&&!load.actual_delivery_date&&load.pod_received_at){
+    add('delivery-reconcile','Confirm actual delivery','Invoice on file · verify delivery date and settlement allocation','warning','load');
   }
   return out;
 }

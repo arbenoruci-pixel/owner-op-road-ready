@@ -1,5 +1,6 @@
 import {driverLoadProgress,pickupCompleteForTransit} from './driverLoadProgress.js';
 import {stopStillOpen} from './stopGuide.js';
+import {isBilled} from './companyBilling.js';
 
 const list=value=>Array.isArray(value)?value:[];
 const labels={active:'Active',completed:'Completed','up-next':'Up next',planned:'Planned',
@@ -64,7 +65,7 @@ export function companyTripStatus(load,stops,{driver,...options}={}){
   // Raw receipt timestamps and rejected final documents cannot close a trip.
   const progress=driverLoadProgress({...load,pod_received_at:null,final_pod_id:null},checked);
   if(delivered||(!conflict&&progress.finished)){
-    const invoiced=draft?.status==='factoring_recorded'||draft?.status==='correction_review'||
+    const invoiced=isBilled(load.billing)||draft?.invoice_pdf_saved||['accepted','sending','review'].includes(draft?.packet_status)||draft?.status==='factoring_recorded'||draft?.status==='correction_review'||
       Boolean(draft?.invoice_number?.trim())||list(driver?.invoicedLoads).some(l=>l.id===load.id)||
       files.some(d=>d.kind==='invoice'&&d.is_current!==false&&d.is_ready!==false);
     return state('completed',proof?'POD received':'Delivered',
