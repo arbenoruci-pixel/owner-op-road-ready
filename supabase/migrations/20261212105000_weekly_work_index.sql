@@ -39,7 +39,7 @@ as $$
       left join lateral (
         select min(c.done_at) filter(where st.stop->>'kind'='pickup') first_pickup,
                max(c.done_at) filter(where st.stop->>'kind'='delivery') last_delivery
-          from rr_lease_private.route_stops(l) st
+          from rr_lease_private.route_stops(l) as st(stop)
           join rr_lease_private.driver_stop_completions c
             on c.load_id=l.id and c.stop_key=st.stop->>'key'
       ) stop_events on true
