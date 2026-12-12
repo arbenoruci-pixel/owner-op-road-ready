@@ -25,15 +25,15 @@ async function submit(c,operator,rule,entries,file,walletDoc){
  const mime=walletDoc?.mime_type||file?.type||(rule.key==='hos_archive'?'application/octet-stream':'');
  const size=walletDoc?.byte_size||file?.size||0;
  if(!size||size>32*1024*1024||!(rule.key==='owner_snapshot'?['application/json']:rule.key==='hos_archive'?archives:normal).includes(mime))throw Error('Choose a supported original, up to 32 MB.');
- const hash=walletDoc?.sha256||await checksum(file);const existing=entries.find(x=>x.requirement===rule.key&&x.sha256===hash);
+ const hash=walletDoc?.sha256||await checksum(file);const existing=entries.find(x=>x.requirement===rule.key&&(x.asset_id||null)===(rule.assetId||null)&&(x.event_id||null)===(rule.eventId||null)&&x.sha256===hash);
  if(existing?.uploaded)return;
  let id=existing?.id;
- if(!id){id=crypto.randomUUID();await result(c.from('rr_compliance_evidence').insert({id,operator_id:operator.id,requirement:rule.key,file_name:walletDoc?.file_name||file.name,mime_type:mime,byte_size:size,sha256:hash,wallet_document_id:walletDoc?.id||null}));}
+ if(!id){id=crypto.randomUUID();await result(c.from('rr_compliance_evidence').insert({id,operator_id:operator.id,requirement:rule.key,file_name:walletDoc?.file_name||file.name,mime_type:mime,byte_size:size,sha256:hash,wallet_document_id:walletDoc?.id||null,wallet_operator_id:walletDoc?.operator_id||null,asset_id:rule.assetId||null,event_id:rule.eventId||null}));}
  if(!walletDoc)await result(c.storage.from(bucket).upload(operator.id+'/'+id,file,{contentType:mime,upsert:false}));
 }
 function Upload({c,operator,rule,entries,wallet,office,refresh}){
  const input=useRef(null),lock=useRef(false);const [busy,setBusy]=useState(false),[error,setError]=useState(''),[linked,setLinked]=useState('');
- const candidates=office?wallet.filter(d=>rule.wallet?.includes(d.category)&&d.is_current):[];
+ const candidates=office?wallet.filter(d=>rule.wallet?.includes(d.category)&&d.is_current&&(rule.scope||d.operator_id===operator.id)):[];
  async function run(file,doc){if(lock.current)return;lock.current=true;setBusy(true);setError('');try{await submit(c,operator,rule,entries,file,doc);refresh();}catch(e){setError(e.message);}finally{lock.current=false;setBusy(false);if(input.current)input.current.value='';}}
  return <div className={css.actions}>
  <label className={css.button}>{busy?'Saving…':'Upload original'}<input ref={input} disabled={busy} type="file" accept={rule.key==='hos_archive'?'.pdf,.zip,.csv,.txt,.eld,.dat':'application/pdf,image/jpeg,image/png,image/webp'} onChange={e=>{const f=e.target.files?.[0];if(f)run(f,null);}}/></label>

@@ -5,15 +5,28 @@ revoke all on schema rr_compliance_private from public,anon,authenticated;
 grant usage on schema rr_compliance_private to authenticated;
 create table public.rr_compliance_rules (
  key text primary key, responsible text not null check(responsible in ('driver','office')),
- restricted boolean not null, conditional boolean not null
+ restricted boolean not null, conditional boolean not null, scope text not null default 'driver' check(scope in ('driver','company','asset','event'))
 );
-insert into public.rr_compliance_rules values
+insert into public.rr_compliance_rules(key,responsible,restricted,conditional) values
  ('cdl','driver',false,false),('application','driver',false,false),('medical','office',false,false),
  ('mvr_initial','office',false,false),('prior_employer','office',false,false),('road_test','office',false,false),
  ('mvr_annual','office',false,false),('mvr_review','office',false,false),('drug_pre','office',true,false),
  ('clearinghouse_pre','office',true,false),('clearinghouse_annual','office',true,false),('random_pool','office',true,false),
  ('drug_policy','driver',false,false),('lease','driver',false,false),('previous7','driver',false,true),
  ('medical_variance','office',false,true),('limited_consent','driver',true,true),('hos_archive','office',false,false),('owner_snapshot','office',true,false);
+insert into public.rr_compliance_rules(key,responsible,restricted,conditional,scope) values
+ ('company_financial','office',false,false,'company'),
+ ('company_ucr','office',false,true,'company'),
+ ('company_ifta','office',false,true,'company'),
+ ('asset_registration','office',false,false,'asset'),
+ ('asset_annual','office',false,false,'asset'),
+ ('event_accident_report','office',false,false,'event'),
+ ('event_roadside_report','office',false,false,'event'),
+ ('event_roadside_cert','office',false,false,'event'),
+ ('event_roadside_return','office',false,false,'event'),
+ ('event_dvir','office',false,false,'event'),
+ ('event_dvir_cert','office',false,false,'event'),
+ ('event_dvir_review','office',false,false,'event');
 alter table public.rr_compliance_rules enable row level security;
 revoke all on public.rr_compliance_rules from public,anon,authenticated;
 grant select on public.rr_compliance_rules to authenticated;
@@ -34,6 +47,95 @@ create policy rr_compliance_app_read on public.rr_compliance_applicability for s
 create policy rr_compliance_app_insert on public.rr_compliance_applicability for insert to authenticated with check (
  created_by=(select auth.uid()) and exists(select 1 from public.rr_compliance_rules r where r.key=requirement and r.conditional)
  and exists(select 1 from public.rr_lease_operators o where o.id=operator_id and o.carrier_user_id=(select auth.uid())));
+
+-- Single owner-controlled register; historical rows are retained.
+create table public.rr_compliance_assets(
+ id uuid primary key default gen_random_uuid(), operator_id uuid not null references public.rr_lease_operators(id),
+ kind text not null check(kind in ('truck','trailer')),
+ serial_number text not null check(length(btrim(serial_number)) between 1 and 50),
+ unit_number text not null default '' check(length(unit_number)<=80),
+ make text not null check(length(btrim(make)) between 1 and 100),
+ model_year integer not null check(model_year between 1900 and 2100),
+ owned boolean not null, furnished_by text not null default '' check(length(furnished_by)<=200),
+ control_start date not null, created_by uuid not null default auth.uid(), created_at timestamptz not null default now(),
+ check(owned or length(btrim(furnished_by))>0), unique(operator_id,id), unique(operator_id,serial_number)
+);
+create table public.rr_compliance_asset_releases(
+ id uuid primary key default gen_random_uuid(), operator_id uuid not null, asset_id uuid not null,
+ control_end date not null, created_by uuid not null default auth.uid(), created_at timestamptz not null default now(),
+ foreign key(operator_id,asset_id) references public.rr_compliance_assets(operator_id,id), unique(asset_id)
+);
+create table public.rr_compliance_asset_services(
+ id uuid primary key default gen_random_uuid(), operator_id uuid not null, asset_id uuid not null,
+ record_kind text not null check(record_kind in ('schedule','performed')),
+ record_date date not null, nature text not null check(length(btrim(nature)) between 1 and 1000),
+ due_on date, completes_schedule_id uuid, source_record_id uuid references public.rr_driver_tool_records(id),
+ created_by uuid not null default auth.uid(), created_at timestamptz not null default now(),
+ foreign key(operator_id,asset_id) references public.rr_compliance_assets(operator_id,id),
+ unique(operator_id,asset_id,id),
+ foreign key(operator_id,asset_id,completes_schedule_id) references public.rr_compliance_asset_services(operator_id,asset_id,id),
+ check((record_kind='schedule' and due_on is not null and due_on>=record_date and completes_schedule_id is null and source_record_id is null)
+ or (record_kind='performed' and due_on is null)), unique(asset_id,source_record_id)
+);
+create table public.rr_compliance_fleet_events(
+ id uuid primary key default gen_random_uuid(), operator_id uuid not null references public.rr_lease_operators(id),
+ kind text not null check(kind in ('accident','roadside','dvir')), event_date date not null,
+ asset_id uuid, second_asset_id uuid, driver_name text not null check(length(btrim(driver_name)) between 1 and 200),
+ reference text not null default '' check(length(reference)<=200), city text not null default '' check(length(city)<=150),
+ state text not null default '' check(length(state)<=30), injuries integer check(injuries>=0), fatalities integer check(fatalities>=0),
+ hazmat_released boolean, reports_required boolean, return_requested boolean, safety_defect boolean not null default false,
+ description text not null default '' check(length(description)<=2000),
+ created_by uuid not null default auth.uid(), created_at timestamptz not null default now(),
+ unique(operator_id,id),
+ foreign key(operator_id,asset_id) references public.rr_compliance_assets(operator_id,id),
+ foreign key(operator_id,second_asset_id) references public.rr_compliance_assets(operator_id,id),
+ check(second_asset_id is null or (asset_id is not null and second_asset_id<>asset_id)),
+ check((kind='accident' and length(btrim(city))>0 and length(btrim(state))>0 and injuries is not null and fatalities is not null and hazmat_released is not null and reports_required is not null and return_requested is null)
+ or (kind='roadside' and length(btrim(reference))>0 and return_requested is not null and injuries is null and fatalities is null and hazmat_released is null and reports_required is null)
+ or (kind='dvir' and asset_id is not null and length(btrim(description))>0 and return_requested is null and injuries is null and fatalities is null and hazmat_released is null and reports_required is null))
+);
+create index rr_compliance_fleet_events_operator_date on public.rr_compliance_fleet_events(operator_id,event_date desc,id);
+create index rr_compliance_asset_services_asset on public.rr_compliance_asset_services(asset_id,record_date desc,id);
+do $policies$
+declare t text;
+begin
+ foreach t in array array['rr_compliance_assets','rr_compliance_asset_releases','rr_compliance_asset_services','rr_compliance_fleet_events'] loop
+   execute format('alter table public.%I enable row level security',t);
+   execute format('revoke all on public.%I from public,anon,authenticated',t);
+   execute format('grant select on public.%I to authenticated',t);
+   execute format('create policy owner_read on public.%I for select to authenticated using (exists(select 1 from public.rr_lease_operators o where o.id=operator_id and o.workspace_kind=''carrier'' and o.carrier_user_id=(select auth.uid())))',t);
+ end loop;
+end $policies$;
+grant insert(operator_id,kind,serial_number,unit_number,make,model_year,owned,furnished_by,control_start) on public.rr_compliance_assets to authenticated;
+grant insert(operator_id,asset_id,control_end) on public.rr_compliance_asset_releases to authenticated;
+grant insert(operator_id,asset_id,record_kind,record_date,nature,due_on,completes_schedule_id,source_record_id) on public.rr_compliance_asset_services to authenticated;
+grant insert(operator_id,kind,event_date,asset_id,second_asset_id,driver_name,reference,city,state,injuries,fatalities,hazmat_released,reports_required,return_requested,safety_defect,description) on public.rr_compliance_fleet_events to authenticated;
+create policy owner_insert on public.rr_compliance_assets for insert to authenticated with check(
+ created_by=(select auth.uid()) and control_start<=(now() at time zone 'America/Chicago')::date
+ and exists(select 1 from public.rr_lease_operators o where o.id=operator_id and o.workspace_kind='carrier' and o.carrier_user_id=(select auth.uid()) and o.company_archived_at is null));
+create policy owner_insert on public.rr_compliance_asset_releases for insert to authenticated with check(
+ created_by=(select auth.uid()) and exists(select 1 from public.rr_compliance_assets a where a.id=asset_id and a.operator_id=rr_compliance_asset_releases.operator_id and control_end>=a.control_start)
+ and control_end<=(now() at time zone 'America/Chicago')::date
+ and exists(select 1 from public.rr_lease_operators o where o.id=operator_id and o.workspace_kind='carrier' and o.carrier_user_id=(select auth.uid())));
+create policy owner_insert on public.rr_compliance_asset_services for insert to authenticated with check(
+ created_by=(select auth.uid()) and record_date<=(now() at time zone 'America/Chicago')::date
+ and exists(select 1 from public.rr_lease_operators o where o.id=operator_id and o.workspace_kind='carrier' and o.carrier_user_id=(select auth.uid()))
+ and (source_record_id is null or exists(select 1 from public.rr_driver_tool_records r join public.rr_lease_operators o on o.id=r.operator_id where r.id=source_record_id and r.kind='maintenance' and o.carrier_user_id=(select auth.uid()) and r.record_date=rr_compliance_asset_services.record_date)));
+create policy owner_insert on public.rr_compliance_fleet_events for insert to authenticated with check(
+ created_by=(select auth.uid()) and event_date<=(now() at time zone 'America/Chicago')::date
+ and exists(select 1 from public.rr_lease_operators o where o.id=operator_id and o.workspace_kind='carrier' and o.carrier_user_id=(select auth.uid())));
+create function rr_compliance_private.check_service_completion() returns trigger
+language plpgsql security invoker set search_path='' as $$
+begin
+ if new.completes_schedule_id is not null and not exists(
+  select 1 from public.rr_compliance_asset_services s where s.id=new.completes_schedule_id
+   and s.operator_id=new.operator_id and s.asset_id=new.asset_id and s.record_kind='schedule' and s.record_date<=new.record_date
+ ) then raise exception 'Invalid maintenance schedule completion'; end if;
+ return new;
+end $$;
+revoke all on function rr_compliance_private.check_service_completion() from public,anon,authenticated;
+create trigger rr_compliance_service_completion before insert on public.rr_compliance_asset_services for each row execute function rr_compliance_private.check_service_completion();
+
 create table public.rr_compliance_evidence (
  id uuid primary key, operator_id uuid not null references public.rr_lease_operators(id),
  requirement text not null references public.rr_compliance_rules(key),
@@ -43,15 +145,19 @@ create table public.rr_compliance_evidence (
  byte_size integer not null check(byte_size between 1 and 33554432),
  sha256 text not null check(sha256 ~ '^[0-9a-f]{64}$'),
  object_path text generated always as (operator_id::text||'/'||id::text) stored,
- wallet_document_id uuid,
- foreign key(operator_id,wallet_document_id) references public.rr_lease_wallet_documents(operator_id,id),
- unique(operator_id,requirement,sha256)
+ wallet_document_id uuid, wallet_operator_id uuid, asset_id uuid, event_id uuid,
+ check((wallet_document_id is null)=(wallet_operator_id is null)),
+ check(asset_id is null or event_id is null),
+ foreign key(wallet_operator_id,wallet_document_id) references public.rr_lease_wallet_documents(operator_id,id),
+ foreign key(operator_id,asset_id) references public.rr_compliance_assets(operator_id,id),
+ foreign key(operator_id,event_id) references public.rr_compliance_fleet_events(operator_id,id),
+ unique nulls not distinct(operator_id,asset_id,event_id,requirement,sha256)
 );
 create index rr_compliance_evidence_operator on public.rr_compliance_evidence(operator_id,requirement,created_at desc);
 alter table public.rr_compliance_evidence enable row level security;
 revoke all on public.rr_compliance_evidence from public,anon,authenticated;
 grant select on public.rr_compliance_evidence to authenticated;
-grant insert(id,operator_id,requirement,file_name,mime_type,byte_size,sha256,wallet_document_id) on public.rr_compliance_evidence to authenticated;
+grant insert(id,operator_id,requirement,file_name,mime_type,byte_size,sha256,wallet_document_id,wallet_operator_id,asset_id,event_id) on public.rr_compliance_evidence to authenticated;
 create policy rr_compliance_evidence_read on public.rr_compliance_evidence for select to authenticated using (
  exists(select 1 from public.rr_lease_operators o where o.id=operator_id and
  (o.carrier_user_id=(select auth.uid()) or (o.driver_user_id=(select auth.uid()) and o.company_archived_at is null and created_by=(select auth.uid())))));
@@ -59,9 +165,15 @@ create policy rr_compliance_evidence_insert on public.rr_compliance_evidence for
  created_by=(select auth.uid())
  and exists(select 1 from public.rr_lease_operators o where o.id=operator_id and o.company_archived_at is null and
  (o.carrier_user_id=(select auth.uid()) or (o.driver_user_id=(select auth.uid()) and wallet_document_id is null
- and exists(select 1 from public.rr_compliance_rules r where r.key=requirement and r.responsible='driver'))))
- and (wallet_document_id is null or exists(select 1 from public.rr_lease_wallet_documents w where w.id=wallet_document_id
- and w.operator_id=rr_compliance_evidence.operator_id and w.is_ready and w.sha256=rr_compliance_evidence.sha256
+ and exists(select 1 from public.rr_compliance_rules r where r.key=requirement and r.responsible='driver' and r.scope='driver'))))
+ and exists(select 1 from public.rr_compliance_rules r where r.key=requirement and (
+   (r.scope='driver' and asset_id is null and event_id is null) or
+   (r.scope='company' and asset_id is null and event_id is null and exists(select 1 from public.rr_lease_operators o where o.id=rr_compliance_evidence.operator_id and o.workspace_kind='carrier' and o.carrier_user_id=(select auth.uid()))) or
+   (r.scope='asset' and asset_id is not null and event_id is null) or
+   (r.scope='event' and event_id is not null and asset_id is null)))
+ and (wallet_document_id is null or exists(select 1 from public.rr_lease_wallet_documents w join public.rr_lease_operators wo on wo.id=w.operator_id where w.id=rr_compliance_evidence.wallet_document_id
+ and w.operator_id=rr_compliance_evidence.wallet_operator_id
+ and (w.operator_id=rr_compliance_evidence.operator_id or (wo.carrier_user_id=(select auth.uid()) and exists(select 1 from public.rr_compliance_rules r where r.key=rr_compliance_evidence.requirement and r.scope in ('company','asset','event')))) and w.is_ready and w.sha256=rr_compliance_evidence.sha256
  and w.byte_size=rr_compliance_evidence.byte_size and w.file_name=rr_compliance_evidence.file_name and w.mime_type=rr_compliance_evidence.mime_type))
  and ((requirement='owner_snapshot' and mime_type='application/json' and exists(select 1 from public.rr_lease_operators o where o.id=operator_id and o.workspace_kind='carrier' and o.carrier_user_id=(select auth.uid()))) or (requirement='hos_archive' and mime_type<>'application/json') or (requirement not in ('hos_archive','owner_snapshot') and mime_type in ('application/pdf','image/jpeg','image/png','image/webp'))));
 insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types) values
@@ -94,7 +206,7 @@ create policy rr_compliance_review_insert on public.rr_compliance_reviews for in
  where e.id=evidence_id and o.carrier_user_id=(select auth.uid())
  and (decision='rejected' or ((e.wallet_document_id is not null or exists(select 1 from storage.objects s where s.bucket_id='rr-compliance-private' and s.name=e.object_path))
  and document_on is not null and document_on <= (now() at time zone 'America/Chicago')::date
- and (e.requirement not in ('cdl','medical','random_pool','medical_variance') or due_on is not null)
+ and (e.requirement not in ('cdl','medical','random_pool','medical_variance','company_ucr','company_ifta') or due_on is not null)
  and (e.requirement<>'hos_archive' or (coverage_start is not null and coverage_end is not null))))));
 -- Explicit scope check before accessing private information. Driver receives status only for office records.
 create function rr_compliance_private.summary(p_operator_id uuid) returns jsonb
@@ -111,7 +223,7 @@ begin
  'decision',r.decision,'document_on',r.document_on,'due_on',r.due_on,'coverage_start',r.coverage_start,'coverage_end',r.coverage_end,
  'verified_on',(r.created_at at time zone 'America/Chicago')::date,'reviewed_at',r.created_at)
  || case when owner_view or e.created_by=caller then jsonb_build_object('file_name',e.file_name,'mime_type',e.mime_type,
- 'byte_size',e.byte_size,'sha256',e.sha256,'object_path',e.object_path,'wallet_document_id',e.wallet_document_id) else '{}'::jsonb end
+ 'byte_size',e.byte_size,'sha256',e.sha256,'object_path',e.object_path,'wallet_document_id',e.wallet_document_id,'wallet_operator_id',e.wallet_operator_id,'asset_id',e.asset_id,'event_id',e.event_id) else '{}'::jsonb end
  || case when owner_view then jsonb_build_object('note',r.note) else '{}'::jsonb end order by e.created_at desc,e.id),'[]'::jsonb)
  into entries from public.rr_compliance_evidence e left join lateral
  (select v.* from public.rr_compliance_reviews v where v.evidence_id=e.id order by v.created_at desc,v.id desc limit 1) r on true
@@ -121,7 +233,10 @@ begin
  select coalesce(jsonb_agg(jsonb_build_object('id',w.id,'operator_id',w.operator_id,'category',w.category,'title',w.title,'file_name',w.file_name,
  'mime_type',w.mime_type,'byte_size',w.byte_size,'sha256',w.sha256,'chunk_count',w.chunk_count,'is_ready',w.is_ready,'is_current',w.is_current,
  'issued_on',w.issued_on,'expires_on',w.expires_on) order by w.created_at desc),'[]'::jsonb) into wallet
- from public.rr_lease_wallet_documents w where w.operator_id=o.id and w.is_ready and w.category in ('license','medical','lease');
+ from public.rr_lease_wallet_documents w join public.rr_lease_operators wo on wo.id=w.operator_id
+ where w.is_ready and ((w.operator_id=o.id and w.category in ('license','medical','lease'))
+ or (owner_view and o.workspace_kind='carrier' and wo.carrier_user_id=caller and w.category in ('registration','inspection','insurance','permit','carrier_document','other','eld','lease'))
+ or (owner_view and exists(select 1 from public.rr_compliance_evidence e where e.operator_id=o.id and e.wallet_document_id=w.id)));
  if owner_view then
  select jsonb_build_object('loads',(select count(*) from public.rr_lease_loads l where l.operator_id=o.id and l.status not in ('staging','cancelled') and coalesce(l.actual_delivery_date,(l.pickup_at at time zone 'America/Chicago')::date)>=cutoff),
  'load_originals',(select count(*) from public.rr_lease_documents d join public.rr_lease_loads l on l.id=d.load_id where l.operator_id=o.id and d.is_ready and d.created_at>=cutoff),
