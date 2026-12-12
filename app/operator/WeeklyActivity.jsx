@@ -65,6 +65,17 @@ export default function WeeklyActivity({operator, week, settlementId, refresh, a
       .select('id,title,issued_on').eq('operator_id',operator.id).eq('category','fuel_receipt')
       .eq('is_current',true).eq('is_ready',true).in('id',carriedIds).order('issued_on').order('id')):[];
     const docs=[...datedDocs,...carriedDocs];
+    // Pending verified-source fuel entries are visible as provisional
+    // deductions even before the office posts/approves the settlement.
+    const seenFuel=new Set();
+    let provisionalFuelCents=0n;
+    for(const e of expenses){
+      if(e.kind!=='fuel'||e.intake_status!=='DRAFT'||e.paid_by!=='carrier'||
+          (e.id&&seenFuel.has(e.id)))continue;
+      if(e.id)seenFuel.add(e.id);
+      const cents=BigInt(databaseCents(e.amount_cents,'provisional fuel charge'));
+      provisionalFuelCents+=cents<0n?-cents:cents;
+    }
     const ownerCosts = {};
     if (operator.workspace_kind === 'carrier') {
       for (const row of expenses.filter(row => row.kind === 'insurance' || row.kind === 'eld')) {
@@ -74,7 +85,7 @@ export default function WeeklyActivity({operator, week, settlementId, refresh, a
     const work=Array.isArray(loadRows)?loadRows:[];
     return {week,loads:work.filter(l=>l.week_stage==='delivered').length,
       pendingLoads:work.filter(l=>l.week_stage!=='delivered'),docs,
-      fuel:fuelSummary(expenses,docs),ownerCosts};
+      fuel:fuelSummary(expenses,docs),ownerCosts,provisionalFuelCents:String(provisionalFuelCents)};
   }, [client, operator.id, operator.workspace_kind, week, settlementId, refresh]);
   const rates = useRead(() => operator.workspace_kind === 'leased'
     ? rpc(client, 'rr_lease_driver_weekly_cost_rates', {p_operator_id:operator.id, p_week:week})
@@ -85,12 +96,16 @@ export default function WeeklyActivity({operator, week, settlementId, refresh, a
 }
 
 export function WeeklyWorkSummary({summary, rates, operatorId, report}) {
-  const {loads,docs,fuel,ownerCosts,pendingLoads=[],week} = summary;
+  const {loads,docs,fuel,ownerCosts,pendingLoads=[],week,provisionalFuelCents='0'} = summary;
   const pending = fuel.unmatched + fuel.missingAmounts;
   const fuelRows = [
     [fuel.refunds ? 'Fuel & DEF after refunds' : 'Fuel & DEF purchases',
       fuel.priced ? money(String(fuel.purchaseCents)) + (pending ? ' verified' : '') : pending ? 'Pending review' : 'None recorded'],
   ];
+  if(BigInt(provisionalFuelCents)>0n)fuelRows.push([
+    'Fuel deductions recorded in this settlement',
+    money(provisionalFuelCents)+' · Draft / awaiting approval',
+  ]);
   if (fuel.fuel !== 0 || fuel.incompleteVolumes > 0) {
     fuelRows.push(['Documented fuel volume',fuel.fuel !== 0 ? gallons(fuel.fuel) : 'Quantity pending']);
   }
