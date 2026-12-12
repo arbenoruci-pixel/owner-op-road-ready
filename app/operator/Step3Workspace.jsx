@@ -34,6 +34,7 @@ import {StopDocumentComposer} from './StopBrokerUpdate.jsx';
 import {deliveryRecipient,emailUploadedPod,pendingDeliveryFiles,podEmailMessage} from './deliveryPodMail.js';
 import RateconDriverTest from './RateconDriverTest.jsx';
 import DotOffline from './Step3Dot.jsx';
+import MyCompliance from './MyCompliance.jsx';
 import {readDeadline,requireOperatorConnection} from './operatorRead.js';
 import {OperatorOfflineContext,useSaveOfflineSnapshot} from './OperatorOfflineContext.jsx';
 import {bindOperatorOfflineScope,unbindOperatorOfflineScope} from './operatorOfflineData.js';
@@ -772,6 +773,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    onOpenInvoice={own?loadId=>{setDirectInvoice({operatorId:operator.id,loadId});window.scrollTo(0,0);}:undefined}/>)}
  {own && tab==='load' && directInvoice?.operatorId!==operator.id && <LegacyHistory key={session.user.id+':'+operator.id} accountId={session.user.id} operatorId={operator.id} refresh={refresh}/>}
  {tab==='pay'&&(own?<OwnPay key={session.user.id+':'+operator.id} viewerId={session.user.id} operator={operator} refresh={refresh}/>:<DriverPay key={session.user.id+':'+operator.id} viewerId={session.user.id} operator={operator} refresh={refresh} driverPreview={driverPreview}/>)}
+ {tab==='docs' && <MyCompliance key={operator.id} operator={operator} refreshToken={refresh}/>}
  {tab==='docs' && (driverView || driverPreview ? <>
    <OperatorWallet operatorId={operator.id} refresh={refresh} portal/>
    {driverPreview ? <section className={css.panel}><div className={css.detail}><h2>DOT inspection</h2><p>The offline inspection pack is on the driver’s device.</p></div></section>

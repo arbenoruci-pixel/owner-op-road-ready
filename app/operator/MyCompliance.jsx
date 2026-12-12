@@ -1,0 +1,105 @@
+'use client';
+import {useEffect,useState,useRef} from 'react';
+import {usePortalClient} from './PortalSession.jsx';
+import {loadOriginal} from './portalData.js';
+import {chicagoDay,formatDay} from './financials.js';
+import {RULES,checklist,auditIndex,yearDue} from './complianceCore.js';
+import css from './compliance.module.css';
+const bucket='rr-compliance-private';
+const normal=['application/pdf','image/jpeg','image/png','image/webp'];
+const archives=[...normal,'application/zip','text/csv','text/plain','application/octet-stream'];
+const labels={missing:'Missing',review:'Needs review',pending:'Office review',incomplete:'Upload incomplete',expired:'Expired',expiring:'Expires soon',verified:'Verified'};
+async function result(p){const {data,error}=await p;if(error)throw Error(error.message||'Request failed');return data;}
+async function checksum(blob){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())),v=>v.toString(16).padStart(2,'0')).join('');}
+function download(blob,name){const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);}
+async function original(c,entry,wallet){
+ let blob;
+ if(entry.wallet_document_id){const d=wallet.find(x=>x.id===entry.wallet_document_id);if(!d)throw Error('Linked original unavailable');blob=await loadOriginal(c,{...d,storage_backend:'database'},'rr_lease_wallet_download_chunk');}
+ else blob=await result(c.storage.from(bucket).download(entry.object_path));
+ if(blob.size!==entry.byte_size||await checksum(blob)!==entry.sha256)throw Error('Original integrity check failed');
+ return blob;
+}
+async function submit(c,operator,rule,entries,file,walletDoc){
+ const mime=walletDoc?.mime_type||file?.type||(rule.key==='hos_archive'?'application/octet-stream':'');
+ const size=walletDoc?.byte_size||file?.size||0;
+ if(!size||size>32*1024*1024||!(rule.key==='hos_archive'?archives:normal).includes(mime))throw Error('Choose a supported original, up to 32 MB.');
+ const hash=walletDoc?.sha256||await checksum(file);const existing=entries.find(x=>x.requirement===rule.key&&x.sha256===hash);
+ if(existing?.uploaded)return;
+ let id=existing?.id;
+ if(!id){id=crypto.randomUUID();await result(c.from('rr_compliance_evidence').insert({id,operator_id:operator.id,requirement:rule.key,file_name:walletDoc?.file_name||file.name,mime_type:mime,byte_size:size,sha256:hash,wallet_document_id:walletDoc?.id||null}));}
+ if(!walletDoc)await result(c.storage.from(bucket).upload(operator.id+'/'+id,file,{contentType:mime,upsert:false}));
+}
+function Upload({c,operator,rule,entries,wallet,office,refresh}){
+ const input=useRef(null),lock=useRef(false);const [busy,setBusy]=useState(false),[error,setError]=useState(''),[linked,setLinked]=useState('');
+ const candidates=office?wallet.filter(d=>rule.wallet?.includes(d.category)&&d.is_current):[];
+ async function run(file,doc){if(lock.current)return;lock.current=true;setBusy(true);setError('');try{await submit(c,operator,rule,entries,file,doc);refresh();}catch(e){setError(e.message);}finally{lock.current=false;setBusy(false);if(input.current)input.current.value='';}}
+ return <div className={css.actions}>
+ <label className={css.button}>{busy?'Saving…':'Upload original'}<input ref={input} disabled={busy} type="file" accept={rule.key==='hos_archive'?'.pdf,.zip,.csv,.txt,.eld,.dat':'application/pdf,image/jpeg,image/png,image/webp'} onChange={e=>{const f=e.target.files?.[0];if(f)run(f,null);}}/></label>
+ {candidates.length>0&&<div className={css.linkRow}><select aria-label="Existing original" value={linked} onChange={e=>setLinked(e.target.value)}><option value="">Use existing document…</option>{candidates.map(d=><option key={d.id} value={d.id}>{d.title}</option>)}</select><button type="button" disabled={!linked||busy} onClick={()=>run(null,candidates.find(d=>d.id===linked))}>Link</button></div>}
+ {error&&<p role="alert">{error} <button type="button" onClick={refresh}>Refresh</button></p>}
+ </div>;
+}
+function OfficeReview({c,item,entry,wallet,refresh}){
+ const [opened,setOpened]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[date,setDate]=useState(entry.document_on||''),[due,setDue]=useState(entry.due_on||''),[start,setStart]=useState(entry.coverage_start||''),[end,setEnd]=useState(entry.coverage_end||''),[note,setNote]=useState('');
+ const lock=useRef(false),dueRequired=['expiry','ongoing'].includes(item.period);
+ async function run(fn){if(lock.current)return;lock.current=true;setBusy(true);setError('');try{await fn();}catch(e){setError(e.message);}finally{lock.current=false;setBusy(false);}}
+ function review(decision){return run(async()=>{if(decision==='verified'&&(!opened||!date||date>chicagoDay()||(dueRequired&&!due)||(item.period==='archive'&&(!start||!end||start>end))))throw Error('Open and inspect the original, then enter the required dates.');await result(c.from('rr_compliance_reviews').insert({evidence_id:entry.id,decision,document_on:date||null,due_on:item.period==='annual'?yearDue(date):due||null,coverage_start:item.period==='archive'?start||null:null,coverage_end:item.period==='archive'?end||null:null,note}));refresh();});}
+ return <details className={css.evidence}><summary>{entry.file_name||'Original'} · {entry.uploaded?(entry.decision||'awaiting review'):'incomplete'}</summary>
+ {entry.uploaded&&<button type="button" disabled={busy} onClick={()=>run(async()=>{const file=await original(c,entry,wallet);download(file,entry.file_name);setOpened(true);})}>Open original &amp; check integrity</button>}
+ <label>Document / query date<input type="date" value={date} max={chicagoDay()} onChange={e=>setDate(e.target.value)}/></label>
+ {item.period==='annual'&&date&&<small>Next due {yearDue(date)}</small>}
+ {['expiry','ongoing','contract'].includes(item.period)&&<label>{item.period==='ongoing'?'Next verification date':'Expiry / end date'}<input type="date" value={due} onChange={e=>setDue(e.target.value)}/></label>}
+ {item.period==='archive'&&<><label>Actual coverage starts<input type="date" value={start} onChange={e=>setStart(e.target.value)}/></label><label>Actual coverage ends<input type="date" value={end} onChange={e=>setEnd(e.target.value)}/></label></>}
+ <label>Internal note (optional)<input maxLength={2000} value={note} onChange={e=>setNote(e.target.value)}/></label>{entry.note&&<small>Previous review: {entry.note}</small>}
+ <div className={css.actions}><button type="button" disabled={busy||!entry.uploaded||!opened} onClick={()=>review('verified')}>Verify</button><button type="button" disabled={busy} onClick={()=>review('rejected')}>Needs correction</button></div>
+ {error&&<p role="alert">{error}</p>}</details>;
+}
+function Item({c,operator,item,data,office,refresh}){
+ const [expanded,setExpanded]=useState(false),[error,setError]=useState('');
+ return <details className={css.item} onToggle={e=>setExpanded(e.currentTarget.open)}><summary><span><strong>{item.title}</strong><small>{item.due?'Due '+formatDay(item.due):item.actor==='office'?'Office responsibility':'Driver responsibility'}</small></span><span className={css.status} data-status={item.status}>{labels[item.status]}</span></summary>
+ {expanded&&<div className={css.detail}><p>{item.hint}</p><small>{item.cfr}</small>
+ {item.pending&&item.current&&<small>Renewal awaiting review; earlier verified record retained.</small>}
+ {office?item.entries.map(e=><OfficeReview key={e.id} c={c} item={item} entry={e} wallet={data.wallet} refresh={refresh}/>):
+ item.entries.filter(e=>e.file_name&&e.uploaded&&!e.wallet_document_id).map(e=><button key={e.id} type="button" onClick={async()=>{setError('');try{download(await original(c,e,data.wallet),e.file_name);}catch(e){setError(e.message);}}}>Open submitted original</button>)}
+ {(office||item.actor==='driver')&&<Upload c={c} operator={operator} rule={item} entries={item.entries} wallet={data.wallet} office={office} refresh={refresh}/>}
+ {!office&&item.actor==='office'&&<small>The office supplies and verifies this document.</small>}
+ {error&&<p role="alert">{error}</p>}</div>}</details>;
+}
+function Sources({operator,sources}){
+ const s=sources||{},log=s.owner_logbook,stale=log&&Date.now()-Date.parse(log.updated_at)>86400000;
+ return <section className={css.section}><h3>Existing records</h3><p>Last six months · reference only. Counts do not certify completeness.</p>
+ <div className={css.line}><span>MyLoad records</span><strong>{s.loads??'Unavailable'}</strong></div><div className={css.line}><span>Load originals</span><strong>{s.load_originals??'Unavailable'}</strong></div><div className={css.line}><span>Maintenance records</span><strong>{s.maintenance??'Unavailable'}</strong></div>
+ {operator.workspace_kind==='carrier'?<><div className={css.line}><span>Owner logbook source</span><strong>{log?(stale?'Sync needs review':'Linked · read-only'):'Unavailable'}</strong></div>{log&&<p>Revision {log.revision} · {log.day_records} primary day records · Last sync {new Date(log.updated_at).toLocaleString('en-US',{timeZone:'America/Chicago'})}. Verify coverage, signatures and backup in the original logbook.</p>}<a href="/">Open existing logbook / backup</a></>:<p>External ELD: archive original provider exports, including required electronic history and separate backup. No ELD connection has been verified.</p>}
+ </section>;
+}
+function Audit({operator,data}){
+ const [start,setStart]=useState(''),[end,setEnd]=useState(chicagoDay()),[chosen,setChosen]=useState([]),[error,setError]=useState('');
+ function toggle(k){setChosen(a=>a.includes(k)?a.filter(v=>v!==k):[...a,k]);}
+ return <details className={css.section}><summary>DOT audit · document index</summary><p>Choose the requested scope. All matching available original versions are indexed regardless of internal review result. Internal notes are separate. This is an index of this module, not a complete DOT packet.</p>
+ <label>From<input type="date" value={start} onChange={e=>setStart(e.target.value)}/></label><label>Through<input type="date" value={end} onChange={e=>setEnd(e.target.value)}/></label>
+ <div className={css.checks}>{RULES.map(r=><label key={r.key}><input type="checkbox" checked={chosen.includes(r.key)} onChange={()=>toggle(r.key)}/>{r.title}</label>)}</div>
+ <button type="button" disabled={!chosen.length||!start} onClick={()=>{setError('');try{const entries=auditIndex(data.entries,chosen,start,end);download(new Blob([JSON.stringify({operator:operator.driver_name,requested_from:start,requested_through:end,requested_categories:chosen,documents:entries},null,2)],{type:'application/json'}),'compliance-document-index.json');}catch(e){setError(e.message);}}}>Download document index</button>
+ <p>Originals can be opened above. Include requested MyLoad supporting documents, equipment records and official logbook exports from their original modules.</p>{error&&<p role="alert">{error}</p>}</details>;
+}
+function Conditional({c,operator,data,refresh}){
+ const [key,setKey]=useState(''),[required,setRequired]=useState(true),[reason,setReason]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ return <details className={css.section}><summary>Conditional legal requirements</summary><p>Review applicability before use. Activate only when legally required.</p><select aria-label="Requirement" value={key} onChange={e=>setKey(e.target.value)}><option value="">Choose…</option>{RULES.filter(r=>r.conditional).map(r=><option key={r.key} value={r.key}>{r.title} {data.conditions.includes(r.key)?'(active)':''}</option>)}</select><label><input type="checkbox" checked={required} onChange={e=>setRequired(e.target.checked)}/> Applies to this driver</label><label>Reason<input value={reason} onChange={e=>setReason(e.target.value)} maxLength={1000}/></label><button type="button" disabled={!key||!reason.trim()||busy} onClick={async()=>{setBusy(true);setError('');try{await result(c.from('rr_compliance_applicability').insert({operator_id:operator.id,requirement:key,required,reason}));setReason('');refresh();}catch(e){setError(e.message);}finally{setBusy(false);}}}>Save applicability</button>{error&&<p role="alert">{error}</p>}</details>;
+}
+export default function MyCompliance({operator,office=false,refreshToken=0}){
+ const client=usePortalClient(),c=client.networkClient||client;const [data,setData]=useState(null),[error,setError]=useState(''),[revision,setRevision]=useState(0);const refresh=()=>setRevision(n=>n+1);
+ useEffect(()=>{let active=true;setData(null);setError('');result(c.rpc('rr_compliance_summary',{p_operator_id:operator.id})).then(d=>{if(active)setData(d);}).catch(()=>{if(active)setError('Compliance records are unavailable. Check connection or ask the office.');});return()=>{active=false};},[c,operator.id,revision,refreshToken]);
+ if(error)return <section className={css.screen}><h2>My Compliance</h2><p role="alert">{error}</p><button type="button" onClick={refresh}>Retry</button></section>;
+ if(!data)return <section className={css.screen}><h2>My Compliance</h2><p role="status">Loading…</p></section>;
+ const isOffice=office&&data.office;const items=checklist(operator,data.entries,chicagoDay(),data.conditions);
+ const base=items.filter(r=>!r.operational),needs=r=>r.status!=='verified'||r.pending||r.incomplete,attention=base.filter(needs),current=base.filter(r=>!needs(r));
+ return <section className={css.screen}><header><h2>{isOffice?'Compliance Control':'My Compliance'}</h2><p>{operator.driver_name} · {attention.length} items need attention</p></header>
+ <section className={css.section}><h3>Needs attention</h3>{attention.length?attention.map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office={isOffice} refresh={refresh}/>):<p>No outstanding baseline document actions. This is not a legal clearance.</p>}</section>
+ <details className={css.section}><summary>Verified documents · {current.length}</summary>{current.map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office={isOffice} refresh={refresh}/>)}</details>
+ {isOffice&&<><Conditional c={c} operator={operator} data={data} refresh={refresh}/><Sources operator={operator} sources={data.sources}/>{items.filter(x=>x.operational).map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office refresh={refresh}/>)}<Audit operator={operator} data={data}/></>}
+ <small>Interstate CDL property-carrier baseline. Office must verify exceptions, official sources, company and equipment requirements.</small></section>;
+}
+export function ComplianceControl({operators,ownerId,viewerId,refresh}){
+ const [id,setId]=useState(''),[opened,setOpened]=useState(false);
+ if(viewerId&&viewerId!==ownerId)return null;const eligible=operators.filter(o=>o.carrier_user_id===ownerId&&!o.company_archived_at);const chosen=eligible.find(o=>o.id===id)||eligible[0];
+ return <section className={css.screen}><button type="button" onClick={()=>setOpened(v=>!v)} aria-expanded={opened}>{opened?'Close compliance':'DOT Compliance'}</button>{opened&&chosen&&<><label>Driver<select value={chosen.id} onChange={e=>setId(e.target.value)}>{eligible.map(o=><option key={o.id} value={o.id}>{o.driver_name}</option>)}</select></label><MyCompliance key={chosen.id} operator={chosen} office refreshToken={refresh}/></>}</section>;
+}
