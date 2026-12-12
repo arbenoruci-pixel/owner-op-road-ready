@@ -46,7 +46,7 @@ async function example(treatment='records',embedded=false){
 
 function setup(options={}){
   const messages=[],calls=[],claims=[],finishes=[],archives=[];
-  const deps={getEnv:key=>key==='SUPABASE_URL'?project:'stub',
+  const deps={getEnv:key=>key==='SUPABASE_URL'?project:key==='RR_MAIL_MODE'?'verified_graph_delivery':'stub',
     async request(url,init){
       calls.push(url);
       if(url===project+'/auth/v1/user'){
