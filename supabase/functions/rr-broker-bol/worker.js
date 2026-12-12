@@ -1,4 +1,6 @@
-import {officeAccessToken, portal, project, rpc} from '../_shared/operator-outlook.js';
+import {officeAccessToken,officeDraftAccessToken,portal,project,rpc} from '../_shared/operator-outlook.js';
+import {outgoingMailMode,createVerifiedOfficeDraft} from '../_shared/operator-mail-delivery.js';
+import {resendEnabled,submitResendGraphPacket} from '../_shared/resend-transport.js';
 
 import {documentReviewMessage} from '../_shared/document-review-message.js';
 import {boundedBytes, originalMailAttachment} from '../_shared/original-mail-attachment.js';
@@ -40,8 +42,10 @@ export async function handleBrokerBol(req,deps) {
   } catch {return response({error:'Refresh the pickup and verify the assigned broker.'},409);}
   if (job?.recipient!==input.recipient) return response({error:'Review the assigned broker again.'},409);
   if (job.status!=='preparing') return response({status:job.status,recipient:job.recipient});
-  const result = status=>response({status,recipient:job.recipient});
+  const result = (status,extra={})=>response({status,recipient:job.recipient,...extra});
   const mark = status=>call('rr_advance_broker_bol_mail',{p_job:job.jobId,p_claim:job.claim,p_status:status});
+  const transport=outgoingMailMode(deps.getEnv('RR_MAIL_MODE'));
+  const draftFirst=transport==='drafts',resend=transport==='resend';
   let token, mail;
   try {
     const load = String(job.loadNumber || '').replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,' ').trim().slice(0,120) || input.loadId;
@@ -53,7 +57,8 @@ export async function handleBrokerBol(req,deps) {
       toRecipients:[{emailAddress:{address:job.recipient}}], attachments:[file],
       internetMessageHeaders:[{name:'X-RoadReady-BOL-Reference',value:job.jobId}],
     },saveToSentItems:true});
-    token = await officeAccessToken(call,deps);
+    if(!resend)token = await (draftFirst?officeDraftAccessToken:officeAccessToken)(call,deps);
+    else if(!resendEnabled(deps.getEnv))throw Error('resend_not_configured');
   } catch {
     try {await mark('retry');} catch {return response({error:'Refresh to check the send status.'},503);}
     return result('retry');
@@ -61,6 +66,35 @@ export async function handleBrokerBol(req,deps) {
   try {
     if (!await mark('sending')) return response({error:'Refresh and review the pickup and recipient again.'},409);
   } catch {return response({error:'Refresh to check the send status.'},503);}
+  if(draftFirst){
+    let saved;
+    try{saved=await createVerifiedOfficeDraft(mail,token,deps.request);}
+    catch(error){
+      try{await mark(error.message==='draft_provider'?'retry':'review');}
+      catch{return response({error:'Check Hotmail Drafts before another attempt.'},503);}
+      return result(error.message==='draft_provider'?'retry':'review',
+        {reason:'Draft status uncertain. Check Hotmail Drafts; no broker email was sent.'});
+    }
+    try{if(await mark('review'))return result('review',
+      {draftReady:true,webLink:saved.webLink,reason:'Broker BOL saved as an unsent Hotmail draft. Office must send it.'});}
+    catch{/* Hold this claim for manual reconciliation. */}
+    return response({error:'Hotmail draft exists; check before trying again.'},503);
+  }
+  if(resend){
+    let status='review',extra={};
+    try{
+      const result=await submitResendGraphPacket(mail,{getEnv:deps.getEnv,request:deps.request,
+        idempotencyKey:'bol:'+job.jobId});
+      const stored=await call('rr_resend_record_submission',{p_kind:'bol',p_job_id:job.jobId,p_part:1,
+        p_provider_message_id:result.providerMessageId,p_recipient:job.recipient});
+      if(stored!==true)throw Error('submission_receipt_unconfirmed');
+      status='accepted';
+      extra={provider:result.provider,providerMessageId:result.providerMessageId,deliveryStatus:'submitted'};
+    }catch(error){status=['provider_rejected','provider_throttled'].includes(error.message)?'retry':'review';}
+    try{if(await mark(status))return result(status,extra);}
+    catch{/* Uncertain provider receipt: never auto-repeat this call. */}
+    return response({error:'Check Narta office mail status before retrying.'},503);
+  }
   let status='review';
   try {
     const sent = await deps.request('https://graph.microsoft.com/v1.0/me/sendMail',{

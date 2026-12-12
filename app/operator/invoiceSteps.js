@@ -90,3 +90,30 @@ export function oneTapInvoiceReady(model,confirmedDay){
     model?.nextFile?.number===1&&model?.nextFile?.review_status==='PENDING'&&
     /^\d{4}-\d{2}-\d{2}$/.test(confirmedDay||''));
 }
+
+
+/**
+ * Return an explicit one-POD-per-delivery plan only when every remaining
+ * delivery has exactly one current, pending, route-linked signed original.
+ * Ambiguous duplicate pages, loose PODs, earlier pending uploads, unfinished
+ * stops, or an unverified rate must stay in the individual review workflow.
+ * This is a UI plan only; each decision is revalidated on the server.
+ */
+export function batchPodApprovalPlan(model,confirmedDay){
+  if(!model?.validRoute||model.conflict||!model.rate||!model.finalNeeded||
+    model.total<2||!/^\d{4}-\d{2}-\d{2}$/.test(confirmedDay||''))return [];
+  const waiting=model.groups.filter(group=>group.delivery&&!group.verified);
+  if(waiting.length<2||model.pending!==waiting.length||model.groups.filter(group=>group.delivery).length!==model.total)return [];
+  const ids=new Set(),plan=[];
+  for(const group of waiting){
+    const candidates=group.files.filter(doc=>doc.review_status==='PENDING'&&!doc.addendum);
+    if(candidates.length!==1)return [];
+    const [doc]=candidates;
+    if(!doc.linked||doc.number!==group.delivery||
+      !/^[a-f0-9-]{36}$/i.test(doc.document_id||'')||
+      !/^[a-f0-9]{64}$/.test(doc.sha256||'')||ids.has(doc.document_id))return [];
+    ids.add(doc.document_id);
+    plan.push({delivery:group.delivery,id:doc.document_id,sha256:doc.sha256,file_name:doc.file_name});
+  }
+  return plan.sort((a,b)=>a.delivery-b.delivery);
+}

@@ -1,5 +1,6 @@
 import {officePodAttachment} from './attachment.js';
-import {officeAccessToken, portal, project, rpc} from '../_shared/operator-outlook.js';
+import {officeAccessToken,officeDraftAccessToken,portal,project,rpc} from '../_shared/operator-outlook.js';
+import {outgoingMailMode,createVerifiedOfficeDraft} from '../_shared/operator-mail-delivery.js';
 import {retryAfterSeconds} from '../_shared/mail-request.js';
 
 const office = 'nartaexpress@hotmail.com';
@@ -101,6 +102,8 @@ async function deliver(job, call, getToken, deps) {
     p_claim:job.claim_id, p_status:status, p_reason:reason,
     ...(retryAfter !== null ? {p_retry_after_seconds:retryAfter} : {}),
   });
+  const transport=outgoingMailMode(deps.getEnv('RR_MAIL_MODE'));
+  const draftFirst=transport==='drafts',resend=transport==='resend';
   let message, token, original;
   try {
     message = notification(job);
@@ -108,8 +111,22 @@ async function deliver(job, call, getToken, deps) {
     await mark('review', 'notice_scope_or_metadata');
     return;
   }
+  // Office-only notices already appear in MyLoad. During the Hotmail Graph
+  // outage they remain visible in-app rather than becoming failed email copies.
+  if((draftFirst||resend)&&!externalArrival){
+    if(!await mark('sending'))return false;
+    await mark('review','Office notification available in MyLoad. Automatic Hotmail email paused.');
+    return;
+  }
+  // Arrival notification emails are nonessential while Resend is being
+  // introduced. No legacy Graph send is allowed as a silent fallback.
+  if(resend){
+    if(!await mark('sending'))return false;
+    await mark('review','Office to review arrival notification in MyLoad. No Graph email sent.');
+    return;
+  }
   try {
-    token = await getToken();
+    token = draftFirst?await officeDraftAccessToken(call,deps):await getToken();
   } catch {
     await mark('retry', 'hotmail_connection');
     return;
@@ -131,6 +148,17 @@ async function deliver(job, call, getToken, deps) {
   }
   // Any later ambiguity must be reconciled in Hotmail with the document reference.
   if (!await mark('sending')) return;
+  if(draftFirst){
+    try{
+      const saved=await createVerifiedOfficeDraft({message:{...message,attachments:message.attachments||[]}},token,request,{allowNoAttachments:true});
+      await mark('review','Unsent broker arrival draft saved in Hotmail; office must send and confirm.');
+      return saved.status==='draft_ready';
+    }catch(error){
+      await mark(error.message==='draft_provider'?'retry':'review',
+        'Check Hotmail Drafts before preparing another copy. No broker email was sent.');
+      return false;
+    }
+  }
   let sent;
   try {
     sent = await request(sendMail, {

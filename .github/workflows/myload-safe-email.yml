@@ -1,0 +1,53 @@
+name: MyLoad safe Hotmail draft and document regression
+on:
+  push:
+    branches:
+      - fix/myload-safe-mail-draft-first-20261212
+    paths:
+      - 'app/operator/**'
+      - 'supabase/functions/**'
+      - 'scripts/lease-operator/*mail*'
+      - 'scripts/lease-operator/company-packet-send.test.mjs'
+      - '.github/workflows/myload-safe-email.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/operator/**'
+      - 'supabase/functions/**'
+      - 'scripts/lease-operator/*mail*'
+      - 'scripts/lease-operator/company-packet-send.test.mjs'
+      - '.github/workflows/myload-safe-email.yml'
+permissions:
+  contents: read
+concurrency:
+  group: myload-safe-email-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Safe-draft validation, document and driver journey
+        run: |
+          node --test scripts/lease-operator/safe-mail-drafts.test.mjs
+          node --test scripts/lease-operator/safe-mail-driver-journey.test.mjs
+      - name: Existing synthetic Graph path and bounce handling
+        run: |
+          node --test scripts/lease-operator/pickup-packet-mail.test.mjs
+          node --test scripts/lease-operator/arrival-pod-mail.test.mjs
+          node --test scripts/lease-operator/broker-pickup-bol.test.mjs
+          node --test scripts/lease-operator/company-packet-send.test.mjs
+          node --test scripts/lease-operator/pod-office-notice.test.mjs
+          node --test scripts/lease-operator/company-invoice-bounces.test.mjs
+      - name: Invoice and trip integrity
+        run: |
+          node --test scripts/lease-operator/invoice-multi-pod.test.mjs
+          node --test scripts/lease-operator/company-trip-status.test.mjs

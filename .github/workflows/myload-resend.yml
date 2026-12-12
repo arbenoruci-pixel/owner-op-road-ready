@@ -1,0 +1,46 @@
+name: MyLoad Resend integration (synthetic only)
+on:
+  push:
+    branches:
+      - feat/myload-resend-20261212
+    paths:
+      - '.github/workflows/myload-resend.yml'
+      - 'supabase/functions/**'
+      - 'scripts/lease-operator/*resend*'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/myload-resend.yml'
+      - 'supabase/functions/**'
+      - 'scripts/lease-operator/*resend*'
+permissions:
+  contents: read
+concurrency:
+  group: myload-resend-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Transport, validation and no duplicate synthetic checks
+        run: |
+          node --test scripts/lease-operator/resend-transport.test.mjs
+          node --test scripts/lease-operator/resend-webhook.test.mjs
+          node --test scripts/lease-operator/safe-mail-drafts.test.mjs
+          node --test scripts/lease-operator/safe-mail-driver-journey.test.mjs
+      - name: No regression in legacy broker, pickup and invoice workflows
+        run: |
+          node --test scripts/lease-operator/pickup-packet-mail.test.mjs
+          node --test scripts/lease-operator/arrival-pod-mail.test.mjs
+          node --test scripts/lease-operator/broker-pickup-bol.test.mjs
+          node --test scripts/lease-operator/company-packet-send.test.mjs
+          node --test scripts/lease-operator/pod-office-notice.test.mjs

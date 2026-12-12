@@ -23,7 +23,7 @@ function fixture(options = {}) {
   const job = {status:'preparing',jobId:crypto.randomUUID(),claim:crypto.randomUUID(),recipient:action.recipient,
     loadNumber:'SYNTH-6',stop,label:'Delivery 2',arrivedAt:action.arrivedAt,documents:docs,...options.job};
   const messages = [], marks = [], claims = [];
-  const deps = {getEnv:name => name === 'SUPABASE_URL' ? project : 'fixture', async request(url,init) {
+  const deps = {getEnv:name => name === 'SUPABASE_URL' ? project : name === 'RR_MAIL_MODE' ? 'verified_graph_delivery' : 'fixture', async request(url,init) {
     if (url === project+'/auth/v1/user') {
       assert.equal(init.headers.Authorization,'Bearer fixture');
       return Response.json({id:actor},{status:options.authStatus || 200});

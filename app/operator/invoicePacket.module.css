@@ -41,3 +41,6 @@
 .fileActions button {flex:1;min-width:0}
 .draftReady {display:grid;gap:9px;min-width:0}
 .packet a.draftLink {display:flex;align-items:center;justify-content:center;min-height:44px;border-radius:9px;padding:9px 12px;background:var(--primary,#285fe8);color:#fff;text-align:center;text-decoration:none;font-size:15px;font-weight:750}
+
+/* Draft-first delivery has a clear state without simulating a sent receipt. */
+.safetyNote{font-size:13px;line-height:1.45;color:var(--ir-muted,#acb8cc);padding:10px 12px;border:1px solid var(--ir-line,#2a3446);border-radius:10px}

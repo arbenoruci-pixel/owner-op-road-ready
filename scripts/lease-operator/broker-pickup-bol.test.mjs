@@ -14,7 +14,7 @@ function fixture(options={}) {
     name:'Signed BOL.pdf',mime:'application/pdf',loadNumber:'TEST-17',backend:'database',size:bytes.length,
     bytes:bytes.toString('base64'),sha256:createHash('sha256').update(bytes).digest('hex'),...options.job};
   const sent=[], phases=[];
-  const deps = {getEnv:name=>name==='SUPABASE_URL'?project:'fixture',async request(url,opts) {
+  const deps = {getEnv:name=>name==='SUPABASE_URL'?project:name==='RR_MAIL_MODE'?'verified_graph_delivery':'fixture',async request(url,opts) {
     if (url===project+'/auth/v1/user') {
       assert.equal(opts.headers.Authorization,'Bearer driver-fixture');
       return Response.json({id:actor},{status:options.authStatus||200});

@@ -20,7 +20,7 @@ function setup(options = {}) {
   const queue = [{...job, ...options.job}], statuses = [], messages = [], writes = [], advances = [];
   let valid = options.valid !== false, reads = 0;
   const deps = {
-    getEnv: name => name === 'SUPABASE_URL' ? options.project || project : 'fixture',
+    getEnv: name => name === 'SUPABASE_URL' ? options.project || project : name === 'RR_MAIL_MODE' ? 'verified_graph_delivery' : 'fixture',
     async request(url, init) {
       if (url.startsWith(project + '/rest/v1/rpc/')) {
         const body = JSON.parse(init.body);

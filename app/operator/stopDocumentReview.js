@@ -1,7 +1,7 @@
 import {arrivalPods} from './arrivalPods.js';
 import {loadOriginal} from './portalData.js';
 
-const receiptStates = new Set(['ready','accepted','review','preparing','sending','retry','unavailable','attachment_limit']);
+const receiptStates = new Set(['ready','accepted','review','draft_ready','preparing','sending','retry','unavailable','attachment_limit']);
 
 export function stopMailFiles(route,stop) {
   if (stop.kind === 'pickup') {
@@ -33,7 +33,7 @@ export async function reviewMailRequest({client,loadId,stop,recipient,files,stat
     }
     const result = response.data;
     if (result?.recipient?.toLowerCase() !== recipient.toLowerCase() || !receiptStates.has(result?.status)) return 'stale';
-    return result.status;
+    return result.draftReady===true&&result.status==='review'?'draft_ready':result.status;
   } catch {
     return 'unknown';
   }

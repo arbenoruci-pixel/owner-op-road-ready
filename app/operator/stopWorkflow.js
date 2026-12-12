@@ -15,11 +15,11 @@ export function deriveStopWorkflow(input={}) {
       !hasRequiredFile?'Add the '+document:fileCount+' '+(fileCount===1?'document':'documents')+' saved',
       state:fileState==='loading'?'working':filesReady?'done':fileState==='error'||pendingFiles>0?'attention':'pending'},
     {key:'email',label:emailWaived?'Finish without email confirmed':accepted?'Email accepted for sending':manual?'Email marked sent by driver':queued?'Reviewed email saved · Submission pending':
-      mailStatus==='returned'?'Email returned':mailStatus==='retry'?'Email needs retry':
+      mailStatus==='draft_ready'?'Unsent Hotmail draft · office must send':mailStatus==='returned'?'Email returned':mailStatus==='retry'?'Email needs retry':
       ['unknown','review','stale'].includes(mailStatus)?'Email status needs checking':
       mailStatus==='sending'?'Submitting email':mailStatus==='preparing'?'Preparing email':
       mailStatus==='checking'?'Checking email status':'Email pending',
-      state:queued?'pending':emailReady?'done':['retry','returned','unknown','review','stale','unavailable','attachment_limit'].includes(mailStatus)?'attention':
+      state:queued?'pending':emailReady?'done':['retry','returned','draft_ready','unknown','review','stale','unavailable','attachment_limit'].includes(mailStatus)?'attention':
         ['checking','preparing','sending'].includes(mailStatus)?'working':'pending'},
   ];
   if(needsClearance)rows.push({key:'clearance',label:'Broker release required',state:'pending'});
@@ -35,6 +35,7 @@ export function deriveStopWorkflow(input={}) {
   else if(!hasRequiredFile){next='Add or select the '+document;detail='The required document must be saved before finishing.';tone='attention';}
   else if(unsentExtras>0){next='Review '+unsentExtras+' files outside the email receipt';detail='The existing submission covers the previously reviewed files.';owner='Office';tone='attention';}
   else if(!emailWaived&&['unknown','review','stale'].includes(mailStatus)){next='Check email status';detail='Verify the existing attempt before sending another copy.';tone='attention';}
+  else if(mailStatus==='draft_ready'){next='Office must send the prepared Hotmail draft';detail='Signed originals are saved. No broker delivery has been confirmed.';owner='Office';tone='attention';}
   else if(mailStatus==='returned'){next='Review the returned email and prepare a resend';detail='The original documents remain saved.';owner='Office';tone='attention';}
   else if(!emailWaived&&mailStatus==='unavailable'){next='Ask the office to check the broker email';owner='Office';tone='attention';}
   else if(mailStatus==='attachment_limit'){next='Review the document packet size';detail='The original files remain available for office review.';owner='Office';tone='attention';}

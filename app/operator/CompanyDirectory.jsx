@@ -296,8 +296,8 @@ function DriverLoads({operator,refresh,onOpen,inbox=false,summary,viewerId}){
   const c=usePortalClient(),[page,setPage]=useState(0);
   const size=25;
   const state=useRead(async()=>{
-    const {data,error,count}=await c.from('rr_lease_loads').select('id,broker_name,load_number,status,pickup_address,delivery_address,pickup_at'+(inbox?',pickup_timezone,gross_cents,load_type,billing_channel,pod_received_at,final_pod_id':''),{count:'exact'})
-      .eq('operator_id',operator.id).order('pickup_at',{ascending:false,nullsFirst:false}).order('id').range(page*size,(page+1)*size-1);
+    const {data,error,count}=await c.from('rr_lease_loads').select('id,broker_name,load_number,status,pickup_address,delivery_address,pickup_at,updated_at'+(inbox?',pickup_timezone,gross_cents,load_type,billing_channel,pod_received_at,final_pod_id':''),{count:'exact'})
+      .eq('operator_id',operator.id).order('updated_at',{ascending:false}).order('id',{ascending:false}).range(page*size,(page+1)*size-1);
     if(error)throw error;
     if(!Array.isArray(data))throw Error('The load list is unavailable.');
     // Content-Range can be absent. Keep the returned rows and allow a full

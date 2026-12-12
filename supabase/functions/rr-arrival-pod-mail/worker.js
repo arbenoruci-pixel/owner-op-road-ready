@@ -1,4 +1,6 @@
-import {officeAccessToken, portal, project, rpc} from '../_shared/operator-outlook.js';
+import {officeAccessToken,officeDraftAccessToken,portal,project,rpc} from '../_shared/operator-outlook.js';
+import {outgoingMailMode,createVerifiedOfficeDraft} from '../_shared/operator-mail-delivery.js';
+import {resendEnabled,submitResendGraphPacket} from '../_shared/resend-transport.js';
 import {boundedBytes, originalMailAttachment} from '../_shared/original-mail-attachment.js';
 import {documentReviewMessage} from '../_shared/document-review-message.js';
 import {arrivalBodyWithPods, arrivalMessage} from '../_shared/arrival-message.js';
@@ -92,26 +94,57 @@ export async function handleArrivalPodMail(req, deps) {
   if (!job || job.recipient !== input.recipient || !knownStates.has(job.status)) {
     return reply({error:'Review the assigned broker again.'},409);
   }
-  const result = status => reply({status,recipient:job.recipient});
+  const result = (status,extra={}) => reply({status,recipient:job.recipient,...extra});
   if (input.statusOnly || job.status !== 'preparing' || !job.claim) return result(job.status);
   if (!uuid.test(job.claim) || !uuid.test(job.jobId)) return reply({},503);
   const mark = status => call('rr_advance_arrival_pod_mail',{p_job:job.jobId,p_claim:job.claim,p_status:status});
   const checkStatus = () => reply({error:'Check the arrival email status with dispatch before sending again.'},503);
-  async function record(status, display = status) {
-    try { if (await mark(status)) return result(display); } catch { /* This attempt may already be recorded. */ }
+  async function record(status, display = status,extra={}) {
+    try { if (await mark(status)) return result(display,extra); } catch { /* This attempt may already be recorded. */ }
     return checkStatus();
   }
+  const transport=outgoingMailMode(deps.getEnv('RR_MAIL_MODE'));
+  const draftFirst=transport==='drafts',resend=transport==='resend';
   let mail, token;
   try {
     mail = await mailBody(job,input,deps);
     if (!mail) return record('retry','attachment_limit');
   } catch { return record('retry'); }
-  try { token = await officeAccessToken(call,deps); }
-  catch { return record('retry','unavailable'); }
+  if(resend&&!resendEnabled(deps.getEnv))return record('retry','unavailable');
+  if(!resend){
+    try { token = await (draftFirst?officeDraftAccessToken:officeAccessToken)(call,deps); }
+    catch { return record('retry','unavailable'); }
+  }
   try {
     if (!await mark('sending')) return reply({error:'Refresh this arrival and its documents before sending.'},409);
   } catch { return checkStatus(); }
 
+  if(draftFirst){
+    try {
+      const draft=await createVerifiedOfficeDraft(mail,token,deps.request);
+      // 'review' means office follow-up is mandatory; Graph draft creation
+      // does not authorize a 'sent' or 'accepted' delivery receipt.
+      return record('review','review',{draftReady:true,webLink:draft.webLink,
+        attachmentCount:draft.attachmentCount,reason:'Unsent Hotmail draft saved. Office must send it.'});
+    }catch(error){
+      return record(error.message==='draft_provider'?'retry':'review', 'review',
+        {reason:'Draft could not be verified. Check Hotmail Drafts before another attempt.'});
+    }
+  }
+  if(resend){
+    try{
+      const result=await submitResendGraphPacket(mail,{getEnv:deps.getEnv,request:deps.request,
+        idempotencyKey:'pod:'+job.jobId});
+      const stored=await call('rr_resend_record_submission',{p_kind:'pod',p_job_id:job.jobId,p_part:1,
+        p_provider_message_id:result.providerMessageId,p_recipient:job.recipient});
+      if(stored!==true)throw Error('submission_receipt_unconfirmed');
+      return record('accepted','accepted',
+        {provider:result.provider,providerMessageId:result.providerMessageId,deliveryStatus:'submitted'});
+    }catch(error){
+      return record(error.message==='provider_throttled'||error.message==='provider_rejected'?'retry':'review',
+        'review',{reason:'Resend submission is uncertain. Office must review before sending again.'});
+    }
+  }
   let sent;
   try {
     sent = await deps.request('https://graph.microsoft.com/v1.0/me/sendMail',{
