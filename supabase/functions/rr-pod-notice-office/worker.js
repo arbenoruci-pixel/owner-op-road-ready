@@ -141,7 +141,7 @@ async function deliver(job, call, getToken, deps) {
   if (!await mark('sending')) return;
   if(draftFirst){
     try{
-      const saved=await createVerifiedOfficeDraft({message},token,request,{allowNoAttachments:true});
+      const saved=await createVerifiedOfficeDraft({message:{...message,attachments:message.attachments||[]}},token,request,{allowNoAttachments:true});
       await mark('review','Unsent broker arrival draft saved in Hotmail; office must send and confirm.');
       return saved.status==='draft_ready';
     }catch(error){
