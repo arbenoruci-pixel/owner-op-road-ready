@@ -17,11 +17,11 @@ export function outgoingMailMode(config){
   return config==='verified_graph_delivery'?'graph':'drafts';
 }
 
-export async function createVerifiedOfficeDraft(payload,token,request){
+export async function createVerifiedOfficeDraft(payload,token,request,{allowNoAttachments=false}={}){
   const body=typeof payload==='string'?JSON.parse(payload):payload;
   const message=body?.message;
   if(!token||!message||typeof message.subject!=='string'||!message.subject.trim()||
-    !Array.isArray(message.attachments)||message.attachments.length<1||message.attachments.length>20||
+    !Array.isArray(message.attachments)||(!allowNoAttachments&&message.attachments.length<1)||message.attachments.length>20||
     !Array.isArray(message.toRecipients)||message.toRecipients.length!==1||
     !recipients(message.toRecipients)[0]||typeof message.body?.content!=='string'||
     message.body.contentType!=='Text'||message.attachments.some(a=>
