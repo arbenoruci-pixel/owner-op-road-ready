@@ -217,7 +217,7 @@ function OfficeTools({operators,ownerId,viewerId=ownerId,refresh,done,podLoadId,
  const reports=useRead(()=>api(c,'imports/review'),[c,refresh,scope]);
  const work=useRead(()=>rpc(c,'rr_lease_step3_worklist'),[c,refresh,scope]);
  const history=useRead(()=>ids.length?allRows(()=>c.from('rr_lease_loads').select(loadColumns)
-   .in('operator_id',ids).order('id')):[],[c,refresh,scope]);
+   .in('operator_id',ids).order('updated_at',{ascending:false}).order('id',{ascending:false})):[],[c,refresh,scope]);
  const loads=(history.value||[]).filter(l=>ids.includes(l.operator_id));
  const finals=loads.filter(l=>l.final_pod_id&&!l.actual_delivery_date&&['assigned','picked_up','delivered'].includes(l.status));
  const itemized=loads.filter(l=>l.ledger_mode==='ITEMIZED'&&l.settlement_id&&l.gross_cents!=null);
