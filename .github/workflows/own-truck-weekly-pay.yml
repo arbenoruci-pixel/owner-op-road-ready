@@ -1,0 +1,35 @@
+name: Own truck and new owner-operator weekly pay
+on:
+  push:
+    branches: [feat/unified-owner-weekly-pay-20261212]
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/own-truck-weekly-pay.yml'
+      - 'app/operator/OwnPay.jsx'
+      - 'app/operator/ownTruckOverview.js'
+      - 'app/operator/DriverPay.jsx'
+      - 'app/operator/CompanyFreightWeek.jsx'
+      - 'scripts/lease-operator/own-truck-overview.test.mjs'
+permissions:
+  contents: read
+concurrency:
+  group: own-truck-weekly-pay-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Own truck and future owner operator accounting safety
+        run: node --test scripts/lease-operator/own-truck-overview.test.mjs
+      - name: Full app build including PAY
+        run: npm run build

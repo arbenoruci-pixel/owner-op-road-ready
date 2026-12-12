@@ -158,8 +158,9 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
   const work = useRead(async () => {
     // Pending/in-transit loads belong in the driver's visible work week as
     // soon as assigned; settlement revenue is still confirmed separately.
-    if (company) return [];
     if (operator.workspace_kind === 'leased') {
+      // Also index the carrier's Company Control view before the first
+      // settlement exists. New operators use the same own week automatically.
       return rpc(client,'rr_lease_week_work_index',{p_operator_id:operator.id});
     }
     const [loads,receipts] = await Promise.all([
