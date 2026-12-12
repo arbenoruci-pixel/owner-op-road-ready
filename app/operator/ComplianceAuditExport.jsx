@@ -4,7 +4,7 @@ import {RULES} from './complianceCore.js';
 import {chicagoDay,moveDay} from './financials.js';
 import {auditRange} from './compliancePacketCore.js';
 import css from './compliance.module.css';
-const sourceOptions=[['freight','MyLoad BOL / POD / dispatch'],['receipts','Fuel and expense receipts'],['settlements','Settlement records'],['maintenance','Maintenance'],['road','Existing road / equipment documents'],['eld_reference','ELD wallet files'],['invoices','Freight invoices']];
+const sourceOptions=[['freight','MyLoad BOL / POD / dispatch'],['receipts','Fuel and expense receipts'],['settlements','Settlement records'],['maintenance','Maintenance'],['road','Existing road / equipment documents'],['eld_reference','ELD wallet files'],['invoices','Freight invoices'],['vehicle_history','Confirmed driver / vehicle links (if requested)']];
 const fleetOptions=[['equipment','Vehicle identity, inspections and maintenance register'],['accident_register','Accident register and required reports'],['roadside_register','Roadside inspection records'],['dvir_register','Defect DVIR and certifications']];
 function save(file,name){const url=URL.createObjectURL(file);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);}
 export default function ComplianceAuditExport({client,operator,data}){

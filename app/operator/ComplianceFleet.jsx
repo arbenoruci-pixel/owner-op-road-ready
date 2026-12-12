@@ -2,7 +2,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {allRows} from './portalData.js';
 import {chicagoDay,formatDay} from './financials.js';
-import {fleetItems,eventItems,eventAttention,activeAssets,serviceAttention,expirySeverity} from './complianceFleetCore.js';
+import {fleetItems,eventItems,eventAttention,activeAssets,serviceAttention,expirySeverity,currentVehicleLinks} from './complianceFleetCore.js';
 import css from './compliance.module.css';
 
 async function write(q){const {data,error}=await q;if(error)throw Error(error.message||'Save failed.');return data;}
@@ -95,6 +95,31 @@ function EventCard({event,entries,assets,renderItem}){
  {[event.asset_id,event.second_asset_id].filter(Boolean).map(id=><p key={id}>{assets.find(a=>a.id===id)?title(assets.find(a=>a.id===id)):'Vehicle reference '+id}</p>)}{event.description&&<p>{event.description}</p>}
  {items.map(item=>renderItem(item,event.id))}<small>Keep original reports and required certifications. The recorded status is not an authorization to drive.</small></div></details>;
 }
+
+function VehicleHistory({client,operator,assets,drivers}){
+ const [open,setOpen]=useState(false),[rows,setRows]=useState(null),[error,setError]=useState(''),[rev,setRev]=useState(0),[correction,setCorrection]=useState('');
+ const current=currentVehicleLinks(rows||[]);
+ const previous=rows?.find(r=>r.id===correction);
+ const label=r=>[drivers.find(d=>d.id===r.driver_operator_id)?.driver_name||'Driver reference '+r.driver_operator_id,assets.find(a=>a.id===r.asset_id)?title(assets.find(a=>a.id===r.asset_id)):'Unit reference '+r.asset_id,r.start_on+' – '+r.end_on].join(' · ');
+ useEffect(()=>{if(!open)return;let active=true;setRows(null);setError('');allRows(()=>client.from('rr_compliance_vehicle_links').select('id,driver_operator_id,asset_id,start_on,end_on,evidence_reference,supersedes_id,created_at').eq('operator_id',operator.id).order('start_on',{ascending:false}).order('id')).then(v=>{if(active)setRows(v||[]);}).catch(e=>{if(active)setError(e.message||'Vehicle history unavailable.');});return()=>{active=false;};},[open,client,operator.id,rev]);
+ return <details className={css.evidence} onToggle={e=>setOpen(e.currentTarget.open)}><summary>Driver &amp; vehicle history</summary>{open&&<>
+  <p>Optional office links to existing log, BOL, dispatch or lease records. Use confirmed dates and units only. Shared or overlapping assignments are possible. No driver task is created.</p>
+  {error?<p role="alert">{error} <button type="button" onClick={()=>setRev(v=>v+1)}>Retry</button></p>:rows===null?<small role="status">Loading…</small>:<>
+  {current.length?current.map(r=><div className={css.evidence} key={r.id}><strong>{label(r)}</strong><small>Source: {r.evidence_reference}</small><button type="button" onClick={()=>setCorrection(r.id)}>Record correction</button></div>):<p>No confirmed vehicle links recorded.</p>}
+  {rows.length>current.length&&<details><summary>Previous preserved versions ({rows.length-current.length})</summary>{rows.filter(r=>!current.some(x=>x.id===r.id)).map(r=><p key={r.id}>{label(r)} · {r.evidence_reference}</p>)}</details>}
+  {assets.length&&drivers.length?<><h3>{previous?'Correct existing link':'Link existing records'}</h3>{previous&&<><small>{label(previous)}</small><button type="button" onClick={()=>setCorrection('')}>Cancel correction</button></>}
+  <FormSave key={correction||'new'} label={previous?'Save corrected version':'Save link'} onDone={()=>{setCorrection('');setRev(v=>v+1);}} onSave={f=>write(client.from('rr_compliance_vehicle_links').insert({operator_id:operator.id,driver_operator_id:field(f,'driver'),asset_id:field(f,'asset'),start_on:field(f,'start'),end_on:field(f,'end'),evidence_reference:field(f,'reference'),supersedes_id:correction||null}))}>
+   <label>Driver<select name="driver" required defaultValue={previous?.driver_operator_id||''}><option value="" disabled>Choose driver</option>{drivers.map(d=><option key={d.id} value={d.id}>{d.driver_name}{d.company_archived_at?' · Archived':''}</option>)}</select></label>
+   <label>Truck or trailer<select name="asset" required defaultValue={previous?.asset_id||''}><option value="" disabled>Choose vehicle</option>{assets.map(a=><option key={a.id} value={a.id}>{title(a)}</option>)}</select></label>
+   <label>Confirmed from<input type="date" name="start" required max={chicagoDay()} defaultValue={previous?.start_on||''}/></label>
+   <label>Confirmed through<input type="date" name="end" required max={chicagoDay()} defaultValue={previous?.end_on||''}/></label>
+   <label>Existing source reference<input name="reference" required maxLength={1000} defaultValue={previous?.evidence_reference||''} placeholder="Load number, BOL or log date"/></label>
+   <label><input name="confirmed" type="checkbox" required/> I checked the original source for this vehicle and date range.</label>
+  </FormSave></>:<small>Register the actual equipment before linking it.</small>}
+  </>}
+ </>}</details>;
+}
+
 export default function ComplianceFleet({client,operator,data,drivers=[],renderItem,refresh:reloadParent}){
  const [open,setOpen]=useState(false),[dataFleet,setDataFleet]=useState(null),[rev,setRev]=useState(0),[error,setError]=useState('');
  const refresh=()=>setRev(n=>n+1);
@@ -110,6 +135,7 @@ export default function ComplianceFleet({client,operator,data,drivers=[],renderI
  {dataFleet.assets.length===0&&<p>Equipment inventory has not been registered. Confirm all trucks and trailers under carrier control.</p>}
  {activeAssets(dataFleet.assets,dataFleet.releases,chicagoDay()).map(a=><AssetCard key={a.id} client={client} operator={operator} asset={a} records={dataFleet.services.filter(r=>r.asset_id===a.id)} data={data} renderItem={renderItem} refresh={refresh}/>)}
  {dataFleet.releases.length>0&&<details><summary>Released equipment ({dataFleet.releases.length})</summary>{dataFleet.assets.filter(a=>dataFleet.releases.some(r=>r.asset_id===a.id)).map(a=><AssetCard key={a.id} client={client} operator={operator} asset={a} release={dataFleet.releases.find(r=>r.asset_id===a.id)} records={dataFleet.services.filter(r=>r.asset_id===a.id)} data={data} renderItem={renderItem} refresh={refresh}/>)}</details>}
+ <VehicleHistory client={client} operator={operator} assets={dataFleet.assets} drivers={drivers}/>
  <h3>Accidents &amp; inspection reports</h3><AddEvent client={client} operator={operator} assets={dataFleet.assets} drivers={drivers} refresh={refresh}/>
  {dataFleet.events.length?dataFleet.events.map(e=><EventCard key={e.id} event={e} entries={data.entries} assets={dataFleet.assets} renderItem={renderItem}/>):<p>No events recorded here. Confirm historical reports before audit.</p>}
  </>}</>}</details>;

@@ -136,6 +136,36 @@ end $$;
 revoke all on function rr_compliance_private.check_service_completion() from public,anon,authenticated;
 create trigger rr_compliance_service_completion before insert on public.rr_compliance_asset_services for each row execute function rr_compliance_private.check_service_completion();
 
+
+-- Optional cross-reference to existing evidence, not a new driver form.
+create table public.rr_compliance_vehicle_links(
+ id uuid primary key default gen_random_uuid(),
+ operator_id uuid not null references public.rr_lease_operators(id),
+ driver_operator_id uuid not null references public.rr_lease_operators(id),
+ asset_id uuid not null,start_on date not null,end_on date not null,
+ evidence_reference text not null check(length(btrim(evidence_reference)) between 1 and 1000),
+ supersedes_id uuid,created_by uuid not null default auth.uid(),created_at timestamptz not null default now(),
+ unique(operator_id,id),unique(supersedes_id),
+ foreign key(operator_id,asset_id) references public.rr_compliance_assets(operator_id,id),
+ foreign key(operator_id,supersedes_id) references public.rr_compliance_vehicle_links(operator_id,id),
+ check(start_on<=end_on),check(supersedes_id is distinct from id)
+);
+create index rr_compliance_vehicle_links_scope on public.rr_compliance_vehicle_links(operator_id,driver_operator_id,start_on,end_on);
+alter table public.rr_compliance_vehicle_links enable row level security;
+revoke all on public.rr_compliance_vehicle_links from public,anon,authenticated;
+grant select on public.rr_compliance_vehicle_links to authenticated;
+grant insert(operator_id,driver_operator_id,asset_id,start_on,end_on,evidence_reference,supersedes_id) on public.rr_compliance_vehicle_links to authenticated;
+create policy rr_vehicle_links_read on public.rr_compliance_vehicle_links for select to authenticated using(
+ exists(select 1 from public.rr_lease_operators c where c.id=operator_id and c.workspace_kind='carrier' and c.carrier_user_id=(select auth.uid()))
+);
+create policy rr_vehicle_links_insert on public.rr_compliance_vehicle_links for insert to authenticated with check(
+ created_by=(select auth.uid()) and end_on<=(now() at time zone 'America/Chicago')::date
+ and exists(select 1 from public.rr_lease_operators c join public.rr_lease_operators d on d.carrier_user_id=c.carrier_user_id
+ where c.id=rr_compliance_vehicle_links.operator_id and c.workspace_kind='carrier' and c.carrier_user_id=(select auth.uid()) and d.id=driver_operator_id)
+ and exists(select 1 from public.rr_compliance_assets a where a.operator_id=rr_compliance_vehicle_links.operator_id and a.id=asset_id and a.control_start<=start_on
+ and not exists(select 1 from public.rr_compliance_asset_releases x where x.asset_id=a.id and x.control_end<rr_compliance_vehicle_links.end_on))
+);
+
 create table public.rr_compliance_evidence (
  id uuid primary key, operator_id uuid not null references public.rr_lease_operators(id),
  requirement text not null references public.rr_compliance_rules(key),

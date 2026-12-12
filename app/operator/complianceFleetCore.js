@@ -42,3 +42,21 @@ export function assetRetention(a,release){
  // are independent. A legal hold always wins.
  return {maintenanceMonths:12,afterReleaseMonths:6,annualInspectionMonths:14,release:release?.control_end||null};
 }
+
+export function currentVehicleLinks(rows){
+ const replaced=new Set((rows||[]).map(r=>r.supersedes_id).filter(Boolean));
+ return (rows||[]).filter(r=>!replaced.has(r.id)).sort((a,b)=>b.start_on.localeCompare(a.start_on)||String(a.id).localeCompare(String(b.id)));
+}
+export function vehicleLinkInScope(row,start,end){
+ return validDay(start)&&validDay(end)&&start<=end&&validDay(row?.start_on)&&validDay(row?.end_on)&&row.start_on<=row.end_on&&row.start_on<=end&&row.end_on>=start;
+}
+export function vehicleLinkVersionsInScope(rows,start,end,driverId=null){
+ const all=(rows||[]).filter(r=>!driverId||r.driver_operator_id===driverId);
+ const selected=new Set(all.filter(r=>vehicleLinkInScope(r,start,end)).map(r=>r.id));
+ let changed=true;
+ while(changed){changed=false;for(const r of rows||[]){
+  if(selected.has(r.id)&&r.supersedes_id&&!selected.has(r.supersedes_id)){selected.add(r.supersedes_id);changed=true;}
+  if(r.supersedes_id&&selected.has(r.supersedes_id)&&!selected.has(r.id)){selected.add(r.id);changed=true;}
+ }}
+ return (rows||[]).filter(r=>selected.has(r.id));
+}

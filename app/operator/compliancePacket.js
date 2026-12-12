@@ -4,6 +4,7 @@ import {isTestLoad} from './loadIdentity.js';
 import {fetchRecordOriginal} from './quarterExport.js';
 import {ChunkedZip,inspectBlob,sha256} from '../../scripts/v110431/chunkedZip.js';
 import {validDay,dayShift} from './complianceCore.js';
+import {vehicleLinkVersionsInScope} from './complianceFleetCore.js';
 import {auditRange,dateRelation,planPacket} from './compliancePacketCore.js';
 
 export const SOURCE_OPTIONS=[
@@ -58,6 +59,13 @@ export async function prepareAuditPacket({client,operator,data,start,end,chosen,
  for(const k of chosen)for(const rule of fleetOptions[k]||[])selected.add(rule);
  const fleet=await fleetPacketMetadata(client,operator,selected,start,end);
  const scope={operator:operator.driver_name,requested_from:start,requested_through:end,requested_categories:[...chosen]};
+ if(selected.has('vehicle_history')){
+  const workspaces=await allRows(()=>client.from('rr_lease_operators').select('id,driver_name,workspace_kind').eq('carrier_user_id',operator.carrier_user_id).order('id'));
+  const carrier=workspaces.find(o=>o.workspace_kind==='carrier');
+  if(!carrier)throw Error('Company vehicle history unavailable.');
+  const [links,assets]=await Promise.all([all(client,'rr_compliance_vehicle_links','id,driver_operator_id,asset_id,start_on,end_on,evidence_reference,supersedes_id,created_at',carrier.id),all(client,'rr_compliance_assets','id,kind,serial_number,unit_number,make,model_year',carrier.id)]);
+  records.vehicle_history=vehicleLinkVersionsInScope(links,start,end,operator.workspace_kind==='carrier'?null:operator.id).map(r=>({...r,driver_name:workspaces.find(d=>d.id===r.driver_operator_id)?.driver_name||null,vehicle:assets.find(a=>a.id===r.asset_id)||null}));
+ }
  const walletById=new Map(data.wallet.map(w=>[w.id,w]));
  const limitations=[
   'This package contains selected available RoadReady originals and record extracts. It is not a certification of compliance or a complete response to every DOT request.',

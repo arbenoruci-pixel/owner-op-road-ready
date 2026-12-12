@@ -236,6 +236,32 @@ do $$begin
  begin perform public.rr_compliance_arrivals('10000000-0000-0000-0000-000000000001','2026-01-01','2026-01-01');raise exception 'Driver read owner arrivals';exception when insufficient_privilege then null;end;
 end $$;
 
+
+-- Historical vehicle links retain corrections and cannot cross carriers.
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claim.sub','20000000-0000-0000-0000-000000000001',true);
+insert into public.rr_compliance_vehicle_links(operator_id,driver_operator_id,asset_id,start_on,end_on,evidence_reference)
+select operator_id,'10000000-0000-0000-0000-000000000002',id,'2026-02-01','2026-02-02','Fixture BOL' from public.rr_compliance_assets where kind='truck' limit 1;
+insert into public.rr_compliance_vehicle_links(operator_id,driver_operator_id,asset_id,start_on,end_on,evidence_reference,supersedes_id)
+select operator_id,driver_operator_id,asset_id,start_on,'2026-02-03','Fixture corrected BOL',id from public.rr_compliance_vehicle_links;
+do $$begin
+ if (select count(*) from public.rr_compliance_vehicle_links)<>2 then raise exception 'History correction lost';end if;
+ begin
+  insert into public.rr_compliance_vehicle_links(operator_id,driver_operator_id,asset_id,start_on,end_on,evidence_reference)
+  select operator_id,'10000000-0000-0000-0000-000000000003',id,'2026-02-01','2026-02-02','Wrong carrier' from public.rr_compliance_assets where kind='truck' limit 1;
+  raise exception 'Cross carrier vehicle link accepted';
+ exception when insufficient_privilege then null;end;
+ begin
+  update public.rr_compliance_vehicle_links set evidence_reference='Overwrite';
+  raise exception 'Vehicle history update accepted';
+ exception when insufficient_privilege then null;end;
+end $$;
+select set_config('request.jwt.claim.sub','30000000-0000-0000-0000-000000000001',true);
+do $$begin
+ if exists(select 1 from public.rr_compliance_vehicle_links) then raise exception 'Driver saw private vehicle history';end if;
+end $$;
+
 reset role;
 set local role anon;
 do $$begin
