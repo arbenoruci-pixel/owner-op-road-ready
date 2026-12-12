@@ -24,9 +24,16 @@ function validate(data,id,week){
   return data;
 }
 async function readWeek(client,id,week){
-  const {data,error}=await client.rpc('rr_company_freight_week',{p_operator_id:id,p_week:week});
-  if(error)throw Error('Could not check the settlement. Reopen it as the carrier owner.');
-  return validate(data,id,week);
+  const [statement,work]=await Promise.all([
+    client.rpc('rr_company_freight_week',{p_operator_id:id,p_week:week}),
+    client.rpc('rr_lease_week_load_preview',{p_operator_id:id,p_week:week}),
+  ]);
+  if(statement.error)throw Error('Could not check the settlement. Reopen it as the carrier owner.');
+  const checked=validate(statement.data,id,week);
+  // Pending assignments are display-only. The recorded source_hash, ledger,
+  // billable loads and settlement amounts are never changed by this preview.
+  return {...checked,pendingLoads:!work.error&&Array.isArray(work.data)?
+    work.data.filter(l=>l.week_stage!=='delivered'):[]};
 }
 
 function WithHistory({children}){
@@ -41,7 +48,9 @@ export default function CompanyFreightWeek({operator,viewerId,initialWeek,childr
 function Weekly({operator,initialWeek,children}){
   const client=usePortalClient(),id=operator.id;
   const [now,tick]=useState(()=>new Date()),thisWeek=currentWeek(now),lastWeek=moveDay(thisWeek,-7);
-  const [week,setWeek]=useState(()=>initialWeek||(chicagoDay(now)===moveDay(thisWeek,6)?thisWeek:lastWeek));
+  // Default to the current open Monday–Sunday Chicago week on every day,
+  // including Saturday. The previous week remains accessible explicitly.
+  const [week,setWeek]=useState(()=>initialWeek||thisWeek);
   const [pending,setPending]=useState(true),[error,setError]=useState(''),[raw,setRaw]=useState(null);
   const [retry,reload]=useState(0),[changed,change]=useState(false),[busy,setBusy]=useState(false);
   useEffect(()=>{
@@ -173,7 +182,7 @@ function Review({client,raw,active,change,setBusy,busy,onSave}){
         <small>{dirty?'Unsaved':stale?'Changed':active?'Week open':raw.revision?'Draft saved':'Draft'}</small></div>
       <strong>{usd(m.netCents)}</strong>
       <p>{m.payee} · {date(m.statementDate)}</p>
-      <p>{active?'Closes':'Closed'} Monday at 12:00 AM CT{m.netCents<=0?' · No check due':''}</p>
+      <p>{active?'Accounting closes':'Accounting closed'} Monday at 12:00 AM CT · Statement prepared by noon CT{m.netCents<=0?' · No check due':''}</p>
     </div>
     {!modal&&<>
       <button type="button" className={s.primary} disabled={busy||dirty||blocked||!activity} onClick={()=>act('generate')}>
@@ -188,6 +197,16 @@ function Review({client,raw,active,change,setBusy,busy,onSave}){
     </details>}
     <div className={s.breakdown}>
       <Records title="Completed loads" count={m.loadCount} total={usd(m.grossCents)} lines={entries('load')} positive expanded={m.loadCount<=3}/>
+      {!!raw.pendingLoads?.length&&<section className={s.once} aria-label="Assigned and in-transit loads">
+        <h4>Assigned / In transit · awaiting delivery</h4>
+        <p className={s.caption}>These loads are visible in this driver's week. They enter payable revenue after verified delivery and settlement posting.</p>
+        {raw.pendingLoads.map(l=><div className={s.row} key={l.id}>
+          <div><b>#{l.load_number} · {l.week_stage==='in_transit'?'In transit':
+            l.week_stage==='needs_review'?'Delivery needs review':'Assigned'}</b>
+            <small>{l.broker_name} · {l.pickup_address} → {l.delivery_address}</small></div>
+          <span>{usd(Number(l.gross_cents))} <small>pending</small></span>
+        </div>)}
+      </section>}
       <Records title="Carrier fee" total={cost(m.feeCents)} lines={entries('fee')}/>
       <Records title="Fuel" count={m.fuelCount} total={cost(m.fuelCents)} lines={entries('fuel')}/>
       <div className={s.row}><b>Insurance <small>Weekly</small></b><span>{cost(m.insuranceCents)}</span></div>

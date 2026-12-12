@@ -6,7 +6,7 @@ import {allRows} from './portalData.js';
 import {chicagoDay, formatDay, weekStart} from './financials.js';
 import {settlementDisplay} from '../../lib/rr-lease/intake-contract.js';
 import {payWeek, payoutLabel, loadPayLines, deductionLabel} from './payPresentation.js';
-import {money, OriginalLink, ReadState, useRead} from './Step3Workspace.jsx';
+import {money, OriginalLink, ReadState, rpc, useRead} from './Step3Workspace.jsx';
 import {DirectPayPdf, WalletWeekFiles} from './PayPdfViewer.jsx';
 import WeeklyActivity from './WeeklyActivity.jsx';
 import WeekSummaryPdf from './WeekSummaryPdf.jsx';
@@ -99,7 +99,7 @@ function Settlement({operator, statement, refresh, driverPreview, reader}) {
         title="Driver settlement" operatorName={[operator.driver_name,operator.company_name].filter(Boolean).join(' / ')}
         week={payWeek(statement.week_start)} status={status + ' · Generated from RoadReady records'} amountLabel={label} amount={amount} rows={pdfRows} className={detailCss.primary}/>
     </section>
-    <details className={css.disclosure}><summary>Work &amp; fuel</summary>
+    <details open={statement.week_start===weekStart(chicagoDay())} className={css.disclosure}><summary>Work &amp; fuel · current week details</summary>
       <WeeklyActivity operator={operator} week={statement.week_start} settlementId={id} refresh={refresh}/>
     </details>
     <details className={css.disclosure}><summary>Pay by load · {statement.load_count ?? '—'}</summary>
@@ -156,8 +156,12 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
     .select('id,description,amount_cents,intake_status,wallet_document_id').eq('operator_id', operator.id)
     .eq('paid_by','operator').order('id')), [client, operator.id, refresh]);
   const work = useRead(async () => {
-    // The company list counts statements, not weeks containing only work or fuel.
+    // Pending/in-transit loads belong in the driver's visible work week as
+    // soon as assigned; settlement revenue is still confirmed separately.
     if (company) return [];
+    if (operator.workspace_kind === 'leased') {
+      return rpc(client,'rr_lease_week_work_index',{p_operator_id:operator.id});
+    }
     const [loads,receipts] = await Promise.all([
       allRows(() => client.from('rr_lease_loads').select('id,actual_delivery_date').eq('operator_id',operator.id)
         .eq('load_type','FREIGHT').in('status',['delivered','closed']).not('actual_delivery_date','is',null).order('id')),
@@ -201,7 +205,7 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
       refresh={refresh} driverPreview={driverPreview} reader={document?.statementId === statement.settlement_id ? reader : null}/>)}
     {!loading && active?.activity && !active.periods.length && !active.statements.length && !active.walletStatements?.length &&
       <><p>Awaiting settlement</p><WeeklyActivity operator={operator} week={selectedWeek} refresh={refresh} activityPdf/></>}
-    {!loading && (!active?.activity || active?.periods.length > 0) && !active?.statements.length && !selectedWeek.startsWith('report-') && <details className={css.disclosure}>
+    {!loading && (!active?.activity || active?.periods.length > 0) && !active?.statements.length && !selectedWeek.startsWith('report-') && <details open={selectedWeek===weekStart(chicagoDay())} className={css.disclosure}>
       <summary>Work &amp; fuel</summary><WeeklyActivity operator={operator} week={selectedWeek} refresh={refresh}/>
     </details>}
   </div>;
