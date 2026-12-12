@@ -25,6 +25,6 @@ export function installOperatorWorkflowRetention(queue,{cache=operatorOfflineSto
       if(allDone)eligible.push(load.id);
     }
     if(!eligible.length||!await isCurrent())return;
-    await documents.pruneConfirmed(scope,{eligibleLoadIds:eligible,protectedLoadIds});
+    await documents.pruneConfirmed(scope,{eligibleLoadIds:eligible,protectedLoadIds,purgeCompletedBol:true});
   });
 }

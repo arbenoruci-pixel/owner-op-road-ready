@@ -7,8 +7,7 @@ import {arrivalBodyWithPods, arrivalMessage} from '../_shared/arrival-message.js
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const stopKey = /^[0-9a-f]{32}-[1-9][0-9]*$/;
 const email = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
-const maxRaw = 3 * 1024 * 1024;
-const graphLimit = 4 * 1024 * 1024;
+const maxRaw = 18_000_000;
 const cors = {'Access-Control-Allow-Origin':portal, 'Access-Control-Allow-Methods':'POST, OPTIONS',
   'Access-Control-Allow-Headers':'authorization, apikey, content-type, x-client-info', 'Cache-Control':'no-store'};
 const knownStates = new Set(['ready','accepted','sending','preparing','retry','review','unavailable','attachment_limit']);
@@ -43,17 +42,17 @@ async function mailBody(job, input, deps) {
     throw Error('Arrival changed');
   }
   const attachments = [];
-  for (const doc of docs) {
-    attachments.push(await originalMailAttachment(doc,input.loadId,doc.id,maxRaw,'POD',deps));
+  for (const [index,doc] of docs.entries()) {
+    const name='POD-'+(index+1)+'-'+(doc.name||'original');
+    attachments.push(await originalMailAttachment({...doc,name},input.loadId,doc.id,maxRaw,'POD',deps));
   }
   const {subject,body} = review
     ? documentReviewMessage('pod',job.loadNumber,job.label)
     : arrivalMessage(job.loadNumber,job.stop,job.label,job.arrivedAt);
-  const json = JSON.stringify({message:{subject,body:{contentType:'Text',content:review ? body : arrivalBodyWithPods(body,docs)},
+  return {message:{subject,body:{contentType:'Text',content:review ? body : arrivalBodyWithPods(body,docs)},
     toRecipients:[{emailAddress:{address:job.recipient}}],attachments,
     internetMessageHeaders:[{name:review ? 'X-RoadReady-Delivery-Review-Reference' : 'X-RoadReady-Arrival-Reference',value:job.jobId}],
-  },saveToSentItems:true});
-  return new TextEncoder().encode(json).length <= graphLimit ? json : null;
+  },saveToSentItems:true};
 }
 
 export async function handleArrivalPodMail(req, deps) {

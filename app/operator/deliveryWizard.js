@@ -10,9 +10,9 @@ export function deliveryDraft(key){
   return {version:1,excluded:[],reviewed:null};
 }
 
-export function rememberDelivery(key,excluded,reviewed,reviewKey=''){
+export function rememberDelivery(key,excluded,reviewed,reviewKey='',packetVersion=2){
   try{
-    localStorage.setItem(key,JSON.stringify({version:1,excluded:[...excluded],reviewed,...(reviewKey?{reviewKey}:{})}));
+    localStorage.setItem(key,JSON.stringify({version:1,excluded:[...excluded],reviewed,packetVersion,...(reviewKey?{reviewKey}:{})}));
     return true;
   }catch{return false;}
 }
@@ -22,11 +22,13 @@ export function deliveryReviewKey(recipient,files){
 }
 
 export const deliveryMailMaxFiles=16;
-export const deliveryMailMaxBytes=3*1024*1024;
+export const deliveryMailMaxBytes=18_000_000;
+export const deliveryLegacyMailMaxBytes=3*1024*1024;
 
 // Every group keeps its exact reviewed membership. Existing server claims
 // protect each disjoint group from replay across devices and lost responses.
-export function deliveryPacket(files){
+export function deliveryPacket(files,packetVersion=2){
+  const maxBytes=packetVersion===1?deliveryLegacyMailMaxBytes:deliveryMailMaxBytes;
   const groups=[];
   let bytes=0,totalBytes=0;
   const seen=new Set();
@@ -34,9 +36,9 @@ export function deliveryPacket(files){
     if(!file?.id || seen.has(file.id))return {groups:[],bytes:totalBytes,issue:'The reviewed document selection changed. Review the saved POD files.'};
     seen.add(file.id);
     const size=Number(file.byte_size||0);
-    if(!Number.isFinite(size) || size<0 || size>deliveryMailMaxBytes)
+    if(!Number.isFinite(size) || size<0 || size>maxBytes)
       return {groups:[],bytes:totalBytes,issue:'A saved original is too large for broker email. Ask dispatch to send that original.'};
-    if(!groups.length || groups.at(-1).length>=deliveryMailMaxFiles || bytes+size>deliveryMailMaxBytes){groups.push([]);bytes=0;}
+    if(!groups.length || groups.at(-1).length>=deliveryMailMaxFiles || bytes+size>maxBytes){groups.push([]);bytes=0;}
     groups.at(-1).push(file);bytes+=size;totalBytes+=size;
   }
   return {groups,bytes:totalBytes,issue:''};
@@ -56,8 +58,8 @@ async function checkPart(request,group,statusOnly){
   catch{return 'unknown';}
 }
 
-export async function deliveryPacketStatus(files,request){
-  const packet=deliveryPacket(files),parts=packet.groups.length;
+export async function deliveryPacketStatus(files,request,packetVersion=2){
+  const packet=deliveryPacket(files,packetVersion),parts=packet.groups.length;
   if(packet.issue)return {status:'attachment_limit',sentParts:0,parts:0};
   if(!parts)return {status:'missing',sentParts:0,parts:0};
   const states=[];
@@ -67,8 +69,8 @@ export async function deliveryPacketStatus(files,request){
   return packetResult(states,parts);
 }
 
-export async function submitDeliveryPacket(files,request,onProgress=()=>{}){
-  const packet=deliveryPacket(files),parts=packet.groups.length;
+export async function submitDeliveryPacket(files,request,onProgress=()=>{},packetVersion=2){
+  const packet=deliveryPacket(files,packetVersion),parts=packet.groups.length;
   if(packet.issue)return {status:'attachment_limit',sentParts:0,parts:0};
   if(!parts)return {status:'missing',sentParts:0,parts:0};
   const states=[];

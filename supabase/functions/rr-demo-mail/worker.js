@@ -3,13 +3,14 @@ import {nartaSender,submitNartaMail} from '../_shared/domain-mail.js';
 import {boundedBytes} from '../_shared/original-mail-attachment.js';
 import {arrivalMessage} from '../_shared/arrival-message.js';
 import {documentReviewMessage} from '../_shared/document-review-message.js';
-import {pickupPacketMessage, pickupOffice, pickupMailMaxBytes, pickupMailMaxFiles} from '../rr-pickup-packet/message.js';
+import {pickupPacketMessage, pickupOffice, pickupMailMaxFiles} from '../rr-pickup-packet/message.js';
 
 // The caller may supply practice files and a position on this one route. No
 // client or load field can select an envelope address, sender or message text.
 const owner = 'adfe5868-3256-4fc4-80a3-27acb7c77404';
 const loadNumber = '3792759';
 const graphLimit = 4_000_000;
+const pickupMailMaxBytes=2_900_000; // The practice client still carries bytes in its HTTP request.
 const cors = {'Access-Control-Allow-Origin':portal,'Access-Control-Allow-Methods':'POST, OPTIONS',
   'Access-Control-Allow-Headers':'authorization, apikey, content-type, x-client-info',
   'Cache-Control':'no-store','Vary':'Origin'};

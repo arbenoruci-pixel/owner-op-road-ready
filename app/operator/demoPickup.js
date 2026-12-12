@@ -85,7 +85,7 @@ export function createDemoPickup({loadId,stopKey,loadNumber,onComplete,onLoaded,
         !ids.some(id=>docs.get(id).kind==='bol')) return denied();
     if (!changeable() && (receipt.documentIds.length!==ids.length || ids.some((id,i)=>receipt.documentIds[i]!==id))) return denied();
     if (receipt && receipt.status!=='retry') return success(status());
-    const groups=pickupParts(ids.map(id=>docs.get(id)));
+    const groups=pickupParts(ids.map(id=>docs.get(id)),2_900_000);
     const parts=groups.length;
     const part=(receipt?.sentParts||0)+1;
     const final=part===parts;

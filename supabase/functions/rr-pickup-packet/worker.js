@@ -11,7 +11,7 @@ const cors = {'Access-Control-Allow-Origin':portal, 'Access-Control-Allow-Method
   'Access-Control-Allow-Headers':'authorization, apikey, content-type, x-client-info', 'Cache-Control':'no-store'};
 const reply = (data,status=200) => Response.json(data,{status,headers:cors});
 const checkStatus = () => reply({status:'review',reason:'Check Sent Items with dispatch before trying again.'},503);
-const sizeHint = 'This email part exceeds the Outlook size limit. Ask dispatch to check the scans.';
+const sizeHint = 'This email part exceeds the document size limit. Ask dispatch to check the scans.';
 const contact = address => [{emailAddress:{address}}];
 
 function validRequest(input) {
@@ -33,10 +33,10 @@ async function checkedAttachment(file,loadId,label,deps) {
   }
   if (typeof file.bytes !== 'string' || file.bytes.length !== 4 * Math.ceil(file.size/3)) throw Error('Incomplete original');
   // Avoid materializing an array of millions of JS strings on memory-limited Edge workers.
-  const raw = atob(file.bytes);
-  if (raw.length !== file.size) throw Error('Invalid original size');
-  const decoded = new Uint8Array(raw.length);
-  for (let i=0; i<raw.length; i++) decoded[i] = raw.charCodeAt(i);
+  let decoded;
+  if(typeof Uint8Array.fromBase64==='function')decoded=Uint8Array.fromBase64(file.bytes);
+  else{const raw=atob(file.bytes);decoded=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)decoded[i]=raw.charCodeAt(i);}
+  if(decoded.length!==file.size)throw Error('Invalid original size');
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256',decoded));
   if (Array.from(digest,n=>n.toString(16).padStart(2,'0')).join('') !== file.sha256) throw Error('Original changed');
   return {'@odata.type':'#microsoft.graph.fileAttachment',name:label+'.'+extensions[file.mime],
@@ -92,14 +92,14 @@ async function packet(job,input,deps) {
     attachments.push(await checkedAttachment(file,input.loadId,label,deps));
   }
   const {subject,body} = pickupPacketMessage(job.loadNumber,job.awaitBrokerOk,part,parts);
-  const mail = JSON.stringify({message:{
+  const mail = {message:{
     subject,body:{contentType:'Text',content:body},
     toRecipients:contact(job.recipient), ccRecipients:contact(job.cc),
     ...(job.cc.toLowerCase() !== pickupOffice && {bccRecipients:contact(pickupOffice)}),
     attachments,internetMessageHeaders:[{name:'X-RoadReady-Pickup-Reference',value:parts > 1 ? job.jobId + '-' + part : job.jobId}],
-  },saveToSentItems:true});
-  // Graph applies the write limit to the entire base64-encoded JSON request.
-  return new TextEncoder().encode(mail).length <= 4_000_000 ? mail : null;
+  },saveToSentItems:true};
+  // Domain transport enforces the encoded attachment budget without an extra JSON copy.
+  return mail;
 }
 
 export async function handlePickupPacket(req,deps) {

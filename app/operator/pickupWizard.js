@@ -15,12 +15,12 @@ export function pickupFiles(loadId,rows) {
 
 // The server groups in this same stable order. Only the current group's
 // original bytes are loaded for each send, regardless of the pickup size.
-export function pickupParts(files) {
+export function pickupParts(files,maxBytes=pickupMailMaxBytes) {
   const groups=[];
   let bytes=0;
   for (const file of files) {
     const size=Number(file.byte_size || 0);
-    if (!groups.length || groups.at(-1).length>=pickupMailMaxFiles || bytes+size>pickupMailMaxBytes) {
+    if (!groups.length || groups.at(-1).length>=pickupMailMaxFiles || bytes+size>maxBytes) {
       groups.push([]);
       bytes=0;
     }
@@ -109,10 +109,13 @@ export async function submitUploadedBols(client,context,batch,progress) {
 
 export async function submitPickup(client,loadId,stopKey,review,files,progress=()=>{}) {
   const documentIds=files.map(d=>d.id);
-  const parts=pickupParts(files).length;
+  const newParts=pickupParts(files).length,legacyParts=pickupParts(files,2_900_000).length;
+  const validParts=new Set([newParts,legacyParts]);
   const sent=review?.sentParts||0;
+  // Frozen multipart receipts retain their original server boundaries.
+  let parts=sent>0?review.parts:newParts;
   if (!['ready','retry'].includes(review?.status) || !review.recipient || !review.cc || !files.some(d=>d.kind==='bol') ||
-      (sent>0 && (!sameSelection(review.documentIds,documentIds) || review.parts!==parts || sent>=parts))) {
+      (sent>0 && (!sameSelection(review.documentIds,documentIds) || !validParts.has(parts) || sent>=parts))) {
     return {status:'unavailable',reason:'Check the original pickup documents with dispatch.'};
   }
   const body={loadId,stopKey,loadNumber:review.loadNumber,awaitBrokerOk:review.awaitBrokerOk,
@@ -127,9 +130,11 @@ export async function submitPickup(client,loadId,stopKey,review,files,progress=(
       if (['continue','accepted','retry'].includes(data.status) &&
           (data.recipient!==review.recipient || data.cc!==review.cc)) break;
       if (data.status==='continue') {
+        if(part===1&&sent===0&&validParts.has(data.parts)&&sameSelection(data.documentIds,documentIds))parts=data.parts;
         if (part>=parts || data.sentParts!==part || data.parts!==parts || !sameSelection(data.documentIds,documentIds)) break;
         continue;
       }
+      if(data.status==='accepted'&&part===1&&sent===0&&validParts.has(data.parts)&&sameSelection(data.documentIds,documentIds))parts=data.parts;
       if (data.status==='accepted' && parts>1 && (data.sentParts!==parts || data.parts!==parts ||
           !sameSelection(data.documentIds,documentIds))) break;
       if (data.status==='retry' && part>1 && data.sentParts!==part-1) break;

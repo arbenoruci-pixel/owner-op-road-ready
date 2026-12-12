@@ -55,7 +55,7 @@ export default function DemoDelivery({load,stop,arrived,onArrive,onFiles,onCompl
   const complete=useRef(false),alive=useRef(true);
   useEffect(()=>{alive.current=true;return ()=>{alive.current=false;};},[]);
 
-  const parts=office ? pickupParts(files.map(({file})=>({byte_size:file.size,file}))) : [];
+  const parts=office ? pickupParts(files.map(({file})=>({byte_size:file.size,file})),2_900_000) : [];
   const locked=uncertain || sent>0;
   async function send(event) {
     const state=delivery.current;

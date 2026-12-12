@@ -58,3 +58,12 @@ test('an unmounted or revoked workspace never runs acknowledged-original cleanup
   await maintenance({scope:{userId:'user',operatorId:'operator'},entries:[],protectedLoadIds:[],isCurrent:async()=>false});
   assert.equal(reads,0);
 });
+
+test('completed synced BOL cache releases immediately; POD, pending and protected originals stay',()=>{
+  const bol=original('bol',{category:'bol',serverDocument:{id:'server-bol',kind:'bol'},createdAt:now,syncedAt:now});
+  const pod=original('pod',{category:'pod',serverDocument:{id:'server-pod',kind:'pod'},createdAt:now,syncedAt:now});
+  assert.deepEqual(select([bol,pod],{purgeCompletedBol:true}),['bol']);
+  assert.deepEqual(select([bol,pod],{purgeCompletedBol:true,protectedLoadIds:['closed']}),[]);
+  assert.deepEqual(select([{...bol,synced:false},pod],{purgeCompletedBol:true}),[]);
+  assert.deepEqual(select([{...bol,serverDocument:{reservationId:'reserved'}},pod],{purgeCompletedBol:true}),[]);
+});

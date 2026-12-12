@@ -92,3 +92,15 @@ export function confirmedPodMessage(result, assignedLoadId) {
     default: return 'POD received';
   }
 }
+
+
+// Orphan classifies billing/rate confirmation, not the successful stop-scoped
+// upload. Require the authenticated server's exact load and delivery key.
+export function confirmedAssignedPod(result,loadId,stopKey){
+  const message=confirmedPodMessage(result,loadId);
+  if(!stopKey || result.stopKey!==stopKey ||
+      !['PENDING','APPROVED','ALREADY_FILED'].includes(result.review_status) ||
+      (result.orphan===true&&result.review_status!=='PENDING'))
+    throw Error('operator_request_failed');
+  return message;
+}

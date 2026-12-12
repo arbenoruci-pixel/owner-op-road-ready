@@ -61,7 +61,11 @@ export function overlayOperatorWorkflowRoute(route,entries,loadId){
           ...(acknowledged.brokerArrivalNotice?{brokerArrivalNotice:acknowledged.brokerArrivalNotice}:{}),
           ...(acknowledged.facilityArrivalNotice?{facilityArrivalNotice:acknowledged.facilityArrivalNotice}:{})};
       }else if(pendingStates.has(command.state)){
-        next=projectedStop(next,command);pending.push(command.requestId);
+        // A Finish command gated by the saved POD email stays pending until
+        // the server actually acknowledges the stop. Preserve the offline
+        // projection for ordinary arrival/loading and legacy ungated steps.
+        if(command.action!=='complete'||!command.dependencies?.length)next=projectedStop(next,command);
+        pending.push(command.requestId);
       }
     }
     if(pending.length)return {...next,localOnly:true,pendingSync:true,localRequestIds:pending};
