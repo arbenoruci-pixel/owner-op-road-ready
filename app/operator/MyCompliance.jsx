@@ -29,17 +29,25 @@ async function submit(c,operator,rule,entries,file,walletDoc){
  const size=walletDoc?.byte_size||file?.size||0;
  if(!size||size>32*1024*1024||!(rule.key==='owner_snapshot'?['application/json']:rule.key==='hos_archive'?archives:normal).includes(mime))throw Error('Choose a supported original, up to 32 MB.');
  const hash=walletDoc?.sha256||await checksum(file);const existing=entries.find(x=>x.requirement===rule.key&&(x.asset_id||null)===(rule.assetId||null)&&(x.event_id||null)===(rule.eventId||null)&&x.sha256===hash);
- if(existing?.uploaded)return;
+ if(existing?.uploaded)return {id:existing.id,requirement:rule.key,sha256:hash,asset_id:rule.assetId||null,event_id:rule.eventId||null,uploaded:true};
  let id=existing?.id;
  if(!id){id=crypto.randomUUID();await result(c.from('rr_compliance_evidence').insert({id,operator_id:operator.id,requirement:rule.key,file_name:walletDoc?.file_name||file.name,mime_type:mime,byte_size:size,sha256:hash,wallet_document_id:walletDoc?.id||null,wallet_operator_id:walletDoc?.operator_id||null,asset_id:rule.assetId||null,event_id:rule.eventId||null}));}
  if(!walletDoc)await result(c.storage.from(bucket).upload(operator.id+'/'+id,file,{contentType:mime,upsert:false}));
+ return {id,requirement:rule.key,sha256:hash,asset_id:rule.assetId||null,event_id:rule.eventId||null,uploaded:true};
 }
 function Upload({c,operator,rule,entries,wallet,office,refresh}){
  const input=useRef(null),lock=useRef(false);const [busy,setBusy]=useState(false),[error,setError]=useState(''),[linked,setLinked]=useState('');
  const candidates=office?wallet.filter(d=>rule.wallet?.includes(d.category)&&d.is_current&&(rule.scope||d.operator_id===operator.id)):[];
- async function run(file,doc){if(lock.current)return;lock.current=true;setBusy(true);setError('');try{await submit(c,operator,rule,entries,file,doc);refresh();}catch(e){setError(e.message);}finally{lock.current=false;setBusy(false);if(input.current)input.current.value='';}}
+ const isArchive=rule.key==='hos_archive';
+ const [progress,setProgress]=useState('');
+ async function run(file,doc){if(lock.current)return;lock.current=true;setBusy(true);setError('');try{
+  const files=doc?[null]:Array.isArray(file)?file:[file];
+  const known=[...entries];let done=0;
+  for(const next of files){setProgress('Saving '+(done+1)+' of '+files.length+'…');const saved=await submit(c,operator,rule,known,next,doc);known.push(saved);done++;}
+  refresh();
+ }catch(e){setError(e.message+' Earlier successfully saved originals remain on file. Refresh before retrying.');}finally{lock.current=false;setBusy(false);setProgress('');if(input.current)input.current.value='';}}
  return <div className={css.actions}>
- <label className={css.button}>{busy?'Saving…':'Upload original'}<input ref={input} disabled={busy} type="file" accept={rule.key==='hos_archive'?'.pdf,.zip,.csv,.txt,.eld,.dat':'application/pdf,image/jpeg,image/png,image/webp'} onChange={e=>{const f=e.target.files?.[0];if(f)run(f,null);}}/></label>
+ <label className={css.button}>{busy?(progress||'Saving…'):isArchive?'Import log files':'Upload original'}<input ref={input} disabled={busy} type="file" multiple={isArchive} accept={isArchive?'.pdf,.zip,.csv,.txt,.eld,.dat':'application/pdf,image/jpeg,image/png,image/webp'} onChange={e=>{const files=Array.from(e.target.files||[]);if(files.length)run(isArchive?files:files[0],null);}}/></label>
  {candidates.length>0&&<div className={css.linkRow}><select aria-label="Existing original" value={linked} onChange={e=>setLinked(e.target.value)}><option value="">Use existing document…</option>{candidates.map(d=><option key={d.id} value={d.id}>{d.title}</option>)}</select><button type="button" disabled={!linked||busy} onClick={()=>run(null,candidates.find(d=>d.id===linked))}>Link</button></div>}
  {error&&<p role="alert">{error} <button type="button" onClick={refresh}>Refresh</button></p>}
  </div>;
@@ -61,9 +69,9 @@ function OfficeReview({c,item,entry,wallet,refresh}){
 }
 function Item({c,operator,item,data,office,refresh}){
  const [expanded,setExpanded]=useState(false),[error,setError]=useState('');
- return <details className={css.item} onToggle={e=>setExpanded(e.currentTarget.open)}><summary><span><strong>{item.title}</strong><small>{item.due?'Due '+formatDay(item.due):item.actor==='office'?'Office responsibility':'Driver responsibility'}</small></span><span className={css.status} data-status={item.status}>{item.status==='verified'&&expirySeverity(item.due,chicagoDay())==='upcoming'?'Due within 60 days':labels[item.status]}</span></summary>
+ return <details className={css.item} onToggle={e=>setExpanded(e.currentTarget.open)}><summary><span><strong>{item.title}</strong><small>{item.due?'Due '+formatDay(item.due):item.actor==='office'?'Office responsibility':'Driver responsibility'}</small></span><span className={css.status} data-status={item.status}>{item.archive&&item.status==='verified'?'Coverage recorded':item.status==='verified'&&expirySeverity(item.due,chicagoDay())==='upcoming'?'Due within 60 days':labels[item.status]}</span></summary>
  {expanded&&<div className={css.detail}><p>{item.hint}</p><small>{item.cfr}</small>
- {item.archive&&<p>Last completed quarter: {formatDay(item.archive.start)} – {formatDay(item.archive.end)}. {item.archive.missing} calendar days lack verified archive coverage metadata. Office must confirm actual required records, employment dates, gaps, signatures and independent backups.</p>}
+ {item.archive&&<><h3>Quarterly archive</h3>{item.quarters.map(q=><div className={css.line} key={q.start}><span>{formatDay(q.start)} – {formatDay(q.end)}</span><small>{q.missing?q.missing+' days to check':'Coverage recorded'}</small></div>)}<p>Import the original exports once per closed quarter. Check the actual dates, daily logs, certifications, edit history and applicable unidentified driving records. Coverage metadata alone does not establish compliance. For an incomplete quarter or a driver who started later, review actual dates of employment. Keep the current records and separate backup available at all times.</p></>}
  {item.pending&&item.current&&<small>Renewal awaiting review; earlier verified record retained.</small>}
  {office?item.entries.map(e=><OfficeReview key={e.id} c={c} item={item} entry={e} wallet={data.wallet} refresh={refresh}/>):
  item.entries.filter(e=>e.file_name&&e.uploaded&&!e.wallet_document_id).map(e=><button key={e.id} type="button" onClick={async()=>{setError('');try{download(await original(c,e,data.wallet),e.file_name);}catch(e){setError(e.message);}}}>Open submitted original</button>)}
@@ -75,7 +83,7 @@ function Sources({operator,sources}){
  const s=sources||{},log=s.owner_logbook,stale=log&&Date.now()-Date.parse(log.updated_at)>86400000;
  return <section className={css.section}><h3>Existing records</h3><p>Last six months · reference only. Counts do not certify completeness.</p>
  <div className={css.line}><span>MyLoad records</span><strong>{s.loads??'Unavailable'}</strong></div><div className={css.line}><span>Load originals</span><strong>{s.load_originals??'Unavailable'}</strong></div><div className={css.line}><span>Maintenance records</span><strong>{s.maintenance??'Unavailable'}</strong></div>
- {operator.workspace_kind==='carrier'?<><div className={css.line}><span>Owner logbook source</span><strong>{log?(stale?'Sync needs review':'Linked · read-only'):'Unavailable'}</strong></div>{log&&<p>Revision {log.revision} · {log.day_records} primary day records · Last sync {new Date(log.updated_at).toLocaleString('en-US',{timeZone:'America/Chicago'})}. Verify coverage, signatures and backup in the original logbook.</p>}<a href="/">Open existing logbook / backup</a></>:<p>External ELD: archive original provider exports, including required electronic history and separate backup. No ELD connection has been verified.</p>}
+ {operator.workspace_kind==='carrier'?<><div className={css.line}><span>Owner logbook source</span><strong>{log?(stale?'Sync needs review':'Linked · read-only'):'Unavailable'}</strong></div>{log&&<p>Revision {log.revision} · {log.day_records} primary day records · Last sync {new Date(log.updated_at).toLocaleString('en-US',{timeZone:'America/Chicago'})}. Verify coverage, signatures and backup in the original logbook.</p>}<a href="/">Open existing logbook / backup</a></>:<p>External ELD: manual quarterly import by the office. No provider API or daily sync required. Retrieve records earlier if needed for audit or when a driver leaves or changes provider.</p>}
  </section>;
 }
 
@@ -119,7 +127,7 @@ export default function MyCompliance({operator,office=false,refreshToken=0,drive
  return <section className={css.screen}><header><h2>{isOffice?'Compliance Control':'My Compliance'}</h2><p>{operator.driver_name} · {attention.length} items need attention</p></header>
  <ComplianceDeadlineOverview client={c} operator={operator} refresh={revision}/><section className={css.section}><h3>Needs attention</h3>{attention.length?attention.map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office={isOffice} refresh={refresh}/>):<p>No outstanding baseline document actions. This is not a legal clearance.</p>}</section>
  <details className={css.section}><summary>Verified documents · {current.length}</summary>{current.map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office={isOffice} refresh={refresh}/>)}</details>
- {isOffice&&<><Conditional c={c} operator={operator} data={data} refresh={refresh}/><Sources operator={operator} sources={data.sources}/>{operator.workspace_kind==='carrier'&&<ComplianceFleet client={c} operator={operator} data={data} drivers={drivers} renderItem={(item,scope)=><Item key={scope+':'+item.key} c={c} operator={operator} item={item} data={data} office refresh={refresh}/>} refresh={refresh}/>}<ComplianceInternal client={c} operator={operator}/>{operator.workspace_kind==='carrier'&&<><OwnerSnapshotArchive c={c} operator={operator} data={data} refresh={refresh}/><AutomaticQuarterBackups client={c} operator={operator}/></>}{items.filter(x=>x.operational&&x.key!=='owner_snapshot').map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office refresh={refresh}/>)}<ComplianceAuditExport client={c} operator={operator} data={data}/></>}
+ {isOffice&&<><Conditional c={c} operator={operator} data={data} refresh={refresh}/><Sources operator={operator} sources={data.sources}/>{operator.workspace_kind==='carrier'&&<ComplianceFleet client={c} operator={operator} data={data} drivers={drivers} renderItem={(item,scope)=><Item key={scope+':'+item.key} c={c} operator={operator} item={item} data={data} office refresh={refresh}/>} refresh={refresh}/>}<ComplianceInternal client={c} operator={operator}/>{operator.workspace_kind==='carrier'&&<><OwnerSnapshotArchive c={c} operator={operator} data={data} refresh={refresh}/><AutomaticQuarterBackups client={c} operator={operator}/></>}{items.filter(x=>x.operational&&x.key!=='owner_snapshot').map(item=><Item key={item.key} c={c} operator={operator} item={item.key==='hos_archive'&&operator.workspace_kind!=='carrier'?{...item,title:'Quarterly ELD Log Import'}:item} data={data} office refresh={refresh}/>)}<ComplianceAuditExport client={c} operator={operator} data={data}/></>}
  <small>Interstate CDL property-carrier baseline. Office must verify exceptions, official sources, company and equipment requirements.</small></section>;
 }
 export function DriverComplianceEntry(props){const [opened,setOpened]=useState(false);return <details className={css.section} onToggle={e=>setOpened(e.currentTarget.open)}><summary>My Compliance</summary>{opened&&<MyCompliance {...props}/>}</details>;}

@@ -33,3 +33,6 @@ insert into rr_lease_operators values
 insert into road_ready_account_workspaces values('20000000-0000-0000-0000-000000000001',5,jsonb_build_object('records',jsonb_build_object(
  '["day","driver_primary","2026-01-01"]',jsonb_build_object('certifyStatus','Certified','eventsByDay',jsonb_build_array(jsonb_build_object('status','OFF','startMin',0,'endMin',1440))),
  '["day","other_driver","2026-01-01"]',jsonb_build_object('certifyStatus','Needs signature','eventsByDay','[]'::jsonb))),now());
+
+-- Mirror the existing production operator display field used by deadline summaries.
+alter table public.rr_lease_operators add column driver_name text not null default 'Fixture driver';
