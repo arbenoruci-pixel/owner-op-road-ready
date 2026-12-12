@@ -3,7 +3,6 @@ import {useEffect,useRef,useState} from 'react';
 import {chicagoDay,formatDay,moveDay} from './financials.js';
 import {closedQuarter} from './complianceCore.js';
 import {findingLabels,scanSnapshot,observationRows,validRange} from './complianceCoverage.js';
-import {allRows} from './portalData.js';
 import css from './compliance.module.css';
 async function value(q){const {data,error}=await q;if(error)throw Error(error.message||'Request failed');return data;}
 function Finding({client,f,onSaved}){

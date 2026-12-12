@@ -3,9 +3,10 @@ import {useEffect,useState,useRef} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
 import {loadOriginal} from './portalData.js';
 import {chicagoDay,formatDay} from './financials.js';
-import {RULES,checklist,auditIndex,yearDue} from './complianceCore.js';
+import {RULES,checklist,yearDue} from './complianceCore.js';
 import css from './compliance.module.css';
 import ComplianceInternal from './ComplianceInternal.jsx';
+import ComplianceAuditExport from './ComplianceAuditExport.jsx';
 const bucket='rr-compliance-private';
 const normal=['application/pdf','image/jpeg','image/png','image/webp'];
 const archives=[...normal,'application/zip','text/csv','text/plain','application/octet-stream'];
@@ -74,15 +75,6 @@ function Sources({operator,sources}){
  {operator.workspace_kind==='carrier'?<><div className={css.line}><span>Owner logbook source</span><strong>{log?(stale?'Sync needs review':'Linked · read-only'):'Unavailable'}</strong></div>{log&&<p>Revision {log.revision} · {log.day_records} primary day records · Last sync {new Date(log.updated_at).toLocaleString('en-US',{timeZone:'America/Chicago'})}. Verify coverage, signatures and backup in the original logbook.</p>}<a href="/">Open existing logbook / backup</a></>:<p>External ELD: archive original provider exports, including required electronic history and separate backup. No ELD connection has been verified.</p>}
  </section>;
 }
-function Audit({operator,data}){
- const [start,setStart]=useState(''),[end,setEnd]=useState(chicagoDay()),[chosen,setChosen]=useState([]),[error,setError]=useState('');
- function toggle(k){setChosen(a=>a.includes(k)?a.filter(v=>v!==k):[...a,k]);}
- return <details className={css.section}><summary>DOT audit · document index</summary><p>Choose the requested scope. All matching available original versions are indexed regardless of internal review result. Internal notes are separate. This is an index of this module, not a complete DOT packet.</p>
- <label>From<input type="date" value={start} onChange={e=>setStart(e.target.value)}/></label><label>Through<input type="date" value={end} onChange={e=>setEnd(e.target.value)}/></label>
- <div className={css.checks}>{RULES.map(r=><label key={r.key}><input type="checkbox" checked={chosen.includes(r.key)} onChange={()=>toggle(r.key)}/>{r.title}</label>)}</div>
- <button type="button" disabled={!chosen.length||!start} onClick={()=>{setError('');try{const entries=auditIndex(data.entries,chosen,start,end);download(new Blob([JSON.stringify({operator:operator.driver_name,requested_from:start,requested_through:end,requested_categories:chosen,documents:entries},null,2)],{type:'application/json'}),'compliance-document-index.json');}catch(e){setError(e.message);}}}>Download document index</button>
- <p>Originals can be opened above. Include requested MyLoad supporting documents, equipment records and official logbook exports from their original modules.</p>{error&&<p role="alert">{error}</p>}</details>;
-}
 function Conditional({c,operator,data,refresh}){
  const [key,setKey]=useState(''),[required,setRequired]=useState(true),[reason,setReason]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  return <details className={css.section}><summary>Conditional legal requirements</summary><p>Review applicability before use. Activate only when legally required.</p><select aria-label="Requirement" value={key} onChange={e=>setKey(e.target.value)}><option value="">Choose…</option>{RULES.filter(r=>r.conditional).map(r=><option key={r.key} value={r.key}>{r.title} {data.conditions.includes(r.key)?'(active)':''}</option>)}</select><label><input type="checkbox" checked={required} onChange={e=>setRequired(e.target.checked)}/> Applies to this driver</label><label>Reason<input value={reason} onChange={e=>setReason(e.target.value)} maxLength={1000}/></label><button type="button" disabled={!key||!reason.trim()||busy} onClick={async()=>{setBusy(true);setError('');try{await result(c.from('rr_compliance_applicability').insert({operator_id:operator.id,requirement:key,required,reason}));setReason('');refresh();}catch(e){setError(e.message);}finally{setBusy(false);}}}>Save applicability</button>{error&&<p role="alert">{error}</p>}</details>;
@@ -97,7 +89,7 @@ export default function MyCompliance({operator,office=false,refreshToken=0}){
  return <section className={css.screen}><header><h2>{isOffice?'Compliance Control':'My Compliance'}</h2><p>{operator.driver_name} · {attention.length} items need attention</p></header>
  <section className={css.section}><h3>Needs attention</h3>{attention.length?attention.map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office={isOffice} refresh={refresh}/>):<p>No outstanding baseline document actions. This is not a legal clearance.</p>}</section>
  <details className={css.section}><summary>Verified documents · {current.length}</summary>{current.map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office={isOffice} refresh={refresh}/>)}</details>
- {isOffice&&<><Conditional c={c} operator={operator} data={data} refresh={refresh}/><Sources operator={operator} sources={data.sources}/><ComplianceInternal client={c} operator={operator}/>{items.filter(x=>x.operational).map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office refresh={refresh}/>)}<Audit operator={operator} data={data}/></>}
+ {isOffice&&<><Conditional c={c} operator={operator} data={data} refresh={refresh}/><Sources operator={operator} sources={data.sources}/><ComplianceInternal client={c} operator={operator}/>{items.filter(x=>x.operational).map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office refresh={refresh}/>)}<ComplianceAuditExport client={c} operator={operator} data={data}/></>}
  <small>Interstate CDL property-carrier baseline. Office must verify exceptions, official sources, company and equipment requirements.</small></section>;
 }
 export function DriverComplianceEntry(props){const [opened,setOpened]=useState(false);return <details className={css.section} onToggle={e=>setOpened(e.currentTarget.open)}><summary>My Compliance</summary>{opened&&<MyCompliance {...props}/>}</details>;}
