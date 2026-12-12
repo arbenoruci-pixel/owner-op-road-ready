@@ -4,6 +4,7 @@ import {usePortalClient} from './PortalSession.jsx';
 import {chicagoDay,currentWeek,formatDay,moveDay,weekStart} from './financials.js';
 import {usd} from './portalData.js';
 import {freightWeek} from './freightWeek.js';
+import {settlementOverview} from './settlementOverview.js';
 import CompanyWeekDelivery from './CompanyWeekDelivery.jsx';
 import CompanyDocumentViewer from './CompanyDocumentViewer.jsx';
 import s from './freightWeek.module.css';
@@ -112,6 +113,25 @@ function Records({title,count,total,lines,positive=false,expanded=false}){
   </details>;
 }
 
+function SettlementCalculation({m,extras}){
+  const {rows,netCents}=settlementOverview(m,extras);
+  return <section className={s.calculation} aria-label="How the weekly check is calculated">
+    <header><h4>How your check is calculated</h4>
+      <small>Every amount comes from the recorded loads and charges.</small></header>
+    <div className={s.calculationRows}>
+      {rows.map(item=><div className={s.calcRow} key={item.id}>
+        <div><b>{item.label}</b><small>{item.note}</small></div>
+        <strong data-sign={item.cents>0?'plus':item.cents<0?'minus':'zero'}>
+          {item.cents>0?'+'+usd(item.cents):item.cents<0?cost(-item.cents):usd(0)}
+        </strong>
+      </div>)}
+    </div>
+    <div className={s.finalRow}><div><b>Estimated driver check</b>
+      <small>Draft until the Monday accounting cutoff</small></div>
+      <strong>{usd(netCents)}</strong></div>
+  </section>;
+}
+
 function Review({client,raw,active,change,setBusy,busy,onSave}){
   const [edits,edit]=useState({}),[modal,setModal]=useState(''),[error,fail]=useState(''),[note,notice]=useState('');
   const [pdf,show]=useState(null),locked=useRef(false);
@@ -184,12 +204,17 @@ function Review({client,raw,active,change,setBusy,busy,onSave}){
   }
   return <>
     <div className={s.net} data-hold={blocked||m.netCents<=0}>
-      <div><b>{blocked?'Partial balance':m.netCents<0?'Balance to review':'Estimated check'}</b>
+      <div><b>{blocked?'Partial balance':m.netCents<0?'Balance to review':'Estimated net pay'}</b>
         <small>{dirty?'Unsaved':stale?'Changed':active?'Week open':raw.revision?'Draft saved':'Draft'}</small></div>
       <strong>{usd(m.netCents)}</strong>
       <p>{m.payee} · {date(m.statementDate)}</p>
       <p>{active?'Accounting closes':'Accounting closed'} Monday at 12:00 AM CT · Statement prepared by noon CT{m.netCents<=0?' · No check due':''}</p>
     </div>
+    <SettlementCalculation m={m} extras={extras}/>
+    {(blocked||m.warnings.length>0)&&<details className={s.alerts} open={blocked||undefined}>
+      <summary>{blocked?'Check on hold':'Review before paying'} · {m.blockers.length+m.warnings.length}</summary>
+      {[...m.blockers,...m.warnings].map((w,i)=><p key={i}>{w}</p>)}
+    </details>}
     {!modal&&<>
       <button type="button" className={s.primary} disabled={busy||dirty||blocked||!activity} onClick={()=>act('generate')}>
         Generate settlement</button>
@@ -197,11 +222,11 @@ function Review({client,raw,active,change,setBusy,busy,onSave}){
         active?'Preview only until Monday at 12:00 AM Chicago time.':'Opens the draft PDF. Changes are saved without sending or paying.'}</p>}
       {error&&<p role="alert">{error}</p>}
     </>}
-    {(blocked||m.warnings.length>0)&&<details className={s.alerts} open={blocked||undefined}>
-      <summary>{blocked?'Check on hold':'Review before paying'} · {m.blockers.length+m.warnings.length}</summary>
-      {[...m.blockers,...m.warnings].map((w,i)=><p key={i}>{w}</p>)}
-    </details>}
-    <div className={s.breakdown}>
+    <details className={s.fullDetails} aria-label="Load and fuel details">
+      <summary><span><b>View load and fuel details</b>
+        <small>{m.loadCount} completed loads · {m.fuelCount} fuel receipts · tap to expand</small>
+      </span><span className={s.chevron} aria-hidden="true">⌄</span></summary>
+      <div className={s.breakdown}>
       <Records title="Completed loads" count={m.loadCount} total={usd(m.grossCents)} lines={entries('load')} positive expanded={m.loadCount<=3}/>
       {!!raw.pendingLoads?.length&&<section className={s.once} aria-label="Assigned and in-transit loads">
         <h4>Assigned / In transit · awaiting delivery</h4>
@@ -219,7 +244,8 @@ function Review({client,raw,active,change,setBusy,busy,onSave}){
       <div className={s.row}><b>ELD <small>{existingEldSchedule?'Existing weekly schedule':'Monthly · actual bill only'}</small></b>
         <span>{existingEldSchedule?cost(m.eldCents):monthlyEldCents?cost(monthlyEldCents):'No charge yet'}</span></div>
       <button type="button" disabled={busy} className={s.link} onClick={()=>editor('rates')}>Edit weekly costs</button>
-    </div>
+      </div>
+    </details>
     {modal==='rates'&&<form className={s.editor} onSubmit={e=>{
       e.preventDefault();const f=new FormData(e.currentTarget),next={...edits};
       for(const kind of editableWeeklyKinds){

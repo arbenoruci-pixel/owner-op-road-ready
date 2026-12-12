@@ -169,6 +169,7 @@ async function run(browser,width){
     await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
     await panel.getByText(/Closed Monday/).waitFor();
     assert.equal(await button('Last week').getAttribute('aria-pressed'),'true');
+    await panel.getByText('View load and fuel details',{exact:true}).tap();
     for(const [name,cost,detail] of [['Carrier fee','−$256.80','Carrier fee · 8%'],['Fuel','−$220.53','Diesel receipt 01']]){
       const row=panel.locator('summary').filter({hasText:name});
       assert.ok((await row.innerText()).includes(cost));

@@ -1,0 +1,32 @@
+name: Settlement Overview - Visual and Money Check
+on:
+  push:
+    branches: [feat/clear-settlement-overview-20261212]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/operator/CompanyFreightWeek.jsx'
+      - 'app/operator/freightWeek.module.css'
+      - 'app/operator/settlementOverview.js'
+      - 'scripts/lease-operator/settlement-overview.test.mjs'
+      - '.github/workflows/settlement-overview.yml'
+permissions:
+  contents: read
+concurrency:
+  group: settlement-overview-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: node --test scripts/lease-operator/settlement-overview.test.mjs
+      - run: npm run build
