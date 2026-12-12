@@ -7,6 +7,7 @@ import {appointment} from './portalData.js';
 import {readCompanyToday,companyToday} from './companyToday.js';
 import {billingLabel} from './companyBilling.js';
 import CompanyDirectory from './CompanyDirectory.jsx';
+import CompanyEmails from './CompanyEmails.jsx';
 import s from './companyInbox.module.css';
 
 const paths={
@@ -17,6 +18,7 @@ const paths={
   file:<><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6M9 17h4"/></>,
   warning:<><path d="m10.4 4-8 14a1.6 1.6 0 0 0 1.4 2.4h16.4a1.6 1.6 0 0 0 1.4-2.4l-8-14a1.85 1.85 0 0 0-3.2 0Z"/><path d="M12 9v4m0 3.5v.1"/></>,
   tools:<><path d="M3 7h7m4 0h7M3 17h11m4 0h3"/><circle cx="12" cy="7" r="2.2"/><circle cx="16" cy="17" r="2.2"/></>,
+  mail:<><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 7 9-7"/></>,
 };
 function Icon({name,size=18}){
   return <svg width={size} height={size} aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round">{paths[name]}</svg>;
@@ -78,7 +80,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
   const client=usePortalClient();
   const [clock,setClock]=useState(()=>Date.now()),[retry,setRetry]=useState(0);
   const [query,setQuery]=useState(''),[filter,setFilter]=useState('all'),[expanded,setExpanded]=useState(false);
-  const [target,setTarget]=useState(null);
+  const [target,setTarget]=useState(null),[emailsOpen,setEmailsOpen]=useState(false);
   const anchor=useRef(null),returnTo=useRef(null),lastTime=useRef(Date.now());
   const scope=JSON.stringify(operators.map(o=>[o.id,o.driver_name,o.company_name]));
   const snapshot=useRead(async()=>{
@@ -170,6 +172,10 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     <button type="button" ref={anchor} className={s.back} onClick={back}>‹ Inbox</button>
     {target.focus==='settlement'?renderSettlement(target):renderInvoice(target.loadId,target.operatorId||snapshot.value?.value.loads.find(l=>l.id===target.loadId)?.operator_id)}
   </section>;
+  if(emailsOpen)return <section className={s.review} aria-label="Company Emails">
+    <button type="button" className={s.back} onClick={()=>setEmailsOpen(false)}>‹ Inbox</button>
+    <CompanyEmails/>
+  </section>;
   if(target)return <CompanyDirectory viewerId={viewerId} operators={operators} refresh={refresh} onBillingChange={onBillingChange}
     target={{...target,drafts:snapshot.value?.value.drafts,onInvoice:loadId=>setTarget({focus:'invoice',loadId,operatorId:target.operatorId})}} onExit={back} summary={today?.drivers||[]}/>;
   const q=compact(query);
@@ -202,6 +208,9 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     {linkNotice&&<p role="alert" className={s.note}>{linkNotice}</p>}
     {!embedded&&<div className={s.brand}><h1>MyLoad · Inbox</h1><InboxRefresh onRefresh={done}/></div>}
     <CompanyRateImport key={ownerId} client={client} operators={operators} ownerId={ownerId} done={done}/>
+    {viewerId===ownerId&&<div className={s.filters} role="group" aria-label="Company email tools">
+      <button type="button" onClick={()=>setEmailsOpen(true)}><Icon name="mail" size={16}/>Emails · Sent &amp; Replies <Icon name="arrow" size={14}/></button>
+    </div>}
     <div className={s.search}><Icon name="search"/><input type="search" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck="false"
       aria-label="Search driver, load number, broker or city" placeholder="Search driver, load #, broker or city…" value={query} onChange={e=>setQuery(e.target.value)}/></div>
     <section className={s.attention} aria-label="Needs Attention" aria-busy={waiting}>
@@ -226,6 +235,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
       {snapshot.error&&operators.map(o=><button key={o.id} type="button" className={s.fallback} onClick={()=>open(o.id,{operatorId:o.id,focus:'driver'})}>{o.driver_name||o.company_name}<Icon name="arrow"/></button>)}
     </section>
     <div className={s.foot}>{today&&<p>Active and recent loads · Updated {inboxDate(snapshot.value.time,now)} CT</p>}
+
       <button type="button" className={s.tools} onClick={openOffice}><Icon name="tools"/>Office tools<Icon name="arrow" size={15}/></button>
       {tools}{team}
     </div>

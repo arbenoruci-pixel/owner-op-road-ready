@@ -1,0 +1,28 @@
+.center{--mail-bg:#0b0f17;--mail-field:#131926;--mail-line:#202837;--mail-text:#f4f7fd;--mail-muted:#a7b2c5;--mail-blue:#73acff;--mail-green:#5edbb4;--mail-red:#ff948c;color:var(--mail-text);background:var(--mail-bg);font:400 15px/1.45 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;max-width:100%;padding:8px 14px 40px;overflow-wrap:anywhere}
+.heading h2{font-size:1.3rem;margin:6px 0 3px;font-weight:750}
+.heading p{margin:0 0 16px;color:var(--mail-muted);font-size:.9rem}
+.account{border:1px solid var(--mail-line);background:var(--mail-field);border-radius:15px;padding:12px 14px;display:grid;gap:12px}
+.account>div{display:grid;gap:3px}
+.account small{font-size:.76rem;color:var(--mail-muted)}
+.account strong{font-size:.94rem}
+.links{display:grid;gap:10px;margin:14px 0}
+.links>a{display:flex;align-items:center;justify-content:space-between;gap:12px;text-decoration:none;color:var(--mail-text);padding:15px 13px;border-radius:13px;border:1px solid #33527b;background:#162641;min-height:68px}
+.links>a span:first-child{display:grid;gap:5px}
+.links a b{font-size:.96rem;font-weight:720}
+.links a small{font-size:.79rem;color:#c2d3ef;line-height:1.35}
+.links>a:focus-visible,.titleRow button:focus-visible{outline:2px solid var(--mail-blue);outline-offset:3px}
+.notice{color:var(--mail-muted);font-size:.79rem;line-height:1.45;margin:15px 0 18px}
+.history{border-top:1px solid var(--mail-line);padding-top:12px}
+.titleRow{display:flex;gap:12px;justify-content:space-between;align-items:center}
+.titleRow h3{font-size:1rem;margin:0 0 4px}
+.titleRow button{border:1px solid var(--mail-line);background:var(--mail-field);padding:8px 13px;border-radius:9px;color:var(--mail-text);min-height:44px;font:inherit;font-size:.83rem}
+.history>p{color:var(--mail-muted);font-size:.85rem}
+.email{padding:14px 0;border-bottom:1px solid var(--mail-line);display:grid;gap:6px}
+.line{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.email strong{font-size:.96rem}
+.email>span,.subline{color:var(--mail-muted);font-size:.83rem}
+.subline{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.email small{color:var(--mail-muted);font-size:.77rem}
+.status{color:var(--mail-blue);background:#162641;border:1px solid #304e7d;padding:3px 8px;border-radius:20px;font-size:.75rem;white-space:nowrap}
+.status[data-status="delivered"]{color:var(--mail-green);background:#0d2827;border-color:#1d4e46}
+.status[data-status="bounced"],.status[data-status="complained"]{color:var(--mail-red);background:#321c24;border-color:#75404a}
