@@ -14,10 +14,9 @@ import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocume
 import {workflowFor,queueStopDocument,localStopDocuments,mergeStopDocuments,queueStopMail,queuedStopMail} from './operatorWorkflowDocuments.js';
 import {scannerLaunchVisible} from './scannerLaunchVisibility.js';
 import {FiledOriginalPreview} from './PickupBol.jsx';
-import {FileGallery,FileSources} from './WizardDocuments.jsx';
+import {DocumentCard,FileGallery,FileSources} from './WizardDocuments.jsx';
 import PodDeliveryOutcomes from './PodDeliveryOutcomes.jsx';
 import StopWizardSteps from './StopWizardSteps.jsx';
-import StopWorkflowStatus from './StopWorkflowStatus.jsx';
 import StopDocumentCheck from './StopDocumentCheck.jsx';
 import {deriveStopWorkflow} from './stopWorkflow.js';
 import ui from './pickupWizard.module.css';
@@ -28,7 +27,7 @@ const waiting=status=>['checking','unknown','review','preparing','sending'].incl
 const messages={
   checking:'Checking the broker email and saved POD…',
   ready:'The reviewed files are ready to send.',
-  accepted:'Outlook accepted the email for sending. Broker receipt is unconfirmed.',
+  accepted:'Email submitted. Broker receipt is unconfirmed.',
   queued:'Delivery and reviewed files saved. Email submission will update automatically.',
   manual:'POD marked sent by the driver. Email provider submission is not verified.',
   retry:'Email was not submitted. Your POD is saved. Retry the email below.',
@@ -241,10 +240,11 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   // strand a newly filed POD on the final step.
   async function sendAndFinish(){
     const packetNow=oneTapDeliverySelection(docs,excluded,knownAccepted,manuallySent);
-    if(!packetNow.chosen.length || scanDraftCount || fileState!=='ready' || !recipient || deliveryPacket(packetNow.pending).issue)return;
+    if((!progress.handledAt&&!done) || !packetNow.chosen.length || scanDraftCount || fileState!=='ready' || !recipient || deliveryPacket(packetNow.pending).issue)return;
     if(emailWaived){await act('Finishing delivery…',()=>finish(false));return;}
     await act('Sending POD & finishing delivery…',async()=>{
       await verifyRecoveryComplete();
+      setStep(4);
       ++statusVersion.current;
       const existing=queuedStopMail(client,load.id,stop.key,'delivery');
       let result='accepted';
@@ -286,6 +286,14 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
         throw Error('POD is saved. The broker email needs office review before this stop can be completed. No duplicate email was sent.');
       }
     });
+  }
+  async function finishDocuments(){
+    if(blocked || (!progress.handledAt&&!done) || scanDraftCount ||
+       fileState!=='ready' || !oneTap.chosen.length)return;
+    if((needsClearance && (mailSaved||emailWaived)) || !recipient || oneTapPacket.issue){
+      go(4);return;
+    }
+    await sendAndFinish();
   }
   async function verifyRecoveryComplete(){
     const recovery=await readStopDocumentRecovery(client,load,stop,'delivery');
@@ -445,7 +453,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   }
   const primary=(text,run,disabled=false)=><button type="button" className={ui.primary} data-primary-stop-action="" disabled={blocked || disabled} onClick={run}>{busy || text}</button>;
   const back=<button type="button" className={ui.back} disabled={blocked} onClick={()=>confirm?setConfirm(''):go(step-1)}>Back</button>;
-  const gallery=<FileGallery kind="pod" docs={docs} client={client} excluded={excluded} disabled={!!(busy || Scanner || preview)} uploading={!!uploading}
+  const gallery=<FileGallery compact kind="pod" docs={docs} client={client} excluded={excluded} disabled={!!(busy || Scanner || preview)} uploading={!!uploading}
     onPreview={openPreview} onToggle={step===2 && !waiting(status) && !mailLocked ? id=>setExcluded(previous=>{const next=new Set(previous);if(!next.delete(id))next.add(id);return next;}):null}/>;
   const checkStatus=<button type="button" disabled={blocked} onClick={refresh}>Check email status</button>;
   const filesBusy=!!(busy || checkingDocument || uploading || staging || Scanner || preview || restoring);
@@ -466,7 +474,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     {waiting(status) && status!=='checking' && checkStatus}
   </>;
 
-  return <section id={'rr-delivery-pod-'+load.id+'-'+stop.key} className={ui.wizard} data-delivery-wizard={step}
+  return <section id={'rr-delivery-pod-'+load.id+'-'+stop.key} className={ui.wizard} data-delivery-wizard={step} data-simple-stop="true"
     data-operator-update-pending={blocked || !!confirm || undefined} aria-label={label+' paperwork'} ref={root} tabIndex={-1}>
     {summary ? <>
       <strong className={ui.done}>✓ Delivery complete</strong>
@@ -475,13 +483,17 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       {fileState==='ready' && (!docs.length || !mailSaved || outsideReview.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}
       <button type="button" className={ui.secondary} onClick={()=>go(2)}>Review delivery files &amp; email</button>
     </> : <>
-      <StopWizardSteps label={label} step={step} blocked={blocked} onStep={go} completedSteps={workflow.completedSteps}/>
-      {step!==4 && <StopWorkflowStatus workflow={workflow}/>}
+      <StopWizardSteps label="Delivery" step={step} blocked={blocked} onStep={go} completedSteps={workflow.completedSteps}
+        compact place={stop.place||stop.address} loadNumber={load.load_number}/>
       {error && <div className={ui.warn} role="alert">{error}</div>}
       {step===1 && <>
+        {stop.arrivedAt && <small className={ui.confirmed}>✓ Arrival saved · {stopArrivalTime(stop.arrivedAt,stop.zone)}</small>}
+        {stop.brokerArrivalNotice==='submitted'&&<small className={ui.confirmed}>✓ Broker arrival email submitted</small>}
+        {stop.brokerArrivalNotice==='queued'&&<small>Broker arrival email queued</small>}
+        {stop.brokerArrivalNotice==='review'&&<small className={ui.hint}>Arrival email needs office review</small>}
+        {progress.checkedInAt && <small className={ui.confirmed}>✓ Checked in · {stopArrivalTime(detentionCheckIn || progress.checkedInAt,stop.zone)}</small>}
+        <div className={ui.simpleStop}>
         <h4>{!progress.checkedInAt?'Check in':progress.handledAt?'Unloading done':'Unloading in progress'}</h4>
-        {stop.arrivedAt && <small>✓ Arrival saved · {stopArrivalTime(stop.arrivedAt,stop.zone)}</small>}
-        {progress.checkedInAt && <small>✓ Checked in · {stopArrivalTime(detentionCheckIn || progress.checkedInAt,stop.zone)}</small>}
         {progress.handledAt ? <>
           <small>✓ Unloaded · {stopArrivalTime(progress.handledAt,stop.zone)}</small>
           {primary('Continue to files',()=>go(2))}
@@ -489,16 +501,21 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
           <p>{progress.checkedInAt?'Confirm when the trailer is unloaded. Collect the signed POD before continuing.':'Confirm check-in with the receiving office.'}</p>
           {primary(progress.checkedInAt?'Unloading done':'Confirm check-in',()=>act('Saving…',async()=>{
             await record(progress.checkedInAt?'handled':'check_in');
-            if(progress.checkedInAt && alive.current){setStep(2);setLaunchScan(true);}
+            if(progress.checkedInAt && alive.current){setStep(2);setLaunchScan(false);}
             onChanged?.();
           }))}
         </>}
+        </div>
+        <small className={ui.simpleNote}>Next: Signed POD</small>
       </>}
       {step===2 && <>
-        <h4>Add signed POD</h4>
-        <p>Scan or add every signed POD page. Photos and PDFs are saved to this delivery. Email is sent in step 4.</p>
+        <h4>Delivery documents</h4>
+        <p>Add every signed POD page. Saved files stay with this delivery.</p>
         <div className={filesUI.files}>
-          <FileSources category="pod" picker={picker} choose={choose} scan={openScanner} disabled={!!(busy || Scanner || preview || restoring || mailLocked)} uploading={!!uploading}/>
+          <DocumentCard category="pod" required>
+            <FileSources category="pod" picker={picker} choose={choose} scan={openScanner} disabled={!!(busy || Scanner || preview || restoring || mailLocked)} uploading={!!uploading} compact/>
+            {gallery}
+          </DocumentCard>
           {restoring && <small role="status">Checking pages saved on this phone…</small>}
           {staging>0 && <small role="status">Saving a recovery copy on this phone…</small>}
           {uploading && <small role="status">{uploading}</small>}
@@ -522,11 +539,14 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
             <small>{retained.length} pending {retained.length===1?'file is':'files are'} kept on this phone and excluded from this email.</small>
             <button type="button" disabled={blocked || mailLocked} onClick={resumeSavedFiles}>Resume saved pages</button>
           </div>}
-          {gallery}
         </div>
         {mailLocked && <small className={ui.hint}>These files belong to an existing email submission. Keep this selection while checking its status.</small>}
         {!chosen.length && !uploading && <small className={ui.hint}>Signed POD missing. Add at least one complete, readable original.</small>}
-        <div className={ui.actions}>{back}{primary('Review delivery',()=>go(3),!!scanDraftCount || !chosen.length || fileState!=='ready')}</div>
+        <small className={ui.simpleNote}>{recipient?'To: '+recipient:'Broker email missing · Ask dispatch'}</small>
+        {oneTapPacket.groups.length>1&&<small>{oneTap.chosen.length} selected files · {oneTapPacket.groups.length} emails</small>}
+        {oneTapPacket.issue&&<small className={ui.hint}>{oneTapPacket.issue}</small>}
+        <div className={ui.actions}>{primary('Finish',finishDocuments,!!scanDraftCount||!oneTap.chosen.length||fileState!=='ready'||(!progress.handledAt&&!done))}</div>
+        <small className={ui.simpleNote}>Finish sends the saved signed POD and completes the delivery when permitted.</small>
       </>}
       {step===3 && <>
         <h4>Review delivery</h4><p>Check every signed page and the broker address. This step does not send email.</p>
@@ -536,7 +556,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
         <div className={ui.actions}>{back}{primary('Continue to finish',()=>go(4),!!scanDraftCount || !chosen.length || fileState!=='ready')}</div>
       </>}
       {step===4 && <>
-        <h4>Finish delivery</h4>
+        <h4>Delivery email</h4>
         <strong>{oneTap.chosen.length} saved POD {oneTap.chosen.length===1?'file':'files'} · {recipient || 'Broker email missing'}</strong>
         {needsClearance && (mailSaved || emailWaived) ? <>
           <p>Broker clearance is required before leaving this stop.</p>
@@ -550,7 +570,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
             await verifyRecoveryComplete();setEmailWaived(true);setConfirm('');
             if(!needsClearance)await finish(false,true);
           }),!!scanDraftCount || fileState!=='ready' || !oneTap.chosen.length)}
-        </> : primary(needsClearance?'Send POD & continue':'Send POD & Finish Delivery',sendAndFinish,
+        </> : primary('Finish',sendAndFinish,
           !!scanDraftCount || fileState!=='ready' || !oneTap.chosen.length || !recipient || !!oneTapPacket.issue)}
         <details className={filesUI.files}>
           <summary>Details or fix a problem</summary>
@@ -558,7 +578,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
           {oneTapPacket.issue && <small role="alert">{oneTapPacket.issue}</small>}
           {!recipient && <small role="alert">Ask dispatch to confirm the broker email.</small>}
           {mailProgress.sentParts>0 && mailProgress.sentParts<mailProgress.parts && <small>{mailProgress.sentParts} of {mailProgress.parts} emails accepted.</small>}
-          <button type="button" disabled={blocked} onClick={()=>go(3)}>Review documents &amp; broker</button>
+          <button type="button" disabled={blocked} onClick={()=>go(2)}>View saved documents</button>
           {waiting(status) && status!=='checking' && checkStatus}
           <button type="button" disabled={filesBusy} onClick={refresh}>Refresh files &amp; email</button>
           {!done && !mailSaved && !emailWaived && !stop.terminalRules?.sendDocument &&
@@ -567,9 +587,13 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       </>}
     </>}
     {(summary || step===4) && <PodDeliveryOutcomes key={load.id+stop.key} client={client} loadId={load.id} stopKey={stop.key} revision={status} onChanged={refresh}/>}
-    {(summary || step!==4) && <button type="button" className={ui.link} disabled={filesBusy || !!confirm || fileState==='loading'} onClick={refresh}>
-      {fileState==='loading'?'Checking files & email…':'Refresh files & email'}
-    </button>}
+    {(summary || step!==4) && <details className={ui.message}><summary>More details</summary>
+      <button type="button" className={ui.link} disabled={filesBusy || !!confirm || fileState==='loading'} onClick={refresh}>
+        {fileState==='loading'?'Checking files & email…':'Refresh files & email'}
+      </button>
+      {step===2&&!summary&&fileState==='ready'&&<StopDocumentCheck client={client} load={load} stop={stop} docs={chosen} kind="pod"
+        disabled={filesBusy} onBusy={setCheckingDocument}/>}
+    </details>}
     {fileState==='error' && <div className={ui.warn} role="alert">Could not verify the saved POD files.<button type="button" disabled={blocked} onClick={refresh}>Retry loading files</button></div>}
     {localWarning && <div className={ui.warn} role="alert">{localWarning}</div>}
     {summary && error && <div className={ui.warn} role="alert">{error}</div>}

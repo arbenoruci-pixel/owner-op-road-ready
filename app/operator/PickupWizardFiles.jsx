@@ -3,7 +3,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {flushSync} from 'react-dom';
 import {FiledOriginalPreview} from './PickupBol.jsx';
-import {fileLabels as names, FileSources, FileGallery} from './WizardDocuments.jsx';
+import {fileLabels as names, DocumentCard, FileSources, FileGallery} from './WizardDocuments.jsx';
 import {usePortalClient} from './PortalSession.jsx';
 import {loadOriginal} from './portalData.js';
 import {filePickupAttachment, prepareWizardFiles} from './pickupBol.js';
@@ -13,7 +13,7 @@ import {scannerLaunchVisible} from './scannerLaunchVisibility.js';
 import ui from './pickupWizardFiles.module.css';
 
 export default function PickupWizardFiles({client:providedClient,load, stop, kind, docs, onSaved, onBusy, excluded, onToggle,
-  onCategoryChange,transportFile, onFilePicked, disabled=false, demoSamples, launchScan=false,onPendingChange}) {
+  onCategoryChange,transportFile, onFilePicked, disabled=false, demoSamples, launchScan=false,onPendingChange,compact=false}) {
   const portalClient = usePortalClient();
   const client = providedClient || portalClient;
   const [progress,setProgress] = useState(null);
@@ -37,6 +37,7 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
   const blocked = !!(disabled || opening || Scanner || preview || restoring);
   const relevant = (docs || []).filter(doc=>kind==='all' || (kind==='bol' ? doc.kind==='bol' : ['cargo','seal'].includes(doc.attachment_kind)));
   const savedFiles = relevant.filter(doc=>doc.id && doc.load_id===load.id && doc.is_ready===true && !excluded?.has(doc.id));
+  const grouped=compact&&kind==='all';
   const hasSavedBol = savedFiles.some(doc=>doc.kind==='bol' && (!doc.attachment_kind || doc.attachment_kind==='bol'));
   useEffect(()=>{
     mounted.current = true;
@@ -54,7 +55,7 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
         setUnfinishedCount(recovery.pendingFiles);setScannerPages(recovery.scannerPages);
         for(const document of await localStopDocuments(client,load,stop,'pickup')) {
           if(!active(version))return;
-          recent.current.set(document.id,document.file);onSaved(document);
+          recent.current.set(document.id,document.file);onSaved(document,{recovering:true});
         }
         const scanIds=new Set(draft?.uploadBatch?.parts?.map(part=>part.id)||[]);
         const waiting=rows.filter(row=>!row.deferred&&!scanIds.has(row.id)&&!stopDocumentLocallyReady(row));
@@ -282,6 +283,10 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
     finally { if (mounted.current) setOpening(false); }
   }
 
+  const sectionGallery=category=><FileGallery kind={category} client={client}
+    docs={relevant.filter(doc=>(doc.attachment_kind||doc.kind)===category)}
+    recent={recent.current} excluded={excluded} onToggle={onToggle} onCategoryChange={onCategoryChange}
+    disabled={blocked} uploading={!!progress} onPreview={openSaved} compact/>;
   return <div ref={root} className={ui.files} data-operator-update-pending={pending}>
     {recoveryUnknown&&<div className={ui.failed} role="alert">
       <small>Could not verify this phone’s saved pages. Check again before continuing.</small>
@@ -299,6 +304,22 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
         <button type="button" disabled={blocked||!!progress||!!persisting} onClick={()=>setDiscardScan(true)}>Discard saved scan</button>
       </>}
     </div>}
+    {grouped ? <>
+      <DocumentCard category="bol" required>
+        <FileSources category="bol" choose={choose} disabled={blocked} picker={bol} scan={openScanner} uploading={!!progress} compact/>
+        {transportFile && <button type="button" disabled={blocked} onClick={()=>choose([transportFile],'bol')}>Use scanned BOL</button>}
+        {sectionGallery('bol')}
+      </DocumentCard>
+      <DocumentCard category="cargo">
+        <FileSources category="cargo" choose={choose} disabled={blocked} picker={cargo} compact/>
+        {sectionGallery('cargo')}
+      </DocumentCard>
+      <DocumentCard category="seal">
+        <FileSources category="seal" choose={choose} disabled={blocked} picker={seal} compact/>
+        {sectionGallery('seal')}
+      </DocumentCard>
+      {client?.demoPickup && demoSamples && <button className={ui.sample} type="button" disabled={blocked||!!progress} onClick={useSample}>Use sample files</button>}
+    </> : <>
     {['bol','all'].includes(kind) && <>
       {kind==='all' && <strong>BOL · Required for broker email</strong>}
       <FileSources category="bol" choose={choose} disabled={blocked} picker={bol} scan={openScanner} uploading={!!progress}/>
@@ -308,6 +329,7 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
       {kind==='all' && <small>Cargo and seal photos · Add every photo the broker needs.</small>}
       <FileSources category="cargo" choose={choose} disabled={blocked} picker={cargo}/>
       <FileSources category="seal" choose={choose} disabled={blocked} picker={seal}/>
+    </>}
     </>}
     {(progress || opening || restoring || persisting>0) && <small role="status" data-pickup-queued={progress?.category}>{progress?.label || (restoring?'Checking this phone for saved pages…':persisting?'Saving a recovery copy on this phone…':'Opening…')}</small>}
     {localCount>0 && <small role="status">{localCount} {localCount===1?'file saved':'files saved'} · {workflowFor(client)?'Changes sync automatically.':Math.max(0,localCount-retained.length)+' waiting to upload'}</small>}
@@ -329,9 +351,9 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
       <small>{retained.length} {retained.length===1?'file is':'files are'} saved on this phone outside the current review.</small>
       <button type="button" disabled={blocked || !!progress || !!persisting || !!stop.doneAt} onClick={()=>resumeFiles(retainedRef.current)}>Recover saved files</button>
     </div>}
-    <FileGallery kind={kind} client={client} docs={relevant} recent={recent.current} excluded={excluded} onToggle={onToggle}
+    {!grouped&&<FileGallery kind={kind} client={client} docs={relevant} recent={recent.current} excluded={excluded} onToggle={onToggle}
       onCategoryChange={onCategoryChange}
-      disabled={blocked} uploading={!!progress} onPreview={openSaved} onSample={client?.demoPickup && demoSamples ? useSample : null}/>
+      disabled={blocked} uploading={!!progress} onPreview={openSaved} onSample={client?.demoPickup && demoSamples ? useSample : null}/>}
     {preview && <FiledOriginalPreview {...preview} close={()=>setPreview(null)}/>}
     {Scanner && <Scanner purpose="bol" continuousBol draftScope={draftScope} loadLabel={load.load_number+' · Pickup'}
       onCancel={closeScanner}
