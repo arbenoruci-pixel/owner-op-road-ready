@@ -18,6 +18,14 @@ test('verified domain and CC office with driver on broker packet',()=>{
  assert.equal(p.reply_to,office);
  assert.equal(p.attachments[0].filename,'BOL-Test.pdf');
 });
+test('private BCC recipients remain hidden while Hotmail is visibly CCed',()=>{
+ const p=packet();
+ p.message.bccRecipients=[{emailAddress:{address:'hidden@example.com'}},{emailAddress:{address:office}}];
+ const out=nartaEnvelope(p);
+ assert.deepEqual(out.bcc,['hidden@example.com']);
+ assert.ok(out.cc.includes(office));
+ assert.ok(!out.cc.includes('hidden@example.com'));
+});
 test('office-only notice cannot duplicate CC office',()=>{
  const p=nartaEnvelope(packet(office));
  assert.deepEqual(p.to,[office]);assert.deepEqual(p.cc,['driver@example.com']);

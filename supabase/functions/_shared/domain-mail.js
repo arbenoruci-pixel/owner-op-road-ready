@@ -23,7 +23,8 @@ export function nartaEnvelope(input){
  const cc=Array.isArray(m.ccRecipients)?m.ccRecipients.map(address):[];
  const bcc=Array.isArray(m.bccRecipients)?m.bccRecipients.map(address):[];
  if(cc.length+bcc.length>8)throw Error('too_many_copies');
- const copies=[...new Set([...cc,...bcc,...(to===nartaOffice?[]:[nartaOffice])])].filter(a=>a!==to);
+ const copies=[...new Set([...cc,...(to===nartaOffice?[]:[nartaOffice])])].filter(a=>a!==to);
+ const hidden=[...new Set(bcc.filter(a=>a!==to&&a!==nartaOffice&&!copies.includes(a)))];
  const subject=m.subject,body=m.body;
  if(typeof subject!=='string'||!subject.trim()||subject.length>250||/[\r\n\x00-\x1f]/.test(subject)||
     body?.contentType?.toLowerCase()!=='text'||typeof body.content!=='string'||body.content.length>48000)
@@ -54,7 +55,7 @@ export function nartaEnvelope(input){
  });
  if(new Set(attachments.map(f=>f.filename)).size!==attachments.length)throw Error('duplicate_filename');
  return {from:'Narta Express LLC <'+nartaFrom+'>',to:[to],
-   ...(copies.length?{cc:copies}:{}),reply_to:nartaOffice,subject,text:body.content,
+   ...(copies.length?{cc:copies}:{}),...(hidden.length?{bcc:hidden}:{}),reply_to:nartaOffice,subject,text:body.content,
    ...(attachments.length?{attachments}:{}),...(safeHeaders?{headers:safeHeaders}:{})};
 }
 export async function nartaSender(call){
