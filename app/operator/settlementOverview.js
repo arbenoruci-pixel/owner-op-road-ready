@@ -25,7 +25,7 @@ export function settlementOverview(m,extras=[]){
     {id:'fee',label:percentage?'Narta fee ('+percentage+')':'Narta carrier fee',note:'Carrier commission',cents:-m.feeCents},
     {id:'fuel',label:'Fuel',note:m.fuelCount+' receipts'+(carried?' · '+carried+' carried forward':''),cents:-m.fuelCents},
     {id:'insurance',label:'Insurance',note:'Weekly',cents:-m.insuranceCents},
-    {id:'eld',label:'ELD',note:monthlyEld?'Monthly provider invoice':m.eldCents?'Existing scheduled charge':'Monthly · only when billed',cents:-(m.eldCents+monthlyEld)},
+    {id:'eld',label:'ELD',note:monthlyEld?'Monthly provider invoice':m.eldCents?'Existing scheduled charge':'Monthly · only when billed',cents:m.eldCents+monthlyEld===0?0:-(m.eldCents+monthlyEld)},
     ...(other?[{id:'other',label:'Other deductions',note:'One-time charges',cents:-other}]:[]),
     ...(m.creditsCents?[{id:'credits',label:'Credits / reimbursements',note:'Added to driver pay',cents:m.creditsCents}]:[]),
   ];
