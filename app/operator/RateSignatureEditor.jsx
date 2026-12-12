@@ -124,7 +124,7 @@ export default function RateSignatureEditor({file,ownerId,onClose,onApply}){
         </div>
         <label>Signature size<input type="range" min=".10" max=".45" step=".01" value={width} onChange={e=>setWidth(Number(e.target.value))} disabled={busy}/></label>
         <button type="button" className={css.primary} disabled={!rect||!ready||busy} onClick={apply}>{busy?'Saving…':'Apply signature'}</button>
-        <small>Only the reviewed test copy will be signed. The original remains unchanged.</small>
+        <small>Your signature is applied to the reviewed RateCon copy. The original remains unchanged.</small>
       </section>}
       {error&&<p role="alert">{error}</p>}
     </div>

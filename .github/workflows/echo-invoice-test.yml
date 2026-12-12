@@ -1,9 +1,12 @@
-name: Echo isolated invoice test
+name: Real invoice and retired rehearsal safety
 on:
   pull_request:
     branches: [main]
     paths:
-      - 'app/operator/EchoInvoiceTest.jsx'
+      - 'app/operator/InvoiceWizard.jsx'
+      - 'app/operator/Step3Workspace.jsx'
+      - 'app/operator/officeInvoices.js'
+      - 'app/operator/PodInvoiceDrafts.jsx'
       - 'app/operator/RateSignatureEditor.jsx'
       - 'app/operator/rateInvoiceSignature.js'
       - 'app/operator/rateSignature.module.css'

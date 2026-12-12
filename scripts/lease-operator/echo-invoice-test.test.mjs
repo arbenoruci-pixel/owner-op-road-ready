@@ -4,8 +4,7 @@ import {createHash} from 'node:crypto';
 import {PDFDocument,StandardFonts} from 'pdf-lib';
 import {handlePacketSend} from '../../supabase/functions/rr-company-packet-send/worker.js';
 import {project,portal} from '../../supabase/functions/_shared/operator-outlook.js';
-import {submitEchoInvoiceTest} from '../../supabase/functions/_shared/resend-invoice.js';
-import {isEchoInvoiceLoad,isEchoInvoicePreview} from '../../app/operator/officeInvoices.js';
+import {canOpenFreightInvoice} from '../../app/operator/officeInvoices.js';
 
 const owner='adfe5868-3256-4fc4-80a3-27acb7c77404';
 const loadId='55de9a3c-c09c-4712-8e46-4133dbc36e7a';
@@ -42,42 +41,19 @@ function harness({actor=owner,failed=true,scanRevision=0,wrongHash=false}={}){
  const invoke=async v=>handlePacketSend(new Request(project+'/functions/v1/rr-company-packet-send',{method:'POST',headers:{origin:portal,Authorization:'Bearer synthetic-owner','Content-Type':'application/json'},body:JSON.stringify(v)}),deps);
  return {calls,messages,invoke};
 }
-test('Echo test goes only to verified Gmail and cannot write a production invoice',async()=>{
+test('retired Gmail rehearsal is rejected before any provider or accounting operation',async()=>{
  const h=harness(),v=await body();
  const res=await h.invoke(v),out=await res.json();
- assert.equal(out.status,'test_submitted');
- assert.equal(h.messages.length,1);
- const m=h.messages[0];
- assert.deepEqual(m.body.to,['arbenoruci@gmail.com']);
- assert.equal(m.body.cc,undefined);
- assert.equal(m.body.from,'Narta Express LLC <docs@nartaexpress.com>');
- assert.match(m.body.subject,/^\[TEST\]/);
- assert.equal(m.body.attachments[0].filename,'TEST-NEX-70299718.pdf');
- assert.equal(m.body.attachments[0].content,v.pdf);
- assert.equal(m.headers['Idempotency-Key'],'narta-invoice-test:'+v.sha256);
- assert.ok(h.calls.every(x=>!/(packet_claim|packet_store|packet_finish|invoice_record|settlement)/.test(x)));
+ assert.equal(res.status,400);assert.equal(out.status,'invalid');assert.equal(h.messages.length,0);
+ assert.ok(h.calls.every(x=>!/(resend_invoice_grant|packet_claim|packet_store|packet_finish|invoice_record|settlement)/.test(x)));
+ for(const testOnly of [false,null,'true']){const next=harness();assert.equal((await next.invoke({...v,testOnly})).status,400);assert.equal(next.messages.length,0);}
 });
-test('test rejects different owner, paid/received invoice, changed source, arbitrary address and wrong load',async()=>{
- for(const opts of [{actor:'other'},{failed:false},{scanRevision:1},{wrongHash:true}]){
-   const h=harness(opts);await h.invoke(await body());assert.equal(h.messages.length,0);
- }
- for(const patch of [{loadId:'00000000-0000-4000-8000-000000000001'},{recipient:'someone@example.com'},{totalCents:210000}]){
-   const h=harness();await h.invoke({...await body(),...patch});assert.equal(h.messages.length,0);
- }
-});
-
-test('clean rehearsal is scoped to the exact delivered Echo load and failed existing invoice',()=>{
- const load={id:loadId,load_number:'70299718',gross_cents:amount,status:'delivered'};
- const billing={load_id:loadId,status:'invoiced',firstlineDelivery:'failed'};
- assert.equal(isEchoInvoiceLoad(load),true);
- assert.equal(isEchoInvoiceLoad({...load,id:'another'}),false);
- assert.equal(isEchoInvoiceLoad({...load,status:'picked_up'}),false);
- assert.equal(isEchoInvoicePreview(load,billing),true);
- assert.equal(isEchoInvoicePreview({...load,load_status:'delivered',load_id:loadId},billing),true);
- for(const changed of [{id:'another'},{gross_cents:210000},{load_number:'other'},{status:'assigned'},{cancelled_at:date}])
-  assert.equal(isEchoInvoicePreview({...load,...changed},billing),false);
- for(const changed of [{status:'paid'},{firstlineDelivery:'received'},{load_id:'another'}])
-  assert.equal(isEchoInvoicePreview(load,{...billing,...changed}),false);
+test('real completed factored loads open the actual invoice record; tests and other loads do not',()=>{
+ const load={id:loadId,load_number:'70299718',load_type:'FREIGHT',billing_channel:'FIRSTLINE_FACTORED',status:'delivered'};
+ assert.equal(canOpenFreightInvoice(load),true);
+ assert.equal(canOpenFreightInvoice({...load,id:'another',load_number:'REAL-2'}),true);
+ for(const change of [{status:'assigned'},{load_number:'TEST-70299718'},{cancelled_at:date},{billing_channel:'AMAZON_RELAY'},{load_type:'TONU'},{broker_rules:{testOnly:true}}])
+  assert.equal(canOpenFreightInvoice({...load,...change}),false);
 });
 
 test('signature stamping changes only the selected RateCon copy, preserving PDF metadata and all pages',async()=>{

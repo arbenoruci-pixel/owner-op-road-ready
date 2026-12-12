@@ -10,8 +10,11 @@ import {deliveryState} from './companyBilling.js';
 import FirstLineDelivery,{deliveryTone} from './FirstLineDelivery.jsx';
 import InvoiceWizard,{RateEvidence} from './InvoiceWizard.jsx';
 import SavedInvoiceActions from './SavedInvoiceActions.jsx';
-import EchoInvoiceTest from './EchoInvoiceTest.jsx';
-import {invoiceReview,withOfficeBilling,isEchoInvoicePreview} from './officeInvoices.js';
+import RateSignatureEditor from './RateSignatureEditor.jsx';
+import {invoiceSource,packetStatus,canStart} from './invoiceWizard.js';
+import {saveCompanyScan} from './companyScanStore.js';
+import {stampRateSignature} from './rateInvoiceSignature.js';
+import {invoiceReview,withOfficeBilling} from './officeInvoices.js';
 import {invoiceSteps,invoiceDay,completedDeliveryDay,finalProofsMatch,oneTapInvoiceReady} from './invoiceSteps.js';
 import css from './invoiceReview.module.css';
 
@@ -72,13 +75,14 @@ function FileDecision({doc,group,model,draft,busy,save,completion}){
   </div>;
 }
 
-export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction,coverageAction,preview,focused,testOnly,children}){
+export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction,coverageAction,preview,focused,children}){
   const client=usePortalClient();
   const [file,setFile]=useState(null),[selected,select]=useState(''),[error,setError]=useState('');
   const [busy,setBusy]=useState(false),[seen,setSeen]=useState(new Set()),[version,bump]=useState(0);
   const [editedDay,setDate]=useState(null),[reading,setReading]=useState(null);
   const [uploadStage,setUploadStage]=useState('');
   const [checkingFile,setCheckingFile]=useState(null);
+  const [signatureEditor,setSignatureEditor]=useState(null);
   const lock=useRef(false),opener=useRef(null),verifyButton=useRef(null),nextPod=useRef(null),dateField=useRef(null);
   const {phase,label,number}=invoiceReview(draft,draft.officeBilling);
   const recorded=phase==='recorded'||phase==='correction';
@@ -108,6 +112,31 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
   const maxDay=invoiceDay();
   const date=editedDay??(suggestedDay<=maxDay?suggestedDay:'');
   const drops=total+' '+(total===1?'delivery':'deliveries');
+  async function beginRateSignature(){
+    if(!work||!ratecon||lock.current||refreshing)return;
+    lock.current=true;setBusy(true);setError('');
+    try{
+      const [access,identity]=await Promise.all([packetStatus(client,load.id),client.auth.getUser()]);
+      if(!access.owner||!canStart(access)||identity.error||!identity.data?.user?.id)throw Error('Sign in as the company owner to add your signature.');
+      const current=await invoiceSource(client,ratecon);
+      if(current.file.type!=='application/pdf')throw Error('Choose a PDF rate confirmation.');
+      setFile(null);setSignatureEditor({...current,ownerId:identity.data.user.id,document:ratecon});
+    }catch(e){setError(e.message||'Could not open the rate confirmation.');}
+    finally{lock.current=false;setBusy(false);}
+  }
+  async function applyRateSignature(stamp,pageCount){
+    const editor=signatureEditor;
+    if(!editor||!work||lock.current)throw Error('Reopen the rate confirmation.');
+    lock.current=true;setBusy(true);
+    try{
+      const [fresh,access,identity]=await Promise.all([sourceData(client,load.id,draft.operatorId),packetStatus(client,load.id),client.auth.getUser()]);
+      if(!sameSource(fresh)||!access.owner||!canStart(access)||identity.data?.user?.id!==editor.ownerId||identity.error)
+        throw Error('The invoice changed. Reopen the rate confirmation.');
+      const signed=await stampRateSignature(editor.file,stamp,{pageCount});
+      await saveCompanyScan(client,editor.document,editor.revision,signed);
+      setSignatureEditor(null);setFile(null);setReading(null);bump(v=>v+1);
+    }finally{lock.current=false;setBusy(false);}
+  }
   async function viewInvoice(e,doc){
     if(lock.current)return;
     opener.current=e.currentTarget;lock.current=true;setBusy(true);setError('');
@@ -214,11 +243,6 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
   }
   const approvalDisabled=busy||!read||conflict||!(load?.gross_cents>0)||Boolean(completeWithRate&&(!date||date>maxDay));
   const reviewNext=work&&ratecon&&!duplicateRates&&rate&&model.nextFile&&onOpenOriginal;
-  // A focused test opens as a newly delivered load. Real billing remains visible
-  // in the ordinary invoices list and is never rewritten by this screen.
-  if(focused&&!preview&&!refreshing&&ratecon&&isEchoInvoicePreview(load,draft.officeBilling))
-    return <div className={css.body}><EchoInvoiceTest client={client} load={load} draft={draft} ratecon={ratecon} documents={documents}/></div>;
-  if(testOnly)return <div className={css.body}><p role={refreshing?'status':'alert'}>{refreshing?'Opening invoice…':'The test invoice is unavailable. The original billing record remains unchanged.'}</p></div>;
   return <div className={css.body} data-operator-update-pending={busy||undefined}>
     {!ready&&<>
     <div className={css.hero}>
@@ -242,7 +266,6 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     {!preview&&!draft.draft_id&&documents.filter(d=>d.kind==='pod').map(doc=>
       <div className={css.actions} key={doc.id}><button type="button" disabled={busy} onClick={e=>viewInvoice(e,doc)}>View saved POD · {doc.file_name}</button></div>)}
     {blocked&&!recorded&&!preview&&<p className={css.notice}>Refresh to verify billing. Check Sent Items before preparing this invoice.</p>}
-    {!focused&&!preview&&ratecon&&isEchoInvoicePreview(load,draft.officeBilling)&&<EchoInvoiceTest client={client} load={load} draft={draft} ratecon={ratecon} documents={documents}/>}
     {filed&&<>
       {!recorded&&<p className={css.notice}>An invoice PDF is already on this load. Check Hotmail Sent Items and your inbox for a FirstLine receipt or an Undeliverable notice before updating Billing.</p>}
       {invoices.map(doc=><SavedInvoiceActions key={[doc.id,doc.sha256,draft.officeBilling?.revision,delivery].join(':')}
@@ -253,7 +276,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
       <p>The invoice PDF is not saved on this load. Open the original email in Hotmail to retrieve its attachment.</p>
       <a href="https://outlook.live.com/mail/0/inbox" target="_blank" rel="noopener noreferrer">Open Hotmail</a>
     </div>}
-    {ready&&<InvoiceWizard key={version} onView={show} client={client} draft={draft} load={load} documents={documents} ratecon={ratecon} onRefresh={onRefresh}/>}
+    {ready&&<InvoiceWizard key={version} onView={show} onSignRate={beginRateSignature} signatureBusy={busy} client={client} draft={draft} load={load} documents={documents} ratecon={ratecon} onRefresh={onRefresh}/>}
     {!ready&&<>
     {work&&ratecon&&<div className={css.savedFile} data-pending={needsRate||undefined} role="status">
       <div data-tone={rate?'green':'blue'}>{rate&&<span aria-hidden="true">✓ </span>}<b>Saved</b> · Rate confirmation · #{load.load_number}</div>
@@ -328,8 +351,9 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     {!recorded&&!filed&&Boolean(children)&&<details className={css.more}><summary>Draft &amp; review details</summary>
       {(rate||preview)?children:<small>Confirm the rate to preview the invoice amount.</small>}{(draft.blocking_reasons||[]).map(r=><p key={r}>{r}</p>)}</details>}
     </>}
+    {signatureEditor&&<RateSignatureEditor file={signatureEditor.file} ownerId={signatureEditor.ownerId} onClose={()=>setSignatureEditor(null)} onApply={applyRateSignature}/>}
     {file&&<CompanyDocumentViewer key={file.shownId+'-'+(file.corrected?'corrected':'original')} {...file}
-      reviewAction={needsRate&&file.shownId===ratecon.id&&!conflict?
+      reviewAction={<>{work&&ratecon?.id===file.shownId&&file.file?.type==='application/pdf'&&<button type="button" disabled={busy} onClick={beginRateSignature}>Add Signature</button>}{needsRate&&file.shownId===ratecon.id&&!conflict?
         <button type="button" disabled={approvalDisabled} onClick={approveRate}>
           {read?'Approve rate con · '+usd(load.gross_cents):'Reading rate…'}{completeWithRate&&date?' · '+date:''}
         </button>
@@ -346,7 +370,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
               <button type="button" disabled={busy||!date||date>maxDay} onClick={approveOneTapPod}>
                 {busy?'Confirming POD…':'Approve signed POD & prepare invoice'}
               </button>
-            </div>:null:null}
+            </div>:null:null}</>}
       onChange={()=>setDirty(true)} onClose={()=>{
       setFile(null);if(dirty){bump(v=>v+1);setDirty(false);}
       requestAnimationFrame(()=>{
