@@ -7,6 +7,8 @@ on:
       - 'app/operator/DeliveryWizard*'
       - 'app/operator/WizardDocuments.jsx'
       - 'app/operator/StopWizardSteps.jsx'
+      - 'app/operator/PodScanner.jsx'
+      - 'scripts/scanner-paper/livePagePreview*'
       - 'app/operator/PickupFileUI.jsx'
       - 'app/operator/pickupWizard*'
       - 'scripts/lease-operator/compact-stop.test.mjs'
@@ -34,4 +36,5 @@ jobs:
             scripts/lease-operator/delivery-one-tap.test.mjs \
             scripts/lease-operator/pending-stop-documents.test.mjs \
             scripts/lease-operator/pickup-packet-mail.test.mjs \
-            scripts/lease-operator/arrival-pod-mail.test.mjs
+            scripts/lease-operator/arrival-pod-mail.test.mjs \
+            scripts/scanner-paper/livePagePreview.test.mjs

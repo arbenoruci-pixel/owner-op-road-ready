@@ -187,3 +187,30 @@
 .documentCard .categoryDetails .category {padding:3px 0;}
 .documentCard .category select {background:#222;border-color:#444;}
 .documentCard .undo {background:#252525;}
+
+/* Compact document cards, single-line actions, and one real status per file. */
+.files .documentCard{gap:5px;padding:8px;border-radius:11px}
+.files .documentCardHeader strong{gap:5px;font-size:.95rem}
+.files .documentCardHeader strong svg{width:18px;height:18px}
+.files .documentCardHeader small{font-size:.72rem}
+.files .documentCard .paperSources,.files .documentCard .photoSources{gap:5px}
+.files .documentCard button.smartScan{min-height:44px;padding:6px 8px;font-size:.95rem;gap:6px}
+.files .documentCard button.smartScan svg{width:20px;height:20px}
+.files .documentCard .paperSources button,.files .documentCard .photoSources button{
+  min-height:44px;padding:5px 3px;flex-direction:row;gap:4px;font-size:.79rem;white-space:nowrap
+}
+.files .documentCard .paperSources button svg,.files .documentCard .photoSources button svg{width:18px;height:18px}
+.files .documentCard .gallery{margin:0;gap:3px;border-top:0}
+.files .documentCard .thumbs{gap:4px}
+.files .documentCard .document{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:2px;padding:1px 3px 1px 0;border-radius:8px}
+.files .documentCard .document:has(.categoryDetails[open]) .categoryDetails{grid-column:1/-1}
+.files .documentCard .document .view{min-height:52px;padding:2px 5px;gap:6px;font-size:.86rem}
+.files .documentCard .document .remove{width:44px;min-height:44px;padding:0}
+.files .documentCard .document .remove svg{width:23px;height:23px}
+.files .documentCard .fileName .savedState{font-size:.7rem;line-height:1.2}
+.files .documentCard .categoryDetails{width:auto;padding:0}
+.files .documentCard .categoryDetails summary{display:grid;place-items:center;list-style:none;min-width:44px;min-height:44px;padding:0;color:#ccc;font-size:1.1rem}
+.files .documentCard .categoryDetails summary::-webkit-details-marker{display:none}
+.files .documentCard .categoryDetails[open] summary{justify-content:start;padding-left:8px}
+.files .documentCard .categoryDetails .category{padding:3px 6px 6px}
+@container(max-width:255px){.files .documentCard .paperSources button,.files .documentCard .photoSources button{white-space:normal;font-size:.74rem}}

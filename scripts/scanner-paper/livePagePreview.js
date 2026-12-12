@@ -158,7 +158,12 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
   let firstVideoAt, lastExposure;
   const requestedHold = Number(holdDurationMs);
   const holdMs = Number.isFinite(requestedHold) && requestedHold > 0 ? Math.max(700, Math.min(2400, requestedHold)) : previousCameraScene ? 700 : 900;
-  const warmupMs = Math.max(previousCameraScene ? 650 : 1600, Number.isFinite(requestedHold) && requestedHold > 0 ? holdMs + 800 : 0);
+  // Fast MyLoad paperwork still requires three fresh, sharp, stable frames.
+  // Only the explicitly requested short hold gets a shorter startup floor.
+  const quickPaperwork = Number.isFinite(requestedHold) && requestedHold > 0 && requestedHold <= 800;
+  const warmupMs = quickPaperwork
+    ? (previousCameraScene ? holdMs : Math.max(1100,holdMs+350))
+    : Math.max(previousCameraScene ? 650 : 1600, Number.isFinite(requestedHold) && requestedHold > 0 ? holdMs + 800 : 0);
   let presented = 0, frameCallback;
   if (video.requestVideoFrameCallback) {
     const advanceFrame = () => {

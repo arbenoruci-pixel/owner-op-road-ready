@@ -134,3 +134,18 @@
 .wizard[data-simple-stop] .actions .primary::after {display:none;}
 .wizard[data-simple-stop] .message summary {color:#b6b6b6;}
 .wizard[data-simple-stop] .simpleDetails {padding:0 4px;}
+
+/* Tight driver layout: no repeated instructions; keep 44px touch targets. */
+.wizard[data-simple-stop]{gap:7px;padding:9px;border-radius:13px}
+.wizard[data-simple-stop] .simpleHeader{font-size:.98rem;gap:5px}
+.wizard .simpleHeader > div{gap:2px}
+.wizard .simpleHeader small{font-size:.76rem;line-height:1.25}
+.wizard .steps[data-compact]{padding:2px 0 6px}
+.wizard .steps[data-compact] button{min-height:44px;gap:3px;font-size:.74rem}
+.wizard .steps[data-compact] button span{width:28px;height:28px;font-size:.87rem}
+.wizard[data-simple-stop] .simpleStop{padding:9px;gap:7px}
+.wizard[data-simple-stop] .simpleStop h4{font-size:1.06rem}
+.wizard[data-simple-stop] .actions{padding:2px 0}
+.wizard[data-simple-stop] button.primary,.wizard[data-simple-stop] .actions button.primary{min-height:46px;padding:8px;font-size:.96rem}
+.wizard[data-simple-stop] .message summary{min-height:44px;padding:5px 0;font-size:.8rem;align-items:center}
+.wizard[data-simple-stop] .simpleNote{font-size:.77rem;line-height:1.3}

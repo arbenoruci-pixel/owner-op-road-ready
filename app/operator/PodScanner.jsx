@@ -456,7 +456,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     onCancel={event => { event.preventDefault(); leave(); }}>
     {view === 'camera' ? <div className={css.cameraStage} data-live-document>
       <CameraAdapterV3 profile="pod" onCancel={leave} assistCapture={!receipt}
-        showCaptureMode={recoverable} initialCaptureMode={captureMode} holdDurationMs={recoverable?1200:undefined}
+        showCaptureMode={recoverable} initialCaptureMode={captureMode} holdDurationMs={recoverable&&!receipt?750:recoverable?1200:undefined}
         onCaptureModeChange={mode=>setCaptureMode(rememberScannerCaptureMode(mode))}
         previousCameraScene={pages.length && !replacing ? lastCameraScene.current : null}
         pageCount={pages.length - (replacing ? 1 : 0)}
