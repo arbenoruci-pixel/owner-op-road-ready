@@ -58,6 +58,7 @@ function Item({c,operator,item,data,office,refresh}){
  const [expanded,setExpanded]=useState(false),[error,setError]=useState('');
  return <details className={css.item} onToggle={e=>setExpanded(e.currentTarget.open)}><summary><span><strong>{item.title}</strong><small>{item.due?'Due '+formatDay(item.due):item.actor==='office'?'Office responsibility':'Driver responsibility'}</small></span><span className={css.status} data-status={item.status}>{labels[item.status]}</span></summary>
  {expanded&&<div className={css.detail}><p>{item.hint}</p><small>{item.cfr}</small>
+ {item.archive&&<p>Last completed quarter: {formatDay(item.archive.start)} – {formatDay(item.archive.end)}. {item.archive.missing} calendar days lack verified archive coverage metadata. Office must confirm actual required records, employment dates, gaps, signatures and independent backups.</p>}
  {item.pending&&item.current&&<small>Renewal awaiting review; earlier verified record retained.</small>}
  {office?item.entries.map(e=><OfficeReview key={e.id} c={c} item={item} entry={e} wallet={data.wallet} refresh={refresh}/>):
  item.entries.filter(e=>e.file_name&&e.uploaded&&!e.wallet_document_id).map(e=><button key={e.id} type="button" onClick={async()=>{setError('');try{download(await original(c,e,data.wallet),e.file_name);}catch(e){setError(e.message);}}}>Open submitted original</button>)}
@@ -98,6 +99,7 @@ export default function MyCompliance({operator,office=false,refreshToken=0}){
  {isOffice&&<><Conditional c={c} operator={operator} data={data} refresh={refresh}/><Sources operator={operator} sources={data.sources}/>{items.filter(x=>x.operational).map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office refresh={refresh}/>)}<Audit operator={operator} data={data}/></>}
  <small>Interstate CDL property-carrier baseline. Office must verify exceptions, official sources, company and equipment requirements.</small></section>;
 }
+export function DriverComplianceEntry(props){const [opened,setOpened]=useState(false);return <details className={css.section} onToggle={e=>setOpened(e.currentTarget.open)}><summary>My Compliance</summary>{opened&&<MyCompliance {...props}/>}</details>;}
 export function ComplianceControl({operators,ownerId,viewerId,refresh}){
  const [id,setId]=useState(''),[opened,setOpened]=useState(false);
  if(viewerId&&viewerId!==ownerId)return null;const eligible=operators.filter(o=>o.carrier_user_id===ownerId&&!o.company_archived_at);const chosen=eligible.find(o=>o.id===id)||eligible[0];
