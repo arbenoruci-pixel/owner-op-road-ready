@@ -102,7 +102,7 @@ function selectEvidence({draft,load,billing,ratecon,documents,date,charges}){
   return {selected,amounts,podCount};
 }
 
-async function addInvoice(pdf,load,number,date,{freightCents,extraCents,totalCents,items}){
+async function addInvoice(pdf,load,number,date,{freightCents,extraCents,totalCents,items},testOnly=false){
   const regular=await pdf.embedFont(StandardFonts.Helvetica),bold=await pdf.embedFont(StandardFonts.HelveticaBold);
   let page=pdf.addPage([612,792]);
   const ink=rgb(.07,.12,.2),subtle=rgb(.26,.33,.43),blue=rgb(.1,.30,.61),rule=rgb(.82,.86,.91);
@@ -155,7 +155,8 @@ async function addInvoice(pdf,load,number,date,{freightCents,extraCents,totalCen
   page.drawRectangle({x:48,y:y-102,width:516,height:48,color:rgb(.93,.96,1)});
   write('TOTAL DUE  /  USD',62,y-83,11,bold,blue);
   amount(totalCents,550,y-85,19,bold,blue);
-  write('Remit to FirstLine Funding Group according to the Notice of Assignment on file.',48,y-134,11);
+  write(testOnly?'TEST ONLY - NOT FOR PAYMENT OR FACTORING.':'Remit to FirstLine Funding Group according to the Notice of Assignment on file.',48,y-134,11);
+  if(testOnly)write('TEST COPY - DO NOT PROCESS',48,760,12,bold,rgb(.7,.12,.1));
   y-=178;
   // Keep the full amount due on page one even for a long list of receipts.
   for(const [index,item] of items.entries()){
@@ -224,7 +225,7 @@ export async function buildCompanyInvoicePacket(input){
   pdf.setSubject('Invoice '+number+' | '+date+' | USD cents '+amounts.totalCents);
   pdf.setCreationDate(new Date(date+'T12:00:00Z'));
   pdf.setModificationDate(new Date(date+'T12:00:00Z'));
-  await addInvoice(pdf,load,number,date,amounts);
+  await addInvoice(pdf,load,number,date,amounts,input.testOnly===true);
   // Keep the invoice and each reviewed document as real, separate files for
   // Outlook drafts. The combined packet remains available for direct sending.
   const invoiceFile=new File([await pdf.save()],number+'-Invoice.pdf',{type:'application/pdf'});

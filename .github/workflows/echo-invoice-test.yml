@@ -1,0 +1,29 @@
+name: Echo isolated invoice test
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/operator/EchoInvoiceTest.jsx'
+      - 'app/operator/InvoiceReview.jsx'
+      - 'app/operator/companyInvoicePacket.js'
+      - 'supabase/functions/rr-company-packet-send/**'
+      - 'supabase/functions/_shared/resend-invoice.js'
+      - 'scripts/lease-operator/echo-invoice-test.test.mjs'
+      - '.github/workflows/echo-invoice-test.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-invoice:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Verify test isolation, unchanged real transport, and PDF generation
+        run: node --test scripts/lease-operator/echo-invoice-test.test.mjs scripts/lease-operator/resend-invoice.test.mjs scripts/lease-operator/company-invoice-packet.test.mjs

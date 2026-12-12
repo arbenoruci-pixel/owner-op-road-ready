@@ -35,10 +35,29 @@ export function invoiceResendPayload(message,credentials,number){
 export async function submitFactoringInvoice(message,credentials,number,claimId,request){
   if(!uuid.test(claimId||''))throw Error('invalid_claim');
   const payload=invoiceResendPayload(message,credentials,number);
+  const messageId=await submitPayload(payload,credentials,'narta-invoice:'+claimId,request);
+  return {status:'submitted',messageId,recipient:firstLine};
+}
+
+// Owner's isolated Echo test. Recipient is fixed to the previously verified
+// Gmail address and cannot be supplied by a browser or a load.
+export const invoiceTestRecipient='arbenoruci@gmail.com';
+export async function submitEchoInvoiceTest(message,credentials,digest,request){
+  if(!/^[a-f0-9]{64}$/.test(digest||''))throw Error('invalid_test');
+  const original=invoiceResendPayload(message,credentials,'NEX-70299718');
+  const {cc,...copy}=original;
+  const payload={...copy,to:[invoiceTestRecipient],subject:'[TEST] '+copy.subject,
+    text:'TEST ONLY - NOT FOR PAYMENT OR FACTORING.\n\n'+copy.text,
+    attachments:copy.attachments.map(a=>({...a,filename:'TEST-'+a.filename}))};
+  const messageId=await submitPayload(payload,credentials,'narta-invoice-test:'+digest,request);
+  return {status:'submitted',messageId,recipient:invoiceTestRecipient};
+}
+
+async function submitPayload(payload,credentials,idempotencyKey,request){
   let response;
   try{response=await request(api,{method:'POST',redirect:'error',
     headers:{Authorization:'Bearer '+credentials.key,'Content-Type':'application/json',
-      'Idempotency-Key':'narta-invoice:'+claimId},
+      'Idempotency-Key':idempotencyKey},
     body:JSON.stringify(payload)});}
   catch{throw Error('uncertain_submission');}
   if(response.status!==200&&response.status!==201)
@@ -46,5 +65,5 @@ export async function submitFactoringInvoice(message,credentials,number,claimId,
   let data;
   try{data=await response.json();}catch{throw Error('uncertain_submission');}
   if(!providerId.test(data?.id||''))throw Error('uncertain_submission');
-  return {status:'submitted',messageId:data.id,recipient:firstLine};
+  return data.id;
 }
