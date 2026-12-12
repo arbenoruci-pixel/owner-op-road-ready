@@ -260,8 +260,9 @@ for (const kind of ['pickup','delivery']) {
     assert.deepEqual(state.statuses,['sending','accepted']);
     assert.equal(state.messages.length,1);
     const [{message}]=state.messages;
-    assert.deepEqual(Object.keys(message).sort(),['body','subject','toRecipients']);
+    assert.deepEqual(Object.keys(message).sort(),['body','ccRecipients','subject','toRecipients']);
     assert.deepEqual(message.toRecipients,[{emailAddress:{address:recipient}}]);
+    assert.deepEqual(message.ccRecipients,[{emailAddress:{address:office}}]);
     assert.equal(message.body.contentType,'Text');
     assert.ok(message.subject.includes(kind+' 4'));
     assert.match(message.body.content,/Synthetic dock.*3:15 PM CST/);

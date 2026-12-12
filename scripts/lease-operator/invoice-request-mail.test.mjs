@@ -138,7 +138,8 @@ test('verified actor and service-only claim produce one fixed office message wit
   assert.equal(send.init.headers.Authorization,'Bearer '+grant.key);
   assert.equal(send.init.redirect,'error');
   assert.equal(f.messages[0].from,'Narta Express LLC <docs@nartaexpress.com>');
-  assert.equal(f.messages[0].cc[0],office);
+  assert.equal(f.messages[0].cc,undefined);
+  assert.equal(JSON.parse(send.init.body).reply_to,office);
   assert.equal(f.messages.length,1);
   const {message,saveToSentItems} = f.messages[0];
   assert.equal(saveToSentItems,true);
