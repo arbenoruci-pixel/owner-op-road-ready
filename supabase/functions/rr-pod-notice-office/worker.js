@@ -113,6 +113,7 @@ async function deliver(job, call, getToken, deps) {
   // Office-only notices already appear in MyLoad. During the Hotmail Graph
   // outage they remain visible in-app rather than becoming failed email copies.
   if(draftFirst&&!externalArrival){
+    if(!await mark('sending'))return false;
     await mark('review','Office notification available in MyLoad. Automatic Hotmail email paused.');
     return;
   }
