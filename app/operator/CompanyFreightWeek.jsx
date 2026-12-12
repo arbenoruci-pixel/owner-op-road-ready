@@ -77,7 +77,8 @@ function Weekly({operator,initialWeek,children}){
     if(busy||next>thisWeek||next<'2000-01-03'||changed&&!window.confirm('Discard your unsaved settlement edits?'))return;
     change(false);setPending(true);setRaw(null);setWeek(next);reload(v=>v+1);
   }
-  if(raw&&!raw.eligible&&!initialWeek)return children??null;
+  // Newly invited owner-operators see this weekly screen before their first load.
+  // No payable freight is inferred while their rate confirmation is missing.
   return <>
     <section className={s.week} aria-label="Weekly settlement" data-operator-update-pending={busy||changed||undefined}>
       <header className={s.heading}><h3>Weekly settlement</h3>
@@ -98,7 +99,7 @@ function Weekly({operator,initialWeek,children}){
         raw?.eligible&&raw.status==='draft'?
           <Review key={week+':'+retry} client={client} raw={raw} active={week===thisWeek} change={change} busy={busy} setBusy={setBusy}
             onSave={fresh=>{change(false);setRaw(fresh);}}/>:
-          <p role="status">{raw?.eligible?'This statement is locked. See the recorded statement.':'Use the existing statement for this week.'}</p>}
+          <p role="status">{raw?.eligible?'This statement is locked. See the recorded statement.':'No verified FirstLine freight assigned to this driver yet. Assign a rate confirmation to start the same weekly calculation. Insurance and fuel remain specific to each owner-operator.'}</p>}
     </section>
     {raw?.eligible&&raw.status==='draft'?<WithHistory>{children}</WithHistory>:children}
   </>;
