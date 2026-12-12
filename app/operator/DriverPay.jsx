@@ -99,7 +99,7 @@ function Settlement({operator, statement, refresh, driverPreview, reader}) {
         title="Driver settlement" operatorName={[operator.driver_name,operator.company_name].filter(Boolean).join(' / ')}
         week={payWeek(statement.week_start)} status={status + ' · Generated from RoadReady records'} amountLabel={label} amount={amount} rows={pdfRows} className={detailCss.primary}/>
     </section>
-    <details className={css.disclosure}><summary>Work &amp; fuel</summary>
+    <details open={statement.week_start===weekStart(chicagoDay())} className={css.disclosure}><summary>Work &amp; fuel · current week details</summary>
       <WeeklyActivity operator={operator} week={statement.week_start} settlementId={id} refresh={refresh}/>
     </details>
     <details className={css.disclosure}><summary>Pay by load · {statement.load_count ?? '—'}</summary>
