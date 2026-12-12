@@ -10,6 +10,7 @@ import {deliveryState} from './companyBilling.js';
 import FirstLineDelivery,{deliveryTone} from './FirstLineDelivery.jsx';
 import InvoiceWizard,{RateEvidence} from './InvoiceWizard.jsx';
 import SavedInvoiceActions from './SavedInvoiceActions.jsx';
+import EchoInvoiceTest from './EchoInvoiceTest.jsx';
 import {invoiceReview,withOfficeBilling} from './officeInvoices.js';
 import {invoiceSteps,invoiceDay,completedDeliveryDay,finalProofsMatch,oneTapInvoiceReady} from './invoiceSteps.js';
 import css from './invoiceReview.module.css';
@@ -236,6 +237,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     {!preview&&!draft.draft_id&&documents.filter(d=>d.kind==='pod').map(doc=>
       <div className={css.actions} key={doc.id}><button type="button" disabled={busy} onClick={e=>viewInvoice(e,doc)}>View saved POD · {doc.file_name}</button></div>)}
     {blocked&&!recorded&&!preview&&<p className={css.notice}>Refresh to verify billing. Check Sent Items before preparing this invoice.</p>}
+    {!preview&&load?.id==='55de9a3c-c09c-4712-8e46-4133dbc36e7a'&&delivery==='failed'&&ratecon&&<EchoInvoiceTest client={client} load={load} draft={draft} ratecon={ratecon} documents={documents}/>}
     {filed&&<>
       {!recorded&&<p className={css.notice}>An invoice PDF is already on this load. Check Hotmail Sent Items and your inbox for a FirstLine receipt or an Undeliverable notice before updating Billing.</p>}
       {invoices.map(doc=><SavedInvoiceActions key={[doc.id,doc.sha256,draft.officeBilling?.revision,delivery].join(':')}

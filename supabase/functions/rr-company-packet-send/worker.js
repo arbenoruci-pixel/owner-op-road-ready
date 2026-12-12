@@ -1,6 +1,6 @@
 import {PDFDocument} from 'pdf-lib';
 import {portal,project,rpc} from '../_shared/operator-outlook.js';
-import {submitFactoringInvoice} from '../_shared/resend-invoice.js';
+import {submitFactoringInvoice,submitEchoInvoiceTest} from '../_shared/resend-invoice.js';
 import {boundedBytes} from '../_shared/original-mail-attachment.js';
 
 const owner='adfe5868-3256-4fc4-80a3-27acb7c77404';
@@ -86,6 +86,42 @@ function message(v){
   };
 }
 
+// This detached test never claims, files, or settles the real invoice.
+const echoTestId='55de9a3c-c09c-4712-8e46-4133dbc36e7a';
+async function checkEchoTest(v,auth,anon,deps){
+  if(v.loadId!==echoTestId||v.number!=='NEX-70299718'||v.grossCents!==200000||
+      v.freightCents!==200000||v.totalCents!==200000||v.receipts.length||v.sources.length!==2)return false;
+  const h={apikey:anon,Authorization:auth,'Content-Type':'application/json'};
+  async function read(name,body){
+    const response=await deps.request(project+'/rest/v1/rpc/'+name,{method:'POST',headers:h,body:JSON.stringify(body)});
+    if(!response.ok)throw Error('Test source unavailable');
+    return response.json();
+  }
+  const [drafts,bills]=await Promise.all([
+    read('rr_lease_pod_invoice_drafts',{p_after_load_id:null,p_limit:1,p_load_id:echoTestId}),
+    read('rr_company_billing_status',{p_load_ids:[echoTestId]})
+  ]);
+  const d=drafts?.[0],b=bills?.[0];
+  if(d?.load_id!==echoTestId||d.load_number!=='70299718'||d.load_status!=='delivered'||
+      d.gross_cents!==200000||d.deliveries?.total!==1||d.deliveries?.covered?.length!==1||
+      d.blocking_reasons?.length!==0||b?.load_id!==echoTestId||b.status!=='invoiced'||
+      b.firstlineDelivery!=='failed'||b.invoice_number!==v.number||b.revision!==v.revision)return false;
+  const pod=d.deliveries.covered[0].document_id;
+  if(v.sources[0].id!=='f1cb203f-3fab-4228-8f6d-2c248ef1048c'||v.sources[1].id!==pod||
+      !d.notifications?.some(n=>n.document_id===pod&&n.review_status==='APPROVED'&&n.verified_for_billing===true&&!n.addendum))return false;
+  const filter=encodeURIComponent('('+v.sources.map(x=>x.id).join(',')+')');
+  const response=await deps.request(project+'/rest/v1/rr_lease_documents?select=id,load_id,kind,sha256,is_ready,is_current&id=in.'+filter,{headers:h});
+  if(!response.ok)return false;
+  const docs=await response.json();
+  if(!Array.isArray(docs)||docs.length!==2)return false;
+  for(const [i,source] of v.sources.entries()){
+    if(!docs.some(x=>x.id===source.id&&x.load_id===echoTestId&&x.kind===(i?'pod':'ratecon')&&x.sha256===source.sha256&&x.is_ready===true&&x.is_current===true))return false;
+    const scan=await read('rr_company_scan_read',{p_document_id:source.id});
+    if(scan?.revision!==source.revision)return false;
+  }
+  return true;
+}
+
 export async function handlePacketSend(req,deps){
   if(req.headers.has('origin')&&req.headers.get('origin')!==portal)return result('denied',403);
   if(req.method==='OPTIONS')return new Response(null,{status:204,headers});
@@ -100,10 +136,11 @@ export async function handlePacketSend(req,deps){
     const identity=await deps.request(project+'/auth/v1/user',{headers:{apikey:anon,Authorization:auth}});
     if(!identity.ok||(await identity.json())?.id!==owner)return result('denied',403);
   }catch{return result('unavailable',503);}
-  let v;
+  let v,testOnly=false;
   try{
     const bytes=await boundedBytes(req.body,4*1024*1024);
     v=JSON.parse(new TextDecoder().decode(bytes));
+    if(v?.testOnly===true){testOnly=true;delete v.testOnly;}
     if(!validManifest(v)||!await validatePdf(v))return result('invalid',400);
   }catch{return result('invalid',400);}
 
@@ -115,6 +152,13 @@ export async function handlePacketSend(req,deps){
   catch{return result('retry');}
   if(transport?.enabled!==true||transport?.sender!=='docs@nartaexpress.com')
     return result('retry');
+  if(testOnly){
+    try{
+      if(!await checkEchoTest(v,auth,anon,deps))return result('stale',409);
+      const receipt=await submitEchoInvoiceTest(message(v),transport,v.sha256,deps.request);
+      return result('test_submitted',200,{provider:'resend',recipient:receipt.recipient,deliveryStatus:'submitted',messageId:receipt.messageId});
+    }catch{return result('review');}
+  }
   const {loadId,pdf,approved,...packet}=v;
   let job;
   try{
