@@ -163,8 +163,8 @@ create policy rr_compliance_evidence_read on public.rr_compliance_evidence for s
  (o.carrier_user_id=(select auth.uid()) or (o.driver_user_id=(select auth.uid()) and o.company_archived_at is null and created_by=(select auth.uid())))));
 create policy rr_compliance_evidence_insert on public.rr_compliance_evidence for insert to authenticated with check (
  created_by=(select auth.uid())
- and exists(select 1 from public.rr_lease_operators o where o.id=operator_id and o.company_archived_at is null and
- (o.carrier_user_id=(select auth.uid()) or (o.driver_user_id=(select auth.uid()) and wallet_document_id is null
+ and exists(select 1 from public.rr_lease_operators o where o.id=operator_id and
+ (o.carrier_user_id=(select auth.uid()) or (o.company_archived_at is null and o.driver_user_id=(select auth.uid()) and wallet_document_id is null
  and exists(select 1 from public.rr_compliance_rules r where r.key=requirement and r.responsible='driver' and r.scope='driver'))))
  and exists(select 1 from public.rr_compliance_rules r where r.key=requirement and (
    (r.scope='driver' and asset_id is null and event_id is null) or
@@ -182,13 +182,62 @@ create policy rr_compliance_storage_read on storage.objects for select to authen
  bucket_id='rr-compliance-private' and exists(select 1 from public.rr_compliance_evidence e where e.object_path=name and e.wallet_document_id is null));
 create policy rr_compliance_storage_insert on storage.objects for insert to authenticated with check (
  bucket_id='rr-compliance-private' and exists(select 1 from public.rr_compliance_evidence e where e.object_path=name and e.wallet_document_id is null
- and e.created_by=(select auth.uid()) and exists(select 1 from public.rr_lease_operators o where o.id=e.operator_id and o.company_archived_at is null
- and (o.carrier_user_id=(select auth.uid()) or o.driver_user_id=(select auth.uid())))));
+ and e.created_by=(select auth.uid()) and exists(select 1 from public.rr_lease_operators o where o.id=e.operator_id
+ and (o.carrier_user_id=(select auth.uid()) or (o.company_archived_at is null and o.driver_user_id=(select auth.uid()))))));
+
+-- Evidence-based service history, versioned as an office-confirmed date window.
+-- Unreviewed dates remain unknown. This is not a new driver form.
+create function rr_compliance_private.valid_service_periods(p_from date,p_through date,p_periods jsonb)
+returns boolean language plpgsql immutable security invoker set search_path='' as $$
+declare x jsonb; s date; e date; previous_end date;
+begin
+ if p_from is null or p_through is null or p_from>p_through or jsonb_typeof(p_periods) is distinct from 'array' or jsonb_array_length(p_periods)>100 then return false;end if;
+ for x in select value from jsonb_array_elements(p_periods) loop
+  if jsonb_typeof(x) is distinct from 'object' or jsonb_typeof(x->'start_on') is distinct from 'string' or jsonb_typeof(x->'end_on') is distinct from 'string'
+   or (x->>'start_on') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' or (x->>'end_on') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then return false;end if;
+  s:=(x->>'start_on')::date;e:=(x->>'end_on')::date;
+  if s<p_from or e>p_through or s>e or (previous_end is not null and s<=previous_end) then return false;end if;
+  previous_end:=e;
+ end loop;
+ return true;
+exception when others then return false;
+end $$;
+revoke all on function rr_compliance_private.valid_service_periods(date,date,jsonb) from public,anon,authenticated;
+grant execute on function rr_compliance_private.valid_service_periods(date,date,jsonb) to authenticated;
+create table public.rr_compliance_service_history(
+ id uuid primary key default gen_random_uuid(), operator_id uuid not null references public.rr_lease_operators(id),
+ reviewed_from date not null, reviewed_through date not null, periods jsonb not null,
+ evidence_reference text not null check(length(btrim(evidence_reference)) between 1 and 1000),
+ created_by uuid not null default auth.uid(), created_at timestamptz not null default now(),
+ check(rr_compliance_private.valid_service_periods(reviewed_from,reviewed_through,periods))
+);
+create index rr_compliance_service_history_latest on public.rr_compliance_service_history(operator_id,created_at desc,id desc);
+alter table public.rr_compliance_service_history enable row level security;
+revoke all on public.rr_compliance_service_history from public,anon,authenticated;
+grant select on public.rr_compliance_service_history to authenticated;
+grant insert(operator_id,reviewed_from,reviewed_through,periods,evidence_reference) on public.rr_compliance_service_history to authenticated;
+create policy rr_service_history_read on public.rr_compliance_service_history for select to authenticated using (
+ exists(select 1 from public.rr_lease_operators o where o.id=operator_id and o.carrier_user_id=(select auth.uid())));
+create policy rr_service_history_insert on public.rr_compliance_service_history for insert to authenticated with check (
+ created_by=(select auth.uid()) and reviewed_through<=(now() at time zone 'America/Chicago')::date
+ and exists(select 1 from public.rr_lease_operators o where o.id=operator_id and o.carrier_user_id=(select auth.uid())));
+create function rr_compliance_private.valid_archive_gaps(p_start date,p_end date,p_gaps date[])
+returns boolean language sql immutable security invoker set search_path='' as $$
+ select p_start is not null and p_end is not null and p_start<=p_end
+ and cardinality(p_gaps)<=366
+ and not exists(select 1 from unnest(p_gaps) as g(day) where g.day is null or g.day<p_start or g.day>p_end)
+ and cardinality(p_gaps)=(select count(distinct g.day) from unnest(p_gaps) as g(day))
+$$;
+revoke all on function rr_compliance_private.valid_archive_gaps(date,date,date[]) from public,anon,authenticated;
+grant execute on function rr_compliance_private.valid_archive_gaps(date,date,date[]) to authenticated;
+
 -- No client UPDATE/DELETE on originals, submissions or review history.
 create table public.rr_compliance_reviews (
  id uuid primary key default gen_random_uuid(), evidence_id uuid not null references public.rr_compliance_evidence(id),
  decision text not null check(decision in ('verified','rejected')),
  document_on date, due_on date, coverage_start date, coverage_end date,
+ coverage_checked boolean not null default false, coverage_gaps date[] not null default '{}',
+ check((not coverage_checked and cardinality(coverage_gaps)=0) or (coverage_checked and rr_compliance_private.valid_archive_gaps(coverage_start,coverage_end,coverage_gaps))),
  note text not null default '' check(length(note)<=2000),
  created_by uuid not null default auth.uid(), created_at timestamptz not null default now(),
  check(due_on is null or document_on is null or due_on>=document_on),
@@ -198,7 +247,7 @@ create index rr_compliance_reviews_latest on public.rr_compliance_reviews(eviden
 alter table public.rr_compliance_reviews enable row level security;
 revoke all on public.rr_compliance_reviews from public,anon,authenticated;
 grant select on public.rr_compliance_reviews to authenticated;
-grant insert(evidence_id,decision,document_on,due_on,coverage_start,coverage_end,note) on public.rr_compliance_reviews to authenticated;
+grant insert(evidence_id,decision,document_on,due_on,coverage_start,coverage_end,coverage_checked,coverage_gaps,note) on public.rr_compliance_reviews to authenticated;
 create policy rr_compliance_review_read on public.rr_compliance_reviews for select to authenticated using (
  exists(select 1 from public.rr_compliance_evidence e join public.rr_lease_operators o on o.id=e.operator_id where e.id=evidence_id and o.carrier_user_id=(select auth.uid())));
 create policy rr_compliance_review_insert on public.rr_compliance_reviews for insert to authenticated with check (
@@ -207,12 +256,12 @@ create policy rr_compliance_review_insert on public.rr_compliance_reviews for in
  and (decision='rejected' or ((e.wallet_document_id is not null or exists(select 1 from storage.objects s where s.bucket_id='rr-compliance-private' and s.name=e.object_path))
  and document_on is not null and document_on <= (now() at time zone 'America/Chicago')::date
  and (e.requirement not in ('cdl','medical','random_pool','medical_variance','company_ucr','company_ifta') or due_on is not null)
- and (e.requirement<>'hos_archive' or (coverage_start is not null and coverage_end is not null))))));
+ and (e.requirement<>'hos_archive' or (coverage_checked and coverage_start is not null and coverage_end is not null and coverage_end <= (now() at time zone 'America/Chicago')::date))))));
 -- Explicit scope check before accessing private information. Driver receives status only for office records.
 create function rr_compliance_private.summary(p_operator_id uuid) returns jsonb
 language plpgsql stable security definer set search_path='' as $$
 declare o public.rr_lease_operators%rowtype; owner_view boolean; caller uuid:=auth.uid();
- entries jsonb; conditions jsonb; wallet jsonb; src jsonb; cutoff date:=((now() at time zone 'America/Chicago')::date-interval '6 months')::date;
+ entries jsonb; conditions jsonb; wallet jsonb; src jsonb; service_history jsonb; cutoff date:=((now() at time zone 'America/Chicago')::date-interval '6 months')::date;
 begin
  select * into o from public.rr_lease_operators where id=p_operator_id;
  if caller is null or o.id is null or (caller is distinct from o.carrier_user_id and (caller is distinct from o.driver_user_id or o.company_archived_at is not null)) then
@@ -220,7 +269,7 @@ begin
  owner_view:=caller=o.carrier_user_id;
  select coalesce(jsonb_agg(jsonb_build_object('id',e.id,'requirement',e.requirement,'uploaded',
  (e.wallet_document_id is not null or exists(select 1 from storage.objects s where s.bucket_id='rr-compliance-private' and s.name=e.object_path)),
- 'decision',r.decision,'document_on',r.document_on,'due_on',r.due_on,'coverage_start',r.coverage_start,'coverage_end',r.coverage_end,
+ 'decision',r.decision,'document_on',r.document_on,'due_on',r.due_on,'coverage_start',r.coverage_start,'coverage_end',r.coverage_end,'coverage_checked',r.coverage_checked,'coverage_gaps',r.coverage_gaps,
  'verified_on',(r.created_at at time zone 'America/Chicago')::date,'reviewed_at',r.created_at)
  || case when owner_view or e.created_by=caller then jsonb_build_object('file_name',e.file_name,'mime_type',e.mime_type,
  'byte_size',e.byte_size,'sha256',e.sha256,'object_path',e.object_path,'wallet_document_id',e.wallet_document_id,'wallet_operator_id',e.wallet_operator_id,'asset_id',e.asset_id,'event_id',e.event_id) else '{}'::jsonb end
@@ -238,6 +287,7 @@ begin
  or (owner_view and o.workspace_kind='carrier' and wo.carrier_user_id=caller and w.category in ('registration','inspection','insurance','permit','carrier_document','other','eld','lease'))
  or (owner_view and exists(select 1 from public.rr_compliance_evidence e where e.operator_id=o.id and e.wallet_document_id=w.id)));
  if owner_view then
+ select to_jsonb(h) into service_history from (select id,reviewed_from,reviewed_through,periods,evidence_reference,created_at from public.rr_compliance_service_history where operator_id=o.id order by created_at desc,id desc limit 1) h;
  select jsonb_build_object('loads',(select count(*) from public.rr_lease_loads l where l.operator_id=o.id and l.status not in ('staging','cancelled') and coalesce(l.actual_delivery_date,(l.pickup_at at time zone 'America/Chicago')::date)>=cutoff),
  'load_originals',(select count(*) from public.rr_lease_documents d join public.rr_lease_loads l on l.id=d.load_id where l.operator_id=o.id and d.is_ready and d.created_at>=cutoff),
  'maintenance',(select count(*) from public.rr_driver_tool_records t where t.operator_id=o.id and t.kind='maintenance' and t.record_date>=cutoff),
@@ -245,7 +295,7 @@ begin
  (select count(*) from jsonb_object_keys(w.payload->'records') k where k like '["day","driver_primary",%')) from public.road_ready_account_workspaces w where w.user_id=o.carrier_user_id) else null end)
  into src;
  end if;
- return jsonb_build_object('entries',entries,'conditions',conditions,'wallet',wallet,'sources',src,'office',owner_view);
+ return jsonb_build_object('entries',entries,'conditions',conditions,'wallet',wallet,'sources',src,'service_history',service_history,'office',owner_view);
 end $$;
 revoke all on function rr_compliance_private.summary(uuid) from public,anon,authenticated;
 grant execute on function rr_compliance_private.summary(uuid) to authenticated;

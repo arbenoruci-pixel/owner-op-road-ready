@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {createRatePageMemory} from '../../app/operator/ratePageMemory.js';
 
+// Test-only deferred helper for the existing release runner's Node version.
+function deferred(){let resolve,reject;const promise=new Promise((ok,fail)=>{resolve=ok;reject=fail;});return {promise,resolve,reject};}
 const pdf=(revision=1,name='dispatch.pdf')=>new File(['%PDF-1.7\nSynthetic '+revision+'\n%%EOF'],name,{type:'application/pdf'});
 const page='Rate confirmation\nLoad # Z-7701\nPay: $1,850.00';
 function storage(office=false){
@@ -96,7 +98,7 @@ test('changed OCR suppresses stale evidence and new charges, while revisions, pa
 
 test('a concurrent office request waits for the original and a completed empty result is reusable',async()=>{
   const {device,paid}=fixture();
-  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  const started=deferred(),release=deferred();
   const first=device({empty:true,hold:()=>{started.resolve();return release.promise;}})();
   await started.promise;
   try{

@@ -144,6 +144,44 @@ do $$begin
  if exists(select 1 from public.rr_compliance_deadline_alerts where operator_id<>'10000000-0000-0000-0000-000000000002') then raise exception 'other operator alerts visible';end if;
 end $$;
 
+
+-- Only the owner records actual service history and explicit archive date reviews.
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claim.sub','20000000-0000-0000-0000-000000000001',true);
+insert into public.rr_compliance_service_history(operator_id,reviewed_from,reviewed_through,periods,evidence_reference)
+values('10000000-0000-0000-0000-000000000002','2026-04-01','2026-09-30','[{"start_on":"2026-08-01","end_on":"2026-09-30"}]','Fixture signed lease');
+insert into public.rr_compliance_evidence(id,operator_id,requirement,file_name,mime_type,byte_size,sha256)
+values('40000000-0000-0000-0000-000000000099','10000000-0000-0000-0000-000000000002','hos_archive','fixture-logs.pdf','application/pdf',1,repeat('f',64));
+insert into storage.objects(bucket_id,name) values('rr-compliance-private','10000000-0000-0000-0000-000000000002/40000000-0000-0000-0000-000000000099');
+do $$begin
+ begin
+ insert into public.rr_compliance_reviews(evidence_id,decision,document_on,coverage_start,coverage_end)
+ values('40000000-0000-0000-0000-000000000099','verified','2026-10-01','2026-08-01','2026-09-30');
+ raise exception 'Unchecked coverage verified';
+ exception when insufficient_privilege then null;end;
+end $$;
+insert into public.rr_compliance_reviews(evidence_id,decision,document_on,coverage_start,coverage_end,coverage_checked,coverage_gaps)
+values('40000000-0000-0000-0000-000000000099','verified','2026-10-01','2026-08-01','2026-09-30',true,array['2026-08-15'::date]);
+do $$declare x jsonb;begin
+ x:=public.rr_compliance_summary('10000000-0000-0000-0000-000000000002');
+ if x#>>'{service_history,reviewed_from}' is distinct from '2026-04-01' then raise exception 'Missing service history';end if;
+ if not exists(select 1 from jsonb_array_elements(x->'entries') r where r->>'requirement'='hos_archive' and r->'coverage_gaps'='["2026-08-15"]'::jsonb) then raise exception 'Missing coverage gaps';end if;
+end $$;
+insert into public.rr_compliance_evidence(id,operator_id,requirement,file_name,mime_type,byte_size,sha256)
+values('40000000-0000-0000-0000-000000000098','10000000-0000-0000-0000-000000000004','hos_archive','late-original.pdf','application/pdf',1,repeat('a',64));
+insert into storage.objects(bucket_id,name) values('rr-compliance-private','10000000-0000-0000-0000-000000000004/40000000-0000-0000-0000-000000000098');
+select set_config('request.jwt.claim.sub','30000000-0000-0000-0000-000000000001',true);
+do $$begin
+ if exists(select 1 from public.rr_compliance_service_history) then raise exception 'Private service history leaked';end if;
+ if public.rr_compliance_summary('10000000-0000-0000-0000-000000000002')->'service_history' is distinct from 'null'::jsonb then raise exception 'Service history returned to driver';end if;
+ begin
+ insert into public.rr_compliance_service_history(operator_id,reviewed_from,reviewed_through,periods,evidence_reference)
+ values('10000000-0000-0000-0000-000000000002','2026-04-01','2026-09-30','[]','Unsupported change');
+ raise exception 'Driver could change dates';
+ exception when insufficient_privilege then null;end;
+end $$;
+
 reset role;
 set local role anon;
 do $$begin

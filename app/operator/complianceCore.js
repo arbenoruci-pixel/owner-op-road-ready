@@ -295,15 +295,45 @@ export function dayShift(x,n){const d=new Date(x+"T12:00:00Z");d.setUTCDate(d.ge
 export function yearDue(x){if(!validDay(x))return null;const [y,m,d]=x.split("-").map(Number);const max=new Date(Date.UTC(y+1,m,0)).getUTCDate();return [y+1,String(m).padStart(2,"0"),String(Math.min(d,max)).padStart(2,"0")].join("-")}
 
 export function closedQuarter(today){if(!validDay(today))throw Error("Invalid assessment date");const [y,m]=today.split("-").map(Number);const first=Date.UTC(y,Math.floor((m-1)/3)*3,1,12);return {start:new Date(Date.UTC(y,Math.floor((m-1)/3)*3-3,1,12)).toISOString().slice(0,10),end:dayShift(new Date(first).toISOString().slice(0,10),-1)};}
-export function archiveCoverage(accepted,today,range=closedQuarter(today)){const intervals=accepted.filter(x=>validDay(x.coverage_start)&&validDay(x.coverage_end)&&x.coverage_start<=x.coverage_end&&x.coverage_end<=today);let missing=0;for(let d=range.start;d<=range.end;d=dayShift(d,1))if(!intervals.some(x=>x.coverage_start<=d&&d<=x.coverage_end))missing++;return {...range,missing};}
+export function validServiceHistory(history){
+ if(!history||!validDay(history.reviewed_from)||!validDay(history.reviewed_through)||history.reviewed_from>history.reviewed_through||!Array.isArray(history.periods)||history.periods.length>100)return false;
+ let last=null;
+ for(const p of history.periods){
+  if(!validDay(p?.start_on)||!validDay(p?.end_on)||p.start_on<history.reviewed_from||p.end_on>history.reviewed_through||p.start_on>p.end_on||(last&&p.start_on<=last))return false;
+  last=p.end_on;
+ }
+ return true;
+}
+export function parseArchiveGaps(text,start,end){
+ if(!validDay(start)||!validDay(end)||start>end)throw Error('Choose the actual start and end dates first.');
+ const dates=[...new Set(String(text||'').split(/[\s,;]+/).filter(Boolean))].sort();
+ if(dates.length>366||dates.some(d=>!validDay(d)||d<start||d>end))throw Error('Enter missing dates as YYYY-MM-DD within the reviewed range.');
+ return dates;
+}
+export function archiveCoverage(accepted,today,range=closedQuarter(today),history=null){
+ const intervals=accepted.filter(x=>validDay(x.coverage_start)&&validDay(x.coverage_end)&&x.coverage_start<=x.coverage_end&&x.coverage_end<=today);
+ let missing=0,unknown=0,outside=0,covered=0,required=0;
+ const missing_days=[];
+ const confirmed=validServiceHistory(history);
+ for(let d=range.start;d<=range.end;d=dayShift(d,1)){
+  const scopeKnown=confirmed&&d>=history.reviewed_from&&d<=history.reviewed_through;
+  if(scopeKnown&&!history.periods.some(p=>p.start_on<=d&&d<=p.end_on)){outside++;continue;}
+  if(!scopeKnown)unknown++;else required++;
+  if(intervals.some(x=>x.coverage_start<=d&&d<=x.coverage_end&&!(x.coverage_gaps||[]).includes(d)))covered++;
+  else {missing++;missing_days.push(d);}
+ }
+ return {...range,missing,unknown,outside,required,covered,missing_days};
+}
+export function recentQuarterCoverage(accepted,today,history=null){
+ const latest=closedQuarter(today);const prior=closedQuarter(latest.start);
+ return [latest,prior].map(range=>archiveCoverage(accepted,today,range,history));
+}
 
-export function recentQuarterCoverage(accepted,today){const latest=closedQuarter(today);const prior=closedQuarter(latest.start);return [latest,prior].map(range=>archiveCoverage(accepted,today,range));}
-
-export function assess(rule,entries,today){const e=entries.filter(x=>x.requirement===rule.key);const accepted=e.filter(x=>x.uploaded&&x.decision==="verified"&&validDay(x.verified_on)&&x.verified_on<=today&&validDay(x.document_on)&&x.document_on<=today).sort((a,b)=>b.document_on.localeCompare(a.document_on)||String(b.reviewed_at).localeCompare(String(a.reviewed_at)));const current=accepted[0]||null;const pending=e.some(x=>x.uploaded&&!x.decision);const incomplete=e.some(x=>!x.uploaded);let status="missing",due=null;
+export function assess(rule,entries,today,history=null){const e=entries.filter(x=>x.requirement===rule.key);const accepted=e.filter(x=>x.uploaded&&x.decision==="verified"&&validDay(x.verified_on)&&x.verified_on<=today&&validDay(x.document_on)&&x.document_on<=today&&(rule.period!=='archive'||x.coverage_checked===true)).sort((a,b)=>b.document_on.localeCompare(a.document_on)||String(b.reviewed_at).localeCompare(String(a.reviewed_at)));const current=accepted[0]||null;const pending=e.some(x=>x.uploaded&&!x.decision);const incomplete=e.some(x=>!x.uploaded);let status="missing",due=null;
 if(current){if(rule.period==="annual")due=yearDue(current.document_on);else if(["expiry","contract","ongoing"].includes(rule.period))due=current.due_on||null;if(["annual","expiry","ongoing"].includes(rule.period)&&!validDay(due))status="review";else if(due&&(!validDay(due)||due<current.document_on))status="review";else if(due&&due<today)status="expired";else if(due&&due<=dayShift(today,30))status="expiring";else if(rule.period==="archive"&&(!validDay(current.coverage_start)||!validDay(current.coverage_end)||current.coverage_start>current.coverage_end))status="review";else status="verified";}
 else if(pending)status="pending";else if(incomplete)status="incomplete";else if(e.some(x=>x.decision==="rejected"))status="review";
-const archive=rule.period==='archive'?archiveCoverage(accepted,today):null;if(archive)status=archive.missing?(current?'review':status):'verified';return {...rule,current,pending,incomplete,due,status,archive,quarters:archive?recentQuarterCoverage(accepted,today):[],entries:e};}
+const quarters=rule.period==='archive'?recentQuarterCoverage(accepted,today,history):[];const archive=quarters[0]||null;if(archive){if(quarters.some(q=>q.missing))status=current?'review':status;else if(quarters.some(q=>q.unknown))status='review';else status='verified';}return {...rule,current,pending,incomplete,due,status,archive,quarters,entries:e};}
 
-export function checklist(operator,entries,today,conditionalKeys=[]){if(!validDay(today))throw new Error("Invalid assessment date");return RULES.filter(r=>!r.scope&&(!r.leased||operator.workspace_kind==="leased")&&(!r.ownerOnly||operator.workspace_kind==="carrier")&&(!r.conditional||conditionalKeys.includes(r.key))).map(r=>assess(r,entries,today))}
+export function checklist(operator,entries,today,conditionalKeys=[],history=null){if(!validDay(today))throw new Error("Invalid assessment date");return RULES.filter(r=>!r.scope&&(!r.leased||operator.workspace_kind==="leased")&&(!r.ownerOnly||operator.workspace_kind==="carrier")&&(!r.conditional||conditionalKeys.includes(r.key))).map(r=>assess(r,entries,today,history))}
 
 export function auditIndex(entries,keys,start,end){if(!validDay(start)||!validDay(end)||start>end)throw new Error("Invalid audit period");const selected=new Set(keys);return entries.filter(e=>selected.has(e.requirement)&&e.uploaded&&(e.requirement!=="hos_archive"||!validDay(e.coverage_start)||!validDay(e.coverage_end)||(e.coverage_start<=end&&e.coverage_end>=start))).map(e=>({id:e.id,requirement:e.requirement,file_name:e.file_name,sha256:e.sha256,document_on:e.document_on||null,coverage_start:e.coverage_start||null,coverage_end:e.coverage_end||null,source:e.wallet_document_id?"existing_wallet":"compliance_original"}));}
