@@ -482,25 +482,34 @@ revoke all on function rr_compliance_private.deadline_milestone(date,date) from 
 
 create function rr_compliance_private.run_daily(p_today date)
 returns void language plpgsql security invoker set search_path='' as $$
-declare q_start date:=(date_trunc('quarter',p_today::timestamp)-interval '3 months')::date;
- q_end date:=(date_trunc('quarter',p_today::timestamp)::date-1);
+declare q_start date; q_end date;
 begin
  insert into public.rr_compliance_deadline_alerts(operator_id,source_id,requirement,due_on,milestone,observed_on)
  select d.operator_id,d.source_id,d.requirement,d.due_on,rr_compliance_private.deadline_milestone(d.due_on,p_today),p_today
  from rr_compliance_private.deadline_rows(p_today) d where d.due_on<=p_today+60 on conflict do nothing;
 
- -- Only one source copy per distinct set of quarter records. Later genuine corrections
- -- create an additional preserved version. No reconstruction, normalization or source write.
- insert into rr_compliance_private.quarter_snapshots(operator_id,quarter_start,quarter_end,source_revision,source_updated_at,day_count,content_sha256,records)
- select o.id,q_start,q_end,w.revision,w.updated_at,d.n,encode(sha256(convert_to(d.records::text,'UTF8')),'hex'),d.records
- from public.rr_lease_operators o join public.road_ready_account_workspaces w on w.user_id=o.carrier_user_id
- cross join lateral (
-  select count(*)::integer as n,coalesce(jsonb_object_agg(k.key,k.value),'{}'::jsonb) as records
-  from jsonb_each(case when jsonb_typeof(w.payload->'records')='object' then w.payload->'records' else '{}'::jsonb end) k
-  where k.key like '["day","driver_primary","____-__-__"]' and split_part(k.key,'"',6) between q_start::text and q_end::text
- ) d
- where o.workspace_kind='carrier' and o.company_archived_at is null and w.revision>0 and w.updated_at is not null
- and d.n>0 and octet_length(d.records::text)<=30000000 on conflict do nothing;
+ -- Archive both recently closed quarters; this also backfills the previous
+ -- quarter when enabling the module mid-year. Retry when the source sync changes.
+ -- No source edits, reconstructed events, automatic certification or new cron.
+ for q_start,q_end in
+  select (date_trunc('quarter',p_today::timestamp)-make_interval(months=>n*3))::date,
+   (date_trunc('quarter',p_today::timestamp)-make_interval(months=>(n-1)*3))::date-1
+  from generate_series(1,2) n
+ loop
+  insert into rr_compliance_private.quarter_snapshots(operator_id,quarter_start,quarter_end,source_revision,source_updated_at,day_count,content_sha256,records)
+  select o.id,q_start,q_end,w.revision,w.updated_at,d.n,encode(sha256(convert_to(d.records::text,'UTF8')),'hex'),d.records
+  from public.rr_lease_operators o join public.road_ready_account_workspaces w on w.user_id=o.carrier_user_id
+  cross join lateral (
+   select count(*)::integer as n,coalesce(jsonb_object_agg(k.key,k.value),'{}'::jsonb) as records
+   from jsonb_each(case when jsonb_typeof(w.payload->'records')='object' then w.payload->'records' else '{}'::jsonb end) k
+   where k.key like '["day","driver_primary","____-__-__"]'
+    and split_part(k.key,'"',6) between q_start::text and q_end::text
+  ) d
+  where o.workspace_kind='carrier' and o.company_archived_at is null and w.revision>0 and w.updated_at is not null
+  and d.n>0 and octet_length(d.records::text)<=30000000
+  and not exists(select 1 from rr_compliance_private.quarter_snapshots s where s.operator_id=o.id and s.quarter_start=q_start and s.source_revision=w.revision)
+  on conflict do nothing;
+ end loop;
 end $$;
 revoke all on function rr_compliance_private.run_daily(date) from public,anon,authenticated;
 
@@ -539,7 +548,13 @@ begin
   raise exception 'Quarter backup access denied' using errcode='42501';end if;
  if p_id is null then
   select coalesce(jsonb_agg(to_jsonb(x) order by x.quarter_start desc,x.captured_at desc),'[]'::jsonb) into r from
-  (select id,quarter_start,quarter_end,source_revision,source_updated_at,day_count,content_sha256,captured_at from rr_compliance_private.quarter_snapshots where operator_id=p_operator_id order by quarter_start desc,captured_at desc limit 100) x;
+  (select q.id,q.quarter_start,q.quarter_end,q.source_revision,q.source_updated_at,q.day_count,q.content_sha256,q.captured_at,
+    (q.quarter_end-q.quarter_start+1) as calendar_days,
+    coalesce((select jsonb_agg(to_char(q.quarter_start+n,'YYYY-MM-DD') order by n) from generate_series(0,q.quarter_end-q.quarter_start) n
+      where not (q.records ? ('["day","driver_primary","'||to_char(q.quarter_start+n,'YYYY-MM-DD')||'"]'))),'[]'::jsonb) as absent_days,
+    (select count(*) from jsonb_each(q.records) d where d.value->>'certifyStatus'='Certified') as marked_certified_days,
+    (select count(*) from jsonb_each(q.records) d where case when jsonb_typeof(d.value->'eventsByDay')='array' then jsonb_array_length(d.value->'eventsByDay')>0 else false end) as days_with_events
+   from rr_compliance_private.quarter_snapshots q where q.operator_id=p_operator_id order by q.quarter_start desc,q.captured_at desc,q.source_revision desc limit 100) x;
  else
   select jsonb_build_object('format','road_ready_owner_logbook_quarter_source_v1','driver_key','driver_primary','requested_start',q.quarter_start,'requested_end',q.quarter_end,
    'source_revision',q.source_revision,'source_updated_at',q.source_updated_at,'stored_day_count',q.day_count,'content_sha256',q.content_sha256,'records',q.records,

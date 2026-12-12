@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {RULES,assess,checklist,yearDue,auditIndex,closedQuarter,archiveCoverage,recentQuarterCoverage,validServiceHistory,parseArchiveGaps} from '../../app/operator/complianceCore.js';
+import {RULES,assess,checklist,yearDue,auditIndex,closedQuarter,archiveCoverage,recentQuarterCoverage,validServiceHistory,parseArchiveGaps,automaticQuarterTimeline} from '../../app/operator/complianceCore.js';
 const c=RULES.find(r=>r.key==='cdl');
 const evidence={id:'a',requirement:'cdl',uploaded:true,decision:'verified',document_on:'2026-01-01',verified_on:'2026-01-02',due_on:'2026-12-31'};
 test('expiry, pending and interrupted upload never become verified',()=>{assert.equal(assess(c,[evidence],'2026-12-12').status,'expiring');assert.equal(assess(c,[evidence],'2027-01-01').status,'expired');assert.equal(assess(c,[{...evidence,decision:null}],'2026-12-12').status,'pending');assert.equal(assess(c,[{...evidence,uploaded:false}],'2026-12-12').status,'incomplete');assert.equal(assess(c,[{...evidence,due_on:null}],'2026-12-12').status,'review');});
@@ -21,4 +21,12 @@ test('confirmed service dates, genuine gaps and unreviewed dates remain distinct
  assert.equal(assess(r,[{...a,coverage_checked:false,coverage_gaps:[]}],today,h).archive.missing,61);
  assert.equal(assess(r,[{...a,coverage_gaps:[]}],today,null).archive.unknown,92);
  assert.deepEqual(parseArchiveGaps('2026-08-15, 2026-08-15','2026-08-01','2026-09-30'),['2026-08-15']);assert.throws(()=>parseArchiveGaps('2026-10-01','2026-08-01','2026-09-30'));
+});
+
+test('automatic owner archive shows partial and absent quarters and preserves versions',()=>{
+ const rows=[{id:'old',quarter_start:'2026-07-01',quarter_end:'2026-09-30',source_revision:1,captured_at:'2026-10-01',day_count:1,absent_days:['2026-07-02']},{id:'new',quarter_start:'2026-07-01',quarter_end:'2026-09-30',source_revision:2,captured_at:'2026-10-02',day_count:92,absent_days:[]}];
+ const q=automaticQuarterTimeline(rows,'2026-12-12');
+ assert.equal(q.length,2);assert.equal(q[0].latest.id,'new');assert.equal(q[0].status,'saved');assert.equal(q[0].versions.length,2);assert.equal(q[1].status,'missing');
+ assert.equal(automaticQuarterTimeline([rows[0]],'2026-12-12')[0].status,'partial');
+ assert.equal(automaticQuarterTimeline([{...rows[1],absent_days:undefined}],'2026-12-12')[0].status,'partial');
 });

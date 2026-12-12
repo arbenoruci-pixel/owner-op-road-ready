@@ -182,6 +182,37 @@ do $$begin
  exception when insufficient_privilege then null;end;
 end $$;
 
+
+-- Automatic quarterly backfill and later source revisions: fixture records only.
+reset role;
+update public.road_ready_account_workspaces
+set payload=jsonb_set(payload,'{records}',(payload->'records')||'{"[\"day\",\"driver_primary\",\"2026-04-01\"]":{"certifyStatus":"Certified","eventsByDay":[{"status":"OFF","startMin":0,"endMin":1440}]},"[\"day\",\"driver_primary\",\"2026-07-01\"]":{"certifyStatus":"Needs signature","eventsByDay":[]}}'::jsonb),revision=6
+where user_id='20000000-0000-0000-0000-000000000001';
+do $$declare original jsonb;begin
+ select payload into original from public.road_ready_account_workspaces where user_id='20000000-0000-0000-0000-000000000001';
+ perform rr_compliance_private.run_daily('2026-10-01');
+ perform rr_compliance_private.run_daily('2026-10-01');
+ if (select count(*) from rr_compliance_private.quarter_snapshots where quarter_start in ('2026-04-01','2026-07-01'))<>2 then raise exception 'Two-quarter backfill missing or duplicated';end if;
+ if original is distinct from (select payload from public.road_ready_account_workspaces where user_id='20000000-0000-0000-0000-000000000001') then raise exception 'Source logbook changed';end if;
+end $$;
+update public.road_ready_account_workspaces
+set payload=jsonb_set(payload,'{records}',(payload->'records')||'{"[\"day\",\"driver_primary\",\"2026-07-02\"]":{"certifyStatus":"Certified","eventsByDay":[{"status":"OFF","startMin":0,"endMin":1440}]}}'::jsonb),revision=7
+where user_id='20000000-0000-0000-0000-000000000001';
+select rr_compliance_private.run_daily('2026-10-02');
+select rr_compliance_private.run_daily('2026-10-02');
+do $$begin
+ if (select count(*) from rr_compliance_private.quarter_snapshots where quarter_start='2026-07-01')<>2 then raise exception 'Source revision history not retained';end if;
+ if (select day_count from rr_compliance_private.quarter_snapshots where quarter_start='2026-07-01' and source_revision=6)<>1 then raise exception 'Earlier snapshot was modified';end if;
+ if (select day_count from rr_compliance_private.quarter_snapshots where quarter_start='2026-07-01' and source_revision=7)<>2 then raise exception 'Later source days missing';end if;
+end $$;
+set local role authenticated;
+select set_config('request.jwt.claim.sub','20000000-0000-0000-0000-000000000001',true);
+do $$declare rows jsonb; q jsonb;begin
+ rows:=public.rr_compliance_quarter_backup('10000000-0000-0000-0000-000000000001',null);
+ select value into q from jsonb_array_elements(rows) where value->>'quarter_start'='2026-07-01' and value->>'source_revision'='7';
+ if q is null or (q->>'calendar_days')::integer<>92 or jsonb_array_length(q->'absent_days')<>90 or (q->>'marked_certified_days')::integer<>1 or (q->>'days_with_events')::integer<>1 then raise exception 'Quarter metadata incorrect: %',q;end if;
+end $$;
+
 reset role;
 set local role anon;
 do $$begin

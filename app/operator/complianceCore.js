@@ -324,6 +324,22 @@ export function archiveCoverage(accepted,today,range=closedQuarter(today),histor
  }
  return {...range,missing,unknown,outside,required,covered,missing_days};
 }
+export function automaticQuarterTimeline(rows,today){
+ const last=closedQuarter(today),prior=closedQuarter(last.start);
+ const groups=new Map([last,prior].map(q=>[q.start,{...q,versions:[]}]));
+ for(const row of rows||[]){
+  if(!validDay(row.quarter_start)||!validDay(row.quarter_end)||row.quarter_start>row.quarter_end||row.quarter_end>=today)continue;
+  if(!groups.has(row.quarter_start))groups.set(row.quarter_start,{start:row.quarter_start,end:row.quarter_end,versions:[]});
+  groups.get(row.quarter_start).versions.push(row);
+ }
+ return [...groups.values()].sort((a,b)=>b.start.localeCompare(a.start)).map(q=>{
+  const versions=q.versions.sort((a,b)=>String(b.captured_at).localeCompare(String(a.captured_at))||Number(b.source_revision)-Number(a.source_revision));
+  const latest=versions[0]||null;
+  const total=Math.round((Date.parse(q.end+'T12:00:00Z')-Date.parse(q.start+'T12:00:00Z'))/86400000)+1;
+  const absent=Array.isArray(latest?.absent_days)?latest.absent_days.length:null;
+  return {...q,versions,latest,total,absent,status:!latest?'missing':absent===null||absent>0||latest.day_count!==total?'partial':'saved'};
+ });
+}
 export function recentQuarterCoverage(accepted,today,history=null){
  const latest=closedQuarter(today);const prior=closedQuarter(latest.start);
  return [latest,prior].map(range=>archiveCoverage(accepted,today,range,history));
