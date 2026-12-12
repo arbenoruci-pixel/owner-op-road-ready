@@ -3,7 +3,7 @@ import {useEffect,useState,useRef} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
 import {loadOriginal} from './portalData.js';
 import {chicagoDay,formatDay} from './financials.js';
-import {RULES,checklist,yearDue} from './complianceCore.js';
+import {RULES,checklist,yearDue,closedQuarter,validDay,dayShift} from './complianceCore.js';
 import css from './compliance.module.css';
 import ComplianceInternal from './ComplianceInternal.jsx';
 import ComplianceAuditExport from './ComplianceAuditExport.jsx';
@@ -24,7 +24,7 @@ async function original(c,entry,wallet){
 async function submit(c,operator,rule,entries,file,walletDoc){
  const mime=walletDoc?.mime_type||file?.type||(rule.key==='hos_archive'?'application/octet-stream':'');
  const size=walletDoc?.byte_size||file?.size||0;
- if(!size||size>32*1024*1024||!(rule.key==='hos_archive'?archives:normal).includes(mime))throw Error('Choose a supported original, up to 32 MB.');
+ if(!size||size>32*1024*1024||!(rule.key==='owner_snapshot'?['application/json']:rule.key==='hos_archive'?archives:normal).includes(mime))throw Error('Choose a supported original, up to 32 MB.');
  const hash=walletDoc?.sha256||await checksum(file);const existing=entries.find(x=>x.requirement===rule.key&&x.sha256===hash);
  if(existing?.uploaded)return;
  let id=existing?.id;
@@ -75,6 +75,33 @@ function Sources({operator,sources}){
  {operator.workspace_kind==='carrier'?<><div className={css.line}><span>Owner logbook source</span><strong>{log?(stale?'Sync needs review':'Linked · read-only'):'Unavailable'}</strong></div>{log&&<p>Revision {log.revision} · {log.day_records} primary day records · Last sync {new Date(log.updated_at).toLocaleString('en-US',{timeZone:'America/Chicago'})}. Verify coverage, signatures and backup in the original logbook.</p>}<a href="/">Open existing logbook / backup</a></>:<p>External ELD: archive original provider exports, including required electronic history and separate backup. No ELD connection has been verified.</p>}
  </section>;
 }
+
+function OwnerSnapshotArchive({c,operator,data,refresh}){
+ const q=closedQuarter(chicagoDay());
+ const [open,setOpen]=useState(false),[start,setStart]=useState(q.start),[end,setEnd]=useState(q.end),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState('');
+ const rule=RULES.find(r=>r.key==='owner_snapshot');
+ const entries=data.entries.filter(e=>e.requirement===rule.key);
+ const allowed=validDay(start)&&validDay(end)&&start<=end&&end<chicagoDay()&&end<=dayShift(start,92);
+ const lock=useRef(false);
+ async function save(){
+  if(lock.current||!allowed)return;lock.current=true;setBusy(true);setError('');setMessage('');
+  try{
+   const payload=await result(c.rpc('rr_compliance_owner_archive',{p_operator_id:operator.id,p_start:start,p_end:end}));
+   if(!payload||payload.format!=='road_ready_owner_logbook_source_archive_v1'||!payload.stored_day_count)throw Error('No saved days found for this period.');
+   const name='Owner-logbook-source-'+start+'-'+end+'-r'+payload.source_revision+'.json';
+   const file=new File([JSON.stringify(payload,null,2)],name,{type:'application/json'});
+   await submit(c,operator,rule,entries,file,null);
+   refresh();
+  }catch(e){setError(e.message);}finally{lock.current=false;setBusy(false);}
+ }
+ return <details className={css.section} onToggle={e=>setOpen(e.currentTarget.open)}><summary>Owner logbook source backups · {entries.filter(e=>e.uploaded).length}</summary>{open&&<>
+ <p>Save a read-only copy of actual cloud day records. This may be stale or incomplete. It does not replace your independent device backup or official logs. No events or signatures are edited.</p>
+ <label>From<input type="date" value={start} disabled={busy} onChange={e=>setStart(e.target.value)}/></label><label>Through<input type="date" value={end} disabled={busy} onChange={e=>setEnd(e.target.value)}/></label>
+ <button type="button" disabled={busy||!allowed} onClick={save}>{busy?'Saving source backup…':'Save source backup'}</button>
+ {entries.length>0&&entries.map(e=><div key={e.id} className={css.evidence}><span>{e.file_name} · {e.uploaded?'Saved':'Upload incomplete'}</span>{e.uploaded&&<button type="button" disabled={busy} onClick={async()=>{setError('');try{download(await original(c,e,data.wallet),e.file_name);}catch(e){setError(e.message);}}}>Download original JSON</button>}</div>)}
+ {message&&<p role="status">{message}</p>}{error&&<p role="alert">{error}</p>}</>}</details>;
+}
+
 function Conditional({c,operator,data,refresh}){
  const [key,setKey]=useState(''),[required,setRequired]=useState(true),[reason,setReason]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  return <details className={css.section}><summary>Conditional legal requirements</summary><p>Review applicability before use. Activate only when legally required.</p><select aria-label="Requirement" value={key} onChange={e=>setKey(e.target.value)}><option value="">Choose…</option>{RULES.filter(r=>r.conditional).map(r=><option key={r.key} value={r.key}>{r.title} {data.conditions.includes(r.key)?'(active)':''}</option>)}</select><label><input type="checkbox" checked={required} onChange={e=>setRequired(e.target.checked)}/> Applies to this driver</label><label>Reason<input value={reason} onChange={e=>setReason(e.target.value)} maxLength={1000}/></label><button type="button" disabled={!key||!reason.trim()||busy} onClick={async()=>{setBusy(true);setError('');try{await result(c.from('rr_compliance_applicability').insert({operator_id:operator.id,requirement:key,required,reason}));setReason('');refresh();}catch(e){setError(e.message);}finally{setBusy(false);}}}>Save applicability</button>{error&&<p role="alert">{error}</p>}</details>;
@@ -89,7 +116,7 @@ export default function MyCompliance({operator,office=false,refreshToken=0}){
  return <section className={css.screen}><header><h2>{isOffice?'Compliance Control':'My Compliance'}</h2><p>{operator.driver_name} · {attention.length} items need attention</p></header>
  <section className={css.section}><h3>Needs attention</h3>{attention.length?attention.map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office={isOffice} refresh={refresh}/>):<p>No outstanding baseline document actions. This is not a legal clearance.</p>}</section>
  <details className={css.section}><summary>Verified documents · {current.length}</summary>{current.map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office={isOffice} refresh={refresh}/>)}</details>
- {isOffice&&<><Conditional c={c} operator={operator} data={data} refresh={refresh}/><Sources operator={operator} sources={data.sources}/><ComplianceInternal client={c} operator={operator}/>{items.filter(x=>x.operational).map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office refresh={refresh}/>)}<ComplianceAuditExport client={c} operator={operator} data={data}/></>}
+ {isOffice&&<><Conditional c={c} operator={operator} data={data} refresh={refresh}/><Sources operator={operator} sources={data.sources}/><ComplianceInternal client={c} operator={operator}/>{operator.workspace_kind==='carrier'&&<OwnerSnapshotArchive c={c} operator={operator} data={data} refresh={refresh}/>}{items.filter(x=>x.operational&&x.key!=='owner_snapshot').map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office refresh={refresh}/>)}<ComplianceAuditExport client={c} operator={operator} data={data}/></>}
  <small>Interstate CDL property-carrier baseline. Office must verify exceptions, official sources, company and equipment requirements.</small></section>;
 }
 export function DriverComplianceEntry(props){const [opened,setOpened]=useState(false);return <details className={css.section} onToggle={e=>setOpened(e.currentTarget.open)}><summary>My Compliance</summary>{opened&&<MyCompliance {...props}/>}</details>;}

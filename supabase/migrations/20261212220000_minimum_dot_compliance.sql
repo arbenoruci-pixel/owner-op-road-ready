@@ -13,7 +13,7 @@ insert into public.rr_compliance_rules values
  ('mvr_annual','office',false,false),('mvr_review','office',false,false),('drug_pre','office',true,false),
  ('clearinghouse_pre','office',true,false),('clearinghouse_annual','office',true,false),('random_pool','office',true,false),
  ('drug_policy','driver',false,false),('lease','driver',false,false),('previous7','driver',false,true),
- ('medical_variance','office',false,true),('limited_consent','driver',true,true),('hos_archive','office',false,false);
+ ('medical_variance','office',false,true),('limited_consent','driver',true,true),('hos_archive','office',false,false),('owner_snapshot','office',true,false);
 alter table public.rr_compliance_rules enable row level security;
 revoke all on public.rr_compliance_rules from public,anon,authenticated;
 grant select on public.rr_compliance_rules to authenticated;
@@ -39,7 +39,7 @@ create table public.rr_compliance_evidence (
  requirement text not null references public.rr_compliance_rules(key),
  created_by uuid not null default auth.uid(), created_at timestamptz not null default now(),
  file_name text not null check(length(btrim(file_name)) between 1 and 255),
- mime_type text not null check(mime_type in ('application/pdf','image/jpeg','image/png','image/webp','application/zip','text/csv','text/plain','application/octet-stream')),
+ mime_type text not null check(mime_type in ('application/pdf','image/jpeg','image/png','image/webp','application/zip','text/csv','text/plain','application/octet-stream','application/json')),
  byte_size integer not null check(byte_size between 1 and 33554432),
  sha256 text not null check(sha256 ~ '^[0-9a-f]{64}$'),
  object_path text generated always as (operator_id::text||'/'||id::text) stored,
@@ -63,9 +63,9 @@ create policy rr_compliance_evidence_insert on public.rr_compliance_evidence for
  and (wallet_document_id is null or exists(select 1 from public.rr_lease_wallet_documents w where w.id=wallet_document_id
  and w.operator_id=rr_compliance_evidence.operator_id and w.is_ready and w.sha256=rr_compliance_evidence.sha256
  and w.byte_size=rr_compliance_evidence.byte_size and w.file_name=rr_compliance_evidence.file_name and w.mime_type=rr_compliance_evidence.mime_type))
- and (requirement='hos_archive' or mime_type in ('application/pdf','image/jpeg','image/png','image/webp')));
+ and ((requirement='owner_snapshot' and mime_type='application/json' and exists(select 1 from public.rr_lease_operators o where o.id=operator_id and o.workspace_kind='carrier' and o.carrier_user_id=(select auth.uid()))) or (requirement='hos_archive' and mime_type<>'application/json') or (requirement not in ('hos_archive','owner_snapshot') and mime_type in ('application/pdf','image/jpeg','image/png','image/webp'))));
 insert into storage.buckets(id,name,public,file_size_limit,allowed_mime_types) values
- ('rr-compliance-private','rr-compliance-private',false,33554432,array['application/pdf','image/jpeg','image/png','image/webp','application/zip','text/csv','text/plain','application/octet-stream']);
+ ('rr-compliance-private','rr-compliance-private',false,33554432,array['application/pdf','image/jpeg','image/png','image/webp','application/zip','text/csv','text/plain','application/octet-stream','application/json']);
 create policy rr_compliance_storage_read on storage.objects for select to authenticated using (
  bucket_id='rr-compliance-private' and exists(select 1 from public.rr_compliance_evidence e where e.object_path=name and e.wallet_document_id is null));
 create policy rr_compliance_storage_insert on storage.objects for insert to authenticated with check (
@@ -206,5 +206,40 @@ create policy rr_compliance_finding_reviews_read on public.rr_compliance_finding
  exists(select 1 from public.rr_compliance_findings f join public.rr_lease_operators o on o.id=f.operator_id where f.id=finding_id and o.carrier_user_id=(select auth.uid())));
 create policy rr_compliance_finding_reviews_insert on public.rr_compliance_finding_reviews for insert to authenticated with check (
  reviewer=(select auth.uid()) and exists(select 1 from public.rr_compliance_findings f join public.rr_lease_operators o on o.id=f.operator_id where f.id=finding_id and o.carrier_user_id=(select auth.uid())));
+
+
+-- Raw source copy for the owner only. This preserves stored day values and does not
+-- manufacture daily records, signatures, time ranges or certify a legal RODS.
+create function rr_compliance_private.owner_archive(p_operator_id uuid,p_start date,p_end date)
+returns jsonb language plpgsql stable security definer set search_path='' as $$
+declare caller uuid:=auth.uid(); w public.road_ready_account_workspaces%rowtype; days jsonb; result jsonb;
+begin
+ if caller is null or not exists(select 1 from public.rr_lease_operators o where o.id=p_operator_id and o.carrier_user_id=caller and o.workspace_kind='carrier') then
+   raise exception 'Owner logbook access denied' using errcode='42501';
+ end if;
+ if p_start is null or p_end is null or p_end<p_start or p_end-p_start>92 or p_end >= (now() at time zone 'America/Chicago')::date then
+   raise exception 'Choose a completed period no longer than 93 days';
+ end if;
+ select * into w from public.road_ready_account_workspaces where user_id=caller;
+ if not found or jsonb_typeof(w.payload->'records') is distinct from 'object' then return null; end if;
+ select coalesce(jsonb_object_agg(k.key,k.value),'{}'::jsonb) into days
+ from jsonb_each(w.payload->'records') k
+ where k.key like '["day","driver_primary","____-__-__"]'
+ and split_part(k.key,'"',6) between p_start::text and p_end::text;
+ result:=jsonb_build_object('format','road_ready_owner_logbook_source_archive_v1','driver_key','driver_primary',
+ 'requested_start',p_start,'requested_end',p_end,'source_revision',w.revision,'source_updated_at',w.updated_at,
+ 'stored_day_count',(select count(*) from jsonb_object_keys(days)), 'records',days,
+ 'snapshot_metadata',jsonb_build_object('carrier_name',w.payload->'records'->'["state","carrierName"]',
+ 'dot_number',w.payload->'records'->'["state","dotNumber"]'),
+ 'purpose','Private source backup; not an official ELD transfer or proof of complete RODS.');
+ if octet_length(result::text)>30000000 then raise exception 'Source archive is too large; export a shorter period'; end if;
+ return result;
+end $$;
+revoke all on function rr_compliance_private.owner_archive(uuid,date,date) from public,anon,authenticated;
+grant execute on function rr_compliance_private.owner_archive(uuid,date,date) to authenticated;
+create function public.rr_compliance_owner_archive(p_operator_id uuid,p_start date,p_end date) returns jsonb
+language sql stable security invoker set search_path='' as $$select rr_compliance_private.owner_archive(p_operator_id,p_start,p_end)$$;
+revoke all on function public.rr_compliance_owner_archive(uuid,date,date) from public,anon,authenticated;
+grant execute on function public.rr_compliance_owner_archive(uuid,date,date) to authenticated;
 
 commit;

@@ -259,7 +259,22 @@ export const RULES = [
     "restricted": false,
     "leased": false,
     "operational": true
-  }
+  },
+  {
+  "key": "owner_snapshot",
+  "title": "Owner logbook source backup",
+  "cfr": "Internal backup workflow",
+  "actor": "office",
+  "period": "snapshot",
+  "critical": false,
+  "wallet": [],
+  "hint": "Preserves the original cloud day records for this owner. This is a safety copy, not verified legal log coverage.",
+  "conditional": false,
+  "restricted": true,
+  "leased": false,
+  "operational": true,
+  "ownerOnly": true
+}
 ];
 export function validDay(x){return typeof x==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&!Number.isNaN(Date.parse(x+"T12:00:00Z"))&&new Date(x+"T12:00:00Z").toISOString().slice(0,10)===x}
 
@@ -275,6 +290,6 @@ if(current){if(rule.period==="annual")due=yearDue(current.document_on);else if([
 else if(pending)status="pending";else if(incomplete)status="incomplete";else if(e.some(x=>x.decision==="rejected"))status="review";
 const archive=rule.period==='archive'?archiveCoverage(accepted,today):null;if(archive)status=archive.missing?(current?'review':status):'verified';return {...rule,current,pending,incomplete,due,status,archive,entries:e};}
 
-export function checklist(operator,entries,today,conditionalKeys=[]){if(!validDay(today))throw new Error("Invalid assessment date");return RULES.filter(r=>(!r.leased||operator.workspace_kind==="leased")&&(!r.conditional||conditionalKeys.includes(r.key))).map(r=>assess(r,entries,today))}
+export function checklist(operator,entries,today,conditionalKeys=[]){if(!validDay(today))throw new Error("Invalid assessment date");return RULES.filter(r=>(!r.leased||operator.workspace_kind==="leased")&&(!r.ownerOnly||operator.workspace_kind==="carrier")&&(!r.conditional||conditionalKeys.includes(r.key))).map(r=>assess(r,entries,today))}
 
 export function auditIndex(entries,keys,start,end){if(!validDay(start)||!validDay(end)||start>end)throw new Error("Invalid audit period");const selected=new Set(keys);return entries.filter(e=>selected.has(e.requirement)&&e.uploaded&&(e.requirement!=="hos_archive"||!validDay(e.coverage_start)||!validDay(e.coverage_end)||(e.coverage_start<=end&&e.coverage_end>=start))).map(e=>({id:e.id,requirement:e.requirement,file_name:e.file_name,sha256:e.sha256,document_on:e.document_on||null,coverage_start:e.coverage_start||null,coverage_end:e.coverage_end||null,source:e.wallet_document_id?"existing_wallet":"compliance_original"}));}

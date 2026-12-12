@@ -20,6 +20,10 @@ do $$begin
   raise exception 'driver accessed owner logbook';
  exception when insufficient_privilege then null;end;
  begin
+  perform public.rr_compliance_owner_archive('10000000-0000-0000-0000-000000000001','2026-01-01','2026-01-01');
+  raise exception 'driver accessed source archive';
+ exception when insufficient_privilege then null;end;
+ begin
   update public.rr_compliance_evidence set file_name='changed';
   raise exception 'immutable evidence changed';
  exception when insufficient_privilege then null;end;
@@ -39,6 +43,10 @@ do $$declare v jsonb;begin
  exception when insufficient_privilege then null;end;
  v:=public.rr_compliance_log_snapshot('10000000-0000-0000-0000-000000000001','2026-01-01','2026-01-02');
  if (v->>'revision')::integer<>5 or jsonb_array_length(v->'days')<>1 or v#>>'{days,0,events,0,status}'<>'OFF' then raise exception 'owner snapshot mismatch';end if;
+ v:=public.rr_compliance_owner_archive('10000000-0000-0000-0000-000000000001','2026-01-01','2026-01-02');
+ if (v->>'stored_day_count')::integer<>1 or v->>'format'<>'road_ready_owner_logbook_source_archive_v1'
+ or not (v->'records' ? '["day","driver_primary","2026-01-01"]')
+ or v->'records' ? '["day","other_driver","2026-01-01"]' then raise exception 'source archive mismatch';end if;
  begin
   perform public.rr_compliance_log_snapshot('10000000-0000-0000-0000-000000000001','2025-01-01','2026-01-02');
   raise exception 'unbounded snapshot allowed';

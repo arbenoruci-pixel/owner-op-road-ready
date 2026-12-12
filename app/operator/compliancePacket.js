@@ -39,7 +39,7 @@ export async function prepareAuditPacket({client,operator,data,start,end,chosen,
  const add=(source,row,cats,relation,refs)=>inputs.push(rowItem(source,row,cats,relation,refs));
  for(const e of data.entries){
   if(!selected.has(e.requirement)||!e.uploaded)continue;
-  const relation=e.requirement==='hos_archive'?(e.decision==='verified'?dateRelation([e.coverage_start,e.coverage_end],start,end):'unconfirmed'):'qualification';
+  const relation=e.requirement==='hos_archive'?(e.decision==='verified'?dateRelation([e.coverage_start,e.coverage_end],start,end):'unconfirmed'):e.requirement==='owner_snapshot'?'unconfirmed':'qualification';
   if(relation==='outside')continue;
   if(e.wallet_document_id){const w=walletById.get(e.wallet_document_id);if(!w)throw Error('A linked wallet original is unavailable.');add('wallet',w,[e.requirement],relation,[e.id]);}
   else add('compliance',e,[e.requirement],relation,[e.id]);
