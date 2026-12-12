@@ -64,7 +64,8 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
   const [viewing,setViewing]=useState(null),[viewed,setViewed]=useState(false),[reviewed,setReviewed]=useState(false);
   const [busy,setBusy]=useState(false),[shared,setShared]=useState(false),[downloaded,setDownloaded]=useState(false);
   const [mobile,setMobile]=useState(false);
-  const [manual,setManual]=useState(false),[shareFailed,setShareFailed]=useState(false);
+  const [manual,setManual]=useState(true),[shareFailed,setShareFailed]=useState(false);
+  const [invoiceResendReady,setInvoiceResendReady]=useState(false);
   const [selectedIds,setSelectedIds]=useState([]),[attachmentViewing,setAttachmentViewing]=useState(null);
   const [emailDraft,setEmailDraft]=useState(null),[draftBusy,setDraftBusy]=useState(false);
   const [manualCheck,setManualCheck]=useState('idle'),[checkError,setCheckError]=useState(''),[checkAttempt,recheck]=useState(0);
@@ -73,6 +74,17 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
   const [original,setOriginal]=useState(null),[optimizing,compress]=useState(false);
   const optimization=useRef(null);
   useEffect(()=>()=>optimization.current?.abort(),[]);
+  useEffect(()=>{
+    let active=true;
+    if(!owner)return;
+    client.rpc('rr_company_resend_invoice_ready').then(({data,error})=>{
+      if(!active)return;
+      const enabled=!error&&data===true;
+      setInvoiceResendReady(enabled);
+      if(enabled)setManual(false);
+    }).catch(()=>{if(active)setInvoiceResendReady(false);});
+    return ()=>{active=false;};
+  },[client,owner]);
   const live=useRef(false),lock=useRef(false),checkedUntil=useRef(0),preview=useRef(null),decision=useRef(null),emailPanel=useRef(null),reviewBox=useRef(null);
   const repairs=packet?.correctedIds.length||0;
   const needsReview=repairs>0||Boolean(original);
@@ -157,7 +169,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
   const edit=<button type="button" disabled={busy} onClick={onBack}>Edit charges</button>;
   if(['accepted','review','sending','invoiced'].includes(outcome))return <section className={css.outcome} aria-live="polite">
     <span>{packet.number} · {usd(packet.totalCents)}</span>
-    {outcome==='accepted'&&<small>Outlook accepted the email to {packet.recipient} for sending.</small>}
+    {outcome==='accepted'&&<small>Resend submitted the invoice to {packet.recipient}. Awaiting FirstLine delivery and processing confirmation.</small>}
     <FirstLineDelivery state={outcome==='accepted'?'pending':outcome}/>
     <button type="button" onClick={()=>onRefresh?.()}>Refresh invoice</button>
   </section>;
@@ -372,9 +384,9 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
       <button type="button" onClick={()=>{setMobile(false);setNotice('Check FirstLine before submitting this invoice.');}}>I haven’t submitted it · Go back</button>
     </div>}
     {!shared&&!mobile&&<button type="button" className={css.main} disabled={busy} onClick={openEmailOptions}>Email it myself</button>}
-    {!shared&&!mobile&&owner&&outcome!=='retry'&&(confirm&&direct?<div className={css.confirm} ref={decision}>
+    {!shared&&!mobile&&owner&&invoiceResendReady&&outcome!=='retry'&&(confirm&&direct?<div className={css.confirm} ref={decision}>
       <b>Send {usd(packet.totalCents)} to FirstLine?</b>
-      <small>From nartaexpress@hotmail.com to {packet.recipient}. Check Hotmail Sent Items and your inbox for a FirstLine receipt or an Undeliverable notice before sending again.</small>
+      <small>From docs@nartaexpress.com to {packet.recipient}. CC and Reply-To: nartaexpress@hotmail.com. Check FirstLine acknowledgement before submitting this invoice again.</small>
       <button type="button" className={css.main} disabled={!allowed||!viewed} onClick={submit}>{busy?'Submitting…':'Confirm send'}</button>
       <button type="button" disabled={!allowed||!viewed} onClick={saveForMobile}>Save PDF for FirstLine Mobile</button>
       <small>Use FirstLine Mobile to submit without email. Choose only one method.</small>
@@ -383,7 +395,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
       {!direct?<small>The full PDF exceeds 2.75 MB. Send to FirstLine prepares a smaller copy for your review.</small>:
         !viewed&&<small>Review the PDF before you confirm sending.</small>}
       {optimizing?<button type="button" onClick={()=>optimization.current?.abort()}>Optimizing… Cancel</button>:
-        <button className={css.main} type="button" disabled={busy} onClick={reviewForSend}>Send to FirstLine</button>}
+        <button className={css.main} type="button" disabled={busy||!!emailDraft} onClick={reviewForSend}>Send to FirstLine via Resend</button>}
     </>)}
     {manual&&!shared&&!mobile&&<section className={css.confirm} ref={emailPanel} aria-label="Email invoice yourself">
       <b>Prepare your invoice email</b>
