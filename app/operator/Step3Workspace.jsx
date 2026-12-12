@@ -22,6 +22,7 @@ import {driverItinerary,stopActivity} from './driverItinerary.js';
 import {stopPresentation} from './stopPresentation.js';
 import {PendingArrivalProvider, PendingArrivalStatus} from './PendingStopArrivals.jsx';
 import {InboxRefresh} from './CompanyInbox.jsx';
+import {isTestLoad,isRetiredTestLoad} from './loadIdentity.js';
 import inboxStyle from './companyInbox.module.css';
 import DriverLoadAlerts, {DriverPhoneAlertSettings} from './DriverLoadAlerts.jsx';
 import {detentionFromUrl} from './loadAlerts.js';
@@ -501,11 +502,11 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
      if (!result.error) openTerminalIds=result.data || [];
      else if (!['PGRST202','42883'].includes(result.error.code)) terminalError='Could not check for unfinished terminal stops. Refresh to retry.';
    }
-   return {loads,pods,openTerminalIds,terminalError};
+   return {loads:loads.filter(l=>!isRetiredTestLoad(l)),pods,openTerminalIds,terminalError};
  },[c,operator.id,refresh,driverPreview,personalLayout],{keepWhileRefreshing:true,offlineKey:'loads'});
- const warmKey=JSON.stringify((state.value?.loads||[]).filter(load=>['assigned','picked_up'].includes(load.status)||(state.value?.openTerminalIds||[]).includes(load.id)).map(load=>[load.id,load.updated_at,load.status]));
- useEffect(()=>{if(!c.operatorLocalFirst||!state.value)return;const job=warmOperatorReads(c,operator,state.value.loads.filter(load=>['assigned','picked_up'].includes(load.status)||(state.value.openTerminalIds||[]).includes(load.id)),{driverPreview});return()=>job.cancel();},[c,operator.id,warmKey,driverPreview]);
- const emptyOrigins=React.useMemo(()=>previousDeliveries(state.value?.loads || []),[state.value]);
+ const warmKey=JSON.stringify((state.value?.loads||[]).filter(load=>!isRetiredTestLoad(load)&&(['assigned','picked_up'].includes(load.status)||(state.value?.openTerminalIds||[]).includes(load.id))).map(load=>[load.id,load.updated_at,load.status]));
+ useEffect(()=>{if(!c.operatorLocalFirst||!state.value)return;const job=warmOperatorReads(c,operator,state.value.loads.filter(load=>!isRetiredTestLoad(load)&&(['assigned','picked_up'].includes(load.status)||(state.value.openTerminalIds||[]).includes(load.id))),{driverPreview});return()=>job.cancel();},[c,operator.id,warmKey,driverPreview]);
+ const emptyOrigins=React.useMemo(()=>previousDeliveries((state.value?.loads || []).filter(l=>!isTestLoad(l))),[state.value]);
  const corrections = useRead(async () => {
    const {data, error} = await c.rpc('rr_lease_pod_correction_loads', {p_operator_id:operator.id});
    if (error?.code === 'PGRST202' || error?.code === '42883') return [];
@@ -549,7 +550,8 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
    <button type="button" onClick={()=>setPodReview(null)}>Close</button>
  </aside>}
  {!personalLayout && unassignedUpload}
- <ReadState state={state}>{({loads,pods,openTerminalIds,terminalError})=>{
+ <ReadState state={state}>{({loads:storedLoads,pods,openTerminalIds,terminalError})=>{
+ const loads=storedLoads.filter(l=>!isRetiredTestLoad(l));
  const isOperationallyFinished = load => {
    const progress = routeProgress[load.id];
    return personalLayout && progress?.revision === (load.updated_at || load) && progress.finished;

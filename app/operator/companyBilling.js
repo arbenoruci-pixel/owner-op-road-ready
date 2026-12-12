@@ -1,3 +1,5 @@
+import {isTestLoad} from './loadIdentity.js';
+
 // Only office-confirmed submissions and payments receive a billing badge.
 // A request, invoice file and completed trip are independent of that evidence.
 export const isBilled=row=>row?.status==='invoiced'||row?.status==='paid';
@@ -15,7 +17,7 @@ export function billingLabel(row){
 }
 export async function readCompanyBilling(client,loads){
   const ids=[...new Set(loads.filter(l=>l.id&&l.load_type==='FREIGHT'&&l.billing_channel==='FIRSTLINE_FACTORED'&&
-    !l.cancelled_at&&['assigned','picked_up','delivered','closed'].includes(l.status)).map(l=>l.id))];
+    !isTestLoad(l)&&!l.cancelled_at&&['assigned','picked_up','delivered','closed'].includes(l.status)).map(l=>l.id))];
   return readBillingIds(client,ids);
 }
 export async function readBillingIds(client,ids){

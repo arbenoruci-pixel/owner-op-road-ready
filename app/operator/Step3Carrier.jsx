@@ -12,6 +12,7 @@ import CarrierPodInvoiceInbox from './PodInvoiceDrafts.jsx';
 import {usePortalClient} from './PortalSession.jsx';
 import {allRows,rows} from './portalData.js';
 import {currentWeek,weekStart} from './financials.js';
+import {isTestLoad} from './loadIdentity.js';
 import {parseUSDCents,settlementDisplay} from '../../lib/rr-lease/intake-contract.js';
 import {api,rpc,useRead,ReadState,Action,OriginalLink,CompanyNumbers,money,docFields} from './Step3Workspace.jsx';
 import css from './step3.module.css';
@@ -188,7 +189,7 @@ function SettlementForm({s,done,refresh}){
  <Submit label="Issue settlement · LOCKED snapshot" done={done} run={f=>{if(!f.has('confirm'))throw Error('Confirm issue');return rpc(c,'rr_lease_step3_issue',{p_settlement_id:s.id,p_reason:val(f,'reason')})}}><label className={css.checkbox}><input name="confirm" type="checkbox" required/>I reviewed the statement and understand issuance is immutable.</label>{reasonField}</Submit></>;
 }
 function ReportUpload({kind,done,workspaceId}){const c=usePortalClient(),[file,setFile]=useState(null),[result,setResult]=useState(null);return <Panel title={kind==='amazon'?'Import Amazon Relay CSV/XLSX':'Import FirstLine CSV'}><label>Original report<input type="file" accept={kind==='amazon'?'.csv,.xlsx':'.csv'} onChange={e=>setFile(e.target.files?.[0]||null)}/></label><Action run={async()=>{if(!file)throw Error('Select original report');const ext=file.name.toLowerCase().split('.').at(-1);if(ext!=='csv'&&(ext!=='xlsx'||kind!=='amazon'))throw Error('Unsupported format');const result=await api(c,'imports/'+kind,file,{...(workspaceId?{'X-Company-Workspace':workspaceId}:{}),'Content-Type':ext==='csv'?'text/csv':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});setResult(result);done?.()}}>Archive and import for review</Action>{result&&<p>Original archived · {JSON.stringify(result.results||{})} · no automatic payout</p>}</Panel>}
-const loadColumns='id,operator_id,broker_name,load_number,status,billing_channel,ledger_mode,final_pod_id,gross_cents,settlement_id,actual_delivery_date,load_type';
+const loadColumns='id,operator_id,broker_name,load_number,status,billing_channel,ledger_mode,final_pod_id,gross_cents,settlement_id,actual_delivery_date,load_type,broker_rules,cancelled_at';
 function queueSummary(states,describe){
  if(states.some(s=>s.error))return 'Some records unavailable · Open to review';
  if(states.some(s=>s.value===null))return 'Checking records…';
@@ -218,13 +219,18 @@ function OfficeTools({operators,ownerId,viewerId=ownerId,refresh,done,podLoadId,
  const work=useRead(()=>rpc(c,'rr_lease_step3_worklist'),[c,refresh,scope]);
  const history=useRead(()=>ids.length?allRows(()=>c.from('rr_lease_loads').select(loadColumns)
    .in('operator_id',ids).order('updated_at',{ascending:false}).order('id',{ascending:false})):[],[c,refresh,scope]);
- const loads=(history.value||[]).filter(l=>ids.includes(l.operator_id));
+ const scoped=(history.value||[]).filter(l=>ids.includes(l.operator_id));
+ const tests=new Set(scoped.filter(isTestLoad).map(l=>l.id));
+ const production=item=>!isTestLoad(item)&&!tests.has(item.load_id);
+ const loads=scoped.filter(l=>!isTestLoad(l));
  const finals=loads.filter(l=>l.final_pod_id&&!l.actual_delivery_date&&['assigned','picked_up','delivered'].includes(l.status));
  const itemized=loads.filter(l=>l.ledger_mode==='ITEMIZED'&&l.settlement_id&&l.gross_cents!=null);
  const cancellations=loads.filter(l=>l.billing_channel==='FIRSTLINE_FACTORED'&&l.load_type==='FREIGHT'
    &&['assigned','picked_up'].includes(l.status)&&!l.settlement_id&&!l.final_pod_id&&!l.actual_delivery_date&&l.gross_cents!=null);
- const {intake=[],pods=[],amazon=[]}=inbox.value||{};
- const {rates=[],attachments=[],expenses=[],settlements=[]}=work.value||{};
+ const {intake:allIntake=[],pods:allPods=[],amazon=[]}=inbox.value||{};
+ const {rates:allRates=[],attachments:allAttachments=[],expenses=[],settlements=[]}=work.value||{};
+ const intake=allIntake.filter(production),pods=allPods.filter(production);
+ const rates=allRates.filter(production),attachments=allAttachments.filter(production);
  const {conflicts=[],firstline=[]}=reports.value||{};
  const pending=firstline.filter(e=>e.review_status==='PENDING_PROOF').length;
  return <div className={office.groups}>

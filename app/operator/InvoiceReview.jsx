@@ -89,14 +89,14 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
   const uncertain=checking&&(!ratecon||ratecon.id!==checkingFile.id||ratecon.sha256!==checkingFile.hash);
   const model=invoiceSteps(draft,route);
   const {total,verifiedCount,groups,rate}=model;
-  const amount=draft.gross_cents??load?.gross_cents;
-  const blocked=phase==='unknown'||draft.officeBilling?.source==='factoring'||draft.officeBilling?.can_edit===false;
+  const amount=draft.officeBilling?.invoice_total_cents??draft.gross_cents??load?.gross_cents;
+  const blocked=phase==='unknown'||draft.officeBilling?.source==='factoring'||draft.officeBilling?.can_edit===false||['sending','review','accepted'].includes(draft.packet_status);
   const safe=Boolean(load&&load.load_number===draft.load_number&&load.broker_name===draft.broker_name&&
     load.billing_channel==='FIRSTLINE_FACTORED'&&!load.cancelled_at&&model.validRoute&&!model.conflict);
   const invoices=documents.filter(doc=>doc.kind==='invoice');
   const filed=invoices.length>0;
   const duplicateRates=documents.filter(doc=>doc.kind==='ratecon').length>1;
-  const work=!uncertain&&!filed&&safe&&!recorded&&!preview&&!blocked&&Boolean(onRefresh);
+  const work=Boolean(draft.draft_id)&&!uncertain&&!filed&&safe&&!recorded&&!preview&&!blocked&&Boolean(onRefresh);
   const ready=work&&phase==='ready'&&ratecon;
   const needsRate=Boolean(work&&ratecon&&!rate&&!ready);
   const reviewedRate=needsRate&&seen.has(ratecon.id+'|'+ratecon.sha256);
@@ -230,6 +230,11 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
       <button type="button" onClick={()=>bump(v=>v+1)}>Check again</button>
     </div>}
     {error&&!needsRate&&<p role="alert">{error}</p>}
+    {!preview&&draft.settlement_week&&<small>Settlement · Week of {draft.settlement_week} · {draft.settlement_status||'Recorded'}</small>}
+    {!preview&&['assigned','picked_up'].includes(draft.load_status)&&recorded&&<p className={css.note}>Invoice recorded. Confirm the actual delivery separately before settlement.</p>}
+    {!preview&&!draft.draft_id&&!recorded&&<div className={css.notice}>Invoice review record missing. Check the original load and delivery paperwork before billing.</div>}
+    {!preview&&!draft.draft_id&&documents.filter(d=>d.kind==='pod').map(doc=>
+      <div className={css.actions} key={doc.id}><button type="button" disabled={busy} onClick={e=>viewInvoice(e,doc)}>View saved POD · {doc.file_name}</button></div>)}
     {blocked&&!recorded&&!preview&&<p className={css.notice}>Refresh to verify billing. Check Sent Items before preparing this invoice.</p>}
     {filed&&<>
       {!recorded&&<p className={css.notice}>An invoice PDF is already on this load. Check Hotmail Sent Items and your inbox for a FirstLine receipt or an Undeliverable notice before updating Billing.</p>}

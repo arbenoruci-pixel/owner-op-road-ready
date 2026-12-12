@@ -75,3 +75,10 @@
 .viewerApproval input{min-height:44px;font-size:16px;padding:8px 10px;border:1px solid #7184a3;border-radius:9px;background:#101c2b;color:#f7faff}
 .viewerApproval button{min-height:48px;border:0;border-radius:10px;padding:10px 12px;background:#087b5f;color:#fff;font-weight:800;font-size:14px;cursor:pointer}
 .viewerApproval button:disabled{opacity:.5;cursor:default}
+
+/* One load, one visible invoice queue; compact mobile navigation. */
+.list .queueTabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:0 0 4px}
+.list .queueTabs button{display:grid;justify-items:center;align-content:center;gap:2px;min-height:62px;padding:5px 2px;border:1px solid var(--ir-line);border-radius:10px;background:var(--ir-low);color:var(--ir-muted)}
+.list .queueTabs button b{font-size:20px;line-height:1.1;color:var(--ir-text)}
+.list .queueTabs button span{font-size:12px;line-height:1.15}
+.list .queueTabs button[aria-pressed=true]{border-color:var(--ir-blue);background:var(--ir-bg);color:var(--ir-text)}
