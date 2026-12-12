@@ -2,6 +2,7 @@
 // of verified invoice gross; owner-operator commission applies only to leased
 // drivers in the separate, existing freightWeek settlement.
 const safeCents=(x,label)=>{
+  if(x==null||x==='')throw Error('Check '+label+' amount');
   const s=typeof x==='string'?x.trim():x;
   if((typeof s==='string'&&!/^-?\d+$/.test(s))||
      !Number.isSafeInteger(Number(s)))throw Error('Check '+label+' amount');
@@ -68,7 +69,7 @@ export function ownTruckOverview(data,activity=null,operatorId=null){
   const rows=[
     {id:'gross',label:'Verified loads',note:loads.size+' loads in the week',cents:gross},
     {id:'fee',label:'Narta commission',note:'Own truck · no owner-op fee',cents:0},
-    {id:'fuel',label:'Fuel',note:fuelCount+' recorded charges',cents:-categories.fuel},
+    {id:'fuel',label:'Fuel',note:fuelCount+' recorded charges',cents:categories.fuel===0?0:-categories.fuel},
     {id:'insurance',label:'Insurance',note:categories.insurance?'Recorded cost':'No cost recorded yet',cents:-categories.insurance||0},
     {id:'eld',label:'ELD',note:categories.eld?'Actual provider bill':'Monthly · only when billed',cents:-categories.eld||0},
     ...(categories.other?[{id:'other',label:'Other expenses',note:'Repairs, tolls and recorded costs',cents:-categories.other}]:[]),
