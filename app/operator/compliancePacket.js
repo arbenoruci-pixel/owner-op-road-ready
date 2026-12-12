@@ -24,11 +24,40 @@ async function batched(ids,query){const out=[];for(let i=0;i<ids.length;i+=40)ou
 function rowItem(source,row,categories,date_scope,references=[]){
  return {source,id:row.id,file_name:row.file_name,mime_type:row.mime_type,byte_size:row.byte_size,sha256:row.sha256,categories,date_scope,references,row};
 }
+
+const fleetOptions={
+ equipment:['asset_registration','asset_annual'],
+ accident_register:['event_accident_report'],
+ roadside_register:['event_roadside_report','event_roadside_cert','event_roadside_return'],
+ dvir_register:['event_dvir','event_dvir_cert','event_dvir_review']
+};
+const eventGroup={accident:'accident_register',roadside:'roadside_register',dvir:'dvir_register'};
+const fleetEvidenceKeys=new Set(Object.values(fleetOptions).flat());
+async function fleetPacketMetadata(client,operator,selected,start,end){
+ if(operator.workspace_kind!=='carrier'||![...selected].some(k=>fleetEvidenceKeys.has(k)||Object.hasOwn(fleetOptions,k)||k==='maintenance'))return null;
+ const read=(table,fields)=>all(client,table,fields,operator.id);
+ const [assets,releases,services,events]=await Promise.all([
+ read('rr_compliance_assets','id,kind,serial_number,unit_number,make,model_year,owned,furnished_by,control_start'),
+ read('rr_compliance_asset_releases','asset_id,control_end'),
+ read('rr_compliance_asset_services','id,asset_id,record_kind,record_date,nature,due_on,completes_schedule_id,source_record_id'),
+ read('rr_compliance_fleet_events','id,kind,event_date,asset_id,second_asset_id,driver_name,reference,city,state,injuries,fatalities,hazmat_released,reports_required,return_requested,safety_defect,description')
+ ]);
+ const eventMap=new Map(events.map(e=>[e.id,e]));
+ const assetMap=new Map(assets.map(a=>[a.id,{...a,control_end:releases.find(r=>r.asset_id===a.id)?.control_end||null}]));
+ const inAssets=[...assetMap.values()].filter(a=>!validDay(a.control_start)||a.control_start<=end&&(!a.control_end||a.control_end>=start));
+ const inAssetIds=new Set(inAssets.map(a=>a.id));
+ const inEvents=events.filter(e=>dateRelation([e.event_date],start,end)!=='outside');
+ const serviceRows=services.filter(s=>inAssetIds.has(s.asset_id)&&(s.record_kind==='schedule'?s.record_date<=end:dateRelation([s.record_date],start,end)!=='outside'));
+ return {assetMap,eventMap,inAssets,inEvents,serviceRows,selected,sourceRecordIds:[...new Set(serviceRows.map(s=>s.source_record_id).filter(Boolean))]};
+}
+
 export async function prepareAuditPacket({client,operator,data,start,end,chosen,today=chicagoDay()}){
  if(!data?.office)throw Error('Owner access required.');
  if(!auditRange(start,end,today)||!chosen.length)throw Error('Choose a valid requested range (up to 366 days) and document categories.');
  const selected=new Set(chosen),inputs=[],records={};
- const scope={operator:operator.driver_name,requested_from:start,requested_through:end,requested_categories:[...selected]};
+ for(const k of chosen)for(const rule of fleetOptions[k]||[])selected.add(rule);
+ const fleet=await fleetPacketMetadata(client,operator,selected,start,end);
+ const scope={operator:operator.driver_name,requested_from:start,requested_through:end,requested_categories:[...chosen]};
  const walletById=new Map(data.wallet.map(w=>[w.id,w]));
  const limitations=[
   'This package contains selected available RoadReady originals and record extracts. It is not a certification of compliance or a complete response to every DOT request.',
@@ -37,12 +66,32 @@ export async function prepareAuditPacket({client,operator,data,start,end,chosen,
   'Document versions are retained regardless of internal review status. Internal compliance observations and review notes are not automatically included; supply them if legally required.'
  ];
  const add=(source,row,cats,relation,refs)=>inputs.push(rowItem(source,row,cats,relation,refs));
+ if(fleet){
+  const selectedEquipment=selected.has('equipment')||selected.has('maintenance')||fleetOptions.equipment.some(k=>selected.has(k));
+  if(selectedEquipment){records.equipment=fleet.inAssets;records.maintenance_register=fleet.serviceRows;
+   if(fleet.sourceRecordIds.length){
+    const ops=await allRows(()=>client.from('rr_lease_operators').select('id').eq('carrier_user_id',operator.carrier_user_id).order('id'));
+    const owned=new Set(ops.map(o=>o.id));
+    const sourceRows=await batched(fleet.sourceRecordIds,ids=>client.from('rr_driver_tool_records').select('id,operator_id,record_date,kind,unit,description,vendor,odometer,next_service_odometer,next_service_date,file_name,mime_type,byte_size,sha256').eq('kind','maintenance').in('id',ids));
+    const linked=sourceRows.filter(s=>owned.has(s.operator_id));
+    records.linked_maintenance_records=linked;
+    for(const row of linked.filter(r=>r.file_name))add('maintenance',row,['equipment','maintenance'],'service_reference',fleet.serviceRows.filter(s=>s.source_record_id===row.id).map(s=>s.asset_id));
+    if(fleet.sourceRecordIds.some(id=>!linked.some(r=>r.id===id)))limitations.push('A linked maintenance source is unavailable; obtain its original before responding.');
+   }
+  }
+  const kinds=Object.keys(eventGroup).filter(k=>selected.has(eventGroup[k])||fleetOptions[eventGroup[k]].some(rule=>selected.has(rule)));
+  if(kinds.length)records.fleet_events=fleet.inEvents.filter(e=>kinds.includes(e.kind));
+ }
+
  for(const e of data.entries){
   if(!selected.has(e.requirement)||!e.uploaded)continue;
-  const relation=e.requirement==='hos_archive'?(e.decision==='verified'?dateRelation([e.coverage_start,e.coverage_end],start,end):'unconfirmed'):e.requirement==='owner_snapshot'?'unconfirmed':'qualification';
+  let relation=e.requirement==='hos_archive'?(e.decision==='verified'?dateRelation([e.coverage_start,e.coverage_end],start,end):'unconfirmed'):e.requirement==='owner_snapshot'?'unconfirmed':'qualification';
+  if(e.event_id){const ev=fleet?.eventMap.get(e.event_id);relation=ev?dateRelation([ev.event_date],start,end):'unconfirmed';}
+  if(e.asset_id){const asset=fleet?.assetMap.get(e.asset_id);relation=asset?(asset.control_start>end||(asset.control_end&&asset.control_end<start)?'outside':'overlap'):'unconfirmed';}
   if(relation==='outside')continue;
-  if(e.wallet_document_id){const w=walletById.get(e.wallet_document_id);if(!w)throw Error('A linked wallet original is unavailable.');add('wallet',w,[e.requirement],relation,[e.id]);}
-  else add('compliance',e,[e.requirement],relation,[e.id]);
+  const refs=[e.id,...[e.asset_id,e.event_id].filter(Boolean)];
+  if(e.wallet_document_id){const w=walletById.get(e.wallet_document_id);if(!w)throw Error('A linked wallet original is unavailable.');add('wallet',w,[e.requirement],relation,refs);}
+  else add('compliance',e,[e.requirement],relation,refs);
  }
  if(selected.has('freight')||selected.has('invoices')){
   const loadFields='id,load_number,broker_name,status,pickup_at,delivery_at,pickup_timezone,delivery_timezone,pickup_address,delivery_address,pickup_number,delivery_number,actual_delivery_date,steps,settlement_id,broker_rules,cancelled_at';

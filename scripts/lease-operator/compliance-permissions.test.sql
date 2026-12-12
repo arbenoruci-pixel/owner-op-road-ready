@@ -77,6 +77,44 @@ select set_config('request.jwt.claim.sub','30000000-0000-0000-0000-000000000003'
 do $$begin
  begin perform public.rr_compliance_summary('10000000-0000-0000-0000-000000000004');raise exception 'archived driver retained access';exception when insufficient_privilege then null;end;
 end $$;
+
+-- Fleet identity, unit-specific evidence and event-scope protections.
+select set_config('request.jwt.claim.sub','20000000-0000-0000-0000-000000000001',true);
+insert into public.rr_compliance_assets(operator_id,kind,serial_number,unit_number,make,model_year,owned,control_start)
+values('10000000-0000-0000-0000-000000000001','truck','FIXTURE-TRUCK','228','Test',2000,true,'2026-01-01'),
+ ('10000000-0000-0000-0000-000000000001','trailer','FIXTURE-TRAILER','529','Test',2019,true,'2026-01-01');
+insert into public.rr_compliance_fleet_events(operator_id,kind,event_date,driver_name,reference,return_requested,safety_defect)
+values('10000000-0000-0000-0000-000000000001','roadside','2026-01-03','Fixture driver','FIXTURE-INSPECTION',true,true);
+insert into public.rr_compliance_evidence(id,operator_id,requirement,file_name,mime_type,byte_size,sha256,asset_id)
+select gen_random_uuid(),operator_id,'asset_annual','fixture.pdf','application/pdf',1,repeat('c',64),id from public.rr_compliance_assets;
+do $$declare a uuid;ev uuid;begin
+ select id into a from public.rr_compliance_assets where kind='truck';
+ select id into ev from public.rr_compliance_fleet_events limit 1;
+ if (select count(*) from public.rr_compliance_evidence where requirement='asset_annual')<>2 then raise exception 'unit scope lost';end if;
+ begin
+ insert into public.rr_compliance_evidence(id,operator_id,requirement,file_name,mime_type,byte_size,sha256,event_id)
+ values(gen_random_uuid(),'10000000-0000-0000-0000-000000000001','event_accident_report','wrong.pdf','application/pdf',1,repeat('d',64),ev);
+ raise exception 'wrong event type accepted';
+ exception when insufficient_privilege then null;end;
+ begin
+ insert into public.rr_compliance_evidence(id,operator_id,requirement,file_name,mime_type,byte_size,sha256,asset_id)
+ values(gen_random_uuid(),'10000000-0000-0000-0000-000000000002','asset_annual','wrong.pdf','application/pdf',1,repeat('e',64),a);
+ raise exception 'wrong operator asset accepted';
+ exception when foreign_key_violation or insufficient_privilege then null;end;
+end $$;
+insert into public.rr_compliance_asset_services(operator_id,asset_id,record_kind,record_date,nature,due_on)
+select operator_id,id,'schedule','2026-01-01','Fixture brakes','2026-02-01' from public.rr_compliance_assets where kind='truck';
+insert into public.rr_compliance_asset_services(operator_id,asset_id,record_kind,record_date,nature,completes_schedule_id)
+select operator_id,asset_id,'performed','2026-02-01','Fixture repair',id from public.rr_compliance_asset_services where record_kind='schedule';
+select set_config('request.jwt.claim.sub','30000000-0000-0000-0000-000000000001',true);
+do $$begin
+ if exists(select 1 from public.rr_compliance_assets) or exists(select 1 from public.rr_compliance_fleet_events) or exists(select 1 from public.rr_compliance_asset_services) then raise exception 'driver sees private fleet records';end if;
+ begin
+ insert into public.rr_compliance_assets(operator_id,kind,serial_number,make,model_year,owned,control_start) values('10000000-0000-0000-0000-000000000001','truck','BAD','Test',2000,true,'2026-01-01');
+ raise exception 'driver changed fleet register';
+ exception when insufficient_privilege then null;end;
+end $$;
+
 reset role;
 set local role anon;
 do $$begin

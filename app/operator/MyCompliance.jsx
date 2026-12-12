@@ -60,7 +60,7 @@ function OfficeReview({c,item,entry,wallet,refresh}){
 }
 function Item({c,operator,item,data,office,refresh}){
  const [expanded,setExpanded]=useState(false),[error,setError]=useState('');
- return <details className={css.item} onToggle={e=>setExpanded(e.currentTarget.open)}><summary><span><strong>{item.title}</strong><small>{item.due?'Due '+formatDay(item.due):item.actor==='office'?'Office responsibility':'Driver responsibility'}</small></span><span className={css.status} data-status={item.status}>{labels[item.status]}</span></summary>
+ return <details className={css.item} onToggle={e=>setExpanded(e.currentTarget.open)}><summary><span><strong>{item.title}</strong><small>{item.due?'Due '+formatDay(item.due):item.actor==='office'?'Office responsibility':'Driver responsibility'}</small></span><span className={css.status} data-status={item.status}>{item.status==='verified'&&expirySeverity(item.due,chicagoDay())==='upcoming'?'Due within 60 days':labels[item.status]}</span></summary>
  {expanded&&<div className={css.detail}><p>{item.hint}</p><small>{item.cfr}</small>
  {item.archive&&<p>Last completed quarter: {formatDay(item.archive.start)} – {formatDay(item.archive.end)}. {item.archive.missing} calendar days lack verified archive coverage metadata. Office must confirm actual required records, employment dates, gaps, signatures and independent backups.</p>}
  {item.pending&&item.current&&<small>Renewal awaiting review; earlier verified record retained.</small>}

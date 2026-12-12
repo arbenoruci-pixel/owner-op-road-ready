@@ -5,6 +5,7 @@ import {chicagoDay,moveDay} from './financials.js';
 import {auditRange} from './compliancePacketCore.js';
 import css from './compliance.module.css';
 const sourceOptions=[['freight','MyLoad BOL / POD / dispatch'],['receipts','Fuel and expense receipts'],['settlements','Settlement records'],['maintenance','Maintenance'],['road','Existing road / equipment documents'],['eld_reference','ELD wallet files'],['invoices','Freight invoices']];
+const fleetOptions=[['equipment','Vehicle identity, inspections and maintenance register'],['accident_register','Accident register and required reports'],['roadside_register','Roadside inspection records'],['dvir_register','Defect DVIR and certifications']];
 function save(file,name){const url=URL.createObjectURL(file);const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);}
 export default function ComplianceAuditExport({client,operator,data}){
  const today=chicagoDay();
@@ -17,7 +18,7 @@ export default function ComplianceAuditExport({client,operator,data}){
  return <details className={css.section} onToggle={e=>setOpen(e.currentTarget.open)}><summary>DOT audit · requested records</summary>{open&&<>
  <p>Select only the requested categories and dates. Originals and historical versions are preserved. Official logs and other records outside MyLoad still need to be included when required.</p>
  <label>From<input type="date" disabled={busy} value={start} onChange={e=>{setStart(e.target.value);invalidate();}}/></label><label>Through<input type="date" disabled={busy} max={today} value={end} onChange={e=>{setEnd(e.target.value);invalidate();}}/></label>
- <div className={css.checks}>{[...RULES.filter(r=>(!r.ownerOnly||operator.workspace_kind==='carrier')&&(!r.leased||operator.workspace_kind==='leased')).map(r=>[r.key,r.title]),...sourceOptions].map(([k,title])=><label key={k}><input type="checkbox" disabled={busy} checked={chosen.includes(k)} onChange={()=>toggle(k)}/>{title}</label>)}</div>
+ <div className={css.checks}>{[...RULES.filter(r=>(!r.ownerOnly||operator.workspace_kind==='carrier')&&(!r.leased||operator.workspace_kind==='leased')).map(r=>[r.key,r.title]),...sourceOptions,...(operator.workspace_kind==='carrier'?fleetOptions:[])].map(([k,title])=><label key={k}><input type="checkbox" disabled={busy} checked={chosen.includes(k)} onChange={()=>toggle(k)}/>{title}</label>)}</div>
  <button type="button" disabled={busy||!chosen.length||!auditRange(start,end,today)} onClick={()=>run(async signal=>{setPlan(null);setProgress('Reading selected source metadata…');const mod=await import('./compliancePacket.js');const next=await mod.prepareAuditPacket({client,operator,data,start,end,chosen,today});signal.throwIfAborted();setPlan(next);})}>Prepare selected records</button>
  {plan&&<div className={css.detail}><p>{plan.manifest.length} original files · {plan.parts.length} ZIP parts · {plan.manifest.filter(x=>x.date_scope==='unconfirmed').length} with unconfirmed date scope.</p>
  <small>Review the index before disclosure. No file is downloaded until you choose a part.</small>

@@ -23,7 +23,9 @@ export function expirySeverity(due,today){
  if(!validDay(due)||!validDay(today))return 'unknown';
  if(due<today)return 'expired';
  if(due===today)return 'today';
+ if(due<=dayShift(today,1))return 'immediate';
  if(due<=dayShift(today,7))return 'urgent';
+ if(due<=dayShift(today,15))return 'within15';
  if(due<=dayShift(today,30))return 'soon';
  if(due<=dayShift(today,60))return 'upcoming';
  return 'current';

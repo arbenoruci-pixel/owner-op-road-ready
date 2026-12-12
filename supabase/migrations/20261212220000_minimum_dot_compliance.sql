@@ -170,7 +170,7 @@ create policy rr_compliance_evidence_insert on public.rr_compliance_evidence for
    (r.scope='driver' and asset_id is null and event_id is null) or
    (r.scope='company' and asset_id is null and event_id is null and exists(select 1 from public.rr_lease_operators o where o.id=rr_compliance_evidence.operator_id and o.workspace_kind='carrier' and o.carrier_user_id=(select auth.uid()))) or
    (r.scope='asset' and asset_id is not null and event_id is null) or
-   (r.scope='event' and event_id is not null and asset_id is null)))
+   (r.scope='event' and event_id is not null and asset_id is null and exists(select 1 from public.rr_compliance_fleet_events ev where ev.id=rr_compliance_evidence.event_id and ev.operator_id=rr_compliance_evidence.operator_id and ((ev.kind='accident' and r.key='event_accident_report') or (ev.kind='roadside' and r.key in ('event_roadside_report','event_roadside_cert','event_roadside_return')) or (ev.kind='dvir' and r.key in ('event_dvir','event_dvir_cert','event_dvir_review')))))))
  and (wallet_document_id is null or exists(select 1 from public.rr_lease_wallet_documents w join public.rr_lease_operators wo on wo.id=w.operator_id where w.id=rr_compliance_evidence.wallet_document_id
  and w.operator_id=rr_compliance_evidence.wallet_operator_id
  and (w.operator_id=rr_compliance_evidence.operator_id or (wo.carrier_user_id=(select auth.uid()) and exists(select 1 from public.rr_compliance_rules r where r.key=rr_compliance_evidence.requirement and r.scope in ('company','asset','event')))) and w.is_ready and w.sha256=rr_compliance_evidence.sha256
