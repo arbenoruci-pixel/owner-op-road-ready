@@ -33,6 +33,7 @@ jobs:
             scripts/lease-operator/delivery-one-tap.test.mjs \
             scripts/lease-operator/stop-wizard.test.mjs \
             scripts/lease-operator/operator-workflow-documents.test.mjs \
+            scripts/lease-operator/operator-workflow-queue.test.mjs \
             scripts/lease-operator/operator-workflow-retention.test.mjs \
             scripts/lease-operator/pending-stop-documents.test.mjs \
             scripts/lease-operator/narta-domain-mail.test.mjs \

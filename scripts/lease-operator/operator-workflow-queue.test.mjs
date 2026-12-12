@@ -222,3 +222,20 @@ test('foreign account document references, unowned dependencies and secrets fail
   const wrapper={};bindOperatorWorkflowQueue(wrapper,queue);const replacement={};bindOperatorWorkflowQueue(wrapper,replacement);
   unbindOperatorWorkflowQueue(wrapper,queue);assert.equal(getOperatorWorkflowQueue(wrapper),replacement);
 });
+
+test('Check updates verifies a held document without re-uploading it or releasing a different original',async t=>{
+  const {queue,store,state}=fixture(t);
+  const original=await queue.enqueue({kind:'document',loadId:'load-a',stopKey:'delivery',payload:{id:'pod-a'}});
+  const unverified=await queue.enqueue({kind:'document',loadId:'load-b',stopKey:'delivery',payload:{id:'pod-b'}});
+  let uploads=0,reads=0,cleanup=0;
+  queue.register('document',async()=>{uploads++;throw Object.assign(Error('POD not acknowledged'),{reviewRequired:true});},{
+    reconcile:async row=>{reads++;return row.requestId===original.requestId?{id:'verified-pod'}:null;},
+    confirmed:async()=>{cleanup++;}
+  });
+  state.online=true;await replay(queue);
+  assert.equal(store.rows.get(original.requestId).state,'review');assert.equal(uploads,2);
+  await queue.checkUpdates();
+  assert.equal(store.rows.get(original.requestId).state,'confirmed');
+  assert.equal(store.rows.get(unverified.requestId).state,'review');
+  assert.equal(uploads,2);assert.equal(reads,2);assert.equal(cleanup,1);
+});

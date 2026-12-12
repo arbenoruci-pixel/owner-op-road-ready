@@ -181,6 +181,35 @@ async function savedRow(operation) {
   return row;
 }
 
+// Read the authenticated, live server route and current original metadata.
+ // A same-name file or a completion timestamp alone cannot settle a saved POD.
+async function reconcileDeliveryOriginal(client,operation,context,row) {
+  const {scope,mode}=operation.payload||{};
+  if(!scope||mode||scope.purpose!=='delivery'||scope.loadId!==operation.loadId||
+     scope.stopKey!==operation.stopKey||scope.userId!==context.scope.userId||
+     scope.operatorId!==context.scope.operatorId)return null;
+  const original=row||await savedRow(operation);
+  await requireCurrent(context);
+  const {data:route,error:routeError}=await client.rpc('rr_lease_driver_route',{p_load_id:scope.loadId});
+  if(routeError||!Array.isArray(route))return null;
+  const stops=route.filter(stop=>stop.key===scope.stopKey&&stop.kind==='delivery');
+  if(stops.length!==1)return null;
+  const ids=[...new Set((stops[0].pods||[]).filter(p=>p.original===true&&p.rejected===false&&p.id).map(p=>p.id))];
+  if(!ids.length)return null;
+  await requireCurrent(context);
+  const {data:docs,error}=await client.from('rr_lease_documents')
+    .select('id,load_id,kind,file_name,mime_type,byte_size,sha256,is_ready,is_current,operator_visible')
+    .eq('load_id',scope.loadId).eq('kind','pod').eq('sha256',original.sha256)
+    .eq('is_ready',true).eq('is_current',true).eq('operator_visible',true).in('id',ids);
+  if(error||!Array.isArray(docs))return null;
+  const matches=docs.filter(doc=>ids.includes(doc.id)&&doc.load_id===scope.loadId&&doc.kind==='pod'&&
+    doc.sha256===original.sha256&&doc.byte_size===original.file.size&&doc.mime_type===original.file.type&&
+    doc.is_ready===true&&doc.is_current===true&&doc.operator_visible===true);
+  if(matches.length!==1)return null;
+  await requireCurrent(context);
+  return {...cleanDocument(matches[0]),attachment_kind:'pod'};
+}
+
 function confirmedDocument(queue,operation,reference) {
   if(!reference.documentRequestId)return {...reference,id:reference.serverId||reference.id};
   const upload=docOperation(queue,reference.documentRequestId),document=upload?.result;
@@ -219,10 +248,14 @@ export function installOperatorDocumentExecutors(queue,{client,requestApi}) {
       onRequestIdChanged:async(next)=>{await requireCurrent(context);await stopDocumentStore.put(scope,{...row,serverDocument:{reservationId:next}});}};
     const result=await uploadAssignedPod(async(...args)=>{await requireCurrent(context);return requestApi(...args);},client,reservation,scope.loadId,scope.stopKey);
     try{confirmedAssignedPod(result,scope.loadId,scope.stopKey);}
-    catch{throw reviewError('The POD was not acknowledged for this delivery. Review the saved original.');}
+    catch{
+      const existing=await reconcileDeliveryOriginal(client,operation,context,row).catch(()=>null);
+      if(existing)return existing;
+      throw reviewError('The POD was not acknowledged for this delivery. Review the saved original.');
+    }
     return {id:result.documentId,load_id:scope.loadId,kind:'pod',attachment_kind:'pod',file_name:row.file.name,
       mime_type:row.file.type,byte_size:row.file.size,sha256:row.sha256,is_ready:true,operator_visible:true};
-  },{confirmed:async(operation,result,context)=>{
+  },{reconcile:(operation,context)=>reconcileDeliveryOriginal(client,operation,context),confirmed:async(operation,result,context)=>{
     const {scope,id}=operation.payload;
     const row=(await stopDocumentStore.list(scope)).find(item=>item.id===id);
     // Keep the original as the offline preview cache; it is no longer a

@@ -86,7 +86,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
   const scope=Object.freeze(operatorOfflineScope(input));
   const listeners=new Set(),executors=new Map(),maintenance=new Set();
   const owner=makeRequestId()||String(now())+'-owner';
-  let active=false,grant=null,loading=null,running=null,recovering=null,appendChain=Promise.resolve(),timer=null,cleanupEvents=null;
+  let active=false,grant=null,loading=null,running=null,recovering=null,checking=null,appendChain=Promise.resolve(),timer=null,cleanupEvents=null;
   let lastMaintenance=0;
   let view=Object.freeze({entries:[],ready:false,busy:false,error:''});
   function publish(changes){
@@ -167,8 +167,25 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
         try{await cleanup(row);}catch{/* Retain original bytes until cleanup can be saved. */}
       }
       const attempted=new Set();
+      const checkedReview=new Set();
       while(active&&online()&&lease&&await valid()){
         const byId=new Map(view.entries.map(row=>[row.requestId,row]));
+        // Manual Check updates may verify an existing server receipt for a
+        // held document. It must never execute a review-state upload or send.
+        const held=options.checkReview&&view.entries.find(row=>row.state==='review'&&
+          !checkedReview.has(row.requestId)&&typeof executors.get(row.kind)?.reconcile==='function'&&
+          row.dependencies.every(id=>byId.get(id)?.state==='confirmed'));
+        if(held){
+          checkedReview.add(held.requestId);
+          try{
+            const result=await withDeadline(()=>executors.get(held.kind).reconcile(held,context(held)),30000,'The saved original still needs verification.');
+            if(result&&active&&lease&&await valid()){
+              const acknowledged=await update(held,{state:'confirmed',result:workflowJson(result),confirmedAt:now(),nextAttemptAt:0,lastError:''});
+              try{await cleanup(acknowledged);}catch{/* Preserve bytes until cleanup is durable. */}
+            }
+          }catch{/* No proof: leave the held command and original unchanged. */}
+          continue;
+        }
         const candidates=view.entries.filter(row=>['pending','sending'].includes(row.state)&&!attempted.has(row.requestId));
         let command=null;
         for(const candidate of candidates){
@@ -316,6 +333,19 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
         return true;
       })().catch(()=>false).finally(()=>{recovering=null;if(active)void queue.retry({force:true});});
       return recovering;
+    },
+    checkUpdates(){
+      if(checking)return checking;
+      checking=(async()=>{
+        if(running)await running;
+        // Use existing membership verification for blocked steps, without
+        // resetting a review decision or changing the original file.
+        if(view.entries.some(row=>row.state==='blocked'))await queue.recoverVerified();
+        if(running)await running;
+        await queue.retry({force:true,checkReview:true});
+        return view;
+      })().finally(()=>{checking=null;});
+      return checking;
     },
     retry(options={}){
       if(!running)running=replay(options).catch(error=>{publish({error:error?.message||'Saved steps will retry automatically.'});}).finally(()=>{running=null;});
