@@ -119,6 +119,13 @@ export async function submitPickup(client,loadId,stopKey,review,files,progress=(
       if (error || !data?.status) break;
       if (['continue','accepted','retry'].includes(data.status) &&
           (data.recipient!==review.recipient || data.cc!==review.cc)) break;
+      // A verified Hotmail draft is an office handoff. Preserve its exact
+      // immutable selection and link, without presenting it as a sent receipt.
+      if (data.status==='review' && data.draftReady===true) {
+        if (data.recipient!==review.recipient || data.cc!==review.cc ||
+            data.parts!==parts || !sameSelection(data.documentIds,documentIds)) break;
+        return data;
+      }
       if (data.status==='continue') {
         if (part>=parts || data.sentParts!==part || data.parts!==parts || !sameSelection(data.documentIds,documentIds)) break;
         continue;
