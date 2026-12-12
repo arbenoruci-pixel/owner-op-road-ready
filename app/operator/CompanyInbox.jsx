@@ -208,6 +208,9 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     {linkNotice&&<p role="alert" className={s.note}>{linkNotice}</p>}
     {!embedded&&<div className={s.brand}><h1>MyLoad · Inbox</h1><InboxRefresh onRefresh={done}/></div>}
     <CompanyRateImport key={ownerId} client={client} operators={operators} ownerId={ownerId} done={done}/>
+    {viewerId===ownerId&&<div className={s.filters} role="group" aria-label="Company email tools">
+      <button type="button" onClick={()=>setEmailsOpen(true)}><Icon name="mail" size={16}/>Emails · Sent &amp; Replies <Icon name="arrow" size={14}/></button>
+    </div>}
     <div className={s.search}><Icon name="search"/><input type="search" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck="false"
       aria-label="Search driver, load number, broker or city" placeholder="Search driver, load #, broker or city…" value={query} onChange={e=>setQuery(e.target.value)}/></div>
     <section className={s.attention} aria-label="Needs Attention" aria-busy={waiting}>
@@ -232,9 +235,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
       {snapshot.error&&operators.map(o=><button key={o.id} type="button" className={s.fallback} onClick={()=>open(o.id,{operatorId:o.id,focus:'driver'})}>{o.driver_name||o.company_name}<Icon name="arrow"/></button>)}
     </section>
     <div className={s.foot}>{today&&<p>Active and recent loads · Updated {inboxDate(snapshot.value.time,now)} CT</p>}
-      {viewerId===ownerId&&<button type="button" className={s.tools} onClick={()=>setEmailsOpen(true)}>
-        <Icon name="mail"/>Emails · Sent &amp; Replies<Icon name="arrow" size={15}/>
-      </button>}
+
       <button type="button" className={s.tools} onClick={openOffice}><Icon name="tools"/>Office tools<Icon name="arrow" size={15}/></button>
       {tools}{team}
     </div>
