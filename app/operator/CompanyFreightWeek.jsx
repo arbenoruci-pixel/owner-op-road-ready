@@ -48,7 +48,9 @@ export default function CompanyFreightWeek({operator,viewerId,initialWeek,childr
 function Weekly({operator,initialWeek,children}){
   const client=usePortalClient(),id=operator.id;
   const [now,tick]=useState(()=>new Date()),thisWeek=currentWeek(now),lastWeek=moveDay(thisWeek,-7);
-  const [week,setWeek]=useState(()=>initialWeek||(chicagoDay(now)===moveDay(thisWeek,6)?thisWeek:lastWeek));
+  // Default to the current open Monday–Sunday Chicago week on every day,
+  // including Saturday. The previous week remains accessible explicitly.
+  const [week,setWeek]=useState(()=>initialWeek||thisWeek);
   const [pending,setPending]=useState(true),[error,setError]=useState(''),[raw,setRaw]=useState(null);
   const [retry,reload]=useState(0),[changed,change]=useState(false),[busy,setBusy]=useState(false);
   useEffect(()=>{
