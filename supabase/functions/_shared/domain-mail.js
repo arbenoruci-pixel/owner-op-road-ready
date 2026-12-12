@@ -28,6 +28,18 @@ export function nartaEnvelope(input){
  if(typeof subject!=='string'||!subject.trim()||subject.length>250||/[\r\n\x00-\x1f]/.test(subject)||
     body?.contentType?.toLowerCase()!=='text'||typeof body.content!=='string'||body.content.length>48000)
    throw Error('invalid_content');
+ const custom=m.internetMessageHeaders;
+ let safeHeaders;
+ if(custom!==undefined){
+   if(!Array.isArray(custom)||custom.length>8)throw Error('invalid_headers');
+   safeHeaders={};
+   for(const entry of custom){
+     if(typeof entry?.name!=='string'||!/^X-RoadReady-[A-Za-z0-9-]{1,80}$/.test(entry.name)||
+        typeof entry.value!=='string'||entry.value.length>180||/[\r\n\x00-\x1f]/.test(entry.value)||
+        Object.hasOwn(safeHeaders,entry.name))throw Error('invalid_headers');
+     safeHeaders[entry.name]=entry.value;
+   }
+ }
  const files=m.attachments||[];
  if(!Array.isArray(files)||files.length>30)throw Error('too_many_attachments');
  let total=0;
@@ -43,7 +55,7 @@ export function nartaEnvelope(input){
  if(new Set(attachments.map(f=>f.filename)).size!==attachments.length)throw Error('duplicate_filename');
  return {from:'Narta Express LLC <'+nartaFrom+'>',to:[to],
    ...(copies.length?{cc:copies}:{}),reply_to:nartaOffice,subject,text:body.content,
-   ...(attachments.length?{attachments}:{})};
+   ...(attachments.length?{attachments}:{}),...(safeHeaders?{headers:safeHeaders}:{})};
 }
 export async function nartaSender(call){
  const g=await call('rr_company_resend_invoice_grant',{});

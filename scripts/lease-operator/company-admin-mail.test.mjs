@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {handleInvite} from '../../supabase/functions/rr-company-invite-mail/worker.js';
 import {project,portal} from '../../supabase/functions/_shared/operator-outlook.js';
+import {domainGrant} from './narta-test-adapter.mjs';
 
 const owner='10000000-0000-4000-8000-000000000001',invite='10000000-0000-4000-8000-000000000007';
-const email='manager@example.invalid',sender='owner@example.invalid';
+const email='manager@example.invalid',sender='nartaexpress@hotmail.com';
 const hash='a'.repeat(48);
 async function send(options={}) {
   const calls=[];
@@ -27,14 +28,18 @@ async function send(options={}) {
       assert.deepEqual(JSON.parse(init.body),{p_owner:owner,p_email:email,p_invite:invite});
       return Response.json(options.noSender?null:{sender,subject:'mailbox',revision:'1',refresh:'refresh'});
     }
-    if(path==='token')return Response.json({access_token:'test',scope:'Mail.Send'});
-    if(path==='me')return Response.json({id:'mailbox',mail:options.wrongSender?'wrong@example.invalid':sender});
+    if(path==='rr_company_resend_invoice_grant'){
+      return Response.json({...domainGrant,...(options.wrongSender?{sender:'invalid@example.invalid'}:{})});
+    }
     if(path==='generate_link')return Response.json({email,email_otp:'123456',hashed_token:hash});
-    if(path==='sendMail'){
-      const body=JSON.parse(init.body).message;
-      assert.deepEqual(body.toRecipients,[{emailAddress:{address:email}}]);
-      assert.ok(body.body.content.includes(portal+'/operator/confirm?companyInvite='+invite+'#token_hash='+hash));
-      return new Response(null,{status:options.deliveryError?503:202});
+    if(path==='emails'){
+      const body=JSON.parse(init.body);
+      assert.deepEqual(body.to,[email]);
+      assert.equal(body.from,'Narta Express LLC <docs@nartaexpress.com>');
+      assert.equal(body.reply_to,'nartaexpress@hotmail.com');
+      assert.ok(body.text.includes(portal+'/operator/confirm?companyInvite='+invite+'#token_hash='+hash));
+      return new Response(JSON.stringify({id:crypto.randomUUID()}),
+        {status:options.deliveryError?503:200,headers:{'Content-Type':'application/json'}});
     }
     if(path==='otp'){
       assert.equal(url.searchParams.get('redirect_to'),portal+'/operator/carrier?invite='+invite);
@@ -50,7 +55,7 @@ test('only an authorized invitation is provisioned and mailed to a new or existi
     const {res,calls}=await send({existing});
     assert.equal(res.status,200);
     assert.deepEqual(await res.json(),{ok:true});
-    assert.equal(calls.filter(n=>n==='sendMail').length,1);
+    assert.equal(calls.filter(n=>n==='emails').length,1);
   }
 });
 test('rejects unauthorized and rapid repeat requests before provisioning or delivery',async()=>{
@@ -63,7 +68,7 @@ test('a different Outlook mailbox or uncertain mail failure never reports delive
   for(const options of [{wrongSender:true},{deliveryError:true}]){
     const {res,calls}=await send(options);assert.equal(res.status,503);
     assert.equal(calls.includes('otp'),false);
-    assert.equal(calls.filter(n=>n==='sendMail').length,options.deliveryError?1:0);
+    assert.equal(calls.filter(n=>n==='emails').length,options.deliveryError?1:0);
   }
 });
 test('a tenant without an Outlook grant can use the configured Supabase Auth sender',async()=>{

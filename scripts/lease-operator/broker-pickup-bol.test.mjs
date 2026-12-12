@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {handleBrokerBol} from '../../supabase/functions/rr-broker-bol/worker.js';
 import {project, portal} from '../../supabase/functions/_shared/operator-outlook.js';
+import {domainGrant,resendUrl,legacyRecord,providerReply} from './narta-test-adapter.mjs';
 
 const actor = 'cab4bc2e-760c-4535-9e2b-33aed75bd765';
 const action = {loadId:'a3788931-138b-43ea-b2ab-900ff1858d86',documentId:'59aedd33-ae8a-44d2-b4d8-ef2a56fc6ed5',stopKey:'2'.repeat(32)+'-1',recipient:'assigned@example.test'};
-const sender = 'nartaexpress@hotmail.com';
+const sender = 'docs@nartaexpress.com';
 
 function fixture(options={}) {
   const bytes = options.original || Buffer.from('%PDF-1.5\nexample signed BOL');
@@ -25,8 +26,8 @@ function fixture(options={}) {
         case 'rr_claim_broker_bol_mail':
           assert.equal(body.p_actor,actor);assert.equal(body.p_recipient,action.recipient);
           return Response.json(job);
-        case 'rr_office_pod_sender_grant':
-          return Response.json({sender,subject:'narta',revision:'verified',refresh:'test'});
+        case 'rr_company_resend_invoice_grant':
+          return Response.json({...domainGrant,...(options.badSender?{sender:'invalid@example.test'}:{})});
         case 'rr_advance_broker_bol_mail':
           assert.equal(body.p_claim,job.claim);phases.push(body.p_status);
           return Response.json(!(options.changed && body.p_status==='sending'));
@@ -35,12 +36,12 @@ function fixture(options={}) {
     if (url.includes('/oauth2/v2.0/token')) return Response.json({access_token:'narta-access',scope:'mail.send'});
     if (url.includes('graph.microsoft.com/v1.0/me?')) return Response.json({id:'narta',mail:options.mail||sender});
     if (url===project+'/storage/v1/object/authenticated/rr-lease-private/'+job.path) return new Response(bytes);
-    if (url==='https://graph.microsoft.com/v1.0/me/sendMail') {
+    if (url===resendUrl) {
       assert.equal(phases.at(-1),'sending');
-      assert.equal(opts.headers.Authorization,'Bearer narta-access');
-      sent.push(JSON.parse(opts.body));
+      assert.equal(opts.headers.Authorization,'Bearer '+domainGrant.key);
+      sent.push(legacyRecord(JSON.parse(opts.body)));
       if (options.ambiguous) throw Error('Disconnected');
-      return new Response(null,{status:options.graphStatus||202});
+      return providerReply(options.graphStatus||200);
     }
     throw Error('Unexpected '+url);
   }};
@@ -66,7 +67,7 @@ test('storage-backed original supported; full-size attachment remains under Micr
   assert.ok(Buffer.byteLength(JSON.stringify(f.sent[0]))<4000000);
 });
 test('signed-in driver, approved mailbox, attachment integrity and current assigned contact are checked before external send',async()=>{
-  for (const opts of [{authStatus:401},{job:{sha256:'0'.repeat(64)}},{mail:'other@example.test'},{changed:true},
+  for (const opts of [{authStatus:401},{job:{sha256:'0'.repeat(64)}},{badSender:true},{changed:true},
     {job:{size:2900001}},{job:{recipient:'other@example.test'}},{job:{backend:'storage',path:'../../other'}}]) {
     const f=fixture(opts); await f.run(); assert.equal(f.sent.length,0);
   }

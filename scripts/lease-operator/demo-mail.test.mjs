@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {handleDemoMail} from '../../supabase/functions/rr-demo-mail/worker.js';
 import {portal,project} from '../../supabase/functions/_shared/operator-outlook.js';
 import {pickupMailMaxBytes,pickupMailMaxFiles,pickupPacketMessage} from '../../supabase/functions/rr-pickup-packet/message.js';
+import {domainGrant,resendUrl,legacyRecord,providerReply} from './narta-test-adapter.mjs';
 
 const owner='adfe5868-3256-4fc4-80a3-27acb7c77404';
 const office='nartaexpress@hotmail.com';
@@ -35,26 +36,25 @@ function fixture(opts={}) {
         assert.deepEqual(JSON.parse(init.body),{p_with_pdf:false});
         return Response.json(opts.ratecon ?? ratecon,{status:opts.read || 200});
       }
-      if (url===project+'/rest/v1/rpc/rr_office_pod_sender_grant') {
+      if (url===project+'/rest/v1/rpc/rr_company_resend_invoice_grant') {
         assert.equal(init.headers.Authorization,'Bearer private');
         assert.deepEqual(JSON.parse(init.body),{});
-        return Response.json({sender:opts.grant || office,subject:'mail-id',refresh:'test',revision:'1'});
+        return Response.json({...domainGrant,...(opts.grant?{sender:opts.grant}:{}),
+          ...(opts.badKey?{key:'bad_key'}:{})});
       }
-      if (url==='https://login.microsoftonline.com/consumers/oauth2/v2.0/token')
-        return Response.json({access_token:'test-access',scope:opts.scope || 'mail.send'});
-      if (url==='https://graph.microsoft.com/v1.0/me?$select=id,mail,userPrincipalName')
-        return Response.json({id:'mail-id',mail:opts.mailbox || office});
-      if (url==='https://graph.microsoft.com/v1.0/me/sendMail') {
+      if (url===resendUrl) {
         assert.equal(init.method,'POST');
         assert.equal(init.redirect,'error');
-        assert.equal(init.headers.Authorization,'Bearer test-access');
-        assert.ok(Buffer.byteLength(init.body)<=4_000_000);
-        sent.push(JSON.parse(init.body));
-        if (opts.timeout) return Promise.reject(Error('Graph response lost'));
-        return new Response(null,{status:opts.graph || 202});
+        assert.equal(init.headers.Authorization,'Bearer '+domainGrant.key);
+        assert.ok(Buffer.byteLength(init.body)<=19*1024*1024);
+        const payload=JSON.parse(init.body);
+        assert.equal(payload.from,'Narta Express LLC <docs@nartaexpress.com>');
+        sent.push(legacyRecord(payload));
+        if (opts.timeout) throw Error('Provider response lost');
+        return providerReply(opts.graph || 200);
       }
       assert.fail('Unexpected outbound call '+url);
-    } catch(error) {errors.push(error);throw error;}
+    } catch(error) {if(!(opts.timeout&&error.message==='Provider response lost'))errors.push(error);throw error;}
   }};
   async function run(diff={},opts={}) {
     const headers={Origin:portal,Authorization:userHeaders.Authorization,'Content-Type':'application/json',...opts.headers};
@@ -116,7 +116,7 @@ test('demo denies a driver, wrong mailbox, unconfirmed owner, inaccessible or mi
     {ratecon:{...ratecon,number:'OTHER'}},{ratecon:{...ratecon,stops:stops.slice(0,5)}},
     {ratecon:{...ratecon,stops:[...stops].reverse()}},{ratecon:{...ratecon,stops:[...stops,{kind:'pickup'}]}},
     {ratecon:{...ratecon,stops:[stops[0],stops[0],...stops.slice(2)]}},{read:403},{read:500},{grant:'other@example.test'},
-    {mailbox:'other@example.test'},{scope:'user.read'}]) {
+    {badKey:true}]) {
     const f=fixture(opts);
     const r=await f.run(pickup);
     assert.equal(r.status,'failed');
@@ -152,7 +152,7 @@ test('demo allows the full per-part transport budget and rejects over-budget req
 });
 
 test('demo treats unconfirmed handoffs as review and never resubmits after Graph timeouts',async()=>{
-  for(const graph of [200,400,401,403,413,429,500,503,'timeout']) {
+  for(const graph of [400,401,403,413,429,500,503,'timeout']) {
     const f=fixture(graph==='timeout'?{timeout:true}:{graph});
     const result=await f.run(pod);
     assert.equal(result.status,[400,401,403,413,429].includes(graph)?'failed':'review');

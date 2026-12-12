@@ -4,12 +4,13 @@ import {createHash} from 'node:crypto';
 import {handleArrivalPodMail} from '../../supabase/functions/rr-arrival-pod-mail/worker.js';
 import {project, portal} from '../../supabase/functions/_shared/operator-outlook.js';
 import {arrivalDraftWithPods, arrivalEmail} from '../../app/operator/stopGuide.js';
+import {domainGrant,resendUrl,legacyRecord,providerReply} from './narta-test-adapter.mjs';
 
 const actor = crypto.randomUUID();
 const loadId = crypto.randomUUID();
 const action = {loadId, stopKey:'4'.repeat(32)+'-1', documentIds:[crypto.randomUUID(),crypto.randomUUID()],
   arrivedAt:'2026-12-04T14:44:00.000Z',recipient:'broker@example.test'};
-const sender = 'nartaexpress@hotmail.com';
+const sender = 'docs@nartaexpress.com';
 const stop = {kind:'delivery',number:2,place:'Example Warehouse',address:'100 Example St, Chicago, IL',zone:'America/Chicago'};
 
 function fixture(options = {}) {
@@ -40,19 +41,21 @@ function fixture(options = {}) {
           assert.equal(args.p_claim,job.claim);
           marks.push(args.p_status);
           return Response.json(options.abortAt !== args.p_status);
-        case 'rr_office_pod_sender_grant':
-          return Response.json({sender,subject:'narta',refresh:'fixture',revision:'fixture'});
+        case 'rr_company_resend_invoice_grant':
+          return Response.json({...domainGrant,...(options.badSender?{sender:'other@example.test'}:{})});
       }
     }
     if (url === project+'/storage/v1/object/authenticated/rr-lease-private/'+docs[1]?.path) return new Response(contents[1]);
     if (url.includes('/oauth2/v2.0/token')) return Response.json({access_token:'office-token',scope:'Mail.Send'});
     if (url.includes('graph.microsoft.com/v1.0/me?')) return Response.json({id:'narta',mail:options.mailbox || sender});
-    if (url === 'https://graph.microsoft.com/v1.0/me/sendMail') {
+    if (url === resendUrl) {
       assert.equal(marks.at(-1),'sending');
-      assert.equal(init.headers.Authorization,'Bearer office-token');
-      messages.push(JSON.parse(init.body));
+      assert.equal(init.headers.Authorization,'Bearer '+domainGrant.key);
+      const payload=JSON.parse(init.body);
+      assert.equal(payload.from,'Narta Express LLC <docs@nartaexpress.com>');
+      messages.push(legacyRecord(payload));
       if (options.timeout) throw Error('Response lost');
-      return new Response(null,{status:options.graphCode || 202});
+      return providerReply(options.graphCode || 200);
     }
     throw Error('Unexpected synthetic request '+url);
   }};
@@ -85,7 +88,7 @@ test('office sends the reviewed address, canonical arrival text and every origin
 });
 
 test('wrong token, stale scope/receipt, missing, duplicate, tampered and substituted originals all block sending',async () => {
-  for (const options of [{authStatus:401},{claimCode:403},{abortAt:'sending'},{mailbox:'stranger@example.test'},
+  for (const options of [{authStatus:401},{claimCode:403},{abortAt:'sending'},{badSender:true},
     {job:{arrivedAt:'2026-12-04T12:00Z'}},{job:{recipient:'other@example.test'}},
     {alter:docs=>docs.pop()},{alter:docs=>{docs[0].stopLabel='Unverified';}},{alter:docs=>{docs[1].id=docs[0].id;}},
     {alter:docs=>{docs[0].sha256='0'.repeat(64);}},{alter:docs=>{docs[1].path='../'+loadId+'/'+action.documentIds[1];}}]) {
