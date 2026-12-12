@@ -14,7 +14,7 @@ export const mailDraftsHome=drafts;
 // Explicit operator review of a new transport is required before enabling it.
 // A configured value that is absent, misspelled, or unexpected fails closed.
 export function outgoingMailMode(config){
-  return config==='verified_graph_delivery'?'graph':'drafts';
+  return config==='verified_graph_delivery'?'graph':config==='verified_resend_delivery'?'resend':'drafts';
 }
 
 export async function createVerifiedOfficeDraft(payload,token,request,{allowNoAttachments=false}={}){
