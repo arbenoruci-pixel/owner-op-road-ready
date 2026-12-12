@@ -5,7 +5,7 @@ import {flushSync} from 'react-dom';
 import {driverSharedDocuments} from './portalData.js';
 import {brokerEmail,stopArrivalTime} from './stopGuide.js';
 import {loadArrivalPodFiles} from './arrivalPods.js';
-import {confirmedPodMessage,podUploadMessage,uploadAssignedPod} from './podUpload.js';
+import {confirmedAssignedPod,podUploadMessage,uploadAssignedPod} from './podUpload.js';
 import {trackPodUpload} from './operatorUpdate.js';
 import {prepareWizardFiles} from './pickupBol.js';
 import {reviewMailRequest} from './stopDocumentReview.js';
@@ -54,6 +54,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const [draft]=useState(()=>deliveryDraft(draftKey));
   const [excluded,setExcluded]=useState(()=>new Set(draft.excluded));
   const [reviewedIds,setReviewedIds]=useState(draft.reviewed);
+  const [packetVersion,setPacketVersion]=useState(draft.reviewed&&draft.packetVersion!==2?1:2);
   const [reviewSignature,setReviewSignature]=useState(draft.reviewKey||'');
   const [knownAccepted,setKnownAccepted]=useState(()=>new Set());
   const manuallySent=stop.terminalProgress?.manuallySentAt ? stop.terminalProgress?.manuallySentDocumentId : null;
@@ -86,7 +87,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const reviewedKey=JSON.stringify(reviewedIds);
   const selectionMissing=!!reviewedIds && reviewedIds.length!==selected.length;
   const outsideReview=reviewedIds?docs.filter(doc=>!reviewedIds.includes(doc.id) && !excluded.has(doc.id) && !knownAccepted.has(doc.id) && doc.id!==manuallySent):[];
-  const packet=deliveryPacket(selected);
+  const packet=deliveryPacket(selected,packetVersion);
   const oneTap=oneTapDeliverySelection(docs,excluded,knownAccepted,manuallySent);
   const oneTapPacket=deliveryPacket(oneTap.pending);
   const tooLarge=!!packet.issue;
@@ -151,7 +152,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     setLaunchScan(false);
     void openScanner();
   },[launchScan,step,busy,Scanner]);
-  useEffect(()=>{rememberDelivery(draftKey,excluded,reviewedIds,reviewSignature);},[draftKey,excludedKey,reviewedKey,reviewSignature]);
+  useEffect(()=>{rememberDelivery(draftKey,excluded,reviewedIds,reviewSignature,packetVersion);},[draftKey,excludedKey,reviewedKey,reviewSignature,packetVersion]);
   useEffect(()=>{
     const ids=JSON.parse(sourceIds);
     let current=true;setFileState('loading');
@@ -197,11 +198,11 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       if(!alive.current || version!==statusVersion.current)return;
       setKnownAccepted(sent);
       const pending=reviewedIds ? selected : chosen.filter(doc=>!sent.has(doc.id) && doc.id!==manuallySent);
-      const result=pending.length ? await deliveryPacketStatus(pending,(group,statusOnly)=>reviewMailRequest({client,loadId:load.id,stop,recipient,files:group.map(doc=>({id:doc.id,stopKey:stop.key})),statusOnly})) : {status:chosen.length?(chosen.every(doc=>sent.has(doc.id))?'accepted':'manual'):'missing',sentParts:0,parts:0};
+      const result=pending.length ? await deliveryPacketStatus(pending,(group,statusOnly)=>reviewMailRequest({client,loadId:load.id,stop,recipient,files:group.map(doc=>({id:doc.id,stopKey:stop.key})),statusOnly}),reviewedIds?packetVersion:2) : {status:chosen.length?(chosen.every(doc=>sent.has(doc.id))?'accepted':'manual'):'missing',sentParts:0,parts:0};
       if(alive.current && version===statusVersion.current){setStatus(result.status);setMailProgress(result);}
     })().catch(()=>{if(alive.current && version===statusVersion.current)setStatus(workflowFor(client)?'ready':'unknown');});
     return()=>{++statusVersion.current;};
-  },[client,load.id,stop.key,recipient,filesKey,excludedKey,reviewedKey,fileState,revision,manuallySent]);
+  },[client,load.id,stop.key,recipient,filesKey,excludedKey,reviewedKey,fileState,revision,manuallySent,packetVersion]);
 
   function go(next){
     if(blocked || (next>2 && scanDraftCount))return;
@@ -216,23 +217,25 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     catch(cause){if(alive.current)setError(cause?.message || 'Could not confirm this step. Try again.');}
     finally{lock.current=false;if(alive.current)setBusy('');}
   }
-  async function record(action){
+  async function record(action,dependencies=[]){
     const durableWorkflow=workflowFor(client);
     const {data,error:failure}=durableWorkflow ? {data:await durableWorkflow.record(load.id,stop.key,action,{
-      basis:{...stop,...immediate,terminalProgress:progress},payload:action==='broker_ok'?{confirmed:true}:{},
+      basis:{...stop,...immediate,terminalProgress:progress},payload:action==='broker_ok'?{confirmed:true}:{},dependencies,
     })} : await client.rpc('rr_driver_terminal_step',{p_load_id:load.id,p_stop_key:stop.key,p_action:action});
     const expected=action==='check_in'?'checkedInAt':action==='handled'?'handledAt':action==='broker_ok'?'brokerOkAt':null;
-    if(failure || data?.key!==stop.key || (expected && !data.terminalProgress?.[expected]) || (action==='complete' && !data.doneAt))
+    if(failure || data?.key!==stop.key || (expected && !data.terminalProgress?.[expected]) || (action==='complete' && !data.doneAt && !(dependencies.length&&data.localRequestId)))
       throw Error(failure?.message || 'Could not confirm this step. Your saved files are still on the load.');
     if(alive.current)setImmediate(data);
     return data;
   }
-  async function finish(emailAccepted=accepted,needsOfficeFollowup=false){
+  async function finish(emailAccepted=accepted,needsOfficeFollowup=false,mailRequestId=null){
     await verifyRecoveryComplete();
-    if(!done)await record('complete');
+    const pendingMail=queuedStopMail(client,load.id,stop.key,'delivery');
+    const dependency=mailRequestId||(!needsOfficeFollowup&&pendingMail?.status==='queued'?pendingMail.requestId:null);
+    if(!done)await record('complete',dependency?[dependency]:[]);
     if(!alive.current)return;
     setSummary(true);setConfirm('');setStep(4);
-    onReceipt?.(needsOfficeFollowup?'Delivery complete · Broker email needs office review':emailAccepted?'POD saved · Broker email submitted':'POD saved');
+    onReceipt?.(needsOfficeFollowup?'Delivery complete · Broker email needs office review':dependency&&!emailAccepted?'POD email queued · Completion pending':emailAccepted?'POD saved · Broker email submitted':'POD saved');
     onChanged?.();
   }
   // One driver action reconciles the existing email, queues only unsubmitted
@@ -247,7 +250,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       setStep(4);
       ++statusVersion.current;
       const existing=queuedStopMail(client,load.id,stop.key,'delivery');
-      let result='accepted';
+      let result='accepted',mailRequestId=existing?.requestId||null;
       if(!packetNow.pending.length){
         result=packetNow.chosen.every(doc=>knownAccepted.has(doc.id)||knownAccepted.has(doc.serverId))?'accepted':'manual';
       }else if(existing){
@@ -261,27 +264,25 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       }else{
         const pending=packetNow.pending,ids=pending.map(doc=>doc.id);
         const signature=deliveryReviewKey(recipient,pending);
-        if(!rememberDelivery(draftKey,excluded,ids,signature)&&!workflowFor(client))
+        const sameReview=reviewedIds?.length===ids.length&&reviewedIds.every((id,index)=>id===ids[index]);
+        const version=!workflowFor(client)&&sameReview?packetVersion:2;
+        if(!rememberDelivery(draftKey,excluded,ids,signature,version)&&!workflowFor(client))
           throw Error('The email retry details could not be saved on this phone. Your POD remains safely filed.');
-        setReviewedIds(ids);setReviewSignature(signature);
+        setReviewedIds(ids);setReviewSignature(signature);setPacketVersion(version);
         const receipt=workflowFor(client)
           ? await queueStopMail(client,{load,stop,purpose:'delivery',recipient,files:pending})
           : await submitDeliveryPacket(pending,(group,statusOnly)=>reviewMailRequest({
               client,loadId:load.id,stop,recipient,
               files:group.map(doc=>({id:doc.id,stopKey:stop.key})),statusOnly,
-            }), (part,parts)=>{if(alive.current)setBusy(parts>1?'Submitting email '+part+' of '+parts+'…':'Submitting email…');});
-        result=receipt.status;
+            }), (part,parts)=>{if(alive.current)setBusy(parts>1?'Submitting email '+part+' of '+parts+'…':'Submitting email…');},version);
+        result=receipt.status;mailRequestId=receipt.requestId||null;
         if(!alive.current)return;
         setMailProgress(receipt);setStatus(result);
       }
       if(!alive.current)return;
       if(['accepted','manual','queued'].includes(result)){
-        if(!needsClearance)await finish(result==='accepted');
-      }else if(!needsClearance && !stop.terminalRules?.sendDocument){
-        // Delivery completion is permitted by this stop's server rules.
-        // Keep the unresolved email visible for office follow-up; never claim
-        // it was submitted or blindly send a duplicate after a lost response.
-        await finish(false,true);
+        if(result==='queued'&&!mailRequestId)throw Error('POD saved. Confirm the queued email before finishing.');
+        if(!needsClearance)await finish(result==='accepted',false,result==='queued'?mailRequestId:null);
       }else{
         throw Error('POD is saved. The broker email needs office review before this stop can be completed. No duplicate email was sent.');
       }
@@ -324,8 +325,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     };
     const original=row.file;
     const result=await trackPodUpload(uploadAssignedPod(requestApi,client,row,load.id,stop.key));
-    confirmedPodMessage(result,load.id);
-    if(result.stopKey!==stop.key || result.orphan || !['PENDING','APPROVED','ALREADY_FILED'].includes(result.review_status))throw Error('operator_request_failed');
+    confirmedAssignedPod(result,load.id,stop.key);
     const doc={id:result.documentId,load_id:load.id,kind:'pod',attachment_kind:'pod',file_name:original.name,mime_type:original.type,byte_size:original.size,file:original,is_ready:true,operator_visible:true};
     try{await stopDocumentStore.remove(scope,row.id);}catch{
       if(alive.current)setLocalWarning('The POD is saved to the load. Its recovery copy remains on this phone until it can be cleared.');
@@ -477,7 +477,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   return <section id={'rr-delivery-pod-'+load.id+'-'+stop.key} className={ui.wizard} data-delivery-wizard={step} data-simple-stop="true"
     data-operator-update-pending={blocked || !!confirm || undefined} aria-label={label+' paperwork'} ref={root} tabIndex={-1}>
     {summary ? <>
-      <strong className={ui.done}>✓ Delivery complete</strong>
+      <strong className={!done||queued?ui.hint:ui.done}>{queued?'Delivery saved · Email pending':!done?'Delivery saved · Completion pending':'✓ Delivery complete'}</strong>
       <small>{docs.length} POD files saved</small>
       <small role="status">{messages[status]}</small>
       {fileState==='ready' && (!docs.length || !mailSaved || outsideReview.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}

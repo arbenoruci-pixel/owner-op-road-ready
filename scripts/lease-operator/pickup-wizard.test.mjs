@@ -19,7 +19,7 @@ test('Only pickup materials from this load appear. One copy of each selected fil
   assert.match(selectedPacket([photo],new Set()).issue,/BOL/);
   const large=selectedPacket([bol,{...photo,byte_size:2500000}],new Set());
   assert.equal(large.issue,'');
-  assert.equal(large.parts,2);
+  assert.equal(large.parts,1);
   const pages=selectedPacket(Array.from({length:106},(_,i)=>({...bol,id:'page'+i,sha256:String(i),byte_size:115000})),new Set());
   assert.equal(pages.issue,'');
   assert.deepEqual(pickupParts(pages.files).map(f=>f.length),[25,25,25,25,6]);
@@ -57,19 +57,19 @@ test('One tap sends 123 files without repetition, with the same reviewed IDs and
   const rows=Array.from({length:123},(_,i)=>({...bol,id:'pg'+i,sha256:String(i),byte_size:580000}));
   const {files,parts}=selectedPacket(rows,new Set());
   const documentIds=rows.map(f=>f.id);
-  assert.equal(parts,25);
+  assert.equal(parts,5);
   const seen=[],progress=[];
   let part=0;
   const client={functions:{invoke:async(name,{body})=>{
     assert.deepEqual(body.documentIds,documentIds);
-    seen.push(...body.documentIds.slice(part*5,part*5+5));
+    seen.push(...body.documentIds.slice(part*25,part*25+25));
     part++;
     return {data:{...review,documentIds,parts,sentParts:part,status:part===parts?'accepted':'continue'}};
   }}};
   const sent=await submitPickup(client,'load','key',review,files,(i,n)=>progress.push([i,n]));
   assert.equal(sent.status,'accepted');
-  assert.equal(progress.length,25);
-  assert.deepEqual(progress.at(-1),[25,25]);
+  assert.equal(progress.length,5);
+  assert.deepEqual(progress.at(-1),[5,5]);
   assert.deepEqual(seen,documentIds);
 });
 
@@ -79,7 +79,8 @@ test('After a disconnect resume only frozen files, decline replay on ambiguous s
   const packet=selectedPacket(rows,new Set());
   const documentIds=packet.files.map(f=>f.id);
   assert.deepEqual(documentIds,['1','3','2']);
-  assert.equal(packet.parts,3);
+  assert.equal(packet.parts,1);
+  assert.equal(pickupParts(packet.files,2_900_000).length,3,'legacy frozen packet remains resumable');
   const progress={...review,status:'retry',sentParts:1,parts:3,documentIds};
   let calls=0;
   const client={functions:{invoke:async(name,{body})=>{

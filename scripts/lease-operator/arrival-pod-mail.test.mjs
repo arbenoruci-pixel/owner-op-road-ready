@@ -128,7 +128,11 @@ test('a complete 17-page-size file fits; oversized aggregate never sends a parti
   assert.equal((await f.run({documentIds:single})).status,'accepted');
   assert.match(f.messages[0].message.body.content,/Attached POD: Delivery 1\./);
   assert.ok(Buffer.byteLength(JSON.stringify(f.messages[0]))<=4*1024*1024);
-  for (const sizes of [[3*1024*1024],[1700000,1500000]]) {
+  const grouped=fixture({contents:[Buffer.alloc(2_800_000,65),Buffer.alloc(2_800_000,66)],alter:docs=>docs.forEach(doc=>doc.name='same-name.pdf')});
+  assert.equal((await grouped.run()).status,'accepted');
+  assert.equal(grouped.messages.length,1);
+  assert.equal(new Set(grouped.messages[0].message.attachments.map(a=>a.name)).size,2);
+  for (const sizes of [[18_000_001],[9_000_000,9_000_001]]) {
     const big = fixture({contents:sizes.map(size=>Buffer.alloc(size,65))});
     assert.equal((await big.run({documentIds:action.documentIds.slice(0,sizes.length)})).status,'attachment_limit');
     assert.deepEqual(big.marks,['retry']);

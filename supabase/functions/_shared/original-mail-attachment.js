@@ -47,7 +47,8 @@ export async function originalMailAttachment(job, loadId, documentId, cap, title
     encoded = btoa(binary.join(''));
   } else if (job.backend === 'database' && typeof job.bytes==='string' && job.bytes.length===4*Math.ceil(job.size/3)) {
     encoded = job.bytes;
-    bytes = Uint8Array.from(atob(encoded), c=>c.charCodeAt(0));
+    if(typeof Uint8Array.fromBase64==='function')bytes=Uint8Array.fromBase64(encoded);
+    else{const raw=atob(encoded);bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);}
   } else throw Error('Original unavailable');
   if (bytes.length!==job.size) throw Error('Incomplete original');
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));

@@ -78,7 +78,7 @@ begin
     begin perform public.rr_claim_arrival_pod_mail(driver,l.id,k,array[denied],broker,at_time); assert false,'Unrelated, private, future, or unbound attachment';
       exception when insufficient_privilege then null; end;
   end loop;
-  denied:=pg_temp.mail_fixture_pod(l,'B','pod',true,3145728);
+  denied:=pg_temp.mail_fixture_pod(l,'B','pod',true,18000000);
   assert public.rr_claim_arrival_pod_mail(driver,l.id,k,array[denied,current_id],broker,at_time)->>'status'='attachment_limit';
 
   rejected:=pg_temp.mail_fixture_pod(l,'A');

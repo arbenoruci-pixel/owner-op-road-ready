@@ -101,11 +101,11 @@ test('carrier driver receives one office copy, broker clearance is requested onl
   assert.doesNotMatch(pickupPacketMessage('#A\r\nB\u202E',false).subject,/[\r\n\u202E]|##/);
 });
 
-test('maximum raw size fits a single Graph write and excess bytes never trigger a partial send',async()=>{
+test('maximum raw size fits the verified domain envelope and excess bytes never trigger a partial send',async()=>{
   const bol = file('bol',Buffer.alloc(pickupMailMaxBytes-1,65));
   const f = fixture({files:[bol,file('cargo',Buffer.alloc(1))]});
   assert.equal((await f.run()).status,'accepted');
-  assert.ok(Buffer.byteLength(JSON.stringify(f.sent[0]))<4_000_000);
+  assert.ok(Buffer.byteLength(JSON.stringify(f.sent[0]))<24_500_000);
   const tooBig = fixture({files:[bol,file('cargo',Buffer.alloc(2))]});
   assert.match((await tooBig.run()).reason,/size limit/);
   assert.deepEqual(tooBig.phases,['retry']);
@@ -187,12 +187,16 @@ test('the full ID list may exceed 4 KiB, and multi-megabyte packets are bounded 
   assert.equal((await many.run()).status,'continue');
   assert.equal(many.sent[0].message.attachments.length,25);
   const files = [file('bol',Buffer.alloc(2_000_000,65)),file('cargo',Buffer.alloc(2_000_000,66))];
+  const combined=fixture({files});
+  assert.equal((await combined.run()).status,'accepted');
+  assert.equal(combined.sent.length,1);assert.equal(combined.sent[0].message.attachments.length,2);
+  // Previously claimed smaller multipart boundaries remain valid.
   for (const part of [1,2]) {
     const f = multipart(files,part-1,part,part,2);
     assert.equal((await f.run()).status,part===1?'continue':'accepted');
     assert.equal(f.sent.length,1);
     assert.equal(f.sent[0].message.attachments[0].contentBytes,files[part-1].bytes);
-    assert.ok(Buffer.byteLength(JSON.stringify(f.sent[0]))<4_000_000);
+    assert.ok(Buffer.byteLength(JSON.stringify(f.sent[0]))<24_500_000);
   }
 });
 

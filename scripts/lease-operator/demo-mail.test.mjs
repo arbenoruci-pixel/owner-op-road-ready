@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {handleDemoMail} from '../../supabase/functions/rr-demo-mail/worker.js';
 import {portal,project} from '../../supabase/functions/_shared/operator-outlook.js';
-import {pickupMailMaxBytes,pickupMailMaxFiles,pickupPacketMessage} from '../../supabase/functions/rr-pickup-packet/message.js';
+import {pickupMailMaxFiles,pickupPacketMessage} from '../../supabase/functions/rr-pickup-packet/message.js';
 import {domainGrant,resendUrl,legacyRecord,providerReply} from './narta-test-adapter.mjs';
 
 const owner='adfe5868-3256-4fc4-80a3-27acb7c77404';
@@ -142,7 +142,7 @@ test('demo rejects extra fields, injected recipients, wrong stop types, noncanon
 test('demo allows the full per-part transport budget and rejects over-budget requests without a partial send',async()=>{
   const f=fixture();
   const file=size=>{const raw=Buffer.alloc(size);raw.write('%PDF-1.7');return {...pdf('pod'),base64:raw.toString('base64')};};
-  const max=pickupMailMaxFiles;
+  const max=pickupMailMaxFiles,pickupMailMaxBytes=2_900_000;
   assert.equal((await f.run({...pod,files:[file(pickupMailMaxBytes)]})).status,'accepted');
   assert.equal((await f.run({...pod,files:Array(max).fill(pdf('pod'))})).status,'accepted');
   assert.equal((await f.run({...pod,files:[file(pickupMailMaxBytes),pdf('pod')]})).http,400);

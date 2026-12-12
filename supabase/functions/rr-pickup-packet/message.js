@@ -1,7 +1,7 @@
 // Kept independent from credentials and server code for the driver's exact preview.
 export const pickupOffice = 'nartaexpress@hotmail.com';
-// Transport budgets per Graph request, never limits on a driver's pickup.
-export const pickupMailMaxBytes = 2_900_000;
+// Per-message receiving budget including room for base64 and MIME overhead.
+export const pickupMailMaxBytes = 18_000_000;
 export const pickupMailMaxFiles = 25;
 
 export function pickupPacketMessage(loadNumber, awaitBrokerOk, part=1, parts=1) {

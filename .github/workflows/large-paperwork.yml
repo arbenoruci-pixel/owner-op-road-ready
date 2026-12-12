@@ -1,0 +1,39 @@
+name: RoadReady large paperwork and safe retention
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/operator/**'
+      - 'supabase/functions/**'
+      - 'supabase/migrations/*large_operational_email_packets.sql'
+      - 'scripts/lease-operator/**'
+      - '.github/workflows/large-paperwork.yml'
+permissions:
+  contents: read
+jobs:
+  paperwork:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Larger verified packets, exact old receipts and safe cache cleanup
+        run: |
+          node --test \
+            scripts/lease-operator/pickup-wizard.test.mjs \
+            scripts/lease-operator/pickup-packet-mail.test.mjs \
+            scripts/lease-operator/arrival-pod-mail.test.mjs \
+            scripts/lease-operator/delivery-resilience.test.mjs \
+            scripts/lease-operator/delivery-one-tap.test.mjs \
+            scripts/lease-operator/stop-wizard.test.mjs \
+            scripts/lease-operator/operator-workflow-documents.test.mjs \
+            scripts/lease-operator/operator-workflow-retention.test.mjs \
+            scripts/lease-operator/pending-stop-documents.test.mjs \
+            scripts/lease-operator/narta-domain-mail.test.mjs \
+            scripts/lease-operator/demo-mail.test.mjs

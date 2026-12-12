@@ -8,7 +8,7 @@ const DAY=24*60*60*1000;
 
 // Pure selection keeps the retention policy reviewable. Pending work and
 // currently used originals are exempt even when they exceed the cache budget.
-export function confirmedOriginalsToPrune(rows,{eligibleLoadIds=[],protectedLoadIds=[],now=Date.now(),maxFiles=100,maxBytes=128*1024*1024,retentionMs=30*DAY,minAgeMs=DAY}={}){
+export function confirmedOriginalsToPrune(rows,{eligibleLoadIds=[],protectedLoadIds=[],now=Date.now(),maxFiles=100,maxBytes=128*1024*1024,retentionMs=30*DAY,minAgeMs=DAY,purgeCompletedBol=false}={}){
   const eligible=new Set(eligibleLoadIds),protectedLoads=new Set(protectedLoadIds);
   const lastUse=row=>Math.max(Number(row.createdAt)||0,Number(row.syncedAt)||0,Number(row.lastUsedAt)||0);
   const bytes=row=>(Number(row.byteSize)||0)+(Number(row.originalByteSize)||0);
@@ -17,7 +17,11 @@ export function confirmedOriginalsToPrune(rows,{eligibleLoadIds=[],protectedLoad
   let count=0,total=0;
   return acknowledged.filter(row=>{
     count++;total+=bytes(row);
-    if(!eligible.has(row.loadId)||protectedLoads.has(row.loadId)||now-lastUse(row)<minAgeMs)return false;
+    if(!eligible.has(row.loadId)||protectedLoads.has(row.loadId))return false;
+    // Release only the synchronized BOL recovery copy. Keep the server
+    // original for audit, billing and proof of pickup.
+    if(purgeCompletedBol&&row.category==='bol'&&row.serverDocument?.kind==='bol')return true;
+    if(now-lastUse(row)<minAgeMs)return false;
     return count>maxFiles||total>maxBytes||now-lastUse(row)>retentionMs;
   });
 }

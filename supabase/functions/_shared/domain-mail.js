@@ -47,6 +47,9 @@ export function nartaEnvelope(input){
  }
  const files=m.attachments||[];
  if(!Array.isArray(files)||files.length>30)throw Error('too_many_attachments');
+ const paperwork=!!(safeHeaders?.['X-RoadReady-Pickup-Reference']||
+   safeHeaders?.['X-RoadReady-Delivery-Review-Reference']||safeHeaders?.['X-RoadReady-Arrival-Reference']);
+ const encodedLimit=paperwork?24_100_000:19*1024*1024;
  let total=0;
  const attachments=files.map(f=>{
    if(!f||typeof f.name!=='string'||!f.name.trim()||f.name.length>180||/[\\/\x00-\x1f]/.test(f.name)||
@@ -54,7 +57,7 @@ export function nartaEnvelope(input){
       f.contentBytes.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(f.contentBytes))
      throw Error('invalid_attachment');
    total+=f.contentBytes.length;
-   if(total>19*1024*1024)throw Error('packet_too_large');
+   if(total>encodedLimit)throw Error('packet_too_large');
    return {filename:f.name,content:f.contentBytes};
  });
  if(new Set(attachments.map(f=>f.filename)).size!==attachments.length)throw Error('duplicate_filename');

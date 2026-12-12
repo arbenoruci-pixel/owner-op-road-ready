@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {deliveryPacket,deliveryPacketStatus,submitDeliveryPacket,deliveryMailMaxBytes,deliveryReviewKey} from '../../app/operator/deliveryWizard.js';
-import {sendReservedPod} from '../../app/operator/podUpload.js';
+import {sendReservedPod,confirmedAssignedPod} from '../../app/operator/podUpload.js';
 
 const file=(id,byte_size=10)=>({id,file_name:id+'.pdf',byte_size});
 
@@ -25,7 +25,7 @@ test('delivery packet partitions one immutable review into disjoint size-safe gr
 });
 
 test('status inspection never sends and reports the remaining part after acceptance',async()=>{
-  const files=[file('a',2*1024*1024),file('b',2*1024*1024)];
+  const files=[file('a',10*1024*1024),file('b',10*1024*1024)];
   const calls=[];
   const result=await deliveryPacketStatus(files,async(group,statusOnly)=>{
     calls.push([group.map(row=>row.id),statusOnly]);return group[0].id==='a'?'accepted':'ready';
@@ -35,7 +35,7 @@ test('status inspection never sends and reports the remaining part after accepta
 });
 
 test('resuming a delivery checks each exact group and submits only confirmed unsent groups',async()=>{
-  const files=[file('a',2*1024*1024),file('b',2*1024*1024)];
+  const files=[file('a',10*1024*1024),file('b',10*1024*1024)];
   const calls=[],progress=[];
   const result=await submitDeliveryPacket(files,async(group,statusOnly)=>{
     calls.push([group.map(row=>row.id),statusOnly]);
@@ -56,7 +56,7 @@ test('a lost send response reconciles acceptance without a duplicate submission'
 });
 
 test('unknown or overlapping email results stop the packet without sending another group',async()=>{
-  const files=[file('a',2*1024*1024),file('b',2*1024*1024)];
+  const files=[file('a',10*1024*1024),file('b',10*1024*1024)];
   for(const status of ['unknown','review','sending','stale']){
     const calls=[];
     const result=await submitDeliveryPacket(files,async(group,statusOnly)=>{
@@ -67,7 +67,7 @@ test('unknown or overlapping email results stop the packet without sending anoth
 });
 
 test('partial packet rejection retains acknowledged parts and does not silently complete',async()=>{
-  const files=[file('a',2*1024*1024),file('b',2*1024*1024)];
+  const files=[file('a',10*1024*1024),file('b',10*1024*1024)];
   const result=await submitDeliveryPacket(files,async(group,statusOnly)=>{
     if(group[0].id==='a')return 'accepted';
     return statusOnly?'ready':'retry';
@@ -91,4 +91,20 @@ test('a failed replacement-ID persistence prevents the new POD submission',async
   const row={id:'old',onRequestIdChanged:async()=>{throw Error('Phone storage full');}};
   await assert.rejects(sendReservedPod(row,async()=>{calls++;throw Error('pod_upload_expired');}),/storage full/);
   assert.equal(calls,1);assert.equal(row.id,'old');
+});
+
+test('new POD packets group large multi-page attachments, old packet version stays frozen',()=>{
+  const files=Array.from({length:6},(_,i)=>file('part'+i,2_900_000));
+  assert.equal(deliveryPacket(files).groups.length,1);
+  assert.equal(deliveryPacket(files,1).groups.length,6);
+  assert.equal(deliveryPacket([...files,file('extra',2_900_000)]).groups.length,2);
+});
+test('the stop-scoped POD receipt remains operationally valid while its billing rate awaits review',()=>{
+  const receipt={documentId:'pod',loadId:'load',stopKey:'delivery',review_status:'PENDING',orphan:true,verified_for_billing:false};
+  assert.equal(confirmedAssignedPod(receipt,'load','delivery'),'POD received');
+  assert.equal(receipt.verified_for_billing,false);
+  assert.throws(()=>confirmedAssignedPod(receipt,'other','delivery'));
+  assert.throws(()=>confirmedAssignedPod(receipt,'load','other'));
+  assert.throws(()=>confirmedAssignedPod({...receipt,stopKey:undefined},'load','delivery'));
+  assert.throws(()=>confirmedAssignedPod({...receipt,review_status:'REJECTED'},'load','delivery'));
 });

@@ -2,7 +2,7 @@ import {getOperatorWorkflowQueue} from './operatorWorkflowQueue.js';
 import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocumentLocallyReady} from './pendingStopDocuments.js';
 import {sha256} from './driverRecordUpload.js';
 import {filePickupAttachment} from './pickupBol.js';
-import {uploadAssignedPod,confirmedPodMessage} from './podUpload.js';
+import {uploadAssignedPod,confirmedAssignedPod} from './podUpload.js';
 import {pickupMailStatus,submitPickup} from './pickupWizard.js';
 import {submitDeliveryPacket} from './deliveryWizard.js';
 import {reviewMailRequest} from './stopDocumentReview.js';
@@ -165,7 +165,7 @@ export async function queueStopMail(client,{load,stop,purpose,files,review={},re
   }
   await queue.enqueue({kind:'send',loadId:load.id,stopKey:stop.key,
     dedupeKey:JSON.stringify(['send',load.id,stop.key,purpose]),
-    payload:{purpose,recipient,cc:cc||'',files:manifest,review:{...review,documentIds:undefined},
+    payload:{purpose,recipient,cc:cc||'',files:manifest,mailPacketVersion:2,review:{...review,documentIds:undefined},
       stop:{key:stop.key,kind:stop.kind,terminalRules:stop.terminalRules||{}},loadNumber:load.load_number},
     dependencies:manifest.map(file=>file.documentRequestId).filter(Boolean)});
   return queuedStopMail(client,load.id,stop.key,purpose);
@@ -218,9 +218,8 @@ export function installOperatorDocumentExecutors(queue,{client,requestApi}) {
     const reservation={...row,id:row.serverDocument?.reservationId||id,
       onRequestIdChanged:async(next)=>{await requireCurrent(context);await stopDocumentStore.put(scope,{...row,serverDocument:{reservationId:next}});}};
     const result=await uploadAssignedPod(async(...args)=>{await requireCurrent(context);return requestApi(...args);},client,reservation,scope.loadId,scope.stopKey);
-    confirmedPodMessage(result,scope.loadId);
-    if(result.stopKey!==scope.stopKey || result.orphan || !['PENDING','APPROVED','ALREADY_FILED'].includes(result.review_status))
-      throw reviewError('The POD was not acknowledged for this delivery. Review the saved original.');
+    try{confirmedAssignedPod(result,scope.loadId,scope.stopKey);}
+    catch{throw reviewError('The POD was not acknowledged for this delivery. Review the saved original.');}
     return {id:result.documentId,load_id:scope.loadId,kind:'pod',attachment_kind:'pod',file_name:row.file.name,
       mime_type:row.file.type,byte_size:row.file.size,sha256:row.sha256,is_ready:true,operator_visible:true};
   },{confirmed:async(operation,result,context)=>{
@@ -262,7 +261,7 @@ export function installOperatorDocumentExecutors(queue,{client,requestApi}) {
     }
     if(body.purpose!=='delivery')throw reviewError('Unknown saved email purpose.');
     const receipt=await submitDeliveryPacket(files,(group,statusOnly)=>reviewMailRequest({client:sendingClient,loadId:operation.loadId,
-      stop:body.stop,recipient:body.recipient,files:group.map(file=>({id:file.id,stopKey:operation.stopKey})),statusOnly}));
+      stop:body.stop,recipient:body.recipient,files:group.map(file=>({id:file.id,stopKey:operation.stopKey})),statusOnly}),undefined,body.mailPacketVersion===2?2:1);
     if(receipt.status!=='accepted') {
       if(['review','stale','unavailable','attachment_limit'].includes(receipt.status))throw reviewError('The delivery email needs review before it can be submitted.');
       throw Error('Waiting for the delivery email acknowledgement.');

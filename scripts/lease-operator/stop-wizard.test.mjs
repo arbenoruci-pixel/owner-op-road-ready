@@ -11,8 +11,8 @@ test('A delivery reload keeps the exact reviewed IDs and excluded page, without 
   try{
     const included='00000000-0000-4000-8000-000000000001',excluded='00000000-0000-4000-8000-000000000002';
     assert.equal(rememberDelivery('fixture',new Set([excluded]),[included]),true);
-    assert.deepEqual(deliveryDraft('fixture'),{version:1,excluded:[excluded],reviewed:[included]});
-    assert.deepEqual(Object.keys(JSON.parse(values.get('fixture'))).sort(),['excluded','reviewed','version']);
+    assert.deepEqual(deliveryDraft('fixture'),{version:1,excluded:[excluded],reviewed:[included],packetVersion:2});
+    assert.deepEqual(Object.keys(JSON.parse(values.get('fixture'))).sort(),['excluded','packetVersion','reviewed','version']);
     values.set('fixture',JSON.stringify({version:1,excluded:[],reviewed:['not-a-document']}));
     assert.equal(deliveryDraft('fixture').reviewed,null);
     globalThis.localStorage.setItem=()=>{throw Error('Storage unavailable');};
