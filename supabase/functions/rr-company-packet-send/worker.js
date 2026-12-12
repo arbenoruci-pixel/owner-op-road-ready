@@ -1,5 +1,6 @@
 import {PDFDocument} from 'pdf-lib';
 import {officeAccessToken,portal,project,rpc} from '../_shared/operator-outlook.js';
+import {outgoingMailMode} from '../_shared/operator-mail-delivery.js';
 import {boundedBytes} from '../_shared/original-mail-attachment.js';
 
 const owner='adfe5868-3256-4fc4-80a3-27acb7c77404';
@@ -106,6 +107,10 @@ export async function handlePacketSend(req,deps){
     if(!validManifest(v)||!await validatePdf(v))return result('invalid',400);
   }catch{return result('invalid',400);}
 
+  // Draft-first is the default for consumer Hotmail. Legacy clients can
+  // continue through their existing on-failure draft recovery path ('retry'),
+  // but no direct Graph submission is made and no invoice is recorded.
+  if(outgoingMailMode(deps.getEnv('RR_MAIL_MODE'))==='drafts')return result('retry');
   const call=(name,body)=>rpc(name,body,deps);
   const {loadId,pdf,approved,...packet}=v;
   let job;
