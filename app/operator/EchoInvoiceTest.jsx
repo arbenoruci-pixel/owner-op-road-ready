@@ -35,7 +35,7 @@ export default function EchoInvoiceTest({client,load,draft,ratecon,documents}){
     if(!source)throw Error('Reopen the RateCon.');
     const file=await stampRateSignature(source.file,stamp,{pageCount});
     setSignature({stamp,pageCount,hash:source.hash,revision:source.revision,file});
-    setEditingSignature(null);setRatePreview({...source,file});
+    setEditingSignature(null);setRatePreview({...source,original:source.file,file});
   }
   if(!isEchoInvoicePreview(load,draft.officeBilling))return null;
   const pods=(draft.deliveries?.covered||[]).map(stop=>documents.find(d=>d.id===stop.document_id)).filter(Boolean);
