@@ -22,7 +22,7 @@ function fixture(opts={}) {
   const job = {...input,jobId:crypto.randomUUID(),claim:crypto.randomUUID(),status:'preparing',
     files:files.slice().reverse(),source:'app',...opts.job};
   const sent = [], phases = [], claims = [];
-  const deps = {getEnv:name=>name==='SUPABASE_URL'?project:'fixture',async request(url,init) {
+  const deps = {getEnv:name=>name==='SUPABASE_URL'?project:name==='RR_MAIL_MODE'?'verified_graph_delivery':'fixture',async request(url,init) {
     if (url === project+'/auth/v1/user') {
       assert.equal(init.headers.Authorization,'Bearer driver-session');
       return Response.json({id:actor},{status:opts.auth || 200});

@@ -24,11 +24,12 @@ import ui from './pickupWizard.module.css';
 import filesUI from './pickupWizardFiles.module.css';
 
 const fields='id,load_id,kind,file_name,mime_type,byte_size,sha256,chunk_count,storage_backend,storage_path,is_ready,operator_visible';
-const waiting=status=>['checking','unknown','review','preparing','sending'].includes(status);
+const waiting=status=>['checking','unknown','draft_ready','review','preparing','sending'].includes(status);
 const messages={
   checking:'Checking the broker email and saved POD…',
   ready:'The reviewed files are ready to send.',
   accepted:'Outlook accepted the email for sending. Broker receipt is unconfirmed.',
+  draft_ready:'Unsent Hotmail draft saved. Office must press Send. Broker receipt is unconfirmed.',
   queued:'Delivery and reviewed files saved. Email submission will update automatically.',
   manual:'POD marked sent by the driver. Email provider submission is not verified.',
   retry:'Email was not submitted. Your POD is saved. Retry the email below.',
@@ -98,7 +99,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const queued=status==='queued';
   const acknowledged=accepted || status==='manual';
   const mailSaved=acknowledged || queued;
-  const mailLocked=!!reviewedIds || ['unknown','review','preparing','sending','accepted','manual','queued'].includes(status);
+  const mailLocked=!!reviewedIds || ['unknown','draft_ready','review','preparing','sending','accepted','manual','queued'].includes(status);
   const needsClearance=!!stop.terminalRules?.awaitBrokerOk && !progress.brokerOkAt && !done;
   refreshBlocked.current=!!(busy || checkingDocument || uploading || staging || Scanner || preview || restoring || confirm);
   const refresh=useCallback((notifyParent=true)=>{
@@ -283,7 +284,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
         // it was submitted or blindly send a duplicate after a lost response.
         await finish(false,true);
       }else{
-        throw Error('POD is saved. The broker email needs office review before this stop can be completed. No duplicate email was sent.');
+        throw Error('POD is saved. The broker email needs office review in Hotmail Drafts before this stop can be completed. No duplicate email was sent.');
       }
     });
   }
@@ -537,6 +538,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       </>}
       {step===4 && <>
         <h4>Finish delivery</h4>
+        {status==='draft_ready'&&<small role="status">Draft saved in Narta Hotmail. Office must press Send. MyLoad has not emailed the broker.</small>}
         <strong>{oneTap.chosen.length} saved POD {oneTap.chosen.length===1?'file':'files'} · {recipient || 'Broker email missing'}</strong>
         {needsClearance && (mailSaved || emailWaived) ? <>
           <p>Broker clearance is required before leaving this stop.</p>
@@ -550,7 +552,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
             await verifyRecoveryComplete();setEmailWaived(true);setConfirm('');
             if(!needsClearance)await finish(false,true);
           }),!!scanDraftCount || fileState!=='ready' || !oneTap.chosen.length)}
-        </> : primary(needsClearance?'Send POD & continue':'Send POD & Finish Delivery',sendAndFinish,
+        </> : primary(needsClearance?'Prepare POD email & continue':'Prepare POD email & finish delivery',sendAndFinish,
           !!scanDraftCount || fileState!=='ready' || !oneTap.chosen.length || !recipient || !!oneTapPacket.issue)}
         <details className={filesUI.files}>
           <summary>Details or fix a problem</summary>

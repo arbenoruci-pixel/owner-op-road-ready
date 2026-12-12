@@ -94,6 +94,24 @@ test('observed Exchange text and HTML diagnostics yield the exact folded origina
   ])assert.equal(parseInvoiceNdr(edited,number),null);
 });
 
+test('Graph NDR and Sent Items may omit From while Sender must match the trusted account',async()=>{
+  const missing={...ndr};delete missing.from;
+  assert.equal(parseInvoiceNdr(missing,number)?.originalMessageId,originalId);
+  assert.equal(parseInvoiceNdr({...ndr,from:null},number)?.originalMessageId,originalId);
+  assert.equal(parseInvoiceNdr({...missing,sender:who('attacker@example.invalid')},number),null);
+  const f=fixture({ndrs:[missing],sent:{from:null}});
+  const proof=await verifyInvoiceBounce(job,missing,'token',f.deps);
+  assert.equal(proof?.originalMessageId,originalId);
+  assert.equal((await handleInvoiceBounces(request(),f.deps)).status,204);
+  assert.equal(f.records.length,1);
+  assert.equal(f.created,1);
+  assert.equal(f.finishes.at(-1)?.p_outcome,'ready');
+  const adversarial=fixture({ndrs:[{...missing,sender:who('attacker@example.invalid')}],sent:{from:null}});
+  await handleInvoiceBounces(request(),adversarial.deps);
+  assert.equal(adversarial.records.length,0);
+  assert.equal(adversarial.created,0);
+});
+
 test('rendered Markdown labeled HTML preserves bracketed Message-ID and four-space original headers',async()=>{
   const marker='Original message headers:\r\n',split=text.indexOf(marker)+marker.length;
   const rendered=(text.slice(0,split)+text.slice(split).split('\r\n').map(line=>'    '+line).join('\r\n'))
@@ -126,7 +144,7 @@ test('unique Sent message, exact recipient, accepted time and original PDF bytes
 test('wrong recipient, another send time, duplicate Sent match, changed attachment and provider edits never match',async()=>{
   for(const options of [
     {sent:{toRecipients:[who('wrong@example.invalid')]}},{sent:{sentDateTime:new Date(Date.now()-3600000).toISOString()}},
-    {sent:{from:who('wrong@example.invalid')}},{sent:{isDraft:true}},{sentMatches:[sent,sent]},
+    {sent:{from:who('wrong@example.invalid')}},{sent:{sender:who('wrong@example.invalid')}},{sent:{isDraft:true}},{sentMatches:[sent,sent]},
     {wrongBytes:true},{changed:true},{attachments:[attachment,{...attachment,id:'extra'}]},
   ]){
     const f=fixture(options);assert.equal(await verifyInvoiceBounce(job,ndr,'token',f.deps),null);assert.equal(f.posts.length,0);

@@ -64,7 +64,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
   const [viewing,setViewing]=useState(null),[viewed,setViewed]=useState(false),[reviewed,setReviewed]=useState(false);
   const [busy,setBusy]=useState(false),[shared,setShared]=useState(false),[downloaded,setDownloaded]=useState(false);
   const [mobile,setMobile]=useState(false);
-  const [manual,setManual]=useState(false),[shareFailed,setShareFailed]=useState(false);
+  const [manual,setManual]=useState(true),[shareFailed,setShareFailed]=useState(false);
   const [selectedIds,setSelectedIds]=useState([]),[attachmentViewing,setAttachmentViewing]=useState(null);
   const [emailDraft,setEmailDraft]=useState(null),[draftBusy,setDraftBusy]=useState(false);
   const [manualCheck,setManualCheck]=useState('idle'),[checkError,setCheckError]=useState(''),[checkAttempt,recheck]=useState(0);
@@ -330,7 +330,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
 
   return <section className={css.packet} aria-label="Invoice packet" data-operator-update-pending={busy||undefined}>
     <strong role="status">{outcome==='retry'?(draftReady?'Draft · ready to resend':
-      draftBusy?'Sending failed · preparing draft':'Sending failed · prepare draft'):'Invoice ready'}</strong>
+      draftBusy?'Preparing draft recovery':'Prepare draft recovery'):'Invoice ready · save in Hotmail Drafts'}</strong>
     <div className={css.heading}><strong>{packet.number}</strong><strong>{usd(packet.totalCents)}</strong></div>
     <div className={css.line}><span>Freight</span><b>{usd(charges.freightCents)}</b></div>
     {!charges.receipts.length&&<small>No lumper receipt included. Use Edit charges to add one.</small>}
@@ -371,20 +371,11 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
       <small>Check for a receipt before marking the invoice. Use only one submission method.</small>
       <button type="button" onClick={()=>{setMobile(false);setNotice('Check FirstLine before submitting this invoice.');}}>I haven’t submitted it · Go back</button>
     </div>}
-    {!shared&&!mobile&&<button type="button" className={css.main} disabled={busy} onClick={openEmailOptions}>Email it myself</button>}
-    {!shared&&!mobile&&owner&&outcome!=='retry'&&(confirm&&direct?<div className={css.confirm} ref={decision}>
-      <b>Send {usd(packet.totalCents)} to FirstLine?</b>
-      <small>From nartaexpress@hotmail.com to {packet.recipient}. Check Hotmail Sent Items and your inbox for a FirstLine receipt or an Undeliverable notice before sending again.</small>
-      <button type="button" className={css.main} disabled={!allowed||!viewed} onClick={submit}>{busy?'Submitting…':'Confirm send'}</button>
-      <button type="button" disabled={!allowed||!viewed} onClick={saveForMobile}>Save PDF for FirstLine Mobile</button>
-      <small>Use FirstLine Mobile to submit without email. Choose only one method.</small>
-      <button type="button" disabled={busy} onClick={()=>setConfirm(false)}>Cancel</button>
-    </div>:<>
-      {!direct?<small>The full PDF exceeds 2.75 MB. Send to FirstLine prepares a smaller copy for your review.</small>:
-        !viewed&&<small>Review the PDF before you confirm sending.</small>}
-      {optimizing?<button type="button" onClick={()=>optimization.current?.abort()}>Optimizing… Cancel</button>:
-        <button className={css.main} type="button" disabled={busy} onClick={reviewForSend}>Send to FirstLine</button>}
-    </>)}
+    {!shared&&!mobile&&!manual&&<button type="button" className={css.main} disabled={busy} onClick={openEmailOptions}>Prepare Hotmail draft</button>}
+    {!shared&&!mobile&&owner&&<p className={css.safetyNote} role="status">
+      Hotmail safety mode is active. Your reviewed invoice and original attachments are saved in Outlook Drafts.
+      You inspect them and press Send in Outlook. MyLoad will not send a duplicate invoice automatically.
+    </p>}
     {manual&&!shared&&!mobile&&<section className={css.confirm} ref={emailPanel} aria-label="Email invoice yourself">
       <b>Prepare your invoice email</b>
       <small>{chosen.length} selected attachments · You review and press Send in Outlook.</small>

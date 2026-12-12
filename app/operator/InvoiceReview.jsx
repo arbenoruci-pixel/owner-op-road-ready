@@ -11,7 +11,7 @@ import FirstLineDelivery,{deliveryTone} from './FirstLineDelivery.jsx';
 import InvoiceWizard,{RateEvidence} from './InvoiceWizard.jsx';
 import SavedInvoiceActions from './SavedInvoiceActions.jsx';
 import {invoiceReview,withOfficeBilling} from './officeInvoices.js';
-import {invoiceSteps,invoiceDay,completedDeliveryDay,finalProofsMatch,oneTapInvoiceReady} from './invoiceSteps.js';
+import {invoiceSteps,invoiceDay,completedDeliveryDay,finalProofsMatch,oneTapInvoiceReady,batchPodApprovalPlan} from './invoiceSteps.js';
 import css from './invoiceReview.module.css';
 
 const detailFields='id,operator_id,status,gross_cents,broker_name,load_number,billing_channel,load_type,actual_delivery_date,final_pod_id,pickup_address,delivery_address,cancelled_at';
@@ -126,7 +126,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
       const viewer=preview||originalOnly?{file:original}:await companyDocument(client,{id,kind:isRate?'ratecon':'pod'},original);
       setFile({...viewer,shownId:id});
       select(id);
-      if(!viewer.corrected)setSeen(old=>new Set([...old,isRate?id+'|'+doc.sha256:id]));
+      if(!viewer.corrected)setSeen(old=>new Set([...old,isRate?id+'|'+doc.sha256:id,...(!isRate?[id+'|'+doc.sha256]:[])]));
     }catch(cause){setError(cause.message||'Could not open this file.');}
     finally{lock.current=false;setBusy(false);}
   }
@@ -152,7 +152,9 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     ]);
     const fresh=rows[0];
     const expected=[...(draft.deliveries?.covered||[])];
-    if(approval.id)expected.push({delivery:approval.delivery,document_id:approval.id});
+    for(const item of (Array.isArray(approval)?approval:[approval])){
+      if(item?.id)expected.push({delivery:item.delivery,document_id:item.id});
+    }
     if(!sameSource(now)||rows.length!==1||fresh.load_id!==load.id||fresh.draft_id!==draft.draft_id||
       fresh.gross_cents!==load.gross_cents||fresh.load_number!==load.load_number||fresh.broker_name!==load.broker_name||
       fresh.status!=='pending_review'||fresh.officeBilling?.status!=='none'||!fresh.officeBilling.can_edit||
@@ -185,6 +187,9 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
   const completeWithRate=needsRate&&proofsReady&&suggestedDay&&suggestedDay<=maxDay;
   const completeWithPod=work&&ratecon&&oneTapInvoiceReady(model,suggestedDay)&&suggestedDay<=maxDay;
   const oneTapPod=completeWithPod?model.nextFile:null;
+  const batchPlan=work&&ratecon&&!duplicateRates&&onOpenOriginal?
+    batchPodApprovalPlan(model,suggestedDay):[];
+  const batchReviewed=batchPlan.length>=2&&batchPlan.every(doc=>seen.has(doc.id+'|'+doc.sha256));
   function deliveryField(combined){
     return <div className={css.finish}>
       <label>Actual delivery date<input ref={dateField} type="date" required max={maxDay} value={date} disabled={busy} onChange={e=>setDate(e.target.value)}/></label>
@@ -210,6 +215,65 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
         p_sha256:doc.sha256,p_delivery:1,p_total:1,p_previous_document_id:null});
       if(linked!==true)throw Error('The POD approval was not confirmed. Refresh this load and check the original.');
     },{delivery:1,id:doc.document_id},'Signed POD approved. Delivery confirmed. Invoice ready to prepare.');
+  }
+  // A batch is one explicit owner action. The existing per-POD RPC still
+  // commits each approval separately; every step is re-read before the next.
+  // Any partial success is reported and no invoice finalization is attempted.
+  async function checkBatchSnapshot(approved){
+    const [now,items]=await Promise.all([
+      sourceData(client,draft.load_id,draft.operatorId),
+      rpc(client,'rr_lease_pod_invoice_drafts',{p_after_load_id:null,p_limit:1,p_load_id:draft.load_id})
+        .then(rows=>withOfficeBilling(client,rows)),
+    ]);
+    const fresh=items?.[0];
+    const covered=[...(draft.deliveries?.covered||[]),
+      ...approved.map(doc=>({delivery:doc.delivery,document_id:doc.id}))];
+    const pending=fresh?.notifications?.filter(doc=>doc.review_status==='PENDING'&&!doc.addendum)||[];
+    const nextModel=fresh?invoiceSteps(fresh,now.route):null;
+    if(!sameSource(now)||now.load.final_pod_id!==load.final_pod_id||
+      items.length!==1||fresh.load_id!==load.id||fresh.draft_id!==draft.draft_id||
+      fresh.status!=='pending_review'||fresh.officeBilling?.status!=='none'||
+      fresh.officeBilling?.revision!==draft.officeBilling?.revision||
+      !fresh.officeBilling?.can_edit||fresh.officeBilling?.source==='factoring'||
+      fresh.officeBilling?.invoice_number||fresh.invoice_number||
+      fresh.gross_cents!==load.gross_cents||fresh.broker_name!==load.broker_name||
+      fresh.load_number!==load.load_number||
+      completedDeliveryDay(now.route)!==suggestedDay||!nextModel?.validRoute||
+      nextModel.conflict||!nextModel.rate||!nextModel.finalNeeded||
+      fresh.deliveries?.covered?.length!==covered.length||
+      !covered.every(item=>fresh.deliveries.covered.some(c=>c.delivery===item.delivery&&c.document_id===item.document_id))||
+      pending.length!==batchPlan.length-approved.length)
+      throw Error('A load, POD or billing detail changed. Refresh and review before continuing.');
+    for(const doc of batchPlan.slice(approved.length)){
+      const original=now.documents.find(file=>file.id===doc.id&&file.kind==='pod'&&file.sha256===doc.sha256);
+      const linked=now.route.find(stop=>stop.kind==='delivery'&&stop.number===doc.delivery&&
+        stop.pods?.some(pod=>pod.id===doc.id));
+      if(!original||!linked||!pending.some(file=>file.document_id===doc.id&&file.sha256===doc.sha256))
+        throw Error('The signed POD or its delivery assignment changed. Reopen the original.');
+    }
+  }
+  async function approveBatchPods(){
+    if(lock.current||!work||batchPlan.length<2||!batchReviewed||file||
+      !date||date>maxDay||date!==suggestedDay)return;
+    lock.current=true;setBusy(true);setError('');
+    const approved=[];
+    try{
+      for(const doc of batchPlan){
+        await checkBatchSnapshot(approved);
+        const linked=await rpc(client,'rr_company_confirm_pod',{
+          p_load_id:load.id,p_document_id:doc.id,p_sha256:doc.sha256,
+          p_delivery:doc.delivery,p_total:total,p_previous_document_id:null,
+        });
+        if(linked!==true)throw Error('The POD approval was not confirmed.');
+        approved.push(doc);
+      }
+      await finishApproved(approved.map(doc=>({delivery:doc.delivery,id:doc.id})));
+      onRefresh(batchPlan.length+' signed PODs approved. Delivery confirmed. Invoice ready to prepare.');
+    }catch(cause){
+      if(approved.length)onRefresh(approved.length+' of '+batchPlan.length+
+        ' PODs approved. Invoice was not finalized or sent. Refresh and review the remaining documents. '+(cause.message||''));
+      else setError(cause.message||'Approval was not saved. Refresh and check the originals.');
+    }finally{lock.current=false;setBusy(false);}
   }
   const approvalDisabled=busy||!read||conflict||!(load?.gross_cents>0)||Boolean(completeWithRate&&(!date||date>maxDay));
   const reviewNext=work&&ratecon&&!duplicateRates&&rate&&model.nextFile&&onOpenOriginal;
@@ -276,6 +340,20 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
         disabled={approvalDisabled} onClick={approveRate}>{busy?'Saving…':'Approve rate con · '+usd(load.gross_cents)}</button>
     </>}
     {needsRate&&error&&<p role="alert">{error}</p>}
+    {batchPlan.length>=2&&<section className={css.batchApproval} aria-label="Approve checked PODs together">
+      <b>Approve {batchPlan.length} signed PODs together</b>
+      <p>Open and inspect each signed original below. One approval will then confirm the checked delivery proofs and prepare the invoice.</p>
+      {batchPlan.map(doc=><div key={doc.id}>
+        <span>{seen.has(doc.id+'|'+doc.sha256)?'✓':'○'} Delivery {doc.delivery}</span>
+        <small>{seen.has(doc.id+'|'+doc.sha256)?'Original checked':'Open the original below'}</small>
+      </div>)}
+      <label>Actual delivery date
+        <input type="date" value={date} max={maxDay} disabled={busy} onChange={event=>setDate(event.target.value)}/>
+      </label>
+      <button type="button" className={css.primary} disabled={busy||!batchReviewed||!date||date!==suggestedDay||date>maxDay}
+        onClick={approveBatchPods}>{busy?'Checking approvals…':'Approve '+batchPlan.length+' checked PODs & prepare invoice'}</button>
+      <small>Original files and existing invoices stay unchanged. No email is sent automatically.</small>
+    </section>}
     <div className={css.proofs}><b>{recorded?'Delivery files':'Signed PODs'}</b><small>{recorded?(draft.notifications||[]).length+((draft.notifications||[]).length===1?' file':' files'):
         total?verifiedCount+' of '+total+' verified':'Check delivery count'}</small></div>
     {!recorded&&total>0&&<div className={css.track} aria-hidden="true">{groups.filter(g=>g.delivery).map(g=><i key={g.delivery} data-ok={g.verified}/>)}</div>}
@@ -298,7 +376,9 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
             <span>{doc.addendum?'Correction':doc.review_status==='REJECTED'?'Rejected':open?'Reopen':'Open'} ›</span>
           </button>}
           {open&&<small className={css.filename}>{doc.file_name}</small>}
-          {work&&open&&pending&&(oneTapPod?.document_id===id
+          {work&&open&&pending&&(batchPlan.some(item=>item.id===id)
+            ? <small>{seen.has(id+'|'+doc.sha256)?'Original checked for grouped approval.':'Open the signed original to include this POD in grouped approval.'}</small>
+            : oneTapPod?.document_id===id
             ? <small>Approve the signed POD inside its preview. Reopen the file above to finish.</small>
             : !seen.has(id)?<button type="button" onClick={e=>show(e,doc,false,true)}>Check original before approval</button>:
             <FileDecision doc={doc} group={g} model={model} draft={draft} busy={busy} save={save} completion={completeWithPod&&deliveryField(true)}/>)}
@@ -321,12 +401,14 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
         <button type="button" disabled={approvalDisabled} onClick={approveRate}>
           {read?'Approve rate con · '+usd(load.gross_cents):'Reading rate…'}{completeWithRate&&date?' · '+date:''}
         </button>
-        :oneTapPod?.document_id===file.shownId&&work?
+        :(oneTapPod?.document_id===file.shownId||batchPlan.some(item=>item.id===file.shownId))&&work?
           file.corrected&&file.original?
             <button type="button" onClick={()=>{
-              setSeen(previous=>new Set([...previous,file.shownId]));
+              setSeen(previous=>new Set([...previous,file.shownId,...batchPlan.filter(item=>item.id===file.shownId).map(item=>item.id+'|'+item.sha256)]));
               setFile(previous=>({...previous,file:previous.original,corrected:false,source:null}));
             }}>Show signed original to approve</button>
+            :!file.corrected&&batchPlan.some(item=>item.id===file.shownId)?
+              <p>Signed original checked. Close this preview and review the remaining PODs in the batch.</p>
             :!file.corrected?<div className={css.viewerApproval}>
               <label>Actual delivery date
                 <input type="date" value={date} max={maxDay} onChange={event=>setDate(event.target.value)}/>

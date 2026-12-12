@@ -60,7 +60,11 @@ export function companyTripStatus(load,stops,{driver,...options}={}){
   if(load.load_type!=='FREIGHT')return state('review','Check load type');
   const {checked,proof,conflict,draft,files,hasReceipts}=evidence(load,stops,options);
   const openTerminal=checked.some(s=>s.terminalWorkflow&&!s.doneAt);
-  const delivered=['delivered','closed'].includes(load.status)&&!openTerminal;
+  // A saved final signed POD with an actual delivery date is authoritative
+  // for physical trip completion. An unfinished mail/terminal UI checklist
+  // remains independently reviewable; it cannot reopen delivered freight.
+  const confirmedDelivery=Boolean(load.actual_delivery_date&&load.final_pod_id&&proof&&!conflict);
+  const delivered=['delivered','closed'].includes(load.status)&&(!openTerminal||confirmedDelivery);
   // Raw receipt timestamps and rejected final documents cannot close a trip.
   const progress=driverLoadProgress({...load,pod_received_at:null,final_pod_id:null},checked);
   if(delivered||(!conflict&&progress.finished)){

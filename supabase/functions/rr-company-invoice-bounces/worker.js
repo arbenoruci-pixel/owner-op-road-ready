@@ -43,10 +43,13 @@ function unfoldOriginalHeaders(block){
     .replace(/\n[ \t]+/g,' ');
 }
 
+// Graph may omit the From field on its own postmaster messages. Require an
+// exact postmaster Sender, and reject any conflicting explicit From address.
 // Exchange's personal-mailbox NDR includes a machine-generated diagnostic and
 // original headers in its text/HTML body. Subject alone never establishes a failure.
 export function parseInvoiceNdr(message,number){
-  if(address(message.from)!=='postmaster@outlook.com'||address(message.sender)!=='postmaster@outlook.com'||
+  if((message.from!=null&&address(message.from)!=='postmaster@outlook.com')||
+    address(message.sender)!=='postmaster@outlook.com'||
     message.subject!=='Undeliverable: '+title(number)||!messageId.test(message.internetMessageId||''))return null;
   const text=readableBody(message.body).replace(/\*\*(Delivery has failed to these recipients or groups:|Diagnostic information for administrators:|Original message headers:)\*\*/gi,'$1');
   const marker=text.match(/^[ \t]*Original message headers:[ \t]*\n/im);
@@ -95,9 +98,11 @@ export async function verifyInvoiceBounce(job,ndr,token,deps){
   const select='id,internetMessageId,isDraft,subject,from,sender,toRecipients,ccRecipients,bccRecipients,sentDateTime,changeKey';
   const matches=await graphJson(collectionUrl('sentitems',"internetMessageId eq '"+escapeOdata(evidence.originalMessageId)+"'",select,2),token,deps);
   if(!Array.isArray(matches.value)||matches.value.length!==1||matches['@odata.nextLink'])return null;
+  // The authenticated Sent Items record may also omit From; Sender is still
+  // required to match the office account and any explicit From must agree.
   const sent=matches.value[0],sentAt=instant(sent.sentDateTime);
   if(sent.isDraft!==false||sent.internetMessageId!==evidence.originalMessageId||sent.subject!==title(job.invoice_number)||
-    address(sent.from)!==office||address(sent.sender)!==office||sent.toRecipients?.length!==1||
+    (sent.from!=null&&address(sent.from)!==office)||address(sent.sender)!==office||sent.toRecipients?.length!==1||
     address(sent.toRecipients[0])!==recipient||(sent.ccRecipients?.length||0)!==0||(sent.bccRecipients?.length||0)!==0||
     !Number.isFinite(sentAt)||sentAt>instant(evidence.receivedAt)+1000||typeof sent.changeKey!=='string'||!sent.changeKey)return null;
   const fromOriginal=Math.abs(sentAt-instant(job.accepted_at))<=120000;
