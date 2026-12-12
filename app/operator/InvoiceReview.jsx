@@ -11,7 +11,7 @@ import FirstLineDelivery,{deliveryTone} from './FirstLineDelivery.jsx';
 import InvoiceWizard,{RateEvidence} from './InvoiceWizard.jsx';
 import SavedInvoiceActions from './SavedInvoiceActions.jsx';
 import EchoInvoiceTest from './EchoInvoiceTest.jsx';
-import {invoiceReview,withOfficeBilling} from './officeInvoices.js';
+import {invoiceReview,withOfficeBilling,isEchoInvoicePreview} from './officeInvoices.js';
 import {invoiceSteps,invoiceDay,completedDeliveryDay,finalProofsMatch,oneTapInvoiceReady} from './invoiceSteps.js';
 import css from './invoiceReview.module.css';
 
@@ -72,7 +72,7 @@ function FileDecision({doc,group,model,draft,busy,save,completion}){
   </div>;
 }
 
-export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction,coverageAction,preview,children}){
+export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction,coverageAction,preview,focused,testOnly,children}){
   const client=usePortalClient();
   const [file,setFile]=useState(null),[selected,select]=useState(''),[error,setError]=useState('');
   const [busy,setBusy]=useState(false),[seen,setSeen]=useState(new Set()),[version,bump]=useState(0);
@@ -214,6 +214,11 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
   }
   const approvalDisabled=busy||!read||conflict||!(load?.gross_cents>0)||Boolean(completeWithRate&&(!date||date>maxDay));
   const reviewNext=work&&ratecon&&!duplicateRates&&rate&&model.nextFile&&onOpenOriginal;
+  // A focused test opens as a newly delivered load. Real billing remains visible
+  // in the ordinary invoices list and is never rewritten by this screen.
+  if(focused&&!preview&&!refreshing&&ratecon&&isEchoInvoicePreview(load,draft.officeBilling))
+    return <div className={css.body}><EchoInvoiceTest client={client} load={load} draft={draft} ratecon={ratecon} documents={documents}/></div>;
+  if(testOnly)return <div className={css.body}><p role={refreshing?'status':'alert'}>{refreshing?'Opening invoice…':'The test invoice is unavailable. The original billing record remains unchanged.'}</p></div>;
   return <div className={css.body} data-operator-update-pending={busy||undefined}>
     {!ready&&<>
     <div className={css.hero}>
@@ -237,7 +242,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     {!preview&&!draft.draft_id&&documents.filter(d=>d.kind==='pod').map(doc=>
       <div className={css.actions} key={doc.id}><button type="button" disabled={busy} onClick={e=>viewInvoice(e,doc)}>View saved POD · {doc.file_name}</button></div>)}
     {blocked&&!recorded&&!preview&&<p className={css.notice}>Refresh to verify billing. Check Sent Items before preparing this invoice.</p>}
-    {!preview&&load?.id==='55de9a3c-c09c-4712-8e46-4133dbc36e7a'&&delivery==='failed'&&ratecon&&<EchoInvoiceTest client={client} load={load} draft={draft} ratecon={ratecon} documents={documents}/>}
+    {!focused&&!preview&&ratecon&&isEchoInvoicePreview(load,draft.officeBilling)&&<EchoInvoiceTest client={client} load={load} draft={draft} ratecon={ratecon} documents={documents}/>}
     {filed&&<>
       {!recorded&&<p className={css.notice}>An invoice PDF is already on this load. Check Hotmail Sent Items and your inbox for a FirstLine receipt or an Undeliverable notice before updating Billing.</p>}
       {invoices.map(doc=><SavedInvoiceActions key={[doc.id,doc.sha256,draft.officeBilling?.revision,delivery].join(':')}

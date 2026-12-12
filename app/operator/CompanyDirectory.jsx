@@ -16,6 +16,7 @@ import PickupWizard from './PickupWizard.jsx';
 import DriverPay from './DriverPay.jsx';
 import CompanyFreightWeek from './CompanyFreightWeek.jsx';
 import {billingLabel,deliveryState,isBilled,readCompanyBilling} from './companyBilling.js';
+import {isEchoInvoicePreview} from './officeInvoices.js';
 import {companyTripStatus,companyTripStops} from './companyTripStatus.js';
 import css from './companyDirectory.module.css';
 import jump from './companyTarget.module.css';
@@ -195,6 +196,7 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
   };
   const invoiceFiles=(state.value?.docs||[]).filter(d=>d.load_id===id&&d.kind==='invoice'&&d.is_current&&d.is_ready);
   const trip=state.value&&companyTripStatus(state.value.load,state.value.route,{driver:summary,docs:state.value.docs,draft});
+  const testView=Boolean(target?.onInvoice&&trip?.completed&&isEchoInvoicePreview(state.value?.load,billing));
   const progressRoute=target&&state.value&&companyTripStops(state.value.load,state.value.route,{docs:state.value.docs,draft});
   const edit=<button type="button" onClick={()=>{setNotice('');setEditing(true);}}>Edit load</button>;
   return <ReadState state={state}>{({load,route,docs})=>editing?<EditLoad load={load} route={route} onSaved={()=>saved('Load details saved.')} onCancel={()=>setEditing(false)}/>:
@@ -207,13 +209,15 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
       </header>:<div className={css.title}><div><small>{operator.driver_name} · {stateName(load.status)}</small><h3>Load #{load.load_number}</h3><b>{load.broker_name}</b></div>{edit}</div>}
       {target&&<CompanyTripProgress load={load} route={progressRoute} trip={trip} draft={draft} onInvoice={target.onInvoice}
         billed={isBilled(billing)} tracking={Boolean(billing)} billing={billing}
-        filedInvoice={invoiceFiles.length>0&&<FiledInvoice files={invoiceFiles}
+        filedInvoice={testView?<div className={jump.request}>
+          <button className={jump.send} type="button" onClick={()=>target.onInvoice(load.id)}><InvoiceButtonLabel>Generate invoice</InvoiceButtonLabel></button>
+        </div>:invoiceFiles.length>0&&<FiledInvoice files={invoiceFiles}
           onInvoice={target.onInvoice&&(()=>target.onInvoice(load.id))}/>}/>}
-      {trip?.completed&&load.billing_channel==='FIRSTLINE_FACTORED'&&
+      {!testView&&trip?.completed&&load.billing_channel==='FIRSTLINE_FACTORED'&&
         <CompanyBilling load={load} billing={billing} invoiceFiled={invoiceFiles.length>0} onSaved={updateBilling}/>}
       {notice&&<p role="status">{notice}</p>}
       {target?<><h4 {...(focus==='documents'?anchor:{})}>Load documents</h4>
-        {docs.length?<div className={jump.attachments}>{docs.map(d=><DocumentButton key={d.id} doc={d} tile/>)}</div>:<p>No documents filed.</p>}</>:
+        {docs.filter(d=>!testView||d.kind!=='invoice').length?<div className={jump.attachments}>{docs.filter(d=>!testView||d.kind!=='invoice').map(d=><DocumentButton key={d.id} doc={d} tile/>)}</div>:<p>No documents filed.</p>}</>:
         <p>{load.gross_cents!=null&&'Gross '+usd(load.gross_cents)+' · '}{stateName(load.billing_channel)}</p>}
       {viewerId && viewerId===operator.carrier_user_id && load.load_type==='FREIGHT' &&
         ['assigned','picked_up','delivered'].includes(load.status) &&

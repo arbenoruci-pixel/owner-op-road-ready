@@ -5,6 +5,7 @@ import {PDFDocument,StandardFonts} from 'pdf-lib';
 import {handlePacketSend} from '../../supabase/functions/rr-company-packet-send/worker.js';
 import {project,portal} from '../../supabase/functions/_shared/operator-outlook.js';
 import {submitEchoInvoiceTest} from '../../supabase/functions/_shared/resend-invoice.js';
+import {isEchoInvoiceLoad,isEchoInvoicePreview} from '../../app/operator/officeInvoices.js';
 
 const owner='adfe5868-3256-4fc4-80a3-27acb7c77404';
 const loadId='55de9a3c-c09c-4712-8e46-4133dbc36e7a';
@@ -63,4 +64,43 @@ test('test rejects different owner, paid/received invoice, changed source, arbit
  for(const patch of [{loadId:'00000000-0000-4000-8000-000000000001'},{recipient:'someone@example.com'},{totalCents:210000}]){
    const h=harness();await h.invoke({...await body(),...patch});assert.equal(h.messages.length,0);
  }
+});
+
+test('clean rehearsal is scoped to the exact delivered Echo load and failed existing invoice',()=>{
+ const load={id:loadId,load_number:'70299718',gross_cents:amount,status:'delivered'};
+ const billing={load_id:loadId,status:'invoiced',firstlineDelivery:'failed'};
+ assert.equal(isEchoInvoiceLoad(load),true);
+ assert.equal(isEchoInvoiceLoad({...load,id:'another'}),false);
+ assert.equal(isEchoInvoiceLoad({...load,status:'picked_up'}),false);
+ assert.equal(isEchoInvoicePreview(load,billing),true);
+ assert.equal(isEchoInvoicePreview({...load,load_status:'delivered',load_id:loadId},billing),true);
+ for(const changed of [{id:'another'},{gross_cents:210000},{load_number:'other'},{status:'assigned'},{cancelled_at:date}])
+  assert.equal(isEchoInvoicePreview({...load,...changed},billing),false);
+ for(const changed of [{status:'paid'},{firstlineDelivery:'received'},{load_id:'another'}])
+  assert.equal(isEchoInvoicePreview(load,{...billing,...changed}),false);
+});
+
+test('signature stamping changes only the selected RateCon copy, preserving PDF metadata and all pages',async()=>{
+ const {stampRateSignature,signaturePlacement}=await import('../../app/operator/rateInvoiceSignature.js');
+ const {degrees}=await import('pdf-lib');
+ const pdf=await PDFDocument.create();
+ pdf.addPage([600,800]);pdf.addPage([600,800]);pdf.addPage([600,800]);
+ pdf.setTitle('Invoice test');pdf.setAuthor('Narta Express LLC');pdf.setSubject('Test only');
+ const file=new File([await pdf.save()],'test.pdf',{type:'application/pdf'});
+ const original=await file.arrayBuffer();
+ const rect={left:.25,top:.5,width:.3,height:.1};
+ const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1sAAAAASUVORK5CYII=';
+ const out=await stampRateSignature(file,{page:1,rect,png},{firstPage:1,pageCount:1});
+ const parsed=await PDFDocument.load(await out.arrayBuffer());
+ const before=await PDFDocument.load(original);
+ assert.equal(parsed.getPageCount(),3);assert.equal(parsed.getTitle(),'Invoice test');
+ assert.equal(parsed.getPage(0).node.Contents()?.size?.(),before.getPage(0).node.Contents()?.size?.());
+ assert.ok(parsed.getPage(1).node.Contents());
+ assert.equal(parsed.getPage(2).node.Contents()?.size?.(),before.getPage(2).node.Contents()?.size?.());
+ assert.deepEqual(new Uint8Array(await file.arrayBuffer()),new Uint8Array(original));
+ assert.deepEqual(signaturePlacement(before.getPage(1),rect),{x:150,y:320,width:180,height:80,angle:0});
+ before.getPage(1).setRotation(degrees(90));
+ assert.deepEqual(signaturePlacement(before.getPage(1),rect),{x:360,y:200,width:240,height:60,angle:90});
+ await assert.rejects(stampRateSignature(file,{page:2,rect,png},{firstPage:1,pageCount:1}));
+ await assert.rejects(stampRateSignature(file,{page:1,rect:{...rect,left:.9},png},{firstPage:1,pageCount:1}));
 });
