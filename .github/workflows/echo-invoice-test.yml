@@ -11,6 +11,9 @@ on:
       - 'app/operator/rateInvoiceSignature.js'
       - 'app/operator/rateSignature.module.css'
       - 'app/operator/InvoiceReview.jsx'
+      - 'app/operator/SavedInvoiceActions.jsx'
+      - 'app/operator/savedInvoice.js'
+      - 'scripts/lease-operator/saved-invoice.test.mjs'
       - 'app/operator/companyInvoicePacket.js'
       - 'supabase/functions/rr-company-packet-send/**'
       - 'supabase/functions/_shared/resend-invoice.js'
@@ -32,4 +35,4 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - name: Verify test isolation, unchanged real transport, and PDF generation
-        run: node --test scripts/lease-operator/echo-invoice-test.test.mjs scripts/lease-operator/resend-invoice.test.mjs scripts/lease-operator/company-invoice-packet.test.mjs
+        run: node --test scripts/lease-operator/echo-invoice-test.test.mjs scripts/lease-operator/resend-invoice.test.mjs scripts/lease-operator/company-invoice-packet.test.mjs scripts/lease-operator/saved-invoice.test.mjs

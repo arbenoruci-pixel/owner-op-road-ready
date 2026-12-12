@@ -1,4 +1,6 @@
 import {loadOriginal} from './portalData.js';
+import {getCompanyScan} from './companyScanStore.js';
+import {sha256} from './driverRecordUpload.js';
 import {deliveryState,readBillingIds} from './companyBilling.js';
 import {invoiceDraftConnectUrl,safeInvoiceDraftLink} from './invoiceEmailHandoff.js';
 
@@ -14,6 +16,52 @@ export function canEmailSavedInvoice(billing,loadId,owner=false){
   if(billing.status==='none')return billing.can_edit===true;
   return billing.status==='invoiced'&&
     (billing.can_edit===true||billing.canConfirmDelivery===true);
+}
+
+// A failed, already-filed invoice is never recreated. The owner may sign
+// its current RateCon copy and attach that separately to the same invoice.
+export function canReviewSavedRate(load,billing,doc,ratecon){
+  return Boolean(load?.id)&&load.load_type==='FREIGHT'&&load.billing_channel==='FIRSTLINE_FACTORED'&&
+    ['delivered','closed'].includes(load.status)&&!load.cancelled_at&&
+    billing?.status==='invoiced'&&canEmailSavedInvoice(billing,load.id,true)&&
+    doc?.load_id===load.id&&doc.kind==='invoice'&&doc.is_current===true&&doc.is_ready===true&&doc.mime_type==='application/pdf'&&
+    ratecon?.load_id===load.id&&ratecon.kind==='ratecon'&&ratecon.is_current===true&&ratecon.is_ready===true&&ratecon.mime_type==='application/pdf';
+}
+export function canSignSavedRate(load,billing,doc,ratecon){
+  return canReviewSavedRate(load,billing,doc,ratecon)&&deliveryState(billing)==='failed';
+}
+
+export async function readSavedRateRevision(client,load,ratecon){
+  if(!load?.id||ratecon?.load_id!==load.id||ratecon.kind!=='ratecon'||!ratecon.is_current||
+    !ratecon.is_ready||ratecon.mime_type!=='application/pdf')throw Error('Choose the current RateCon.');
+  const {data:doc,error}=await client.from('rr_lease_documents').select(documentFields)
+    .eq('id',ratecon.id).eq('load_id',load.id).single();
+  if(error||!doc||!same(identity(doc),identity(ratecon)))throw Error('The RateCon changed. Refresh the invoice.');
+  const {data:meta,error:scanError}=await client.rpc('rr_company_scan_read',{p_document_id:ratecon.id});
+  if(scanError||!Number.isSafeInteger(meta?.revision)||meta.revision<0||typeof meta.corrected!=='boolean'||
+    (meta.corrected?(!meta.revision||!Number.isSafeInteger(meta.bytes)||meta.bytes<1||meta.bytes>24*1024*1024||
+      !/^[a-f0-9]{64}$/.test(meta.sha256||'')):(meta.bytes!=null||meta.sha256!=null)))
+    throw Error('Could not verify the current RateCon copy.');
+  return {revision:meta.revision,corrected:meta.corrected,bytes:meta.bytes??null,sha256:meta.sha256??null};
+}
+
+export async function checkSavedRateForEmail(client,load,doc,billing,ratecon,expected){
+  if(!canReviewSavedRate(load,billing,doc,ratecon)||!expected)throw Error('The invoice or RateCon changed. Refresh before resending.');
+  await checkSavedInvoiceForEmail(client,load,doc,billing);
+  if(!same(await readSavedRateRevision(client,load,ratecon),expected))
+    throw Error('The RateCon copy changed. Reopen the invoice before resending.');
+}
+
+export async function readSavedInvoiceWithRate(client,load,doc,billing,ratecon,expected){
+  if(!expected?.corrected)throw Error('No updated RateCon is available.');
+  await checkSavedRateForEmail(client,load,doc,billing,ratecon,expected);
+  const [file,original]=await Promise.all([readSavedInvoice(client,load,doc),loadOriginal(client,ratecon)]);
+  const corrected=await getCompanyScan(client,ratecon,original);
+  if(!corrected.corrected||corrected.revision!==expected.revision||
+    corrected.file.size!==expected.bytes||await sha256(await corrected.file.arrayBuffer())!==expected.sha256)
+    throw Error('The RateCon copy changed. Reopen the invoice before resending.');
+  await checkSavedRateForEmail(client,load,doc,billing,ratecon,expected);
+  return {file,rateFile:new File([corrected.file],billing.invoice_number+'-Updated-RateCon.pdf',{type:'application/pdf'})};
 }
 
 export async function savedInvoiceOwner(client,loadId){

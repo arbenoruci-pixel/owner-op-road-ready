@@ -3,9 +3,9 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {usd} from './portalData.js';
 import {deliveryState} from './companyBilling.js';
-import {canEmailSavedInvoice,checkSavedInvoiceForEmail,createSavedInvoiceDraft,readSavedInvoice,savedInvoiceDraftReady,savedInvoiceOwner,savedInvoiceRecipient} from './savedInvoice.js';
-import {canShareInvoiceFile,invoiceEmailCheckMs,invoiceEmailCheckValid,openInvoiceEmail} from './invoiceEmailHandoff.js';
-import {downloadOriginal} from './CompanyDocumentViewer.jsx';
+import {canEmailSavedInvoice,checkSavedInvoiceForEmail,createSavedInvoiceDraft,readSavedInvoice,savedInvoiceDraftReady,savedInvoiceOwner,savedInvoiceRecipient,canReviewSavedRate,readSavedRateRevision,checkSavedRateForEmail,readSavedInvoiceWithRate} from './savedInvoice.js';
+import {canShareInvoiceFiles,invoiceEmailCheckMs,invoiceEmailCheckValid,openInvoiceEmail} from './invoiceEmailHandoff.js';
+import CompanyDocumentViewer,{downloadOriginal} from './CompanyDocumentViewer.jsx';
 import css from './invoiceReview.module.css';
 
 const draftMessages={
@@ -22,34 +22,44 @@ const draftMessages={
 export default function SavedInvoiceActions(props){
   const {load,doc}=props,billing=props.billing||{};
   const key=JSON.stringify([load.id,doc.id,doc.sha256,billing.load_id,billing.revision,billing.status,billing.source,
-    billing.invoice_number,billing.invoice_total_cents,deliveryState(billing),billing.can_edit,billing.canConfirmDelivery]);
+    billing.invoice_number,billing.invoice_total_cents,deliveryState(billing),billing.can_edit,billing.canConfirmDelivery,props.ratecon?.id,props.ratecon?.sha256]);
   return <SavedInvoicePanel key={key} {...props}/>;
 }
 
-function SavedInvoicePanel({client,load,doc,billing,onView,onRefresh,busy=false,single=false}){
+function SavedInvoicePanel({client,load,doc,billing,ratecon,onView,onRefresh,busy=false,single=false}){
   const [working,setWorking]=useState(''),[file,setFile]=useState(null),[problem,setProblem]=useState('');
+  const [rateMeta,setRateMeta]=useState(null),[rateFile,setRateFile]=useState(null),[rateViewing,setRateViewing]=useState(false);
+  const rateKey=useRef(null);
   const [open,setOpen]=useState(false),[owner,setOwner]=useState(null),[accessError,setAccessError]=useState(''),[accessAttempt,retryAccess]=useState(0);
   const [emailDraft,setEmailDraft]=useState(null),[reopened,setReopened]=useState(false);
   const [until,setUntil]=useState(0),[check,setCheck]=useState('idle'),[notice,setNotice]=useState(''),[attempt,recheck]=useState(0);
   const lock=useRef(false),live=useRef(true),autoDraft=useRef(false),panel=useRef(null),draftGeneration=useRef(0);
-  const canEmail=canEmailSavedInvoice(billing,load.id,owner===true);
-  const ready=Boolean(file)&&check==='ready'&&invoiceEmailCheckValid(until);
-  const shareable=canShareInvoiceFile(file);
+  const rateRequired=canReviewSavedRate(load,billing,doc,ratecon);
+  const updatedRate=rateRequired&&rateMeta?.corrected===true;
+  const canEmail=canEmailSavedInvoice(billing,load.id,owner===true)&&(!rateRequired||Boolean(rateMeta));
+  const ready=Boolean(file)&&(!updatedRate||Boolean(rateFile))&&check==='ready'&&invoiceEmailCheckValid(until);
+  const shareable=canShareInvoiceFiles(updatedRate?[file,rateFile]:[file]);
+  const verifyAccess=()=>rateRequired?checkSavedRateForEmail(client,load,doc,billing,ratecon,rateMeta):
+    checkSavedInvoiceForEmail(client,load,doc,billing);
   const recorded=billing?.status==='invoiced',delivery=deliveryState(billing);
   const number=billing?.invoice_number||'NEX-'+load.load_number;
   const subject='Narta Express LLC | Invoice '+number+' | Load '+load.load_number;
-  const draftReady=canEmail&&check!=='error'&&emailDraft?.status==='ready';
+  const draftReady=canEmail&&!updatedRate&&check!=='error'&&emailDraft?.status==='ready';
   const outlook=recorded&&billing.source==='outlook';
   useEffect(()=>{live.current=true;return ()=>{live.current=false;};},[]);
   useEffect(()=>{
     let active=true,version=0;
     async function refreshAccess(){
       const current=++version,generation=draftGeneration.current;
-      setOwner(null);setAccessError('');setEmailDraft(null);
+      setOwner(null);setAccessError('');setEmailDraft(null);setRateMeta(null);
       try{
-        const [value,draft]=await Promise.all([savedInvoiceOwner(client,load.id),savedInvoiceDraftReady(client,load,doc,billing)]);
+        const value=await savedInvoiceOwner(client,load.id);
+        const rate=value&&rateRequired?await readSavedRateRevision(client,load,ratecon):null;
+        const draft=value&&!rate?.corrected?await savedInvoiceDraftReady(client,load,doc,billing):null;
         if(!active||current!==version)return;
-        setOwner(value);
+        const key=JSON.stringify(rate);
+        if(rateKey.current!==key){setFile(null);setRateFile(null);setRateViewing(false);setUntil(0);setCheck('idle');}
+        rateKey.current=key;setRateMeta(rate);setOwner(value);
         if(generation===draftGeneration.current)setEmailDraft(value?draft:null);
         if(value&&draft?.status==='ready')autoDraft.current=true;
       }catch(error){if(active&&current===version)setAccessError(error.message);}
@@ -57,7 +67,7 @@ function SavedInvoicePanel({client,load,doc,billing,onView,onRefresh,busy=false,
     const visibility=()=>{if(!document.hidden)refreshAccess();};
     refreshAccess();document.addEventListener('visibilitychange',visibility);
     return ()=>{active=false;version++;document.removeEventListener('visibilitychange',visibility);};
-  },[client,load.id,doc.id,doc.sha256,billing?.revision,accessAttempt]);
+  },[client,load.id,doc.id,doc.sha256,billing?.revision,rateRequired,ratecon?.id,ratecon?.sha256,accessAttempt]);
   // Provider readiness expires. Refresh only its persisted verification while
   // visible; returning from Hotmail also removes sent or missing draft links.
   useEffect(()=>{
@@ -78,7 +88,7 @@ function SavedInvoicePanel({client,load,doc,billing,onView,onRefresh,busy=false,
       if(document.hidden){setCheck('waiting');return;}
       setCheck('checking');
       try{
-        await checkSavedInvoiceForEmail(client,load,doc,billing);
+        await verifyAccess();
         if(!active||version!==current||document.hidden)return;
         setCheck('ready');setUntil(Date.now()+invoiceEmailCheckMs);
         timer=setTimeout(verify,invoiceEmailCheckMs-5000);
@@ -87,26 +97,35 @@ function SavedInvoicePanel({client,load,doc,billing,onView,onRefresh,busy=false,
     const visibility=()=>{if(document.hidden){version++;clearTimeout(timer);setUntil(0);setCheck('waiting');}else verify();};
     verify();document.addEventListener('visibilitychange',visibility);
     return ()=>{active=false;version++;clearTimeout(timer);document.removeEventListener('visibilitychange',visibility);};
-  },[client,load,doc,billing,open,file,canEmail,attempt]);
+  },[client,load,doc,billing,open,file,canEmail,attempt,rateMeta,ratecon,rateRequired]);
 
   async function checkedFile(){
-    if(file){await checkSavedInvoiceForEmail(client,load,doc,billing);return file;}
-    return readSavedInvoice(client,load,doc,{forEmail:true,billing});
+    if(file){await verifyAccess();return file;}
+    const original=await readSavedInvoice(client,load,doc,{forEmail:true,billing});
+    if(rateRequired)await verifyAccess();
+    return original;
   }
   async function prepare(action){
     if(lock.current||busy)return;
     lock.current=true;setWorking(action);setProblem('');setNotice('');
     if(action==='email')setOpen(true);
     try{
-      const original=action==='download'?await readSavedInvoice(client,load,doc):await checkedFile();
-      if(!live.current)return;
-      if(action==='download')downloadOriginal(original);
-      else {setFile(original);setUntil(Date.now()+invoiceEmailCheckMs);setCheck('ready');recheck(n=>n+1);}
+      if(action==='email'&&updatedRate){
+        const bundle=await readSavedInvoiceWithRate(client,load,doc,billing,ratecon,rateMeta);
+        if(!live.current)return;
+        setFile(bundle.file);setRateFile(bundle.rateFile);
+        setUntil(Date.now()+invoiceEmailCheckMs);setCheck('ready');recheck(n=>n+1);
+      }else{
+        const original=action==='download'?await readSavedInvoice(client,load,doc):await checkedFile();
+        if(!live.current)return;
+        if(action==='download')downloadOriginal(original);
+        else {setFile(original);setRateFile(null);setUntil(Date.now()+invoiceEmailCheckMs);setCheck('ready');recheck(n=>n+1);}
+      }
     }catch(error){if(live.current){setCheck('error');setUntil(0);setEmailDraft(null);setProblem(error.message||'Could not open the saved invoice. Refresh and try again.');}}
     finally{lock.current=false;if(live.current)setWorking('');}
   }
   async function prepareDraft(previousClaimId){
-    if(lock.current||busy||!canEmail||!outlook)return;
+    if(lock.current||busy||!canEmail||!outlook||updatedRate)return;
     lock.current=true;draftGeneration.current++;setWorking('draft');setOpen(true);setProblem('');setNotice('');
     try{
       const original=await checkedFile();
@@ -121,16 +140,18 @@ function SavedInvoicePanel({client,load,doc,billing,onView,onRefresh,busy=false,
   // A verified failed delivery goes back to an unsent draft. Repeated page
   // loads reuse the same server claim; this never sends or changes billing.
   useEffect(()=>{
-    if(delivery!=='failed'||!canEmail||!outlook||autoDraft.current||busy||working||lock.current)return;
+    if(delivery!=='failed'||!canEmail||!outlook||updatedRate||autoDraft.current||busy||working||lock.current)return;
     autoDraft.current=true;prepareDraft();
-  },[delivery,canEmail,outlook,busy,working]);
+  },[delivery,canEmail,outlook,updatedRate,busy,working]);
 
   async function share(){
     if(lock.current||busy||!canEmail||!ready)return;
     lock.current=true;setWorking('share');setProblem('');
     try{
-      await openInvoiceEmail({file,subject,attachments:[{id:'invoice',kind:'invoice',label:'Saved invoice PDF',file}]},{checkedUntil:until});
-      if(live.current)setNotice('Sharing opened for this PDF. Send it in your email app and check the delivery result.');
+      const attachments=[{id:'invoice',kind:'invoice',label:'Saved invoice PDF',file}];
+      if(updatedRate)attachments.push({id:'ratecon',kind:'ratecon',label:'Updated Rate Confirmation (use this copy)',file:rateFile});
+      await openInvoiceEmail({file,subject,attachments},{checkedUntil:until});
+      if(live.current)setNotice(updatedRate?'Sharing opened with the invoice and updated RateCon. Use FirstLine as recipient and check the delivery result.':'Sharing opened for this PDF. Send it in your email app and check the delivery result.');
     }catch(error){
       if(live.current&&error.name!=='AbortError')setProblem('Could not open file sharing. Download the PDF and attach it in Hotmail.');
     }finally{lock.current=false;if(live.current){setWorking('');setUntil(0);recheck(n=>n+1);}}
@@ -150,7 +171,7 @@ function SavedInvoicePanel({client,load,doc,billing,onView,onRefresh,busy=false,
     finally{lock.current=false;if(live.current)setWorking('');}
   }
   const disabled=busy||Boolean(working);
-  const statusLabel=draftReady?'Draft · ready to resend':delivery==='failed'?'Delivery failed · prepare draft':null;
+  const statusLabel=updatedRate?'Updated RateCon · ready for resend':draftReady?'Draft · ready to resend':delivery==='failed'?'Delivery failed · prepare draft':null;
   return <div className={css.savedInvoice} aria-label={'Saved invoice '+doc.file_name} data-operator-update-pending={open||working?'true':undefined}>
     <div className={css.actions}>
       <button type="button" disabled={disabled} onClick={onView}>{single?'View existing invoice':'View '+doc.file_name}</button>
@@ -166,11 +187,11 @@ function SavedInvoicePanel({client,load,doc,billing,onView,onRefresh,busy=false,
     {accessError&&<><p role="alert">{accessError}</p><div className={css.actions}><button type="button" onClick={()=>retryAccess(n=>n+1)}>Check resend access</button></div></>}
     {open&&canEmail&&<div className={css.savedEmail} ref={panel}>
       <strong>{number} · {usd(billing.invoice_total_cents??load.gross_cents)}</strong>
-      <small>This uses the existing invoice PDF and invoice number.</small>
+      <small>{updatedRate?'Same invoice number and amount. The updated RateCon is a second attachment; do not send the older Hotmail draft.':'This uses the existing invoice PDF and invoice number.'}</small>
       {delivery==='received'&&<small>A FirstLine receipt was recorded earlier. Resending creates another copy of the same invoice.</small>}
       <label>FirstLine email<input readOnly value={savedInvoiceRecipient} onFocus={e=>e.currentTarget.select()}/></label>
       <label>Email subject<input readOnly value={subject} onFocus={e=>e.currentTarget.select()}/></label>
-      {outlook&&<>
+      {outlook&&!updatedRate&&<>
         {draftReady?<>
           <a className={css.draftLink} href={emailDraft.webLink} target="_blank" rel="noopener noreferrer">Open draft in Hotmail</a>
           <small>Draft ready with the invoice PDF attached. Press Send in Hotmail.</small>
@@ -188,8 +209,13 @@ function SavedInvoicePanel({client,load,doc,billing,onView,onRefresh,busy=false,
           </button>
         </>}
       </>}
-      {file&&shareable&&<button className={css.primary} type="button" disabled={disabled||!ready} onClick={share}>{working==='share'?'Opening…':'Share by email'}</button>}
-      {file&&<small>{shareable?'Share by email attaches this PDF through Mail or Outlook. Use the FirstLine address above.':'Download the PDF and attach it in Hotmail.'}</small>}
+      {updatedRate&&rateFile&&<div className={css.actions}>
+        <button type="button" disabled={disabled} onClick={()=>setRateViewing(true)}>View updated RateCon</button>
+        <button type="button" disabled={disabled||!ready} onClick={()=>downloadOriginal(rateFile)}>Download updated RateCon</button>
+      </div>}
+      {rateViewing&&rateFile&&<CompanyDocumentViewer previewOnly file={rateFile} onClose={()=>setRateViewing(false)}/>}
+      {file&&shareable&&<button className={css.primary} type="button" disabled={disabled||!ready} onClick={share}>{working==='share'?'Opening…':updatedRate?'Share invoice & updated RateCon':'Share by email'}</button>}
+      {file&&<small>{updatedRate?(shareable?'Both files will be shared through Mail or Outlook. Use the FirstLine address above.':'Download the invoice and updated RateCon, then attach both in Hotmail.'):(shareable?'Share by email attaches this PDF through Mail or Outlook. Use the FirstLine address above.':'Download the PDF and attach it in Hotmail.')}</small>}
       {check==='checking'&&<small role="status">Checking the saved invoice and current access…</small>}
       {check==='error'&&<div className={css.actions}><button type="button" disabled={disabled} onClick={()=>prepare('email')}>Check saved invoice again</button></div>}
       <a href="https://outlook.live.com/mail/0/inbox" target="_blank" rel="noopener noreferrer">Open Hotmail</a>

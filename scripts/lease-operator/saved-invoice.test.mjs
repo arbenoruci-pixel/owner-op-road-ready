@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {canEmailSavedInvoice,checkSavedInvoiceForEmail,createSavedInvoiceDraft,readSavedInvoice,savedInvoiceDraftReady} from '../../app/operator/savedInvoice.js';
+import {canEmailSavedInvoice,checkSavedInvoiceForEmail,createSavedInvoiceDraft,readSavedInvoice,savedInvoiceDraftReady,canSignSavedRate,canReviewSavedRate,readSavedRateRevision,checkSavedRateForEmail,readSavedInvoiceWithRate} from '../../app/operator/savedInvoice.js';
 
 const load={id:'invoice-load',load_number:'31436-17550',gross_cents:360000};
 const bytes=Buffer.from('%PDF-1.7\nInvoice NEX-31436-17550 | USD 3600.00\nRate confirmation and signed POD\n%%EOF');
@@ -111,4 +111,55 @@ test('persisted draft readiness requires a recent verified link and the exact un
     {documentId:'different'},{sha256:'0'.repeat(64)},{revision:2},{invoice_number:'different'},{attachmentCount:0},
     {webLink:'https://untrusted.test/draft'}])assert.equal(await savedInvoiceDraftReady(client({...row,...change}),load,doc,billing,now),null);
   assert.equal(await savedInvoiceDraftReady(client(row),load,doc,{...billing,status:'paid'},now),null);
+});
+
+const delivered={...load,status:'delivered',load_type:'FREIGHT',billing_channel:'FIRSTLINE_FACTORED'};
+const rateBytes=Buffer.from('%PDF-1.7\nOriginal rate confirmation\n%%EOF');
+const signedBytes=Buffer.from('%PDF-1.7\nOwner reviewed rate copy with signature\n%%EOF');
+const digest=value=>createHash('sha256').update(value).digest('hex');
+const rate={...doc,id:'rate-original',kind:'ratecon',file_name:'RateCon.pdf',byte_size:rateBytes.length,sha256:digest(rateBytes)};
+const signedMeta={revision:2,corrected:true,bytes:signedBytes.length,sha256:digest(signedBytes)};
+function rateFixture({fresh=billing,owner=true,meta=signedMeta,currentRate=rate}={}){
+  const calls=[];
+  const client={from(table){
+    assert.equal(table,'rr_lease_documents');const filters={};
+    return {select(){return this;},eq(k,v){filters[k]=v;return this;},async single(){
+      calls.push(['document',filters]);return {data:filters.id===rate.id?currentRate:doc};}};
+  },async rpc(name,args){
+    calls.push([name,args]);
+    if(name==='rr_company_billing_status')return {data:[fresh]};
+    if(name==='rr_company_packet_status')return {data:{status:'accepted',owner}};
+    if(name==='rr_lease_download_chunk')return {data:(args.p_document_id===rate.id?rateBytes:bytes).toString('base64')};
+    if(name==='rr_company_scan_read')return {data:args.p_index===undefined?meta:{body:signedBytes.toString('base64')}};
+    throw Error('Unexpected mutation or RPC '+name);
+  }};
+  return {client,calls};
+}
+test('existing failed invoice permits owner RateCon review without opening a new invoice; paid and received do not permit signing',()=>{
+  assert.equal(canSignSavedRate(delivered,billing,doc,rate),true);
+  assert.equal(canSignSavedRate(delivered,{...billing,firstlineDelivery:'received'},doc,rate),false);
+  assert.equal(canSignSavedRate(delivered,{...billing,firstlineDelivery:'pending'},doc,rate),false);
+  assert.equal(canReviewSavedRate(delivered,{...billing,firstlineDelivery:'received'},doc,rate),true);
+  for(const b of [{...billing,status:'paid'},{...billing,load_id:'other'},{...billing,can_edit:false,canConfirmDelivery:false}])
+    assert.equal(canSignSavedRate(delivered,b,doc,rate),false);
+  assert.equal(canSignSavedRate(delivered,billing,doc,{...rate,load_id:'other'}),false);
+});
+test('resend includes the exact archived invoice and verified latest signed RateCon; no billing or mail write',async()=>{
+  const {client,calls}=rateFixture();
+  const meta=await readSavedRateRevision(client,delivered,rate);
+  assert.deepEqual(meta,signedMeta);
+  const packet=await readSavedInvoiceWithRate(client,delivered,doc,billing,rate,meta);
+  assert.deepEqual(Buffer.from(await packet.file.arrayBuffer()),bytes);
+  assert.deepEqual(Buffer.from(await packet.rateFile.arrayBuffer()),signedBytes);
+  assert.equal(packet.rateFile.name,billing.invoice_number+'-Updated-RateCon.pdf');
+  assert.ok(calls.every(([name])=>['document','rr_company_billing_status','rr_company_packet_status','rr_lease_download_chunk','rr_company_scan_read'].includes(name)));
+});
+test('stale RateCon, changed billing and lost owner permission block the updated resend',async()=>{
+  for(const options of [{fresh:{...billing,firstlineDelivery:'received'}},{owner:false},{meta:{...signedMeta,revision:3}},
+    {currentRate:{...rate,sha256:'0'.repeat(64)}}]){
+    await assert.rejects(checkSavedRateForEmail(rateFixture(options).client,delivered,doc,billing,rate,signedMeta),/changed|verify/);
+  }
+  const meta=await readSavedRateRevision(rateFixture({meta:{revision:0,corrected:false}}).client,delivered,rate);
+  assert.deepEqual(meta,{revision:0,corrected:false,bytes:null,sha256:null});
+  await assert.rejects(readSavedInvoiceWithRate(rateFixture().client,delivered,doc,billing,rate,meta),/No updated/);
 });
