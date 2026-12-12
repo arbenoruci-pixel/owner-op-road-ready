@@ -36,3 +36,16 @@ insert into road_ready_account_workspaces values('20000000-0000-0000-0000-000000
 
 -- Mirror the existing production operator display field used by deadline summaries.
 alter table public.rr_lease_operators add column driver_name text not null default 'Fixture driver';
+
+-- Minimal existing arrival source shape; no live data or queue logic.
+create schema rr_lease_private;
+alter table public.rr_lease_loads add column load_number text,add column broker_rules jsonb default '{}'::jsonb;
+create table rr_lease_private.driver_stop_arrivals(id uuid primary key,load_id uuid,carrier_user_id uuid,stop_key text,kind text,driver_name text,actor uuid,arrived_at timestamptz,reported_at timestamptz,status text);
+insert into public.rr_lease_loads(id,operator_id,status,load_number,broker_rules) values
+ ('50000000-0000-0000-0000-000000000001','10000000-0000-0000-0000-000000000001','delivered','REAL-1','{}'),
+ ('50000000-0000-0000-0000-000000000002','10000000-0000-0000-0000-000000000001','cancelled','TEST-1','{}'),
+ ('50000000-0000-0000-0000-000000000003','10000000-0000-0000-0000-000000000003','delivered','OTHER-1','{}');
+insert into rr_lease_private.driver_stop_arrivals values
+ ('60000000-0000-0000-0000-000000000001','50000000-0000-0000-0000-000000000001','20000000-0000-0000-0000-000000000001','pickup','pickup','Fixture owner','20000000-0000-0000-0000-000000000001','2026-01-01T16:00:00Z','2026-01-01T16:01:00Z','accepted'),
+ ('60000000-0000-0000-0000-000000000002','50000000-0000-0000-0000-000000000002','20000000-0000-0000-0000-000000000001','pickup','pickup','Fixture owner','20000000-0000-0000-0000-000000000001','2026-01-01T16:00:00Z','2026-01-01T16:01:00Z','accepted'),
+ ('60000000-0000-0000-0000-000000000003','50000000-0000-0000-0000-000000000003','20000000-0000-0000-0000-000000000002','pickup','pickup','Other driver','30000000-0000-0000-0000-000000000002','2026-01-01T16:00:00Z','2026-01-01T16:01:00Z','accepted');

@@ -213,6 +213,29 @@ do $$declare rows jsonb; q jsonb;begin
  if q is null or (q->>'calendar_days')::integer<>92 or jsonb_array_length(q->'absent_days')<>90 or (q->>'marked_certified_days')::integer<>1 or (q->>'days_with_events')::integer<>1 then raise exception 'Quarter metadata incorrect: %',q;end if;
 end $$;
 
+
+-- Carrier-scoped actual arrival extracts and immutable, independent source references.
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claim.sub','20000000-0000-0000-0000-000000000001',true);
+do $$declare a jsonb;begin
+ a:=public.rr_compliance_arrivals('10000000-0000-0000-0000-000000000001','2026-01-01','2026-01-01');
+ if jsonb_array_length(a)<>1 or a#>>'{0,load_number}'<>'REAL-1' or a#>>'{0,owner_reported}'<>'true' then raise exception 'Arrival source scope wrong';end if;
+ begin perform public.rr_compliance_arrivals('10000000-0000-0000-0000-000000000003','2026-01-01','2026-01-01');raise exception 'Other carrier arrivals visible';exception when insufficient_privilege then null;end;
+end $$;
+insert into public.rr_compliance_findings(operator_id,source,source_revision,record_day,code,source_ref,source_detail) values
+ ('10000000-0000-0000-0000-000000000001','owner_logbook_snapshot',5,'2026-01-01','arrival_rest_status_review','60000000-0000-0000-0000-000000000001','Fixture arrival'),
+ ('10000000-0000-0000-0000-000000000001','owner_logbook_snapshot',5,'2026-01-01','arrival_rest_status_review','fixture-second','Fixture second');
+insert into public.rr_compliance_findings(operator_id,source,source_revision,record_day,code,source_ref) values
+ ('10000000-0000-0000-0000-000000000001','owner_logbook_snapshot',5,'2026-01-01','arrival_rest_status_review','fixture-second') on conflict do nothing;
+do $$begin
+ if (select count(*) from public.rr_compliance_findings where code='arrival_rest_status_review')<>2 then raise exception 'Source-specific findings not idempotent';end if;
+end $$;
+select set_config('request.jwt.claim.sub','30000000-0000-0000-0000-000000000001',true);
+do $$begin
+ begin perform public.rr_compliance_arrivals('10000000-0000-0000-0000-000000000001','2026-01-01','2026-01-01');raise exception 'Driver read owner arrivals';exception when insufficient_privilege then null;end;
+end $$;
+
 reset role;
 set local role anon;
 do $$begin

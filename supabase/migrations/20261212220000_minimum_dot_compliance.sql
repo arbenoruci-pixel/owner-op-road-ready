@@ -338,19 +338,56 @@ language sql stable security invoker set search_path='' as $$select rr_complianc
 revoke all on function public.rr_compliance_log_snapshot(uuid,date,date) from public,anon,authenticated;
 grant execute on function public.rr_compliance_log_snapshot(uuid,date,date) to authenticated;
 
+
+-- Existing check-in records are read at their original reported event time.
+-- No writes to MyLoad or the active logbook. Exclude explicit rehearsal loads only.
+create function rr_compliance_private.arrivals(p_operator_id uuid,p_start date,p_end date)
+returns jsonb language plpgsql stable security definer set search_path='' as $$
+declare caller uuid:=auth.uid(); output jsonb; n integer;
+begin
+ if caller is null or not exists(select 1 from public.rr_lease_operators o where o.id=p_operator_id and o.carrier_user_id=caller) then
+  raise exception 'Arrival records access denied' using errcode='42501';
+ end if;
+ if p_start is null or p_end is null or p_end<p_start or p_end-p_start>365 or p_end>(now() at time zone 'America/Chicago')::date then
+  raise exception 'Choose a valid date range of at most 366 days';
+ end if;
+ select count(*),coalesce(jsonb_agg(to_jsonb(r) order by r.arrived_at,r.id),'[]'::jsonb) into n,output
+ from (
+  select a.id,a.load_id,l.load_number,a.kind,a.stop_key,a.driver_name,a.arrived_at,a.reported_at,a.status,
+   coalesce(a.actor=caller,false) as owner_reported
+  from rr_lease_private.driver_stop_arrivals a join public.rr_lease_loads l on l.id=a.load_id
+  where l.operator_id=p_operator_id and a.carrier_user_id=caller
+   and a.arrived_at>=p_start::timestamp at time zone 'America/Chicago'
+   and a.arrived_at<(p_end+1)::timestamp at time zone 'America/Chicago'
+   and l.status is distinct from 'staging'
+   and coalesce(l.broker_rules->>'testOnly','false')<>'true'
+   and coalesce(l.load_number,'') !~* '^[[:space:]]*(TEST-|QA-|RR-POD-TEST-|RR-POD-LIVE-QA-)'
+  order by a.arrived_at,a.id limit 10001
+ ) r;
+ if n>10000 then raise exception 'Too many arrival records; choose a shorter date range';end if;
+ return output;
+end $$;
+revoke all on function rr_compliance_private.arrivals(uuid,date,date) from public,anon,authenticated;
+grant execute on function rr_compliance_private.arrivals(uuid,date,date) to authenticated;
+create function public.rr_compliance_arrivals(p_operator_id uuid,p_start date,p_end date)
+returns jsonb language sql stable security invoker set search_path='' as $$select rr_compliance_private.arrivals(p_operator_id,p_start,p_end)$$;
+revoke all on function public.rr_compliance_arrivals(uuid,date,date) from public,anon,authenticated;
+grant execute on function public.rr_compliance_arrivals(uuid,date,date) to authenticated;
+
 -- Append-only observed source issues and later review decisions. These are internal review flags, not legal findings.
 create table public.rr_compliance_findings(
  id uuid primary key default gen_random_uuid(),
  operator_id uuid not null references public.rr_lease_operators(id),
  source text not null check(source='owner_logbook_snapshot'), source_revision bigint not null check(source_revision>0),
- record_day date not null, code text not null check(code in ('missing_day_record','certification_needs_review','missing_raw_events','invalid_raw_event','raw_coverage_gap','raw_coverage_overlap','reconstructed_event_needs_evidence')),
+ record_day date not null, code text not null check(code in ('missing_day_record','certification_needs_review','missing_raw_events','invalid_raw_event','raw_coverage_gap','raw_coverage_overlap','reconstructed_event_needs_evidence','arrival_rest_status_review','arrival_no_raw_event')),
+ source_ref text not null default '' check(length(source_ref)<=100), source_detail text not null default '' check(length(source_detail)<=1000),
  observed_by uuid not null default auth.uid(), observed_at timestamptz not null default now(),
- unique(operator_id,source,source_revision,record_day,code)
+ unique(operator_id,source,source_revision,record_day,code,source_ref)
 );
 alter table public.rr_compliance_findings enable row level security;
 revoke all on public.rr_compliance_findings from public,anon,authenticated;
 grant select on public.rr_compliance_findings to authenticated;
-grant insert(operator_id,source,source_revision,record_day,code) on public.rr_compliance_findings to authenticated;
+grant insert(operator_id,source,source_revision,record_day,code,source_ref,source_detail) on public.rr_compliance_findings to authenticated;
 create policy rr_compliance_findings_read on public.rr_compliance_findings for select to authenticated using (
  exists(select 1 from public.rr_lease_operators o where o.id=operator_id and o.carrier_user_id=(select auth.uid())));
 create policy rr_compliance_findings_insert on public.rr_compliance_findings for insert to authenticated with check (
