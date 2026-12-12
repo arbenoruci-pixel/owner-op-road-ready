@@ -1,4 +1,5 @@
-import {officeAccessToken, portal, project, rpc} from '../_shared/operator-outlook.js';
+import {portal, project, rpc} from '../_shared/operator-outlook.js';
+import {nartaSender,submitNartaMail} from '../_shared/domain-mail.js';
 
 import {documentReviewMessage} from '../_shared/document-review-message.js';
 import {boundedBytes, originalMailAttachment} from '../_shared/original-mail-attachment.js';
@@ -42,7 +43,7 @@ export async function handleBrokerBol(req,deps) {
   if (job.status!=='preparing') return response({status:job.status,recipient:job.recipient});
   const result = status=>response({status,recipient:job.recipient});
   const mark = status=>call('rr_advance_broker_bol_mail',{p_job:job.jobId,p_claim:job.claim,p_status:status});
-  let token, mail;
+  let sender, mail;
   try {
     const load = String(job.loadNumber || '').replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,' ').trim().slice(0,120) || input.loadId;
     if (!uuid.test(job.jobId) || !uuid.test(job.claim)) throw Error('Invalid original');
@@ -53,7 +54,7 @@ export async function handleBrokerBol(req,deps) {
       toRecipients:[{emailAddress:{address:job.recipient}}], attachments:[file],
       internetMessageHeaders:[{name:'X-RoadReady-BOL-Reference',value:job.jobId}],
     },saveToSentItems:true});
-    token = await officeAccessToken(call,deps);
+    sender = await nartaSender(call);
   } catch {
     try {await mark('retry');} catch {return response({error:'Refresh to check the send status.'},503);}
     return result('retry');
@@ -63,9 +64,7 @@ export async function handleBrokerBol(req,deps) {
   } catch {return response({error:'Refresh to check the send status.'},503);}
   let status='review';
   try {
-    const sent = await deps.request('https://graph.microsoft.com/v1.0/me/sendMail',{
-      method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:mail,
-    });
+    const sent = await submitNartaMail(mail,sender,deps.request,'rr-bol-'+job.jobId);
     if (sent.status===202) status='accepted';
     else if ([401,403,429].includes(sent.status)) status='retry'; // Graph explicitly rejected this attempt.
   } catch { /* The request may have reached Microsoft. Never automatically resend. */ }

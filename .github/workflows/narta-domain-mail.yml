@@ -1,0 +1,33 @@
+name: RoadReady verified Narta domain mail
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/functions/**'
+      - 'scripts/lease-operator/narta-domain-mail.test.mjs'
+      - '.github/workflows/narta-domain-mail.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/functions/**'
+      - 'scripts/lease-operator/narta-domain-mail.test.mjs'
+      - '.github/workflows/narta-domain-mail.yml'
+permissions:
+  contents: read
+jobs:
+  mail-safety:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Synthetic provider, attachment and recipient tests
+        run: node --test scripts/lease-operator/narta-domain-mail.test.mjs
+      - name: Build production app
+        run: npm run build

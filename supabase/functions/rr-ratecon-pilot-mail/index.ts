@@ -1,6 +1,7 @@
 import { PDFDocument, StandardFonts, rgb } from 'npm:pdf-lib@1.17.1';
 import { Buffer } from 'node:buffer';
-import { rpc, exchange, mailbox, portal } from '../_shared/operator-outlook.js';
+import { rpc, portal } from '../_shared/operator-outlook.js';
+import {nartaSender,submitNartaMail} from '../_shared/domain-mail.js';
 
 const dependencies = { getEnv: (name: string) => Deno.env.get(name), request: fetch };
 const call = (name: string, body: object) => rpc(name, body, dependencies);
@@ -63,17 +64,7 @@ Deno.serve(async (req) => {
   try {
     const grant = await call('rr_operator_mail_token', {p_email: job.pilot});
     if (!grant || grant.sender !== job.mail.toLowerCase()) throw Error('Incorrect mailbox');
-    phase = 'mail_connection';
-    const token = await exchange({grant_type:'refresh_token',refresh_token:grant.refresh}, dependencies);
-    phase = 'mail_identity';
-    const me = await mailbox(token.access_token, fetch);
-    if (me.id !== grant.subject || ![me.mail, me.userPrincipalName].some((s) => s?.toLowerCase() === grant.sender))
-      throw Error('Mailbox identity');
-    phase = 'save_connection';
-    if (token.refresh_token && token.refresh_token !== grant.refresh) {
-      await call('rr_operator_mail_save', {p_sender:grant.sender,p_subject:grant.subject,
-        p_refresh:token.refresh_token,p_revision:grant.revision});
-    }
+    const sender=await nartaSender(call);
     phase = 'prepare_packet';
     const packet = payload.stage === 'packet';
     const content = packet ? await trainingPacket(job) : null;
@@ -87,10 +78,8 @@ Deno.serve(async (req) => {
       ...(content ? {attachments:[{'@odata.type':'#microsoft.graph.fileAttachment',name:job.load+'-Signed-Training.pdf',
         contentType:'application/pdf',contentBytes:content}]} : {})};
     phase = 'delivery_unknown';
-    const response = await fetch('https://graph.microsoft.com/v1.0/me/sendMail', {
-      method:'POST',headers:{Authorization:'Bearer '+token.access_token,'Content-Type':'application/json'},
-      body:JSON.stringify({message,saveToSentItems:true}),
-    });
+    const response = await submitNartaMail({message},sender,fetch,
+      'rr-ratecon-'+payload.document+'-'+payload.stage);
     if (response.status !== 202) { phase = 'provider_status_' + response.status; throw Error('Delivery rejected'); }
     phase = 'record_acceptance';
     if (!await advance('accepted')) throw Error('Delivery state');

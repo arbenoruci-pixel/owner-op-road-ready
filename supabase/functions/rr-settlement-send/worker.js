@@ -1,4 +1,5 @@
-import {officeAccessToken,portal,project,rpc} from '../_shared/operator-outlook.js';
+import {portal,project,rpc} from '../_shared/operator-outlook.js';
+import {nartaSender,submitNartaMail} from '../_shared/domain-mail.js';
 import {boundedBytes} from '../_shared/original-mail-attachment.js';
 import {freightWeek} from '../../../app/operator/freightWeek.js';
 import {buildDriverStatement} from '../../../app/operator/weeklyStatement.js';
@@ -93,13 +94,11 @@ export async function handleWeeklyDelivery(req,deps){
     catch{/* Never resend when Outlook could already have accepted the message. */}
     return result('review');
   }
-  let token;
-  try{token=await officeAccessToken(call,deps);}catch{return finish('retry');}
+  let sender;
+  try{sender=await nartaSender(call);}catch{return finish('retry');}
   let response;
   try{
-    response=await deps.request('https://graph.microsoft.com/v1.0/me/sendMail',{
-      method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
-      body:JSON.stringify({message:message(job,m),saveToSentItems:true})});
+    response=await submitNartaMail({message:message(job,m)},sender,deps.request,'rr-settlement-'+job.claim_id);
   }catch{return finish('review');}
   if(response.status===202)return finish('accepted');
   return finish([400,401,403,413,429].includes(response.status)?'retry':'review');

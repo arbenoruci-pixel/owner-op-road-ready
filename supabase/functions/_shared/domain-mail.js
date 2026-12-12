@@ -1,0 +1,70 @@
+// RoadReady outbound mail: verified Narta domain via Resend.
+// Secret is fetched by the service-role RPC from Supabase Vault. Resend 200 = submitted, not delivered.
+export const nartaFrom='docs@nartaexpress.com';
+export const nartaOffice='nartaexpress@hotmail.com';
+const endpoint='https://api.resend.com/emails';
+const reEmail=/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
+const reKey=/^[a-zA-Z0-9:_-]{8,200}$/;
+const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const mime=new Set(['application/pdf','image/jpeg','image/png','image/webp','image/heic','image/heif']);
+
+function address(v){
+ const raw=v?.emailAddress?.address;
+ if(typeof raw!=='string')throw Error('invalid_recipient');
+ const s=raw.trim().toLowerCase();
+ if(s.length>254||!reEmail.test(s))throw Error('invalid_recipient');
+ return s;
+}
+export function nartaEnvelope(input){
+ const source=typeof input==='string'?JSON.parse(input):input;
+ const m=source?.message||source;
+ if(!m||!Array.isArray(m.toRecipients)||m.toRecipients.length!==1)throw Error('invalid_message');
+ const to=address(m.toRecipients[0]);
+ const cc=Array.isArray(m.ccRecipients)?m.ccRecipients.map(address):[];
+ const bcc=Array.isArray(m.bccRecipients)?m.bccRecipients.map(address):[];
+ if(cc.length+bcc.length>8)throw Error('too_many_copies');
+ const copies=[...new Set([...cc,...bcc,...(to===nartaOffice?[]:[nartaOffice])])].filter(a=>a!==to);
+ const subject=m.subject,body=m.body;
+ if(typeof subject!=='string'||!subject.trim()||subject.length>250||/[\r\n\x00-\x1f]/.test(subject)||
+    body?.contentType?.toLowerCase()!=='text'||typeof body.content!=='string'||body.content.length>48000)
+   throw Error('invalid_content');
+ const files=m.attachments||[];
+ if(!Array.isArray(files)||files.length>30)throw Error('too_many_attachments');
+ let total=0;
+ const attachments=files.map(f=>{
+   if(!f||typeof f.name!=='string'||!f.name.trim()||f.name.length>180||/[\\/\x00-\x1f]/.test(f.name)||
+      !mime.has(f.contentType)||typeof f.contentBytes!=='string'||
+      f.contentBytes.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(f.contentBytes))
+     throw Error('invalid_attachment');
+   total+=f.contentBytes.length;
+   if(total>19*1024*1024)throw Error('packet_too_large');
+   return {filename:f.name,content:f.contentBytes};
+ });
+ if(new Set(attachments.map(f=>f.filename)).size!==attachments.length)throw Error('duplicate_filename');
+ return {from:'Narta Express LLC <'+nartaFrom+'>',to:[to],
+   ...(copies.length?{cc:copies}:{}),reply_to:nartaOffice,subject,text:body.content,
+   ...(attachments.length?{attachments}:{})};
+}
+export async function nartaSender(call){
+ const g=await call('rr_company_resend_invoice_grant',{});
+ if(g?.enabled!==true||g.sender!==nartaFrom||typeof g.key!=='string'||!/^re_[a-zA-Z0-9_-]{12,}$/.test(g.key))
+   throw Error('domain_sender_unavailable');
+ return g;
+}
+export async function submitNartaMail(mail,sender,request,idempotencyKey){
+ if(sender?.enabled!==true||sender.sender!==nartaFrom||typeof sender.key!=='string'||
+    !/^re_[a-zA-Z0-9_-]{12,}$/.test(sender.key))throw Error('domain_sender_unavailable');
+ if(typeof idempotencyKey!=='string'||!reKey.test(idempotencyKey))throw Error('invalid_idempotency');
+ const envelope=nartaEnvelope(mail);
+ let response;
+ try{
+   response=await request(endpoint,{method:'POST',redirect:'error',
+     headers:{Authorization:'Bearer '+sender.key,'Content-Type':'application/json','Idempotency-Key':idempotencyKey},
+     body:JSON.stringify(envelope)});
+ }catch{throw Error('delivery_unknown');}
+ if(response.status!==200&&response.status!==201)return response;
+ let receipt;
+ try{receipt=await response.json();}catch{throw Error('delivery_unknown');}
+ if(typeof receipt?.id!=='string'||!uuid.test(receipt.id))throw Error('delivery_unknown');
+ return {status:202,provider:'resend',providerMessageId:receipt.id};
+}
