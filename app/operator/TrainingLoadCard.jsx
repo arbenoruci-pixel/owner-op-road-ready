@@ -123,7 +123,7 @@ function TrainingStop({label, kind, place, view, at, zone, schedule, note, guide
 
 export default function LoadCard({pickupReceipt,load, previous, route, routeError, stopControls, arrivalActive, status, podStatus,
   controls, initialOpen, gross, completed=false, correction=false, completionIssues=[], issueStopKeys, brokerAction, children,
-  displayMode, documents, pods, finishedAt, driverPreview=false, onOpenChange}) {
+  displayMode, documents, pods, finishedAt, driverPreview=false, onOpenChange, invoiceAction}) {
   const [detentionSummary,setDetentionSummary] = useState(null);
   const {queue, entries} = useArrivalSnapshot();
   const card = useRef(null);
@@ -291,6 +291,7 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
         {pickupReceipt && <strong role="status" className={css.pickupReceipt}>✓ {pickupReceipt.label} · {pickupReceipt.receipt}</strong>}
       </div>}
       {!stops.length && <p role="status">Loading route…</p>}
+      {cardOpen&&completed&&!cancelled&&invoiceAction&&<div className={css.controls}>{invoiceAction}</div>}
       {showHistoryDetail ? cardOpen && <CompletedLoadDetail load={load} routeTitle={routeTitle} stops={stops} documents={documents} pods={pods || []}
         finishedAt={finishedAt} driverPreview={driverPreview} initialStopKey={issueStop?.key}
         renderIssue={stop=>hasIssue(stop) || needsCorrection(stop) || stop===missingPod ? historyTools(stop) : null}

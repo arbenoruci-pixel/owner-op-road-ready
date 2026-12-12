@@ -5,7 +5,7 @@ import {PDFDocument,StandardFonts} from 'pdf-lib';
 import {handlePacketSend} from '../../supabase/functions/rr-company-packet-send/worker.js';
 import {project,portal} from '../../supabase/functions/_shared/operator-outlook.js';
 import {submitEchoInvoiceTest} from '../../supabase/functions/_shared/resend-invoice.js';
-import {isEchoInvoicePreview} from '../../app/operator/officeInvoices.js';
+import {isEchoInvoiceLoad,isEchoInvoicePreview} from '../../app/operator/officeInvoices.js';
 
 const owner='adfe5868-3256-4fc4-80a3-27acb7c77404';
 const loadId='55de9a3c-c09c-4712-8e46-4133dbc36e7a';
@@ -69,6 +69,9 @@ test('test rejects different owner, paid/received invoice, changed source, arbit
 test('clean rehearsal is scoped to the exact delivered Echo load and failed existing invoice',()=>{
  const load={id:loadId,load_number:'70299718',gross_cents:amount,status:'delivered'};
  const billing={load_id:loadId,status:'invoiced',firstlineDelivery:'failed'};
+ assert.equal(isEchoInvoiceLoad(load),true);
+ assert.equal(isEchoInvoiceLoad({...load,id:'another'}),false);
+ assert.equal(isEchoInvoiceLoad({...load,status:'picked_up'}),false);
  assert.equal(isEchoInvoicePreview(load,billing),true);
  assert.equal(isEchoInvoicePreview({...load,load_status:'delivered',load_id:loadId},billing),true);
  for(const changed of [{id:'another'},{gross_cents:210000},{load_number:'other'},{status:'assigned'},{cancelled_at:date}])

@@ -23,6 +23,7 @@ import {stopPresentation} from './stopPresentation.js';
 import {PendingArrivalProvider, PendingArrivalStatus} from './PendingStopArrivals.jsx';
 import {InboxRefresh} from './CompanyInbox.jsx';
 import {isTestLoad,isRetiredTestLoad} from './loadIdentity.js';
+import {isEchoInvoiceLoad} from './officeInvoices.js';
 import inboxStyle from './companyInbox.module.css';
 import DriverLoadAlerts, {DriverPhoneAlertSettings} from './DriverLoadAlerts.jsx';
 import {detentionFromUrl} from './loadAlerts.js';
@@ -44,6 +45,7 @@ const DriverPay=dynamic(()=>import('./DriverPay.jsx'),{loading:loadingView});
 const OwnPay=dynamic(()=>import('./OwnPay.jsx'),{loading:loadingView});
 const LegacyHistory=dynamic(()=>import('./LegacyHistory.jsx'),{loading:loadingView});
 const CarrierControl=dynamic(()=>import('./Step3Carrier.jsx'),{loading:loadingView});
+const CarrierPodInvoiceInbox=dynamic(()=>import('./PodInvoiceDrafts.jsx'),{loading:loadingView});
 const TruckTools=dynamic(()=>import('./Step3Truck.jsx'),{loading:loadingView});
 const OperatorWallet=dynamic(()=>import('./OperatorWallet.jsx'),{loading:loadingView});
 export const money=v=>{
@@ -302,7 +304,7 @@ function PodUpload({loadId, loadNumber, brokerName, assignedLoad, stop, stopLabe
 function Stop({label,address,at,zone,schedule,reference}){
  return <section className={css.stop}><small>{label}</small><strong>{address||'Address pending'}</strong><p>{schedule||appointment(at,zone)||'Appointment pending'}</p>{reference&&<p>Reference: {reference}</p>}{address&&<a target="_blank" rel="noreferrer" href={'https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(address)}>Open in Google Maps</a>}</section>;
 }
-function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=false,personalLayout,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked,completed:inHistory=false,onProgress,displayMode,reviewDelivery}){
+function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=false,personalLayout,refresh,done,acceptsAddendum,initialOpen,transportFile,onFilePicked,completed:inHistory=false,onProgress,displayMode,reviewDelivery,onOpenInvoice}){
  const [openedHistory,setOpenedHistory]=useState(false);
  const readDetails=!inHistory || openedHistory;
  const [started,setStarted]=useState(false);
@@ -461,7 +463,7 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
      {!driverView && !deliveries.length && pod}
    </>;
    return <><LoadCard onOpenChange={opened=>{if(opened)setOpenedHistory(true);}} pickupReceipt={pickupReceipt?.loadId===load.id?pickupReceipt:null} load={load} previous={previous} displayMode={displayMode} documents={docs.value} pods={pods} finishedAt={progress.finishedAt} driverPreview={driverPreview} completed={completed} correction={rejected} completionIssues={progress.issues} issueStopKeys={progress.issueStopKeys}
-     brokerAction={(stop,facilityCalls) => <BrokerCall load={load} stop={stop} facilityCalls={facilityCalls}/>} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive || staged} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen && Boolean(stops || route.error)} gross={money(load.gross_cents)}>
+     brokerAction={(stop,facilityCalls) => <BrokerCall load={load} stop={stop} facilityCalls={facilityCalls}/>} invoiceAction={inHistory&&onOpenInvoice&&isEchoInvoiceLoad(load)?<button type="button" onClick={()=>onOpenInvoice(load.id)}>Generate invoice</button>:null} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive || staged} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen && Boolean(stops || route.error)} gross={money(load.gross_cents)}>
      {acceptance?.broker}{more}
    </LoadCard>
    {startAction && <StartLoadDialog load={load} action={startAction} finish={finishStart} checkStatus={async signal=>{
@@ -489,7 +491,7 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
  {more}{pod}
  </div></details>;
 }
-function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,done,transportFile,onFilePicked}){
+function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,done,transportFile,onFilePicked,onOpenInvoice}){
  const c=usePortalClient(),state=useRead(async()=>{
    const [loads,pods]=await Promise.all([allRows(()=>{
      let query=c.from('rr_lease_loads').select(loadFields+',billing_channel,broker_rules,final_pod_id,ledger_mode,cancelled_at,load_type,tonu_confirmation_id,pod_received_at,updated_at').eq('operator_id',operator.id);
@@ -576,7 +578,7 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
    completed={completed} reviewDelivery={setPodReview} displayMode={displayMode} onProgress={personalLayout ? reportProgress : undefined}
    acceptsAddendum={corrections.value?.includes(load.id) || false} key={load.id} load={load} previous={emptyOrigins.get(load.id)}
    transportFile={transportFile} onFilePicked={onFilePicked} pods={pods.filter(p=>p.load_id===load.id)}
-   driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={done}/>;
+   driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={done} onOpenInvoice={onOpenInvoice}/>;
  const historyWeek=<label>Week<input type="date" value={week} onChange={e=>{if(e.target.value)setWeek(weekStart(e.target.value))}}/></label>;
  const previous=history.map(load => card(load,personalLayout));
  if (!personalLayout) return <><h2>Active loads</h2>{active.length ? active.map(load => card(load)) : <p>No assigned loads.</p>}
@@ -633,6 +635,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  const driverPreview=operator.workspace_kind==='leased' && operator.carrier_user_id===session.user.id && !driverView;
  const personalLayout=own || driverView || driverPreview;
  const [podLoadId,setPodLoadId]=useState(null);
+ const [directInvoice,setDirectInvoice]=useState(null);
  useEffect(()=>{
    if (!company) return;
    const params=new URL(window.location.href).searchParams;
@@ -691,6 +694,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  const [truckScan,setTruckScan]=useState(null);
  const reload=()=>{arrivalClient.operatorLocalFirst?.invalidate();setRefresh(n=>n+1);};
  function selectTab(key){
+   setDirectInvoice(null);
    clearPodLoad();
    if (profile.current) profile.current.open=false;
    setTab(key);
@@ -761,8 +765,12 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    <div role="status"><strong>{receipt.message}</strong><small>Load #{receipt.loadNumber} · {receipt.fileName}</small></div>
    <button type="button" aria-label="Dismiss upload receipt" onClick={() => setReceipt(null)}>Close</button>
  </aside>}
- {tab==='load'&&<Loads transportFile={transportFile} onFilePicked={()=>setTransportFile(null)} operator={operator} driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={received=>{setReceipt(received);reload()}}/>}
- {own && tab==='load' && <LegacyHistory key={session.user.id+':'+operator.id} accountId={session.user.id} operatorId={operator.id} refresh={refresh}/>}
+ {tab==='load'&&(own&&directInvoice?.operatorId===operator.id?<section className={css.stack} aria-label="Invoice review">
+   <button type="button" onClick={()=>{setDirectInvoice(null);window.scrollTo(0,0);}}>‹ Completed loads</button>
+   <CarrierPodInvoiceInbox key={directInvoice.loadId} loadId={directInvoice.loadId} operatorId={operator.id} refresh={refresh} done={reload} testOnly/>
+ </section>:<Loads transportFile={transportFile} onFilePicked={()=>setTransportFile(null)} operator={operator} driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={received=>{setReceipt(received);reload()}}
+   onOpenInvoice={own?loadId=>{setDirectInvoice({operatorId:operator.id,loadId});window.scrollTo(0,0);}:undefined}/>)}
+ {own && tab==='load' && directInvoice?.operatorId!==operator.id && <LegacyHistory key={session.user.id+':'+operator.id} accountId={session.user.id} operatorId={operator.id} refresh={refresh}/>}
  {tab==='pay'&&(own?<OwnPay key={session.user.id+':'+operator.id} viewerId={session.user.id} operator={operator} refresh={refresh}/>:<DriverPay key={session.user.id+':'+operator.id} viewerId={session.user.id} operator={operator} refresh={refresh} driverPreview={driverPreview}/>)}
  {tab==='docs' && (driverView || driverPreview ? <>
    <OperatorWallet operatorId={operator.id} refresh={refresh} portal/>

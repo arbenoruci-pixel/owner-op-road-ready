@@ -72,7 +72,7 @@ function FileDecision({doc,group,model,draft,busy,save,completion}){
   </div>;
 }
 
-export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction,coverageAction,preview,focused,children}){
+export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction,coverageAction,preview,focused,testOnly,children}){
   const client=usePortalClient();
   const [file,setFile]=useState(null),[selected,select]=useState(''),[error,setError]=useState('');
   const [busy,setBusy]=useState(false),[seen,setSeen]=useState(new Set()),[version,bump]=useState(0);
@@ -218,6 +218,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
   // in the ordinary invoices list and is never rewritten by this screen.
   if(focused&&!preview&&!refreshing&&ratecon&&isEchoInvoicePreview(load,draft.officeBilling))
     return <div className={css.body}><EchoInvoiceTest client={client} load={load} draft={draft} ratecon={ratecon} documents={documents}/></div>;
+  if(testOnly)return <div className={css.body}><p role={refreshing?'status':'alert'}>{refreshing?'Opening invoice…':'The test invoice is unavailable. The original billing record remains unchanged.'}</p></div>;
   return <div className={css.body} data-operator-update-pending={busy||undefined}>
     {!ready&&<>
     <div className={css.hero}>
