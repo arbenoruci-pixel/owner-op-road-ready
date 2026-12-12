@@ -109,3 +109,28 @@
 @media(min-height:741px) {
   .wizard:is([data-pickup-wizard="2"],[data-pickup-wizard="3"],[data-delivery-wizard="2"],[data-delivery-wizard="3"]) .actions {position:sticky}
 }
+
+/* Driver-only compact paperwork. Office review and all protected modules are unchanged. */
+.wizard[data-simple-stop] {--line:#333;--fg:#fff;--valid:#52d799;--warn:#ffc152;--accent:#a4c7fa;
+  background:#222; border-color:#333; gap:13px;padding:13px; scroll-margin-top:72px;}
+.wizard[data-simple-stop] .simpleHeader {align-items:flex-start; font-size:1.1rem;color:#fff;}
+.wizard .simpleHeader > div {min-width:0;display:grid;gap:4px}
+.wizard .simpleHeader strong {font-weight:800;}
+.wizard .simpleHeader small {color:#b1b1b1;font-size:.85rem;}
+.wizard .simpleHeader > small {flex:none;}
+.wizard .loadLabel {font-size:.75rem;color:#b1b1b1;}
+.wizard .steps[data-compact] {grid-template-columns:repeat(3,minmax(0,1fr));padding:4px 0 12px;border-bottom:1px solid #383838;}
+.wizard .steps[data-compact] button:after {display:none;}
+.wizard .steps[data-compact] button span {height:35px;width:35px;background:#333;color:#b0b0b0;border:0;}
+.wizard .steps[data-compact] button[data-done] span {background:#173b2f;color:#52db91}
+.wizard .steps[data-compact] button[aria-current] span {background:#ffc152;color:#211500;box-shadow:none;}
+.wizard[data-simple-stop] .confirmed {color:#59dba1;font-size:.9rem;}
+.wizard[data-simple-stop] .simpleStop {display:grid;gap:10px;padding:13px;border-radius:14px;background:#050505;}
+.wizard[data-simple-stop] .simpleStop h4 {font-size:1.22rem;}
+.wizard[data-simple-stop] .simpleStop p {color:#b9b9b9;}
+.wizard[data-simple-stop] .simpleNote {color:#b1b1b1;font-size:.82rem;overflow-wrap:anywhere}
+.wizard[data-simple-stop] .actions {position:static;background:#222;border:0;padding:4px 0;z-index:auto;}
+.wizard[data-simple-stop] button.primary,.wizard[data-simple-stop] .actions button.primary {background:#ffc152;color:#211500;min-height:54px;width:100%;font-size:1.06rem;}
+.wizard[data-simple-stop] .actions .primary::after {display:none;}
+.wizard[data-simple-stop] .message summary {color:#b6b6b6;}
+.wizard[data-simple-stop] .simpleDetails {padding:0 4px;}

@@ -160,3 +160,30 @@
   .files button.smartScan { min-height:54px; }
   .files .paperSources button { min-height:50px; }
 }
+
+/* Keep each saved original immediately underneath its own capture buttons. */
+.documentCard {display:grid;gap:9px;min-width:0;background:#050505;border:1px solid #161616;border-radius:14px;padding:12px;color:#fff;}
+.documentCard .documentCardHeader {display:flex;align-items:center;justify-content:space-between;gap:8px;}
+.documentCardHeader strong {display:flex;align-items:center;gap:8px;font-size:1.08rem;color:#fff;}
+.documentCardHeader strong svg {height:22px;width:22px;color:#c7c7c7;flex:none;}
+.documentCardHeader small {color:#999;white-space:nowrap;font-size:.78rem;}
+.documentCardHeader small[data-required] {color:#ffb173;font-weight:700;}
+.documentCard p {color:#aaa;font-size:.88rem;}
+.documentCard .paperSources {grid-template-columns:repeat(2,minmax(0,1fr));}
+.documentCard .paperSources button,.documentCard .photoSources button,.documentCard .photoSources button:last-of-type,.documentCard .paperSources button:last-of-type {
+  display:flex;flex-direction:column;gap:5px;background:#080808;border:1px solid #303030;color:white;min-height:58px;font-size:.9rem;font-weight:700;
+}
+.documentCard .smartScan {background:#087f65;color:white;border-color:#087f65;min-height:51px;}
+.documentCard .gallery {margin-top:1px;border-top:1px solid #303030;}
+.documentCard .thumbs {max-height:none;overflow:visible;gap:6px;}
+.documentCard .document {background:#202020;border:1px solid #333;min-width:0;flex-wrap:wrap;}
+.documentCard .view {min-width:0;}
+.documentCard .fileName {min-width:0;flex:1;overflow-wrap:anywhere;}
+.documentCard .fileName .savedState {color:#56d99b;font-weight:550;font-size:.75rem;}
+.documentCard .fileName .savedState[data-pending] {color:#e9bc70;}
+.documentCard .count strong {color:#56d99b;font-size:.84rem;}
+.documentCard .categoryDetails {width:100%;padding:0 8px 4px;color:#aaa;font-size:.78rem;}
+.documentCard .categoryDetails summary {min-height:30px;}
+.documentCard .categoryDetails .category {padding:3px 0;}
+.documentCard .category select {background:#222;border-color:#444;}
+.documentCard .undo {background:#252525;}

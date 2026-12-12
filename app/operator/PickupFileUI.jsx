@@ -27,6 +27,7 @@ export function Icon({name}) {
   return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
     data-photo-icon={name==='cargo' || name==='seal' ? name : undefined}
     strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+    {(name==='bol'||name==='pod') && <path d="M7 3h8l4 4v14H5V3h2m8 0v5h4M8 12h8m-8 4h6"/>}
     {name==='cargo' && <path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5v4"/>}
     {name==='seal' && <><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-7 6 1.5 1.5L15 14"/></>}
     {name==='camera' && <><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="3.5"/></>}

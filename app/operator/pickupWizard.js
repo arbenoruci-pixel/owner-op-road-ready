@@ -49,19 +49,26 @@ export function selectedPacket(docs,excluded,lockedIds=null) {
   return {files,hasBol,bytes,issue,parts:pickupParts(files).length,duplicates:selected.length-files.length};
 }
 
+// Original document bytes live in the existing scoped durable document store.
+// Retain only the driver's selections across closing/reopening the app.
 export function pickupDraft(key) {
-  try {
-    const draft=JSON.parse(sessionStorage.getItem(key));
-    if (draft && draft.version===2 && [2,3,4].includes(draft.step) && Array.isArray(draft.exclude)) return draft;
-  } catch {}
+  for(const name of ['localStorage','sessionStorage']){
+    try {
+      const draft=JSON.parse(globalThis[name]?.getItem(key));
+      if (draft && draft.version===2 && [2,3,4].includes(draft.step) && Array.isArray(draft.exclude)) return draft;
+    } catch {}
+  }
   return {step:2,exclude:[]};
 }
 
 export function rememberPickup(key,step,exclude,reviewKey='') {
-  try {
-    if (!step) sessionStorage.removeItem(key);
-    else sessionStorage.setItem(key,JSON.stringify({version:2,step,exclude:[...exclude],...(reviewKey?{reviewKey}:{})}));
-  } catch {}
+  const value=step?JSON.stringify({version:2,step,exclude:[...exclude],...(reviewKey?{reviewKey}:{})}):null;
+  for(const name of ['localStorage','sessionStorage']){
+    try {
+      if (!step) globalThis[name]?.removeItem(key);
+      else globalThis[name]?.setItem(key,value);
+    } catch {}
+  }
 }
 
 export async function pickupMailStatus(client,loadId,stopKey) {
