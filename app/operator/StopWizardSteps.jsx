@@ -15,7 +15,7 @@ export default function StopWizardSteps({label,step,blocked,onStep,complete=fals
       <div><strong>{label}</strong>{compact&&place&&<small>{place}</small>}</div>
       <small>Step {compact&&step>=3?3:step} of {compact?3:4}</small>
     </header>
-    {compact&&loadNumber&&<small className={ui.loadLabel}>Load #{loadNumber}</small>}
+    {compact&&loadNumber&&step===1&&<small className={ui.loadLabel}>Load #{loadNumber}</small>}
     <nav aria-label={label+' steps'} className={ui.steps} data-compact={compact||undefined}>
       {items.map((item,index)=>{
         const passed=Array.isArray(completedSteps)?completedSteps[item.index]===true:complete;

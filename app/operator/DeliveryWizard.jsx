@@ -498,7 +498,6 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
           <small>✓ Unloaded · {stopArrivalTime(progress.handledAt,stop.zone)}</small>
           {primary('Continue to files',()=>go(2))}
         </> : <>
-          <p>{progress.checkedInAt?'Confirm when the trailer is unloaded. Collect the signed POD before continuing.':'Confirm check-in with the receiving office.'}</p>
           {primary(progress.checkedInAt?'Unloading done':'Confirm check-in',()=>act('Saving…',async()=>{
             await record(progress.checkedInAt?'handled':'check_in');
             if(progress.checkedInAt && alive.current){setStep(2);setLaunchScan(false);}
@@ -506,11 +505,8 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
           }))}
         </>}
         </div>
-        <small className={ui.simpleNote}>Next: Signed POD</small>
       </>}
       {step===2 && <>
-        <h4>Delivery documents</h4>
-        <p>Add every signed POD page. Saved files stay with this delivery.</p>
         <div className={filesUI.files}>
           <DocumentCard category="pod" required>
             <FileSources category="pod" picker={picker} choose={choose} scan={openScanner} disabled={!!(busy || Scanner || preview || restoring || mailLocked)} uploading={!!uploading} compact/>
@@ -541,12 +537,11 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
           </div>}
         </div>
         {mailLocked && <small className={ui.hint}>These files belong to an existing email submission. Keep this selection while checking its status.</small>}
-        {!chosen.length && !uploading && <small className={ui.hint}>Signed POD missing. Add at least one complete, readable original.</small>}
+        {!chosen.length && !uploading && <small className={ui.hint}>Signed POD required.</small>}
         <small className={ui.simpleNote}>{recipient?'To: '+recipient:'Broker email missing · Ask dispatch'}</small>
         {oneTapPacket.groups.length>1&&<small>{oneTap.chosen.length} selected files · {oneTapPacket.groups.length} emails</small>}
         {oneTapPacket.issue&&<small className={ui.hint}>{oneTapPacket.issue}</small>}
         <div className={ui.actions}>{primary('Finish',finishDocuments,!!scanDraftCount||!oneTap.chosen.length||fileState!=='ready'||(!progress.handledAt&&!done))}</div>
-        <small className={ui.simpleNote}>Finish sends the saved signed POD and completes the delivery when permitted.</small>
       </>}
       {step===3 && <>
         <h4>Review delivery</h4><p>Check every signed page and the broker address. This step does not send email.</p>

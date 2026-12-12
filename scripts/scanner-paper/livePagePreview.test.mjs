@@ -292,6 +292,18 @@ test('MyLoad waits for visible, focused, steady camera frames without delaying m
     await hold(25);
     assert.equal(shots.length,6,'manual mode keeps detecting edges without triggering a shutter');
     assert.equal(preview.cornersFor({width:120,height:160})?.length,4,'manual shutter retains current detected corners');
+    await start(undefined,{holdDurationMs:750});
+    await hold(8);
+    assert.equal(shots.length,6,'short driver hold still waits for initial camera stabilization');
+    await hold(3);
+    assert.equal(shots.length,7,'stable focused paperwork captures sooner than the old two-second warmup');
+    await start(undefined,{holdDurationMs:750});
+    nearShutterBlur=true;
+    await hold(18);
+    assert.equal(shots.length,7,'faster driver mode still rejects focus loss at shutter');
+    nearShutterBlur=false;
+    await hold(9);
+    assert.equal(shots.length,8,'a fresh sharp hold captures after focus recovers');
   } finally {
     preview?.stop();
     t.mock.timers.reset();

@@ -332,7 +332,7 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
     </>}
     </>}
     {(progress || opening || restoring || persisting>0) && <small role="status" data-pickup-queued={progress?.category}>{progress?.label || (restoring?'Checking this phone for saved pages…':persisting?'Saving a recovery copy on this phone…':'Opening…')}</small>}
-    {localCount>0 && <small role="status">{localCount} {localCount===1?'file saved':'files saved'} · {workflowFor(client)?'Changes sync automatically.':Math.max(0,localCount-retained.length)+' waiting to upload'}</small>}
+    {!grouped&&localCount>0 && <small role="status">{localCount} {localCount===1?'file saved':'files saved'} · {workflowFor(client)?'Changes sync automatically.':Math.max(0,localCount-retained.length)+' waiting to upload'}</small>}
     {error && <small role="alert">{error}</small>}
     {failed.length>0 && <div className={ui.files} role="group" aria-label="Unsaved pickup files">
       <small role="status">{failed.length} {failed.length===1?'file was':'files were'} not saved. Retry or remove the failed uploads below.</small>

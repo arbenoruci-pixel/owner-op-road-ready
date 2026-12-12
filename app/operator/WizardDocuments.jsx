@@ -12,9 +12,8 @@ export function DocumentCard({category,required=false,children}){
   return <section className={ui.documentCard} data-document-card={category} aria-label={paper?fileLabels[category]:fileLabels[category]+' photos'}>
     <header className={ui.documentCardHeader}>
       <strong><Icon name={category}/>{fileLabels[category]}{paper?'':' photos'}</strong>
-      <small data-required={required||undefined}>{required?'Required':'As required'}</small>
+      {required&&<small data-required>Required</small>}
     </header>
-    {paper&&<p>{category==='bol'?'Scan all pages of the Bill of Lading.':'Scan all pages of the signed Proof of Delivery.'}</p>}
     {children}
   </section>;
 }
@@ -62,12 +61,12 @@ export function FileGallery({kind,docs,client,recent,excluded,onToggle,onCategor
 
   if (!docs.length && !onSample) return null;
   return <section className={ui.gallery} aria-label={compact&&fileLabels[kind]?'Saved '+fileLabels[kind]+' files':pod?'Saved delivery files':'Saved pickup files'}>
-    <div className={ui.count}>
-      {!!docs.length && <strong role="status">✓ {savedLabel(saved,pageCounts)}{compact&&saved.some(doc=>doc.pendingSync) ? ' on this phone · Sync pending' : ''}</strong>}
+    {(!compact||onSample)&&<div className={ui.count}>
+      {!!docs.length && <strong role="status">✓ {savedLabel(saved,pageCounts)}</strong>}
       {onSample && <button className={ui.example} type="button" disabled={disabled || uploading} onClick={onSample}>
         {pod?'Use sample POD':kind==='bol'?'Use sample BOL':kind==='all'?'Use sample files':'Use sample photos'}
       </button>}
-    </div>
+    </div>}
     {onToggle && removed.length>0 && <div className={ui.undo}>
       <small role="status">{removed.length} removed from {pod?'delivery':'email'}</small>
       <button type="button" disabled={disabled} onClick={()=>onToggle(removed.at(-1))}>Undo</button>
@@ -79,12 +78,12 @@ export function FileGallery({kind,docs,client,recent,excluded,onToggle,onCategor
         <button type="button" className={ui.view} aria-label={'Preview '+label} title={doc.file_name}
           disabled={disabled || uploading} onClick={()=>onPreview(doc)}>
           <PickupThumbnail client={client} doc={doc} file={doc.file || recent?.get(doc.id)} onPageCount={onPageCount}/>
-          <span className={ui.fileName}>{label}{pageCounts.get(doc.id)>1 && <small>{pageCounts.get(doc.id)} pages</small>}{compact&&<small className={ui.savedState} data-pending={doc.pendingSync||undefined}>{doc.pendingSync?'Saved on phone · Sync pending':'✓ Saved'}</small>}</span>
-          <Icon name="preview"/>
+          <span className={ui.fileName}>{label}{pageCounts.get(doc.id)>1 && <small>{pageCounts.get(doc.id)} pages</small>}{compact&&<small className={ui.savedState} data-pending={doc.pendingSync||undefined}>{doc.pendingSync?'Sync pending':'✓ Saved'}</small>}</span>
+          {!compact&&<Icon name="preview"/>}
         </button>
         {onToggle && <button type="button" className={ui.remove} disabled={disabled}
           aria-label={'Remove '+label} title={pod?'Remove from delivery':'Remove from email'} onClick={()=>onToggle(doc.id)}><Icon name="remove"/></button>}
-        {onCategoryChange && (compact?<details className={ui.categoryDetails}><summary>Change type</summary>
+        {onCategoryChange && (compact?<details className={ui.categoryDetails}><summary aria-label={'Change type for '+label} title="Change type">⋯</summary>
           <label className={ui.category}><select aria-label={'File type for '+doc.file_name} value={category} disabled={disabled || uploading}
             onChange={event=>onCategoryChange(doc,event.target.value)}>
             <option value="bol">BOL</option><option value="cargo">Cargo photo</option><option value="seal">Seal photo</option>

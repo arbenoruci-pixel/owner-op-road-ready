@@ -392,14 +392,14 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
           <p>Waiting for the driver to confirm loading.</p>
           {primary('Add pickup files',()=>go(2))}
         </> : !checkedIn ? <>
-          <p>Confirm check-in with the shipping office before loading.</p>
+          {!compact&&<p>Confirm check-in with the shipping office before loading.</p>}
           {primary('Confirm check-in',()=>act('Saving…',async()=>{
             const saved=await record('check_in');
             if (!saved.terminalProgress?.checkedInAt) throw Error('Refresh to verify the check-in time.');
             onChanged?.();
           }))}
         </> : <>
-          <p>Tap when the freight is on the trailer.</p>
+          {!compact&&<p>Tap when the freight is on the trailer.</p>}
           {primary('Loading done',()=>act('Saving…',async()=>{
             const saved=await record('handled');
             if (!saved.terminalProgress?.handledAt) throw Error('Refresh to verify the loading time.');
@@ -407,11 +407,9 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
           }))}
         </>}
         </div>
-        {compact&&<small className={ui.simpleNote}>Next: BOL · Cargo · Seal</small>}
       </>}
       {step===2 && <>
-        <h4>{compact?'Pickup documents':'Add pickup files'}</h4>
-        <p>{compact?'Add BOL, cargo and seal in any order. Saved files stay with this pickup.':'Add your BOL, then cargo and seal photos. Every file must show as saved before review. Email is sent in step 4.'}</p>
+        {!compact&&<><h4>Add pickup files</h4><p>Add your BOL, then cargo and seal photos. Every file must show as saved before review. Email is sent in step 4.</p></>}
         {reopened && <small>Adding paperwork · Original pickup times saved</small>}
         {fileState==='error' && <div role="alert" className={ui.warn}>Could not load saved files.<button type="button" onClick={reload}>Retry</button></div>}
         <PickupWizardFiles client={client} demoSamples={demo?demoSamples:undefined} kind="all" load={load} stop={stop} office={office} docs={docs}
@@ -420,14 +418,13 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
           transportFile={transportFile} onFilePicked={onFilePicked} disabled={!!busy||queued}
           onCategoryChange={!demo && !sent && !queued && !partial && !stale && !checking ? changeCategory : null}
           excluded={sent?new Set():excluded} onToggle={sent||queued||partial||stale||(checking && !!handled)?null:toggle}/>
-        {!packet.hasBol && fileState==='ready' && <small role="status" className={ui.hint}>BOL missing. Add it above, or change an uploaded file’s Type to BOL. Cargo and seal photos do not count as a BOL.</small>}
+        {!packet.hasBol && fileState==='ready' && <small role="status" className={ui.hint}>{compact?'BOL required.':'BOL missing. Add it above, or change an uploaded file’s Type to BOL. Cargo and seal photos do not count as a BOL.'}</small>}
         {partial && <small>Sending has started. Only the files from your original review will go out.</small>}
         {compact ? <>
           <small className={ui.simpleNote}>{mail.recipient?'To: '+mail.recipient:'Broker email: checking or unavailable'}</small>
           {packet.parts>1&&<small>{packet.files.length} selected files · {packet.parts} emails</small>}
           {packet.issue&&packet.hasBol&&<small className={ui.hint}>{packet.issue}</small>}
           <div className={ui.actions}>{primary('Finish',finishDocuments,fileState!=='ready'||!packet.hasBol||(!handled&&!done)||!!recoveryError||pendingFiles>0)}</div>
-          <small className={ui.simpleNote}>Finish sends the saved selected documents and completes the pickup when permitted.</small>
         </> : <div className={ui.actions}>{back()}
           {primary('Review pickup',()=>go(3),fileState!=='ready' || (!handled && !done) || !!recoveryError || pendingFiles>0)}
         </div>}
