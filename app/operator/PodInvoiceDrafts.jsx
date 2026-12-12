@@ -10,6 +10,7 @@ import InvoiceReview from './InvoiceReview.jsx';
 import invoice from './invoiceReview.module.css';
 import {namedOriginal} from './CompanyDocumentViewer.jsx';
 import {invoiceReview,withOfficeBilling} from './officeInvoices.js';
+import {newestInvoiceFirst} from './invoiceSort.js';
 import styles from './step3.module.css';
 
 const invoiceStatuses = {
@@ -167,7 +168,7 @@ export function PodInvoiceDrafts({drafts,preview=false,focused=false,activeLoad,
   return <section aria-label="Freight invoice drafts" className={invoice.list}>
     <h2>{focused?'Invoice':'Invoices'}</h2>
     {!drafts.length&&<p>{focused?'No invoice draft for this load. Check the delivery documents.':'No POD invoice drafts.'}</p>}
-    {drafts.map(draft=><DraftCard key={draft.load_id} draft={draft} preview={preview} focused={focused||drafts.length===1||draft.load_id===activeLoad}
+    {newestInvoiceFirst(drafts).map(draft=><DraftCard key={draft.load_id} draft={draft} preview={preview} focused={focused||drafts.length===1||draft.load_id===activeLoad}
       onOpenOriginal={onOpenOriginal} onRecordCoverage={onRecordCoverage} onRefresh={onRefresh&&((message)=>onRefresh(message,draft.load_id))} onResolveMail={onResolveMail}/>)}
   </section>;
 }
