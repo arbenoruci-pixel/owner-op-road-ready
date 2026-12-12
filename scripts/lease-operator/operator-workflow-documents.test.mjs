@@ -196,3 +196,21 @@ test('an offline file type change follows its original upload and preserves the 
   const receipt=await f.acknowledge(f.entries[2]);assert.equal(receipt.status,'accepted');
   assert.equal(f.state.sends.length,1);
 });
+
+test('held delivery POD is recovered only from an exact current non-rejected original on its server stop',async t=>{
+  const f=fixture(t,{purpose:'delivery'}),file=original(),id=randomUUID();
+  const doc=await queueStopDocument(f.client,f.scope,{id,file,category:'pod',ready:true});
+  const op=f.entries[0];op.state='review';
+  const server={id:randomUUID(),load_id:f.load.id,kind:'pod',file_name:file.name,mime_type:file.type,
+    byte_size:file.size,sha256:doc.sha256,is_ready:true,is_current:true,operator_visible:true};
+  let route=[{...f.stop,pods:[{id:server.id,original:true,rejected:false}]}],docs=[server];
+  f.client.rpc=async(name,args)=>{assert.equal(name,'rr_lease_driver_route');assert.equal(args.p_load_id,f.load.id);return {data:route};};
+  f.client.from=name=>{assert.equal(name,'rr_lease_documents');return {select(){return this;},eq(){return this;},in(){return Promise.resolve({data:docs});}};};
+  const handler=f.handlers.get('document'),context={client:f.client,scope:f.scope,queue:f.queue};
+  assert.equal((await handler.reconcile(op,context)).id,server.id);
+  docs=[{...server,sha256:'0'.repeat(64)}];assert.equal(await handler.reconcile(op,context),null);
+  docs=[{...server,is_current:false}];assert.equal(await handler.reconcile(op,context),null);
+  docs=[server];route=[{...f.stop,pods:[{id:server.id,original:true,rejected:true}]}];assert.equal(await handler.reconcile(op,context),null);
+  route=[{...f.stop,key:'different-delivery',pods:[{id:server.id,original:true,rejected:false}]}];assert.equal(await handler.reconcile(op,context),null);
+  assert.equal(f.state.uploads.length,0);assert.equal(f.state.sends.length,0);
+});
