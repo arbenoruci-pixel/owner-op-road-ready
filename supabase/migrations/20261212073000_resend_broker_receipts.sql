@@ -87,9 +87,9 @@ begin
          else 'submitted' end,
        last_detail=left(e.diagnostic,500),
        changed_at=e.received_at
-     from (select distinct on (event_type) * from rr_lease_private.resend_broker_events
-       where provider_message_id=p_provider_message_id and recipient=p_recipient
-       order by event_type,received_at desc) e
+     from (select * from rr_lease_private.resend_broker_events
+       where provider_message_id=p_provider_message_id and lower(recipient)=lower(p_recipient)
+       order by received_at desc limit 1) e
      where r.kind=p_kind and r.job_id=p_job_id and r.part=p_part
        and e.event_type in ('email.delivered','email.bounced','email.complained','email.delivery_delayed')
        and (r.status='submitted' or r.status='delivery_delayed');
