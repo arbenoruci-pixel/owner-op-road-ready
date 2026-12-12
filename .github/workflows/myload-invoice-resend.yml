@@ -1,0 +1,40 @@
+name: MyLoad FirstLine Resend invoice (synthetic)
+on:
+  push:
+    branches: [fix/myload-resend-invoice-20261212]
+    paths:
+      - '.github/workflows/myload-invoice-resend.yml'
+      - 'supabase/functions/rr-company-packet-send/**'
+      - 'supabase/functions/_shared/resend-invoice.js'
+      - 'scripts/lease-operator/resend-invoice.test.mjs'
+      - 'app/operator/InvoicePacket.jsx'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/myload-invoice-resend.yml'
+      - 'supabase/functions/rr-company-packet-send/**'
+      - 'supabase/functions/_shared/resend-invoice.js'
+      - 'scripts/lease-operator/resend-invoice.test.mjs'
+      - 'app/operator/InvoicePacket.jsx'
+permissions:
+  contents: read
+concurrency:
+  group: myload-firstline-resend-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  synthetic-invoice:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: One exact invoice, no duplicates, no consumer Graph
+        run: node --test scripts/lease-operator/resend-invoice.test.mjs
+      - name: Build owner invoice screen and ensure it bundles
+        run: npm run build
