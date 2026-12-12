@@ -22,6 +22,8 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci --ignore-scripts
+      - name: Disposable SQL fixture dependency (CI only)
+        run: npm install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund @electric-sql/pglite@0.3.16
       - name: Invoice lifecycle, company inbox and settlement regressions
         run: |
           node --test \
