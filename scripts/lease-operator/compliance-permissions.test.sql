@@ -262,6 +262,24 @@ do $$begin
  if exists(select 1 from public.rr_compliance_vehicle_links) then raise exception 'Driver saw private vehicle history';end if;
 end $$;
 
+
+-- Smart source metadata and cross-instance AI budget. Synthetic originals only.
+reset role;
+update public.road_ready_account_workspaces set payload=jsonb_set(payload,'{records}',(payload->'records')||'{"[\"state\",\"dotWallet\"]":{"documents":{"driver_license":{"present":true,"expiresOn":"2028-01-01","attachmentDataUrl":"data:application/pdf;base64,PRIVATE-FIXTURE","number":"SECRET-FIXTURE","attachmentName":"fixture.pdf"}}}}'::jsonb) where user_id='20000000-0000-0000-0000-000000000001';
+set local role authenticated;
+select set_config('request.jwt.claim.sub','20000000-0000-0000-0000-000000000001',true);
+do $$declare r jsonb;begin
+ r:=public.rr_compliance_smart_sources('10000000-0000-0000-0000-000000000001');
+ if r#>>'{legacy_wallet,0,key}' is distinct from 'driver_license' or r#>>'{legacy_wallet,0,attachment}' is distinct from 'true' then raise exception 'Existing wallet metadata missing';end if;
+ if r::text like '%PRIVATE-FIXTURE%' or r::text like '%SECRET-FIXTURE%' then raise exception 'Private source data leaked';end if;
+ if public.rr_compliance_claim_ai('10000000-0000-0000-0000-000000000001') is distinct from true then raise exception 'First AI claim failed';end if;
+ if public.rr_compliance_claim_ai('10000000-0000-0000-0000-000000000002') is distinct from false then raise exception 'Cross-workspace daily cap failed';end if;
+end $$;
+select set_config('request.jwt.claim.sub','30000000-0000-0000-0000-000000000001',true);
+do $$begin
+ begin perform public.rr_compliance_smart_sources('10000000-0000-0000-0000-000000000002');raise exception 'Driver accessed owner review';exception when insufficient_privilege then null;end;
+ begin perform public.rr_compliance_claim_ai('10000000-0000-0000-0000-000000000002');raise exception 'Driver claimed AI review';exception when insufficient_privilege then null;end;
+end $$;
 reset role;
 set local role anon;
 do $$begin

@@ -648,4 +648,92 @@ begin
  end if;
 end $schedule$;
 
+
+-- Owner-only source reconciliation. Return metadata only, never document bytes,
+-- license numbers, signatures, medical contents or raw driver notes.
+create function rr_compliance_private.smart_sources(p_operator_id uuid)
+returns jsonb language plpgsql stable security definer set search_path='' as $$
+declare caller uuid:=auth.uid(); o public.rr_lease_operators%rowtype;
+ w public.road_ready_account_workspaces%rowtype; rec jsonb:='{}'; wallet jsonb:='[]'; logs jsonb:=null;
+ legacy_count integer:=0; loads jsonb:='[]'; proof jsonb:='[]'; today date:=(now() at time zone 'America/Chicago')::date;
+ cutoff date:=(today-interval '6 months')::date; 
+begin
+ select * into o from public.rr_lease_operators where id=p_operator_id;
+ if caller is null or o.id is null or o.carrier_user_id is distinct from caller then
+  raise exception 'Smart review access denied' using errcode='42501';
+ end if;
+ if o.workspace_kind='carrier' then
+  select * into w from public.road_ready_account_workspaces where user_id=caller;
+  if found and jsonb_typeof(w.payload->'records')='object' then
+   rec:=w.payload->'records';
+   select coalesce(jsonb_agg(jsonb_build_object('key',k.key,'present',k.value->>'present'='true',
+    'expiry',nullif(k.value->>'expiresOn',''),'inspection_date',nullif(k.value->>'inspectionDate',''),
+    'year',k.value->>'year','attachment',coalesce(length(k.value->>'attachmentDataUrl'),0)>0,
+    'file_name',left(k.value->>'attachmentName',255)) order by k.key),'[]'::jsonb)
+   into wallet from jsonb_each(case when jsonb_typeof(rec->'["state","dotWallet"]'->'documents')='object'
+    then rec->'["state","dotWallet"]'->'documents' else '{}'::jsonb end) k
+   where k.key in ('driver_license','medical_certificate','irp_cab_card','truck_registration','trailer_registration',
+    'truck_annual_inspection','trailer_annual_inspection','insurance_card','mcs90_endorsement','ucr_registration','operating_authority','supporting_permits');
+   legacy_count:=case when jsonb_typeof(rec->'["business-array","documents"]')='array' then jsonb_array_length(rec->'["business-array","documents"]') else 0 end;
+   with days as (select split_part(k.key,'"',6) as day,k.value from jsonb_each(rec) k
+     where k.key like '["day","driver_primary","____-__-__"]' and split_part(k.key,'"',6) between cutoff::text and (today-1)::text)
+   select jsonb_build_object('revision',w.revision,'updated_at',w.updated_at,'from',cutoff,'through',today-1,
+    'saved_days',count(*),'first_day',min(day),'last_day',max(day),
+    'certified_days',count(*) filter(where value->>'certifyStatus'='Certified'),
+    'needs_review_dates',coalesce(jsonb_agg(jsonb_build_object('day',day,'status',left(value->>'certifyStatus',80)) order by day)
+      filter(where value->>'certifyStatus' is distinct from 'Certified'),'[]'::jsonb),
+    'reconstructed_dates',coalesce(jsonb_agg(day order by day) filter(where exists(
+       select 1 from jsonb_array_elements(case when jsonb_typeof(value->'eventsByDay')='array' then value->'eventsByDay' else '[]'::jsonb end) e
+       where e->>'source' in ('driver_reconstruction','driver_requested_estimated_reconstruction','manual_reconstruction_from_bol_and_driver')
+      )),'[]'::jsonb)) into logs from days;
+  end if;
+ end if;
+ select coalesce(jsonb_agg(jsonb_build_object('category',d.category,'count',d.n) order by d.category),'[]'::jsonb)
+ into proof from (select category,count(*) n from public.rr_lease_wallet_documents where operator_id=o.id and is_ready and is_current group by category) d;
+ select coalesce(jsonb_agg(to_jsonb(x) order by x.actual_delivery_date desc nulls last,x.id),'[]'::jsonb) into loads from (
+  select l.id,l.load_number,l.status,l.actual_delivery_date,
+   exists(select 1 from public.rr_lease_documents d where d.load_id=l.id and d.is_ready and d.kind='bol') as bol,
+   exists(select 1 from public.rr_lease_documents d where d.load_id=l.id and d.is_ready and d.kind='pod') as pod
+  from public.rr_lease_loads l where l.operator_id=o.id and l.status in ('assigned','delivered','closed')
+    and (l.actual_delivery_date>=cutoff or l.status='assigned')
+    and coalesce(l.broker_rules->>'testOnly','false')<>'true'
+    and coalesce(l.load_number,'') !~* '^[[:space:]]*(TEST-|QA-|RR-POD-TEST-|RR-POD-LIVE-QA-)'
+  order by l.actual_delivery_date desc nulls last,l.id limit 1001
+ ) x;
+ if jsonb_array_length(loads)>1000 then raise exception 'Source review exceeds load limit';end if;
+ return jsonb_build_object('legacy_wallet',wallet,'legacy_document_count',legacy_count,'logbook',logs,'loads',loads,'wallet_counts',proof,
+  'maintenance_count',(select count(*) from public.rr_driver_tool_records t where t.operator_id=o.id and t.kind='maintenance' and t.record_date>=cutoff));
+end $$;
+revoke all on function rr_compliance_private.smart_sources(uuid) from public,anon,authenticated;
+grant execute on function rr_compliance_private.smart_sources(uuid) to authenticated;
+create function public.rr_compliance_smart_sources(p_operator_id uuid) returns jsonb
+language sql stable security invoker set search_path='' as $$select rr_compliance_private.smart_sources(p_operator_id)$$;
+revoke all on function public.rr_compliance_smart_sources(uuid) from public,anon,authenticated;
+grant execute on function public.rr_compliance_smart_sources(uuid) to authenticated;
+
+-- A single explicit AI request per carrier account per Chicago day, across
+-- instances. A failed provider request does not silently reset the budget.
+create table rr_compliance_private.ai_daily_claims(
+ carrier_user_id uuid not null,day date not null,claimed_at timestamptz not null default now(),primary key(carrier_user_id,day)
+);
+alter table rr_compliance_private.ai_daily_claims enable row level security;
+revoke all on rr_compliance_private.ai_daily_claims from public,anon,authenticated;
+create function rr_compliance_private.claim_ai(p_operator_id uuid) returns boolean
+language plpgsql security definer set search_path='' as $$
+declare caller uuid:=auth.uid(); n integer;
+begin
+ if caller is null or not exists(select 1 from public.rr_lease_operators o where o.id=p_operator_id and o.carrier_user_id=caller) then
+  raise exception 'AI review access denied' using errcode='42501';
+ end if;
+ insert into rr_compliance_private.ai_daily_claims(carrier_user_id,day) values(caller,(now() at time zone 'America/Chicago')::date) on conflict do nothing;
+ get diagnostics n=row_count;
+ return n=1;
+end $$;
+revoke all on function rr_compliance_private.claim_ai(uuid) from public,anon,authenticated;
+grant execute on function rr_compliance_private.claim_ai(uuid) to authenticated;
+create function public.rr_compliance_claim_ai(p_operator_id uuid) returns boolean
+language sql security invoker set search_path='' as $$select rr_compliance_private.claim_ai(p_operator_id)$$;
+revoke all on function public.rr_compliance_claim_ai(uuid) from public,anon,authenticated;
+grant execute on function public.rr_compliance_claim_ai(uuid) to authenticated;
+
 commit;

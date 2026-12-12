@@ -5,6 +5,8 @@ on:
     paths:
       - 'app/operator/*Compliance*'
       - 'app/operator/compliance*'
+      - 'app/api/compliance/**'
+      - 'lib/reader-ai/server.js'
       - 'supabase/migrations/20261212220000_minimum_dot_compliance.sql'
       - 'scripts/lease-operator/compliance-*.test.mjs'
       - 'scripts/lease-operator/browser-compliance.mjs'
@@ -24,7 +26,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --test scripts/lease-operator/minimum-compliance.test.mjs scripts/lease-operator/compliance-coverage.test.mjs scripts/lease-operator/compliance-packet.test.mjs scripts/lease-operator/compliance-fleet.test.mjs
+      - run: node --test scripts/lease-operator/minimum-compliance.test.mjs scripts/lease-operator/compliance-coverage.test.mjs scripts/lease-operator/compliance-packet.test.mjs scripts/lease-operator/compliance-fleet.test.mjs scripts/lease-operator/compliance-smart.test.mjs
   database:
     runs-on: ubuntu-24.04
     timeout-minutes: 8

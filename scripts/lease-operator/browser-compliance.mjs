@@ -34,6 +34,7 @@ function mock(office){
   const name=url.pathname.split('/').pop();
   if(req.method()==='OPTIONS')return false;
   const reply=async data=>{await route.fulfill({json:data});return true;};
+  if(name==='rr_lease_maintenance_receipt_history')return reply([]);
   if(name==='rr_lease_open_driver_workspace'&&office)return reply(operators);
   if(name==='rr_lease_operators'&&office&&req.method()==='GET')return reply([]);
   if(name==='rr_compliance_summary'){
