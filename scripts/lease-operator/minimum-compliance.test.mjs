@@ -1,0 +1,9 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {RULES,assess,checklist,yearDue,auditIndex} from '../../app/operator/complianceCore.js';
+const c=RULES.find(r=>r.key==='cdl');
+const evidence={id:'a',requirement:'cdl',uploaded:true,decision:'verified',document_on:'2026-01-01',verified_on:'2026-01-02',due_on:'2026-12-31'};
+test('expiry, pending and interrupted upload never become verified',()=>{assert.equal(assess(c,[evidence],'2026-12-12').status,'expiring');assert.equal(assess(c,[evidence],'2027-01-01').status,'expired');assert.equal(assess(c,[{...evidence,decision:null}],'2026-12-12').status,'pending');assert.equal(assess(c,[{...evidence,uploaded:false}],'2026-12-12').status,'incomplete');assert.equal(assess(c,[{...evidence,due_on:null}],'2026-12-12').status,'review');});
+test('renewal never erases prior valid original',()=>{const fresh={...evidence,id:'b',decision:null};assert.equal(assess(c,[evidence,fresh],'2026-12-12').current.id,'a');assert.equal(assess(c,[evidence,fresh],'2026-12-12').pending,true);});
+test('annual calendar arithmetic and conditional requirements',()=>{assert.equal(yearDue('2024-02-29'),'2025-02-28');assert.equal(checklist({workspace_kind:'carrier'},[],'2026-12-12').some(x=>x.key==='lease'),false);assert.equal(checklist({workspace_kind:'leased'},[],'2026-12-12').some(x=>x.key==='lease'),true);assert.equal(checklist({workspace_kind:'leased'},[],'2026-12-12',['previous7']).some(x=>x.key==='previous7'),true);});
+test('audit preserves rejected originals; no private notes in index',()=>{const rows=auditIndex([{...evidence,decision:'rejected',note:'internal'},{...evidence,id:'b',uploaded:false}],['cdl'],'2026-01-01','2026-12-31');assert.equal(rows.length,1);assert.equal(rows[0].id,'a');assert.equal('note' in rows[0],false);assert.equal('decision' in rows[0],false);});

@@ -1,0 +1,277 @@
+/* Minimum federal interstate CDL baseline; office confirms applicability. */
+export const RULES = [
+  {
+    "key": "cdl",
+    "title": "CDL",
+    "cfr": "49 CFR 383.23; 391.11",
+    "actor": "driver",
+    "period": "expiry",
+    "critical": true,
+    "wallet": [
+      "license"
+    ],
+    "hint": "Verify license class, validity and endorsements.",
+    "conditional": false,
+    "restricted": false,
+    "leased": false,
+    "operational": false
+  },
+  {
+    "key": "application",
+    "title": "Driver application",
+    "cfr": "49 CFR 391.21; 391.51(b)(1)",
+    "actor": "driver",
+    "period": "once",
+    "critical": true,
+    "wallet": [],
+    "hint": "Signed application including required employment history.",
+    "conditional": false,
+    "restricted": false,
+    "leased": false,
+    "operational": false
+  },
+  {
+    "key": "medical",
+    "title": "Medical certification",
+    "cfr": "49 CFR 391.41; 391.51(b)(6)",
+    "actor": "office",
+    "period": "expiry",
+    "critical": true,
+    "wallet": [
+      "medical"
+    ],
+    "hint": "Verify required CDLIS MVR medical status; a paper card alone is not automatically sufficient.",
+    "conditional": false,
+    "restricted": false,
+    "leased": false,
+    "operational": false
+  },
+  {
+    "key": "mvr_initial",
+    "title": "Initial driving records",
+    "cfr": "49 CFR 391.23(a)(1); 391.51",
+    "actor": "office",
+    "period": "once",
+    "critical": false,
+    "wallet": [],
+    "hint": "Licensing authority records for the preceding three years, within the applicable 30-day window.",
+    "conditional": false,
+    "restricted": false,
+    "leased": false,
+    "operational": false
+  },
+  {
+    "key": "prior_employer",
+    "title": "Previous employer safety history",
+    "cfr": "49 CFR 391.23; 391.53",
+    "actor": "office",
+    "period": "once",
+    "critical": false,
+    "wallet": [],
+    "hint": "Required responses, documented good-faith attempts, or evidence of applicability.",
+    "conditional": false,
+    "restricted": false,
+    "leased": false,
+    "operational": false
+  },
+  {
+    "key": "road_test",
+    "title": "Road test or permitted equivalent",
+    "cfr": "49 CFR 391.31; 391.33; 391.51",
+    "actor": "office",
+    "period": "once",
+    "critical": true,
+    "wallet": [
+      "license"
+    ],
+    "hint": "Road test certificate or acceptable equivalent.",
+    "conditional": false,
+    "restricted": false,
+    "leased": false,
+    "operational": false
+  },
+  {
+    "key": "mvr_annual",
+    "title": "Annual MVR",
+    "cfr": "49 CFR 391.25(a)",
+    "actor": "office",
+    "period": "annual",
+    "critical": true,
+    "wallet": [],
+    "hint": "Official annual driving record inquiry.",
+    "conditional": false,
+    "restricted": false,
+    "leased": false,
+    "operational": false
+  },
+  {
+    "key": "mvr_review",
+    "title": "Annual driving record review",
+    "cfr": "49 CFR 391.25(c)",
+    "actor": "office",
+    "period": "annual",
+    "critical": true,
+    "wallet": [],
+    "hint": "Required review note with reviewer name and date.",
+    "conditional": false,
+    "restricted": false,
+    "leased": false,
+    "operational": false
+  },
+  {
+    "key": "drug_pre",
+    "title": "Pre-employment drug test",
+    "cfr": "49 CFR 382.301",
+    "actor": "office",
+    "period": "once",
+    "critical": true,
+    "wallet": [],
+    "hint": "Verified negative result or documented legal exception.",
+    "conditional": false,
+    "restricted": true,
+    "leased": false,
+    "operational": false
+  },
+  {
+    "key": "clearinghouse_pre",
+    "title": "Pre-employment Clearinghouse",
+    "cfr": "49 CFR 382.701(a)",
+    "actor": "office",
+    "period": "once",
+    "critical": true,
+    "wallet": [],
+    "hint": "Official full query and permitted status.",
+    "conditional": false,
+    "restricted": true,
+    "leased": false,
+    "operational": false
+  },
+  {
+    "key": "clearinghouse_annual",
+    "title": "Annual Clearinghouse",
+    "cfr": "49 CFR 382.701(b)",
+    "actor": "office",
+    "period": "annual",
+    "critical": true,
+    "wallet": [],
+    "hint": "Official query at least every 12 months and required follow-up.",
+    "conditional": false,
+    "restricted": true,
+    "leased": false,
+    "operational": false
+  },
+  {
+    "key": "random_pool",
+    "title": "Random testing program",
+    "cfr": "49 CFR 382.305",
+    "actor": "office",
+    "period": "ongoing",
+    "critical": true,
+    "wallet": [],
+    "hint": "Verify active inclusion and testing obligations.",
+    "conditional": false,
+    "restricted": true,
+    "leased": false,
+    "operational": false
+  },
+  {
+    "key": "drug_policy",
+    "title": "Drug and alcohol policy receipt",
+    "cfr": "49 CFR 382.601(d)",
+    "actor": "driver",
+    "period": "once",
+    "critical": false,
+    "wallet": [],
+    "hint": "Signed receipt of required policy and educational materials.",
+    "conditional": false,
+    "restricted": false,
+    "leased": false,
+    "operational": false
+  },
+  {
+    "key": "lease",
+    "title": "Owner-operator lease",
+    "cfr": "49 CFR 376.11; 376.12",
+    "actor": "driver",
+    "period": "contract",
+    "critical": true,
+    "wallet": [
+      "lease"
+    ],
+    "hint": "Signed lease when applicable; verify effective dates and terms.",
+    "conditional": false,
+    "restricted": false,
+    "leased": true,
+    "operational": false
+  },
+  {
+    "key": "previous7",
+    "title": "Previous seven days on-duty statement",
+    "cfr": "49 CFR 395.8(j)(2)",
+    "actor": "driver",
+    "period": "once",
+    "critical": false,
+    "wallet": [],
+    "hint": "When using a driver for the first time or intermittently, as applicable.",
+    "conditional": true,
+    "restricted": false,
+    "leased": false,
+    "operational": false
+  },
+  {
+    "key": "medical_variance",
+    "title": "Medical variance",
+    "cfr": "49 CFR 391.51(b)(7)",
+    "actor": "office",
+    "period": "expiry",
+    "critical": true,
+    "wallet": [],
+    "hint": "Only when a variance or exemption applies.",
+    "conditional": true,
+    "restricted": false,
+    "leased": false,
+    "operational": false
+  },
+  {
+    "key": "limited_consent",
+    "title": "Limited Clearinghouse query consent",
+    "cfr": "49 CFR 382.703",
+    "actor": "driver",
+    "period": "contract",
+    "critical": false,
+    "wallet": [],
+    "hint": "Only when limited query is used.",
+    "conditional": true,
+    "restricted": true,
+    "leased": false,
+    "operational": false
+  },
+  {
+    "key": "hos_archive",
+    "title": "Logbook archive",
+    "cfr": "49 CFR 395.8(k); 395.22(i)",
+    "actor": "office",
+    "period": "archive",
+    "critical": false,
+    "wallet": [],
+    "hint": "Quarterly archive is an office workflow. Preserve underlying records and independent ELD backup continuously for at least six months.",
+    "conditional": false,
+    "restricted": false,
+    "leased": false,
+    "operational": true
+  }
+];
+export function validDay(x){return typeof x==="string"&&/^\d{4}-\d{2}-\d{2}$/.test(x)&&!Number.isNaN(Date.parse(x+"T12:00:00Z"))&&new Date(x+"T12:00:00Z").toISOString().slice(0,10)===x}
+
+export function dayShift(x,n){const d=new Date(x+"T12:00:00Z");d.setUTCDate(d.getUTCDate()+n);return d.toISOString().slice(0,10)}
+
+export function yearDue(x){if(!validDay(x))return null;const [y,m,d]=x.split("-").map(Number);const max=new Date(Date.UTC(y+1,m,0)).getUTCDate();return [y+1,String(m).padStart(2,"0"),String(Math.min(d,max)).padStart(2,"0")].join("-")}
+
+export function assess(rule,entries,today){const e=entries.filter(x=>x.requirement===rule.key);const accepted=e.filter(x=>x.uploaded&&x.decision==="verified"&&validDay(x.verified_on)&&x.verified_on<=today&&validDay(x.document_on)&&x.document_on<=today).sort((a,b)=>b.document_on.localeCompare(a.document_on)||String(b.reviewed_at).localeCompare(String(a.reviewed_at)));const current=accepted[0]||null;const pending=e.some(x=>x.uploaded&&!x.decision);const incomplete=e.some(x=>!x.uploaded);let status="missing",due=null;
+if(current){if(rule.period==="annual")due=yearDue(current.document_on);else if(["expiry","contract","ongoing"].includes(rule.period))due=current.due_on||null;if(["annual","expiry","ongoing"].includes(rule.period)&&!validDay(due))status="review";else if(due&&(!validDay(due)||due<current.document_on))status="review";else if(due&&due<today)status="expired";else if(due&&due<=dayShift(today,30))status="expiring";else if(rule.period==="archive"&&(!validDay(current.coverage_start)||!validDay(current.coverage_end)||current.coverage_start>current.coverage_end))status="review";else status="verified";}
+else if(pending)status="pending";else if(incomplete)status="incomplete";else if(e.some(x=>x.decision==="rejected"))status="review";
+return {...rule,current,pending,incomplete,due,status,entries:e};}
+
+export function checklist(operator,entries,today,conditionalKeys=[]){if(!validDay(today))throw new Error("Invalid assessment date");return RULES.filter(r=>(!r.leased||operator.workspace_kind==="leased")&&(!r.conditional||conditionalKeys.includes(r.key))).map(r=>assess(r,entries,today))}
+
+export function auditIndex(entries,keys,start,end){if(!validDay(start)||!validDay(end)||start>end)throw new Error("Invalid audit period");const selected=new Set(keys);return entries.filter(e=>selected.has(e.requirement)&&e.uploaded&&(e.requirement!=="hos_archive"||!validDay(e.coverage_start)||!validDay(e.coverage_end)||(e.coverage_start<=end&&e.coverage_end>=start))).map(e=>({id:e.id,requirement:e.requirement,file_name:e.file_name,sha256:e.sha256,document_on:e.document_on||null,coverage_start:e.coverage_start||null,coverage_end:e.coverage_end||null,source:e.wallet_document_id?"existing_wallet":"compliance_original"}));}
