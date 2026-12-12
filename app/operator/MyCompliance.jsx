@@ -5,6 +5,7 @@ import {loadOriginal} from './portalData.js';
 import {chicagoDay,formatDay} from './financials.js';
 import {RULES,checklist,auditIndex,yearDue} from './complianceCore.js';
 import css from './compliance.module.css';
+import ComplianceInternal from './ComplianceInternal.jsx';
 const bucket='rr-compliance-private';
 const normal=['application/pdf','image/jpeg','image/png','image/webp'];
 const archives=[...normal,'application/zip','text/csv','text/plain','application/octet-stream'];
@@ -96,7 +97,7 @@ export default function MyCompliance({operator,office=false,refreshToken=0}){
  return <section className={css.screen}><header><h2>{isOffice?'Compliance Control':'My Compliance'}</h2><p>{operator.driver_name} · {attention.length} items need attention</p></header>
  <section className={css.section}><h3>Needs attention</h3>{attention.length?attention.map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office={isOffice} refresh={refresh}/>):<p>No outstanding baseline document actions. This is not a legal clearance.</p>}</section>
  <details className={css.section}><summary>Verified documents · {current.length}</summary>{current.map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office={isOffice} refresh={refresh}/>)}</details>
- {isOffice&&<><Conditional c={c} operator={operator} data={data} refresh={refresh}/><Sources operator={operator} sources={data.sources}/>{items.filter(x=>x.operational).map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office refresh={refresh}/>)}<Audit operator={operator} data={data}/></>}
+ {isOffice&&<><Conditional c={c} operator={operator} data={data} refresh={refresh}/><Sources operator={operator} sources={data.sources}/><ComplianceInternal client={c} operator={operator}/>{items.filter(x=>x.operational).map(item=><Item key={item.key} c={c} operator={operator} item={item} data={data} office refresh={refresh}/>)}<Audit operator={operator} data={data}/></>}
  <small>Interstate CDL property-carrier baseline. Office must verify exceptions, official sources, company and equipment requirements.</small></section>;
 }
 export function DriverComplianceEntry(props){const [opened,setOpened]=useState(false);return <details className={css.section} onToggle={e=>setOpened(e.currentTarget.open)}><summary>My Compliance</summary>{opened&&<MyCompliance {...props}/>}</details>;}

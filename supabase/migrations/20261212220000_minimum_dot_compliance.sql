@@ -138,4 +138,73 @@ create function public.rr_compliance_summary(p_operator_id uuid) returns jsonb
 language sql stable security invoker set search_path='' as $$select rr_compliance_private.summary(p_operator_id)$$;
 revoke all on function public.rr_compliance_summary(uuid) from public,anon,authenticated;
 grant execute on function public.rr_compliance_summary(uuid) to authenticated;
+
+-- Scope-limited, owner-only diagnostic data. Never writes to the source logbook.
+create function rr_compliance_private.log_snapshot(p_operator_id uuid,p_start date,p_end date)
+returns jsonb language plpgsql stable security definer set search_path='' as $
+declare caller uuid:=auth.uid(); w public.road_ready_account_workspaces%rowtype; days jsonb;
+begin
+ if caller is null or not exists(select 1 from public.rr_lease_operators o where o.id=p_operator_id and o.carrier_user_id=caller and o.workspace_kind='carrier') then
+   raise exception 'Owner logbook access denied' using errcode='42501';
+ end if;
+ if p_start is null or p_end is null or p_end<p_start or p_end-p_start>365 or p_end >= (now() at time zone 'America/Chicago')::date then
+   raise exception 'Choose a completed date range of at most 366 days';
+ end if;
+ select * into w from public.road_ready_account_workspaces where user_id=caller;
+ if not found or jsonb_typeof(w.payload->'records') is distinct from 'object' then return null; end if;
+ select coalesce(jsonb_agg(jsonb_build_object('day',d.day,'certification',d.value->>'certifyStatus',
+ 'events',(select coalesce(jsonb_agg(jsonb_build_object(
+ 'start',case when jsonb_typeof(e->'startMin')='number' then e->'startMin' else 'null'::jsonb end,
+ 'end',case when jsonb_typeof(e->'endMin')='number' then e->'endMin' else 'null'::jsonb end,
+ 'status',e->>'status','voided',coalesce(e->>'voided','false')='true',
+ 'synthetic',coalesce(e->>'syntheticCoverage','false')='true' or coalesce(e->>'carriedFromPreviousDay','false')='true' or coalesce(e->>'displayOnly','false')='true' or coalesce(e->>'synthetic','false')='true' or coalesce(e->>'continuityGenerated','false')='true' or coalesce(e->>'source','') in ('timeline_continuity','carryover','display','display_timeline','carryover_derived'),
+ 'estimated',coalesce(e->>'source','') in ('driver_reconstruction','driver_requested_estimated_reconstruction','manual_reconstruction_from_bol_and_driver'))),'[]'::jsonb)
+ from jsonb_array_elements(case when jsonb_typeof(d.value->'eventsByDay')='array' then d.value->'eventsByDay' else '[]'::jsonb end) e))
+ order by d.day),'[]'::jsonb) into days
+ from (select split_part(k.key,'"',6) as day,k.value from jsonb_each(w.payload->'records') k
+ where k.key like '["day","driver_primary","____-__-__"]') d
+ where d.day between p_start::text and p_end::text;
+ return jsonb_build_object('revision',w.revision,'updated_at',w.updated_at,'days',days);
+end $;
+revoke all on function rr_compliance_private.log_snapshot(uuid,date,date) from public,anon,authenticated;
+grant execute on function rr_compliance_private.log_snapshot(uuid,date,date) to authenticated;
+create function public.rr_compliance_log_snapshot(p_operator_id uuid,p_start date,p_end date) returns jsonb
+language sql stable security invoker set search_path='' as $select rr_compliance_private.log_snapshot(p_operator_id,p_start,p_end)$;
+revoke all on function public.rr_compliance_log_snapshot(uuid,date,date) from public,anon,authenticated;
+grant execute on function public.rr_compliance_log_snapshot(uuid,date,date) to authenticated;
+
+-- Append-only observed source issues and later review decisions. These are internal review flags, not legal findings.
+create table public.rr_compliance_findings(
+ id uuid primary key default gen_random_uuid(),
+ operator_id uuid not null references public.rr_lease_operators(id),
+ source text not null check(source='owner_logbook_snapshot'), source_revision bigint not null check(source_revision>0),
+ record_day date not null, code text not null check(code in ('missing_day_record','certification_needs_review','missing_raw_events','invalid_raw_event','raw_coverage_gap','raw_coverage_overlap','reconstructed_event_needs_evidence')),
+ observed_by uuid not null default auth.uid(), observed_at timestamptz not null default now(),
+ unique(operator_id,source,source_revision,record_day,code)
+);
+alter table public.rr_compliance_findings enable row level security;
+revoke all on public.rr_compliance_findings from public,anon,authenticated;
+grant select on public.rr_compliance_findings to authenticated;
+grant insert(operator_id,source,source_revision,record_day,code) on public.rr_compliance_findings to authenticated;
+create policy rr_compliance_findings_read on public.rr_compliance_findings for select to authenticated using (
+ exists(select 1 from public.rr_lease_operators o where o.id=operator_id and o.carrier_user_id=(select auth.uid())));
+create policy rr_compliance_findings_insert on public.rr_compliance_findings for insert to authenticated with check (
+ observed_by=(select auth.uid()) and exists(select 1 from public.rr_lease_operators o where o.id=operator_id and o.carrier_user_id=(select auth.uid()) and o.workspace_kind='carrier'));
+create table public.rr_compliance_finding_reviews(
+ id uuid primary key default gen_random_uuid(), finding_id uuid not null references public.rr_compliance_findings(id),
+ outcome text not null check(outcome in ('open','explained','corrected','confirmed_violation')),
+ explanation text not null check(length(btrim(explanation)) between 1 and 2000),
+ evidence_reference text not null default '' check(length(evidence_reference)<=1000),
+ reviewer uuid not null default auth.uid(), reviewed_at timestamptz not null default now(),
+ check(outcome<>'corrected' or length(btrim(evidence_reference))>0)
+);
+alter table public.rr_compliance_finding_reviews enable row level security;
+revoke all on public.rr_compliance_finding_reviews from public,anon,authenticated;
+grant select on public.rr_compliance_finding_reviews to authenticated;
+grant insert(finding_id,outcome,explanation,evidence_reference) on public.rr_compliance_finding_reviews to authenticated;
+create policy rr_compliance_finding_reviews_read on public.rr_compliance_finding_reviews for select to authenticated using (
+ exists(select 1 from public.rr_compliance_findings f join public.rr_lease_operators o on o.id=f.operator_id where f.id=finding_id and o.carrier_user_id=(select auth.uid())));
+create policy rr_compliance_finding_reviews_insert on public.rr_compliance_finding_reviews for insert to authenticated with check (
+ reviewer=(select auth.uid()) and exists(select 1 from public.rr_compliance_findings f join public.rr_lease_operators o on o.id=f.operator_id where f.id=finding_id and o.carrier_user_id=(select auth.uid())));
+
 commit;
