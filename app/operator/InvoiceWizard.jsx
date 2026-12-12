@@ -125,7 +125,7 @@ function SubmissionStatus({client,load,result,onRefresh,recheck}){
   </div>;
 }
 
-export default function InvoiceWizard({client,draft,load,ratecon,documents,onRefresh,onView}){
+export default function InvoiceWizard({client,draft,load,ratecon,documents,onRefresh,onView,onSignRate,signatureBusy}){
   const [chosenStep,go]=useState(null),[amount,setAmount]=useState(null),[confirmed,confirm]=useState(false);
   const [result,status]=useState(null),[problem,error]=useState(''),[preview,view]=useState(null);
   const [adding,setAdding]=useState(false);
@@ -227,6 +227,7 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
   if(!step)return <p role="status">Checking the signed rate…</p>;
   return <section className={css.wrap} aria-label="Generate invoice" ref={heading} data-operator-update-pending="true">
     <Steps step={step}/>
+    {result.owner===true&&onSignRate&&<button type="button" className={css.link} disabled={signatureBusy||adding} onClick={onSignRate}>Add Signature to RateCon</button>}
     {step===1&&<>
       <div className={css.row}><h4>Freight rate</h4><button type="button" className={css.link} onClick={e=>onView(e,ratecon,true)}>View rate con ↗</button></div>
       <label>Invoice freight ($)<input className={css.money} inputMode="decimal" disabled={!rate||rate.error||rate.loadMismatch}

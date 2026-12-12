@@ -23,7 +23,7 @@ import {stopPresentation} from './stopPresentation.js';
 import {PendingArrivalProvider, PendingArrivalStatus} from './PendingStopArrivals.jsx';
 import {InboxRefresh} from './CompanyInbox.jsx';
 import {isTestLoad,isRetiredTestLoad} from './loadIdentity.js';
-import {isEchoInvoiceLoad} from './officeInvoices.js';
+import {canOpenFreightInvoice} from './officeInvoices.js';
 import inboxStyle from './companyInbox.module.css';
 import DriverLoadAlerts, {DriverPhoneAlertSettings} from './DriverLoadAlerts.jsx';
 import {detentionFromUrl} from './loadAlerts.js';
@@ -463,7 +463,7 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
      {!driverView && !deliveries.length && pod}
    </>;
    return <><LoadCard onOpenChange={opened=>{if(opened)setOpenedHistory(true);}} pickupReceipt={pickupReceipt?.loadId===load.id?pickupReceipt:null} load={load} previous={previous} displayMode={displayMode} documents={docs.value} pods={pods} finishedAt={progress.finishedAt} driverPreview={driverPreview} completed={completed} correction={rejected} completionIssues={progress.issues} issueStopKeys={progress.issueStopKeys}
-     brokerAction={(stop,facilityCalls) => <BrokerCall load={load} stop={stop} facilityCalls={facilityCalls}/>} invoiceAction={inHistory&&onOpenInvoice&&isEchoInvoiceLoad(load)?<button type="button" onClick={()=>onOpenInvoice(load.id)}>Generate invoice</button>:null} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive || staged} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen && Boolean(stops || route.error)} gross={money(load.gross_cents)}>
+     brokerAction={(stop,facilityCalls) => <BrokerCall load={load} stop={stop} facilityCalls={facilityCalls}/>} invoiceAction={inHistory&&onOpenInvoice&&canOpenFreightInvoice(load)?<button type="button" onClick={()=>onOpenInvoice(load.id)}>Invoice</button>:null} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive || staged} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen && Boolean(stops || route.error)} gross={money(load.gross_cents)}>
      {acceptance?.broker}{more}
    </LoadCard>
    {startAction && <StartLoadDialog load={load} action={startAction} finish={finishStart} checkStatus={async signal=>{
@@ -767,7 +767,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  </aside>}
  {tab==='load'&&(own&&directInvoice?.operatorId===operator.id?<section className={css.stack} aria-label="Invoice review">
    <button type="button" onClick={()=>{setDirectInvoice(null);window.scrollTo(0,0);}}>‹ Completed loads</button>
-   <CarrierPodInvoiceInbox key={directInvoice.loadId} loadId={directInvoice.loadId} operatorId={operator.id} refresh={refresh} done={reload} testOnly/>
+   <CarrierPodInvoiceInbox key={directInvoice.loadId} loadId={directInvoice.loadId} operatorId={operator.id} refresh={refresh} done={reload}/>
  </section>:<Loads transportFile={transportFile} onFilePicked={()=>setTransportFile(null)} operator={operator} driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={received=>{setReceipt(received);reload()}}
    onOpenInvoice={own?loadId=>{setDirectInvoice({operatorId:operator.id,loadId});window.scrollTo(0,0);}:undefined}/>)}
  {own && tab==='load' && directInvoice?.operatorId!==operator.id && <LegacyHistory key={session.user.id+':'+operator.id} accountId={session.user.id} operatorId={operator.id} refresh={refresh}/>}
