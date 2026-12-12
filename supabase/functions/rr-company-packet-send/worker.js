@@ -1,5 +1,6 @@
 import {PDFDocument} from 'pdf-lib';
-import {officeAccessToken,portal,project,rpc} from '../_shared/operator-outlook.js';
+import {portal,project,rpc} from '../_shared/operator-outlook.js';
+import {submitFactoringInvoice} from '../_shared/resend-invoice.js';
 import {boundedBytes} from '../_shared/original-mail-attachment.js';
 
 const owner='adfe5868-3256-4fc4-80a3-27acb7c77404';
@@ -9,7 +10,7 @@ const hash=/^[a-f0-9]{64}$/;
 const maxBytes=2883584;
 const headers={'Access-Control-Allow-Origin':portal,'Access-Control-Allow-Methods':'POST, OPTIONS',
   'Access-Control-Allow-Headers':'authorization, apikey, content-type, x-client-info','Cache-Control':'no-store',Vary:'Origin'};
-const result=(status,code=200)=>Response.json({status},{status:code,headers});
+const result=(status,code=200,extra={})=>Response.json({status,...extra},{status:code,headers});
 const matches=(v,re)=>typeof v==='string'&&re.test(v);
 const shape=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).sort().join()===keys;
 const revision=n=>Number.isSafeInteger(n)&&n>=0;
@@ -107,6 +108,13 @@ export async function handlePacketSend(req,deps){
   }catch{return result('invalid',400);}
 
   const call=(name,body)=>rpc(name,body,deps);
+  // Only service_role may read encrypted Resend credentials. A disabled or
+  // unapproved sender never falls back to consumer Hotmail Graph sendMail.
+  let transport;
+  try{transport=await call('rr_company_resend_invoice_grant',{});}
+  catch{return result('retry');}
+  if(transport?.enabled!==true||transport?.sender!=='docs@nartaexpress.com')
+    return result('retry');
   const {loadId,pdf,approved,...packet}=v;
   let job;
   try{
@@ -116,10 +124,10 @@ export async function handlePacketSend(req,deps){
   if(job?.status==='accepted')return result('invoiced');
   if(job?.status!=='claimed')return result(['review','sending','stale','denied','retry','invoiced'].includes(job?.status)?job.status:'review');
   if(!matches(job.claim_id,uuid)||job.invoice_number!==v.number||job.load_number!==v.number.slice(4))return result('review');
-  async function finish(status){
+  async function finish(status,extra={}){
     try{
       const saved=await call('rr_company_packet_finish',{p_load_id:loadId,p_claim_id:job.claim_id,p_status:status});
-      if(saved===true)return result(status);
+      if(saved===true)return result(status,200,extra);
     }catch{/* No automatic retry after a missing receipt. */}
     return result('review');
   }
@@ -131,14 +139,18 @@ export async function handlePacketSend(req,deps){
       p_claim_id:job.claim_id,p_pdf:pdf});
     if(stored!==true)return finish('retry');
   }catch{return finish('retry');}
-  let token;
-  try{token=await officeAccessToken(call,deps);}catch{return finish('retry');}
-  let response;
+  // Never retry after an ambiguous transport result: the provider may have
+  // accepted the invoice even if its response was lost. The DB claim blocks
+  // a second automatic send for the same load and invoice number.
+  let receipt;
+  try{receipt=await submitFactoringInvoice(message(v),transport,v.number,job.claim_id,deps.request);}
+  catch{return finish('review');}
+  // Archive the provider identifier before marking the invoice submitted.
+  // A missing receipt stays in review; no duplicate retry is made.
   try{
-    response=await deps.request('https://graph.microsoft.com/v1.0/me/sendMail',{
-      method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
-      body:JSON.stringify({message:message(v),saveToSentItems:true})});
+    const saved=await call('rr_company_resend_invoice_record',{
+      p_load_id:loadId,p_claim_id:job.claim_id,p_provider_message_id:receipt.messageId});
+    if(saved!==true)return finish('review');
   }catch{return finish('review');}
-  if(response.status===202)return finish('accepted');
-  return finish([400,401,403,413,429].includes(response.status)?'retry':'review');
+  return finish('accepted',{provider:'resend',deliveryStatus:'submitted'});
 }

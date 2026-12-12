@@ -53,6 +53,9 @@ function setup(options={}){
         assert.equal(init.headers.Authorization,'Bearer fake-owner');
         return Response.json({id:options.actor||owner});
       }
+      if(url===project+'/rest/v1/rpc/rr_company_resend_invoice_grant')
+        return Response.json(options.sender?{enabled:false,sender:'docs@nartaexpress.com',key:'re_stub_key_for_tests_001'}:
+          {enabled:true,sender:'docs@nartaexpress.com',key:'re_stub_key_for_tests_001'});
       if(url===project+'/rest/v1/rpc/rr_company_packet_claim'){
         assert.equal(init.headers.Authorization,'Bearer stub');
         claims.push(JSON.parse(init.body));
@@ -66,17 +69,18 @@ function setup(options={}){
         if(options.archiveDropped)throw Error('Archive response lost');
         return Response.json(options.archive!==false);
       }
-      if(url===project+'/rest/v1/rpc/rr_office_pod_sender_grant')
-        return Response.json({sender:'nartaexpress@hotmail.com',subject:'expected',refresh:'test',revision:3});
-      if(url==='https://login.microsoftonline.com/consumers/oauth2/v2.0/token')return Response.json({access_token:'stub-token'});
-      if(url==='https://graph.microsoft.com/v1.0/me?$select=id,mail,userPrincipalName')
-        return Response.json({id:'expected',mail:options.sender||'nartaexpress@hotmail.com'});
-      if(url==='https://graph.microsoft.com/v1.0/me/sendMail'){
+      if(url==='https://api.resend.com/emails'){
         assert.equal(archives.length,1,'The exact invoice must be archived before email submission.');
-        assert.equal(init.headers.Authorization,'Bearer stub-token');
+        assert.equal(init.headers.Authorization,'Bearer re_stub_key_for_tests_001');
+        assert.equal(init.headers['Idempotency-Key'],'narta-invoice:'+id(7));
         messages.push(JSON.parse(init.body));
         if(options.dropped)throw Error('Simulated disconnect');
-        return new Response(null,{status:options.code||202});
+        return options.code?Response.json({error:'synthetic error'},{status:options.code}):
+          Response.json({id:id(8)});
+      }
+      if(url===project+'/rest/v1/rpc/rr_company_resend_invoice_record'){
+        assert.equal(JSON.parse(init.body).p_provider_message_id,id(8));
+        return Response.json(true);
       }
       if(url===project+'/rest/v1/rpc/rr_company_packet_finish'){
         assert.equal(init.headers.Authorization,'Bearer stub');
@@ -95,7 +99,7 @@ function setup(options={}){
   }
   return {send,messages,claims,finishes,calls,archives};
 }
-test('exact reviewed packet, fixed FirstLine address and saved Sent Items, charging only a separate carrier expense',async()=>{
+test('exact reviewed packet, fixed FirstLine recipient and Narta CC, charging only a separate carrier expense',async()=>{
   for(const treatment of ['records','included','reimburse']){
     const f=setup(),body=await example(treatment);
     assert.equal(body.totalCents,treatment==='reimburse'?259715:245000);
@@ -105,15 +109,17 @@ test('exact reviewed packet, fixed FirstLine address and saved Sent Items, charg
     assert.deepEqual(f.finishes,['accepted']);
     assert.deepEqual(f.archives,[{p_actor:owner,p_load_id:loadId,p_claim_id:id(7),p_pdf:pdf}]);
     assert.equal(f.messages.length,1);
-    const [{message,saveToSentItems}]=f.messages;
-    assert.equal(saveToSentItems,true);
-    assert.deepEqual(message.toRecipients,[{emailAddress:{address:'ffg@firstlinefundinggroup.com'}}]);
+    const [message]=f.messages;
+    assert.deepEqual(message.to,['ffg@firstlinefundinggroup.com']);
+    assert.deepEqual(message.cc,['nartaexpress@hotmail.com']);
+    assert.equal(message.reply_to,'nartaexpress@hotmail.com');
+    assert.equal(message.from,'Narta Express LLC <docs@nartaexpress.com>');
     assert.equal(message.subject,'Narta Express LLC | Invoice NEX-ABC-001 | Load ABC-001');
     assert.equal(message.attachments.length,1);
-    assert.equal(message.attachments[0].contentBytes,pdf);
-    assert.equal(message.attachments[0].name,'NEX-ABC-001.pdf');
-    assert.equal(message.body.content.includes('documentation only'),treatment==='records');
-    assert.equal(message.body.content.includes('not been added again'),treatment==='included');
+    assert.equal(message.attachments[0].content,pdf);
+    assert.equal(message.attachments[0].filename,'NEX-ABC-001.pdf');
+    assert.equal(message.text.includes('documentation only'),treatment==='records');
+    assert.equal(message.text.includes('not been added again'),treatment==='included');
     assert.equal(await f.send(body),'sending');
     assert.equal(f.messages.length,1);
   }
@@ -126,7 +132,7 @@ test('a failed or uncertain invoice archive never calls the mail provider',async
     assert.equal(f.archives.length,1);
     assert.equal(f.messages.length,0);
     assert.deepEqual(f.finishes,['retry']);
-    assert.ok(f.calls.every(url=>!url.startsWith('https://graph.microsoft.com/')&&!url.startsWith('https://login.microsoftonline.com/')));
+    assert.ok(f.calls.every(url=>!url.startsWith('https://api.resend.com/')&&!url.startsWith('https://graph.microsoft.com/')));
   }
 });
 test('rejects tampering with the packet, routing, payer, totals and receipt identifiers before reserving a send',async()=>{
@@ -161,7 +167,7 @@ test('only the authenticated owner may use the verified mailbox, and stale or al
 });
 test('a lost mail response, ambiguous provider failure or missing final audit is never retried',async()=>{
   const body=await example();
-  for(const [options,status] of [[{dropped:true},'review'],[{lost:true},'review'],[{code:503},'review'],[{code:429},'retry']]){
+  for(const [options,status] of [[{dropped:true},'review'],[{lost:true},'review'],[{code:503},'review'],[{code:429},'review']]){
     const f=setup(options);
     assert.equal(await f.send(body),status);assert.equal(f.messages.length,1);
     assert.deepEqual(f.finishes,[options.lost?'accepted':status]);
@@ -195,7 +201,7 @@ test('no receipt and a receipt embedded in an approved POD each preserve three p
     assert.equal(body.totalCents,treatment==='reimburse'?259715:245000);
     assert.equal(body.sources.length,2);
     assert.equal(await f.send(body),'accepted');
-    const bytes=Buffer.from(f.messages[0].message.attachments[0].contentBytes,'base64');
+    const bytes=Buffer.from(f.messages[0].attachments[0].content,'base64');
     assert.equal((await PDFDocument.load(bytes)).getPageCount(),3);
   }
 });
