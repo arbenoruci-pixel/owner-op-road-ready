@@ -81,17 +81,19 @@ function InvoiceRequest({load,trip,draft,onInvoice,tracking,billing}){
 
 export default function CompanyTripProgress({load,route,trip,draft,onInvoice,billed=false,tracking=false,billing,filedInvoice}){
   const drops=route.filter(s=>s.kind==='delivery');
+  const signedDelivery=Boolean(trip.completed&&load.actual_delivery_date&&load.final_pod_id);
   const steps=route.map(s=>{
     const receipt=s.kind==='delivery'&&s.pods?.length>0;
     const done=Boolean(s.doneAt)||(!s.terminalWorkflow&&Boolean(receipt))||
-      (s.kind==='pickup'&&!stopStillOpen(s,route,load.status));
+      (s.kind==='pickup'&&!stopStillOpen(s,route,load.status))||
+      (signedDelivery&&(s.kind==='pickup'||Boolean(receipt)));
     const arrived=s.arrivedAt||s.terminalProgress?.checkedInAt;
     const note=done?receipt?'POD received':s.kind==='pickup'&&s.bolFiles?.length?'BOL on file':'Complete':
       arrived?'Arrived':trip.completed?'Check record':'Upcoming';
     return {key:s.key,label:(s.kind==='pickup'?'Pickup':'Delivery')+' '+s.number,done,note};
   });
   const current=trip.key==='active'?steps.findIndex(s=>!s.done):-1;
-  const delivered=drops.filter(s=>!stopStillOpen(s,route,load.status)).length;
+  const delivered=drops.filter(s=>!stopStillOpen(s,route,load.status)||(signedDelivery&&s.pods?.length)).length;
   const summary=trip.completed&&drops.length&&delivered===drops.length?delivered+'/'+drops.length+' delivered':trip.stage;
   return <section aria-label="Trip progress" className={css.trip}>
     <div><h4>Trip progress</h4><span>{summary}</span></div>
