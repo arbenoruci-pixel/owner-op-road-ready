@@ -1,4 +1,5 @@
-import {officeAccessToken, portal, project, rpc} from '../_shared/operator-outlook.js';
+import {portal, project, rpc} from '../_shared/operator-outlook.js';
+import {nartaSender,submitNartaMail} from '../_shared/domain-mail.js';
 import {boundedBytes} from '../_shared/original-mail-attachment.js';
 import {arrivalMessage} from '../_shared/arrival-message.js';
 import {documentReviewMessage} from '../_shared/document-review-message.js';
@@ -108,19 +109,19 @@ export async function handleDemoMail(req,deps) {
     if (!valid(input)) return result('failed',400);
     files=attachments(input);
   } catch {return result('failed',400);}
-  let body,token;
+  let body,sender;
   try {
     const route=await readRoute(headers,deps);
     if (!route) return result('failed',409);
     body=envelope(input,files,route[input.stop]);
     if (new TextEncoder().encode(body).length>graphLimit) return result('failed',413);
-    token=await officeAccessToken((name,args)=>rpc(name,args,deps),deps);
+    sender=await nartaSender((name,args)=>rpc(name,args,deps));
   } catch {return result('failed',503);}
   // Never automatically replay a dispatch when Graph may already have it.
   try {
-    const sent=await deps.request('https://graph.microsoft.com/v1.0/me/sendMail',{
-      method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body,
-    });
+    const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(body)));
+    const hash=Array.from(digest,n=>n.toString(16).padStart(2,'0')).join('');
+    const sent=await submitNartaMail(body,sender,deps.request,'rr-demo-'+hash);
     if (sent.status===202) return result('accepted');
     if ([400,401,403,413,429].includes(sent.status)) return result('failed');
   } catch { /* Lost response after handing the message to Outlook. */ }

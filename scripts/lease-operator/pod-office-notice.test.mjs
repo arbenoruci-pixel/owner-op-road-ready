@@ -3,6 +3,7 @@ import test from 'node:test';
 import {createHash} from 'node:crypto';
 import {handleOfficeNotice} from '../../supabase/functions/rr-pod-notice-office/worker.js';
 import {portal, project} from '../../supabase/functions/_shared/operator-outlook.js';
+import {domainGrant,resendUrl,legacyRecord,providerReply} from './narta-test-adapter.mjs';
 
 const office = 'nartaexpress@hotmail.com';
 const ticket = 'a'.repeat(64);
@@ -14,7 +15,7 @@ const job = {
   document_id:'428fc732-c2b5-4e19-97e4-03d374204b59', load_id:'fe0b78c5-15de-4f0d-b77b-5bd41e4dbc86',
   received_at:'2026-11-27T01:10:00Z', broker:'Fixture\nBroker', load_number:'FIX-42', driver:'Fixture Driver',
 };
-const grant = {sender:office, subject:'fixture-subject', refresh:'fixture-refresh', revision:'v1'};
+const grant = domainGrant;
 
 function setup(options = {}) {
   const queue = [{...job, ...options.job}], statuses = [], messages = [], writes = [], advances = [];
@@ -37,7 +38,7 @@ function setup(options = {}) {
             assert.equal(body.p_document,job.document_id);
             assert.equal(body.p_claim,job.claim_id);
             return Response.json(options.original || {status:'unavailable'});
-          case 'rr_office_pod_sender_grant': return Response.json(reads++ ? options.current || null : grant);
+          case 'rr_company_resend_invoice_grant': return Response.json({...grant,...options.grant});
           case 'rr_operator_mail_save':
             writes.push(body);
             return Response.json(options.saved !== false);
@@ -65,20 +66,16 @@ function setup(options = {}) {
             return Response.json(options.lease !== false);
         }
       }
-      if (url === 'https://login.microsoftonline.com/consumers/oauth2/v2.0/token') {
-        assert.equal(init.body.get('grant_type'),'refresh_token');
-        assert.equal(init.body.get('refresh_token'),grant.refresh);
-        return Response.json({access_token:'fixture-access', refresh_token:'fixture-rotated', scope:'User.Read Mail.Send'});
-      }
-      if (url === 'https://graph.microsoft.com/v1.0/me?$select=id,mail,userPrincipalName') {
-        return Response.json({id:grant.subject, mail:options.mail || office});
-      }
-      if (url === 'https://graph.microsoft.com/v1.0/me/sendMail') {
+      if (url === resendUrl) {
         assert.equal(statuses.at(-1), 'sending');
-        assert.equal(init.headers.Authorization, 'Bearer fixture-access');
-        messages.push(JSON.parse(init.body));
+        assert.equal(init.headers.Authorization, 'Bearer '+domainGrant.key);
+        const payload=JSON.parse(init.body);
+        assert.equal(payload.from,'Narta Express LLC <docs@nartaexpress.com>');
+        messages.push(legacyRecord(payload));
         if (options.lost) throw Error('fixture connection dropped');
-        return new Response(null, {status:options.status || 202, headers:options.headers});
+        if (options.status && options.status!==200)
+          return new Response(null,{status:options.status,headers:options.headers});
+        return providerReply(200);
       }
       throw Error('Unexpected destination');
     },
@@ -97,7 +94,7 @@ test('only the fixed Narta mailbox receives the claimed POD, with the private pr
   assert.ok(message.body.content.includes(portal+'/operator?podInvoice='+job.load_id));
   assert.ok(message.body.content.includes('RR-POD-'+job.document_id));
   assert.deepEqual(Object.keys(message).sort(),['body','subject','toRecipients']);
-  assert.deepEqual(state.writes,[{p_sender:office,p_subject:grant.subject,p_refresh:'fixture-rotated',p_revision:'v1'}]);
+  assert.deepEqual(state.writes,[]);
   assert.equal((await handleOfficeNotice(req(),state.deps)).status,403);
   assert.equal(state.messages.length,1);
 });
@@ -116,7 +113,7 @@ test('wrong project, invalid ticket, excess input, different carrier or mailbox 
     [{},{ticket,extra:'x'.repeat(600)},400,[]],
     [{valid:false},{ticket},403,[]],
     [{job:{carrier_user_id:'wrong'}},{ticket},204,['review']],
-    [{mail:'another@example.test'},{ticket},204,['retry']],
+    [{grant:{sender:'another@example.test'}},{ticket},204,['retry']],
     [{lease:false},{ticket},204,['sending']],
   ]) {
     const state=setup(options);
@@ -126,14 +123,13 @@ test('wrong project, invalid ticket, excess input, different carrier or mailbox 
   }
 });
 
-test('concurrent refresh uses only the same authorized grant and leaves the winning revision untouched', async () => {
-  for (const [current, count] of [
-    [{...grant,revision:'v2'},1], [{...grant,subject:'other',revision:'v2'},0], [grant,0], [null,0],
-  ]) {
-    const state=setup({saved:false,current});
-    await handleOfficeNotice(req(),state.deps);
-    assert.equal(state.writes.length,1);
-    assert.equal(state.messages.length,count);
+test('invalid or disabled verified-domain grants cannot send any office or broker notices',async()=>{
+  for(const extra of [{enabled:false},{sender:'other@example.test'},{key:'not_a_key'},{key:null}]){
+    const state=setup({grant:extra});
+    assert.equal((await handleOfficeNotice(req(),state.deps)).status,204);
+    assert.deepEqual(state.statuses,['retry']);
+    assert.equal(state.messages.length,0);
+    assert.equal(state.writes.length,0);
   }
 });
 
@@ -159,7 +155,7 @@ test('an excessive provider delay is held for review instead of being shortened'
   const state=setup({status:429,headers:{'Retry-After':'172800'}});
   await handleOfficeNotice(req(),state.deps);
   assert.deepEqual(state.statuses,['sending','review']);
-  assert.equal(state.advances.at(-1).p_reason,'graph_throttle_exceeds_retry_window');
+  assert.equal(state.advances.at(-1).p_reason,'resend_throttle_exceeds_retry_window');
   assert.equal(state.messages.length,1);
 });
 
@@ -264,8 +260,9 @@ for (const kind of ['pickup','delivery']) {
     assert.deepEqual(state.statuses,['sending','accepted']);
     assert.equal(state.messages.length,1);
     const [{message}]=state.messages;
-    assert.deepEqual(Object.keys(message).sort(),['body','subject','toRecipients']);
+    assert.deepEqual(Object.keys(message).sort(),['body','ccRecipients','subject','toRecipients']);
     assert.deepEqual(message.toRecipients,[{emailAddress:{address:recipient}}]);
+    assert.deepEqual(message.ccRecipients,[{emailAddress:{address:office}}]);
     assert.equal(message.body.contentType,'Text');
     assert.ok(message.subject.includes(kind+' 4'));
     assert.match(message.body.content,/Synthetic dock.*3:15 PM CST/);

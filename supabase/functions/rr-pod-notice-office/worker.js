@@ -1,10 +1,10 @@
 import {officePodAttachment} from './attachment.js';
-import {officeAccessToken, portal, project, rpc} from '../_shared/operator-outlook.js';
+import {portal, project, rpc} from '../_shared/operator-outlook.js';
+import {nartaSender,submitNartaMail} from '../_shared/domain-mail.js';
 import {retryAfterSeconds} from '../_shared/mail-request.js';
 
 const office = 'nartaexpress@hotmail.com';
 const carrierId = 'adfe5868-3256-4fc4-80a3-27acb7c77404';
-const sendMail = 'https://graph.microsoft.com/v1.0/me/sendMail';
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 function field(value) {
@@ -111,7 +111,7 @@ async function deliver(job, call, getToken, deps) {
   try {
     token = await getToken();
   } catch {
-    await mark('retry', 'hotmail_connection');
+    await mark('retry', 'narta_domain_unavailable');
     return;
   }
   if (!arrival) {
@@ -133,27 +133,24 @@ async function deliver(job, call, getToken, deps) {
   if (!await mark('sending')) return;
   let sent;
   try {
-    sent = await request(sendMail, {
-      method:'POST', redirect:'error', headers:{Authorization:'Bearer '+token, 'Content-Type':'application/json'},
-      body:JSON.stringify({message, saveToSentItems:true}),
-    });
+    sent = await submitNartaMail({message},token,request,'rr-notice-'+job.claim_id);
   } catch {
-    await mark('review', 'uncertain_delivery_check_hotmail');
+    await mark('review', 'uncertain_delivery_check_resend');
     return;
   }
   if (sent.status === 202) await mark('accepted',arrival?null:original?.file?'POD original attached':original?.status==='too_large'?'POD original too large; private link only':'POD original unavailable; private link only');
   else if (sent.status === 403) {
-    await mark('review', 'graph_forbidden_403_check_hotmail');
+    await mark('review', 'resend_forbidden_403');
     return false;
   }
   else if (sent.status === 429) {
     const delay = retryAfterSeconds(sent);
-    if (delay > 86400) await mark('review', 'graph_throttle_exceeds_retry_window');
-    else await mark('retry', 'graph_rejected_429', delay);
+    if (delay > 86400) await mark('review', 'resend_throttle_exceeds_retry_window');
+    else await mark('retry', 'resend_rejected_429', delay);
     return false;
   }
-  else if (sent.status === 401) await mark('retry', 'graph_rejected_401');
-  else await mark('review', 'graph_'+sent.status+'_check_hotmail');
+  else if (sent.status === 401) await mark('retry', 'resend_rejected_401');
+  else await mark('review', 'resend_'+sent.status+'_review');
 }
 
 async function readTicket(req) {
@@ -192,7 +189,7 @@ export async function handleOfficeNotice(req, deps) {
   try {
     if (!await call('rr_office_pod_consume_wake', {p_ticket:ticket})) return new Response(null, {status:403});
     let session;
-    const getToken = () => session ??= officeAccessToken(call, deps);
+    const getToken = () => session ??= nartaSender(call);
     for (let i = 0; i < 5; i++) {
       const job = await call('rr_stop_notice_claim', {p_broker_first:i % 2 === 1});
       if (!job) break;

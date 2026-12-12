@@ -1,4 +1,5 @@
-import {officeAccessToken, portal, project, rpc} from '../_shared/operator-outlook.js';
+import {portal, project, rpc} from '../_shared/operator-outlook.js';
+import {nartaSender,submitNartaMail} from '../_shared/domain-mail.js';
 import {boundedBytes, originalMailAttachment} from '../_shared/original-mail-attachment.js';
 import {documentReviewMessage} from '../_shared/document-review-message.js';
 import {arrivalBodyWithPods, arrivalMessage} from '../_shared/arrival-message.js';
@@ -101,12 +102,12 @@ export async function handleArrivalPodMail(req, deps) {
     try { if (await mark(status)) return result(display); } catch { /* This attempt may already be recorded. */ }
     return checkStatus();
   }
-  let mail, token;
+  let mail, sender;
   try {
     mail = await mailBody(job,input,deps);
     if (!mail) return record('retry','attachment_limit');
   } catch { return record('retry'); }
-  try { token = await officeAccessToken(call,deps); }
+  try { sender = await nartaSender(call); }
   catch { return record('retry','unavailable'); }
   try {
     if (!await mark('sending')) return reply({error:'Refresh this arrival and its documents before sending.'},409);
@@ -114,9 +115,7 @@ export async function handleArrivalPodMail(req, deps) {
 
   let sent;
   try {
-    sent = await deps.request('https://graph.microsoft.com/v1.0/me/sendMail',{
-      method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:mail,
-    });
+    sent = await submitNartaMail(mail,sender,deps.request,'rr-pod-'+job.jobId);
   } catch { return record('review'); } // The transport may have delivered the message.
   if (sent.status === 202) return record('accepted');
   if (sent.status === 413) return record('retry','attachment_limit');

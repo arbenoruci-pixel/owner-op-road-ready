@@ -1,3 +1,4 @@
+import {nartaSender,submitNartaMail} from './domain-mail.js';
 const clientId = 'f1aab600-4f70-425f-a3e4-c9e9b18bdc06';
 const microsoft = 'https://login.microsoftonline.com/consumers/oauth2/v2.0/';
 const graph = 'https://graph.microsoft.com/v1.0/';
@@ -52,29 +53,12 @@ export async function mailbox(access, request) {
 
 // Called only after the existing membership, rate limit and provisioning checks.
 export async function sendPilotCode(email, deps, invite = null) {
-  if (!deps.getEnv('RR_OPERATOR_MAIL_CLIENT_SECRET')) return false;
   const grant = invite
     ? await rpc('rr_company_admin_invite_mail_grant',{p_owner:invite.ownerId,p_email:email,p_invite:invite.id},deps)
     : await rpc('rr_operator_mail_token', { p_email: email }, deps);
   if (!grant) return false;
-  const token = await exchange({ grant_type: 'refresh_token', refresh_token: grant.refresh }, deps);
-  if (invite) {
-    const me = await mailbox(token.access_token, deps.request);
-    if (me.id !== grant.subject || ![me.mail,me.userPrincipalName].some(address=>address?.toLowerCase()===grant.sender.toLowerCase())) throw Error('mail_identity');
-  }
-  if (token.refresh_token && token.refresh_token !== grant.refresh) {
-    // A concurrent refresh may have saved a newer grant. Either access token is valid for this request.
-    await rpc(
-      'rr_operator_mail_save',
-      {
-        p_sender: grant.sender,
-        p_subject: grant.subject,
-        p_refresh: token.refresh_token,
-        p_revision: grant.revision,
-      },
-      deps
-    );
-  }
+  if(invite && grant.sender !== 'nartaexpress@hotmail.com') return false;
+  const sender=await nartaSender((name,body)=>rpc(name,body,deps));
   const key = deps.getEnv('SUPABASE_SERVICE_ROLE_KEY');
   const link = await deps.request(
     project + '/auth/v1/admin/generate_link?redirect_to=' + encodeURIComponent(portal + '/operator'),
@@ -108,18 +92,11 @@ export async function sendPilotCode(email, deps, invite = null) {
     '#token_hash=' +
     issued.hashed_token +
     '\n\nUse the latest code once. If you did not request it, you can ignore this email.';
-  const sent = await deps.request(graph + 'me/sendMail', {
-    method: 'POST',
-    headers: { Authorization: 'Bearer ' + token.access_token, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      message: {
-        subject: invite ? 'Invitation to MyLoad Company Control' : 'Your RoadReady sign-in code',
-        body: { contentType: 'Text', content: body },
-        toRecipients: [{ emailAddress: { address: email } }],
-      },
-      saveToSentItems: false,
-    }),
-  });
+  const sent=await submitNartaMail({message:{
+    subject:invite?'Invitation to MyLoad Company Control':'Your RoadReady sign-in code',
+    body:{contentType:'Text',content:body},
+    toRecipients:[{emailAddress:{address:email}}]
+  }},sender,deps.request,'rr-login-'+issued.hashed_token.slice(0,48));
   if (sent.status !== 202) throw Error('mail_delivery');
   return true;
 }

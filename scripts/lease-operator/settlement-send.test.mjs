@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {PDFDocument} from 'pdf-lib';
 import {handleWeeklyDelivery} from '../../supabase/functions/rr-settlement-send/worker.js';
 import {portal,project} from '../../supabase/functions/_shared/operator-outlook.js';
+import {domainGrant,resendUrl,legacyRecord,providerReply} from './narta-test-adapter.mjs';
 
 const owner='adfe5868-3256-4fc4-80a3-27acb7c77404';
 const id=n=>'00000000-0000-4000-8000-'+String(n).padStart(12,'0');
@@ -38,14 +39,14 @@ function fixture(options={}){
         return Response.json({status:'claimed',claim_id:id(4),document_id:id(3),operator_id:id(1),driver_id:id(2),
           week_start:input.week,revision:input.revision,email:input.email,pdf:data.p_pdf,net_cents:input.netCents,...options.job});
       }
-      if(url===project+'/rest/v1/rpc/rr_office_pod_sender_grant')return Response.json({
-        sender:'nartaexpress@hotmail.com',subject:'sender',refresh:'refresh',revision:3});
-      if(url==='https://login.microsoftonline.com/consumers/oauth2/v2.0/token')return Response.json({access_token:'test-token'});
-      if(url==='https://graph.microsoft.com/v1.0/me?$select=id,mail,userPrincipalName')
-        return Response.json({id:'sender',mail:options.sender||'nartaexpress@hotmail.com'});
-      if(url==='https://graph.microsoft.com/v1.0/me/sendMail'){
-        messages.push(JSON.parse(init.body));if(options.dropped)throw Error('unknown');
-        return new Response(null,{status:options.code||202});
+      if(url===project+'/rest/v1/rpc/rr_company_resend_invoice_grant')
+        return Response.json({...domainGrant,...(options.sender?{sender:options.sender}:{})});
+      if(url===resendUrl){
+        const payload=JSON.parse(init.body);
+        assert.equal(init.headers.Authorization,'Bearer '+domainGrant.key);
+        messages.push(legacyRecord(payload));
+        if(options.dropped)throw Error('unknown');
+        return providerReply(options.code||200);
       }
       if(url===project+'/rest/v1/rpc/rr_company_week_finish'){
         const args=JSON.parse(init.body);assert.equal(args.p_claim_id,id(4));finishes.push(args.p_status);

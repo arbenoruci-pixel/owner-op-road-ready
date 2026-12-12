@@ -1,0 +1,45 @@
+name: RoadReady verified Narta domain mail
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/functions/**'
+      - 'scripts/lease-operator/*mail*.test.mjs'
+      - 'scripts/lease-operator/settlement-send.test.mjs'
+      - '.github/workflows/narta-domain-mail.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/functions/**'
+      - 'scripts/lease-operator/*mail*.test.mjs'
+      - 'scripts/lease-operator/settlement-send.test.mjs'
+      - '.github/workflows/narta-domain-mail.yml'
+permissions:
+  contents: read
+jobs:
+  mail-safety:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Domain sender, driver workflow, office and accounting mail regression
+        run: |
+          node --test \
+            scripts/lease-operator/narta-domain-mail.test.mjs \
+            scripts/lease-operator/invoice-request-mail.test.mjs \
+            scripts/lease-operator/arrival-pod-mail.test.mjs \
+            scripts/lease-operator/broker-pickup-bol.test.mjs \
+            scripts/lease-operator/pickup-packet-mail.test.mjs \
+            scripts/lease-operator/pod-office-notice.test.mjs \
+            scripts/lease-operator/demo-mail.test.mjs \
+            scripts/lease-operator/settlement-send.test.mjs \
+            scripts/lease-operator/company-admin-mail.test.mjs
+      - name: Build production app
+        run: npm run build

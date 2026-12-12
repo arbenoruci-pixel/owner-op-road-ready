@@ -7,7 +7,7 @@ const office = 'nartaexpress@hotmail.com';
 const loadId = crypto.randomUUID();
 const claim = crypto.randomUUID();
 const actor = crypto.randomUUID();
-const grant = {sender:office,subject:'fixture-subject',refresh:'secret-refresh',revision:'fixture-v1'};
+const grant = {enabled:true,sender:'docs@nartaexpress.com',key:'re_synthetic_sender_key_123456789'};
 const env = {
   SUPABASE_URL:project, SUPABASE_ANON_KEY:'fixture-anon',
   SUPABASE_SERVICE_ROLE_KEY:'secret-service', RR_OPERATOR_MAIL_CLIENT_SECRET:'secret-client',
@@ -84,15 +84,17 @@ function fixture(options = {}) {
     if (url === 'https://graph.microsoft.com/v1.0/me?$select=id,mail,userPrincipalName') {
       return Response.json({id:grant.subject,mail:options.mailbox || office});
     }
-    if (url === 'https://graph.microsoft.com/v1.0/me/sendMail') {
-      messages.push(JSON.parse(init.body));
+    if (url === 'https://api.resend.com/emails') {
+      const p=JSON.parse(init.body);
+      messages.push({message:{subject:p.subject,body:{contentType:'Text',content:p.text},
+        toRecipients:p.to.map(address=>({emailAddress:{address}}))},saveToSentItems:true,from:p.from,cc:p.cc});
       if (options.drop) throw Error('private-error secret-outlook');
-      return new Response('private-error secret-outlook',{status:options.graphCode || 202});
+      return Response.json(options.badReceipt?{}:{id:crypto.randomUUID()},{status:options.graphCode || 200});
     }
     if (!url.startsWith(project+'/rest/v1/rpc/')) throw Error('Unexpected synthetic request');
     const body = JSON.parse(init.body);
     switch (url.split('/').at(-1)) {
-      case 'rr_office_pod_sender_grant': return Response.json({...grant,...options.grant});
+      case 'rr_company_resend_invoice_grant': return Response.json({...grant,...options.grant});
       case 'rr_operator_mail_save': return Response.json(true);
       case 'rr_company_invoice_claim':
         if (options.claimDrop) throw Error('private-error secret-service');
@@ -123,20 +125,21 @@ test('verified actor and service-only claim produce one fixed office message wit
   const f = fixture({job:{recipient:'broker@example.test',ccRecipients:['fake@example.test'],link:'https://evil.example.test'}});
   assert.deepEqual(await f.run(),{code:200,status:'accepted'});
   assert.deepEqual(f.marks,[{p_load_id:loadId,p_claim_id:claim,p_status:'accepted'}]);
-  const [auth,claimCall,grantCall,token,identity,save,send,finish] = f.calls;
+  const [auth,claimCall,grantCall,send,finish] = f.calls;
   assert.equal(auth.url,project+'/auth/v1/user');
   assert.deepEqual(auth.init.headers,{Authorization:headers.Authorization,apikey:env.SUPABASE_ANON_KEY});
   assert.equal(claimCall.url,project+'/rest/v1/rpc/rr_company_invoice_claim');
   assert.deepEqual(JSON.parse(claimCall.init.body),{p_load_id:loadId,p_actor:actor});
-  for (const step of [claimCall,grantCall,save,finish]) {
+  for (const step of [claimCall,grantCall,finish]) {
     assert.equal(step.init.headers.Authorization,'Bearer '+env.SUPABASE_SERVICE_ROLE_KEY);
     assert.equal(step.init.headers.apikey,env.SUPABASE_SERVICE_ROLE_KEY);
   }
-  assert.equal(token.init.body.get('refresh_token'),grant.refresh);
-  assert.equal(identity.init.headers.Authorization,'Bearer secret-outlook');
-  assert.equal(JSON.parse(save.init.body).p_refresh,'secret-rotated');
-  assert.equal(send.init.headers.Authorization,'Bearer secret-outlook');
+  assert.equal(grantCall.url,project+'/rest/v1/rpc/rr_company_resend_invoice_grant');
+  assert.equal(send.init.headers.Authorization,'Bearer '+grant.key);
   assert.equal(send.init.redirect,'error');
+  assert.equal(f.messages[0].from,'Narta Express LLC <docs@nartaexpress.com>');
+  assert.equal(f.messages[0].cc,undefined);
+  assert.equal(JSON.parse(send.init.body).reply_to,office);
   assert.equal(f.messages.length,1);
   const {message,saveToSentItems} = f.messages[0];
   assert.equal(saveToSentItems,true);
@@ -207,8 +210,8 @@ test('concurrent and subsequent taps cause one handoff',async () => {
 });
 
 test('sender preflight failures permit a later manual retry without a send',async () => {
-  for (const options of [{grant:{sender:'other@example.test'}},{scope:'User.Read'},{tokenCode:401},
-    {mailbox:'other@example.test'},{config:{RR_OPERATOR_MAIL_CLIENT_SECRET:''}}]) {
+  for (const options of [{grant:{sender:'other@example.test'}},{grant:{enabled:false}},
+    {grant:{key:'invalid'}},{grant:{key:null}}]) {
     const f = fixture(options);
     assert.deepEqual(await f.run(),{code:503,status:'retry'});
     assert.equal(f.messages.length,0);
@@ -222,7 +225,7 @@ test('definitive Graph refusals allow an explicit retry, with no automatic resen
     const f = fixture(options);
     assert.deepEqual(await f.run(),{code:503,status:'retry'});
     assert.equal(f.messages.length,1);
-    options.graphCode = 202;
+    options.graphCode = 200;
     assert.deepEqual(await f.run(),{code:200,status:'accepted'});
     assert.equal(f.messages.length,2);
     assert.deepEqual(f.marks.map(m => m.p_status),['retry','accepted']);
@@ -230,7 +233,7 @@ test('definitive Graph refusals allow an explicit retry, with no automatic resen
 });
 
 test('ambiguous provider responses and lost acknowledgements remain locked for review',async () => {
-  for (const options of [{drop:true},{graphCode:500},{graphCode:200},{finishDrop:true},{finishDenied:true}]) {
+  for (const options of [{drop:true},{graphCode:500},{badReceipt:true},{finishDrop:true},{finishDenied:true}]) {
     const f = fixture(options);
     assert.deepEqual(await f.run(),{code:409,status:'review'});
     const lost = options.finishDrop || options.finishDenied;

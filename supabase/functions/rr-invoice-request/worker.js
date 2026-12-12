@@ -1,9 +1,9 @@
-import {officeAccessToken, portal, project, rpc} from '../_shared/operator-outlook.js';
+import {portal, project, rpc} from '../_shared/operator-outlook.js';
+import {nartaSender,submitNartaMail} from '../_shared/domain-mail.js';
 import {boundedBytes} from '../_shared/original-mail-attachment.js';
 
 const office = 'nartaexpress@hotmail.com';
 const carrierId = 'adfe5868-3256-4fc4-80a3-27acb7c77404';
-const sendMail = 'https://graph.microsoft.com/v1.0/me/sendMail';
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const cors = {
   'Access-Control-Allow-Origin':portal, 'Access-Control-Allow-Methods':'POST, OPTIONS',
@@ -99,15 +99,12 @@ async function requestInvoice(loadId, auth, anon, deps) {
     return result('review');
   }
 
-  let token;
-  try { token = await officeAccessToken(call,deps); }
+  let sender;
+  try { sender = await nartaSender(call); }
   catch { return finish('retry'); }
   let sent;
   try {
-    sent = await deps.request(sendMail,{
-      method:'POST',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
-      body:JSON.stringify({message:notification(job),saveToSentItems:true}),
-    });
+    sent = await submitNartaMail({message:notification(job)},sender,deps.request,'rr-invoice-request-'+job.claim_id);
   } catch { return finish('review'); }
   if (sent.status === 202) return finish('accepted');
   if ([401,403,429].includes(sent.status)) return finish('retry');

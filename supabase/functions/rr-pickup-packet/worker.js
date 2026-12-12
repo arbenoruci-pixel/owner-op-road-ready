@@ -1,4 +1,5 @@
-import {officeAccessToken, portal, project, rpc} from '../_shared/operator-outlook.js';
+import {portal, project, rpc} from '../_shared/operator-outlook.js';
+import {nartaSender,submitNartaMail} from '../_shared/domain-mail.js';
 import {boundedBytes, originalMailAttachment} from '../_shared/original-mail-attachment.js';
 import {pickupPacketMessage, pickupOffice, pickupMailMaxBytes, pickupMailMaxFiles} from './message.js';
 
@@ -159,24 +160,22 @@ export async function handlePickupPacket(req,deps) {
   if (job.loadNumber !== input.loadNumber || job.awaitBrokerOk !== input.awaitBrokerOk) {
     return record('retry','Pickup details changed. Review the new email before sending.');
   }
-  let mail,token;
+  let mail,sender;
   try {mail = await packet(job,input,deps);}
   catch {return record('retry','Check the selected pickup documents. This part was not sent.');}
   if (!mail) return record('retry',sizeHint);
-  try {token = await officeAccessToken(call,deps);}
-  catch {return record('retry','The office mailbox is unavailable. This part was not sent.');}
+  try {sender = await nartaSender(call);}
+  catch {return record('retry','Narta domain sender is unavailable. This part was not sent.');}
   try {
     if (await mark('sending') !== true) return reply({error:'Refresh and review the pickup again.'},409);
   } catch {return checkStatus();}
 
   let sent;
   try {
-    sent = await deps.request('https://graph.microsoft.com/v1.0/me/sendMail',{
-      method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:mail,
-    });
+    sent = await submitNartaMail(mail,sender,deps.request,'rr-pickup-'+job.jobId+'-'+(job.part||1));
   } catch {return record('review');}
   if (sent.status === 202) return record('accepted');
   if (sent.status === 413) return record('retry',sizeHint);
-  if ([400,401,403,429].includes(sent.status)) return record('retry','Outlook rejected the message. Check the email and try again.');
+  if ([400,401,403,429].includes(sent.status)) return record('retry','Narta mail provider rejected the message. Review before trying again.');
   return record('review');
 }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {project,portal} from '../../supabase/functions/_shared/operator-outlook.js';
 import {handlePickupPacket} from '../../supabase/functions/rr-pickup-packet/worker.js';
+import {domainGrant,resendUrl,legacyRecord,providerReply} from './narta-test-adapter.mjs';
 import {pickupOffice,pickupPacketMessage,pickupMailMaxBytes} from '../../supabase/functions/rr-pickup-packet/message.js';
 
 const actor = crypto.randomUUID(), loadId = crypto.randomUUID(), stopKey = 'a'.repeat(32) + '-1';
@@ -38,8 +39,8 @@ function fixture(opts={}) {
           assert.equal(body.p_job,job.jobId);
           phases.push(body.p_status);
           return Response.json(opts.refuse !== body.p_status);
-        case 'rr_office_pod_sender_grant':
-          return Response.json({sender:pickupOffice,subject:'mail-owner',refresh:'fixture',revision:'1'});
+        case 'rr_company_resend_invoice_grant':
+          return Response.json({...domainGrant,...(opts.badSender?{sender:'invalid@example.test'}:{})});
       }
     }
     if (url.startsWith(project+'/storage/v1/object/authenticated/rr-lease-private/') && url.endsWith(files.at(-1).path)) {
@@ -47,12 +48,12 @@ function fixture(opts={}) {
     }
     if (url.includes('/oauth2/v2.0/token')) return Response.json({access_token:'test-access',scope:'mail.send'});
     if (url.includes('graph.microsoft.com/v1.0/me?')) return Response.json({id:'mail-owner',mail:opts.mail || pickupOffice});
-    if (url === 'https://graph.microsoft.com/v1.0/me/sendMail') {
+    if (url === resendUrl) {
       assert.equal(phases.at(-1),'sending');
-      assert.equal(init.headers.Authorization,'Bearer test-access');
-      sent.push(JSON.parse(init.body));
+      assert.equal(init.headers.Authorization,'Bearer '+domainGrant.key);
+      sent.push(legacyRecord(JSON.parse(init.body)));
       if (opts.lost) throw Error('connection dropped');
-      return new Response(null,{status:opts.graph || 202});
+      return providerReply(opts.graph || 200);
     }
     throw Error('Unexpected request '+url);
   }};
@@ -78,8 +79,8 @@ test('one Narta message attaches precisely the reviewed BOL pages, cargo and sea
   const {message:m} = f.sent[0];
   const address = address => [{emailAddress:{address}}];
   assert.deepEqual(m.toRecipients,address(f.input.recipient));
-  assert.deepEqual(m.ccRecipients,address(f.input.cc));
-  assert.deepEqual(m.bccRecipients,address(pickupOffice));
+  assert.deepEqual(m.ccRecipients,address(f.input.cc).concat(address(pickupOffice)));
+  assert.equal(m.bccRecipients,undefined);
   assert.deepEqual(m.attachments.map(a=>a.name),['BOL-1.pdf','BOL-2.pdf','Cargo-1.jpg','Seal-1.jpg']);
   assert.deepEqual(m.attachments.map(a=>createHash('sha256').update(Buffer.from(a.contentBytes,'base64')).digest('hex')),f.files.map(f=>f.sha256));
   assert.deepEqual({subject:m.subject,body:m.body.content},pickupPacketMessage(f.input.loadNumber,false));
@@ -116,7 +117,7 @@ test('reject tampered actor, contact, selection, checksum, storage path and stal
   for (const opts of [{auth:401},{claimResponse:403},{job:{recipient:'different@example.test'}},{job:{cc:'different@example.test'}},
     {job:{loadNumber:'OTHER'}},{job:{awaitBrokerOk:true}},{job:{files:[]}},{job:{files:[page]}},{files:[file('seal',Buffer.from('seal'))]},
     {files:[{...page,sha256:'0'.repeat(64)}]},{files:[{...page,backend:'storage',path:'../../bad'}]},
-    {mail:'different@example.test'},{refuse:'sending'}]) {
+    {badSender:true},{refuse:'sending'}]) {
     const f = fixture(opts);
     assert.notEqual((await f.run()).status,'accepted');
     assert.equal(f.sent.length,0);
