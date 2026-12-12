@@ -135,6 +135,9 @@ export async function handleArrivalPodMail(req, deps) {
     try{
       const result=await submitResendGraphPacket(mail,{getEnv:deps.getEnv,request:deps.request,
         idempotencyKey:'pod:'+job.jobId});
+      const stored=await call('rr_resend_record_submission',{p_kind:'pod',p_job_id:job.jobId,p_part:1,
+        p_provider_message_id:result.providerMessageId,p_recipient:job.recipient});
+      if(stored!==true)throw Error('submission_receipt_unconfirmed');
       return record('accepted','accepted',
         {provider:result.provider,providerMessageId:result.providerMessageId,deliveryStatus:'submitted'});
     }catch(error){

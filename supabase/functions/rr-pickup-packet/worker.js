@@ -197,6 +197,9 @@ export async function handlePickupPacket(req,deps) {
     try{
       const result=await submitResendGraphPacket(mail,{getEnv:deps.getEnv,request:deps.request,
         idempotencyKey:'pickup:'+job.jobId+':part:'+job.part});
+      const stored=await call('rr_resend_record_submission',{p_kind:'pickup',p_job_id:job.jobId,p_part:job.part,
+        p_provider_message_id:result.providerMessageId,p_recipient:job.recipient});
+      if(stored!==true)throw Error('submission_receipt_unconfirmed');
       return record('accepted','Submitted through Resend. Broker SMTP acceptance not yet confirmed.',
         {provider:result.provider,providerMessageId:result.providerMessageId,deliveryStatus:'submitted'});
     }catch(error){
