@@ -8,7 +8,7 @@ import CompanyWeekDelivery from './CompanyWeekDelivery.jsx';
 import CompanyDocumentViewer from './CompanyDocumentViewer.jsx';
 import s from './freightWeek.module.css';
 
-const kinds={other:'Deduction',advance:'Advance',eld:'ELD setup',drug_test:'Drug test',credit:'Credit'};
+const kinds={other:'Deduction',advance:'Advance',eld:'ELD · monthly provider bill',drug_test:'Drug test',credit:'Credit'};
 const date=day=>new Intl.DateTimeFormat('en-US',{month:'short',day:'numeric',timeZone:'UTC'}).format(new Date(day+'T12:00:00Z'));
 const cents=value=>{
   const m=/^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(value.trim());
@@ -120,6 +120,12 @@ function Review({client,raw,active,change,setBusy,busy,onSave}){
   try{m=freightWeek(raw,edits);}catch{return <p role="alert">Check source amounts and refresh this week before continuing.</p>;}
   const entries=(...kinds)=>m.lines.filter(r=>kinds.includes(r.kind));
   const scheduled=raw.schedules;
+  // A new ELD cost is recorded against the actual monthly provider invoice.
+  // Preserve any pre-existing contractual weekly ELD schedule unchanged.
+  const existingEldSchedule=scheduled.some(item=>item.kind==='eld');
+  const editableWeeklyKinds=existingEldSchedule?['insurance','eld']:['insurance'];
+  const monthlyEldCents=extras.filter(item=>item.kind==='eld')
+    .reduce((sum,item)=>sum+Number(item.amount_cents||0),0);
   const stale=raw.saved_hash&&raw.source_hash!==raw.saved_hash;
   const blocked=m.blockers.length>0;
   const activity=Boolean(m.loadCount||m.fuelCount||extras.length||raw.ledger.some(e=>e.status!=='VOID'));
@@ -137,7 +143,7 @@ function Review({client,raw,active,change,setBusy,busy,onSave}){
   async function saveDraft(source){
     const {data,error}=await client.rpc('rr_company_save_freight_week',{
       p_operator_id:source.operator_id,p_week:source.week_start,p_revision:source.revision,p_source_hash:source.source_hash,
-      p_extras:extras,p_insurance_cents:edits.insuranceCents??null,p_eld_cents:edits.eldCents??null,
+      p_extras:extras,p_insurance_cents:edits.insuranceCents??null,p_eld_cents:existingEldSchedule?edits.eldCents??null:null,
     });
     if(error)throw Error(({40001:'The week changed. Refresh before saving.',23505:'This reference was used before. Check the original charge.'})[error.code]||
       (error.code==='22023'?error.message:'Could not confirm the save. Refresh this week before retrying.'));
@@ -210,12 +216,13 @@ function Review({client,raw,active,change,setBusy,busy,onSave}){
       <Records title="Carrier fee" total={cost(m.feeCents)} lines={entries('fee')}/>
       <Records title="Fuel" count={m.fuelCount} total={cost(m.fuelCents)} lines={entries('fuel')}/>
       <div className={s.row}><b>Insurance <small>Weekly</small></b><span>{cost(m.insuranceCents)}</span></div>
-      <div className={s.row}><b>ELD <small>Weekly</small></b><span>{m.eldCents?cost(m.eldCents):scheduled.some(x=>x.kind==='eld')?'$0.00':'Not set'}</span></div>
+      <div className={s.row}><b>ELD <small>{existingEldSchedule?'Existing weekly schedule':'Monthly · actual bill only'}</small></b>
+        <span>{existingEldSchedule?cost(m.eldCents):monthlyEldCents?cost(monthlyEldCents):'No charge yet'}</span></div>
       <button type="button" disabled={busy} className={s.link} onClick={()=>editor('rates')}>Edit weekly costs</button>
     </div>
     {modal==='rates'&&<form className={s.editor} onSubmit={e=>{
       e.preventDefault();const f=new FormData(e.currentTarget),next={...edits};
-      for(const kind of ['insurance','eld']){
+      for(const kind of editableWeeklyKinds){
         if(!f.has(kind))continue;
         const val=f.get(kind).trim(),key=kind+'Cents';
         if(val==='')continue;
@@ -225,8 +232,8 @@ function Review({client,raw,active,change,setBusy,busy,onSave}){
       }
       adjust(next);
     }}>
-      <h4>Weekly costs</h4><p>Applies from {formatDay(raw.week_start)} until changed. Enter 0 to stop a charge.</p>
-      {['insurance','eld'].map(k=>{
+      <h4>Weekly costs</h4><p>Insurance applies weekly from {formatDay(raw.week_start)}. ELD is entered under one-time items when Narta receives the actual monthly bill.</p>
+      {editableWeeklyKinds.map(k=>{
         const fixed=scheduled.some(x=>x.kind===k&&x.source==='contract')||raw.ledger.some(l=>l.entry_type===k.toUpperCase()&&l.status!=='VOID');
         return <label key={k}>{k==='eld'?'ELD':'Insurance'} {fixed?'· On file':'· $ per week'}
           <input disabled={fixed} name={k} inputMode="decimal" defaultValue={m[k+'Cents']?amountText(m[k+'Cents']):''} placeholder="0.00"/></label>;
@@ -251,9 +258,10 @@ function Review({client,raw,active,change,setBusy,busy,onSave}){
         adjust({...edits,extras:[...extras,{kind,description,reference,amount_cents}]});
       }}>
         <label>Item type<select name="kind">{Object.entries(kinds).map(([k,l])=><option key={k} value={k}>{l}</option>)}</select></label>
+        <p className={s.caption}>For monthly ELD, enter the exact provider charge only after Narta receives the bill. Use the unique ELD invoice or transaction number; it is deducted once in the selected settlement week.</p>
         <label>Reason<input name="description" required maxLength={160} placeholder="e.g. Tire repair"/></label>
         <label>Amount ($)<input name="amount" required inputMode="decimal" placeholder="0.00"/></label>
-        <label>Reference<input name="reference" required maxLength={120} placeholder="Receipt or unique reference"/></label>
+        <label>Invoice / transaction reference<input name="reference" required maxLength={120} placeholder="Receipt or unique reference"/></label>
         <div className={s.actions}><button type="button" onClick={()=>editor('')}>Cancel</button><button className={s.primary}>Add to draft</button></div>
       </form>}
     </section>
