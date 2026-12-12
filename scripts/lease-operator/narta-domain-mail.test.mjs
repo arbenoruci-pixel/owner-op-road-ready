@@ -26,6 +26,20 @@ test('private BCC recipients remain hidden while Hotmail is visibly CCed',()=>{
  assert.ok(out.cc.includes(office));
  assert.ok(!out.cc.includes('hidden@example.com'));
 });
+test('login and invitation secrets are never copied to the office',()=>{
+ for(const subject of ['Your RoadReady sign-in code','Invitation to MyLoad Company Control']){
+   const m=packet('driver@example.com');
+   m.message.subject=subject;
+   m.message.ccRecipients=[];
+   m.message.attachments=[];
+   const safe=nartaEnvelope(m);
+   assert.deepEqual(safe.to,['driver@example.com']);
+   assert.equal(safe.cc,undefined);
+   assert.equal(safe.bcc,undefined);
+   m.message.ccRecipients=[{emailAddress:{address:office}}];
+   assert.throws(()=>nartaEnvelope(m),/private_auth_copies/);
+ }
+});
 test('office-only notice cannot duplicate CC office',()=>{
  const p=nartaEnvelope(packet(office));
  assert.deepEqual(p.to,[office]);assert.deepEqual(p.cc,['driver@example.com']);

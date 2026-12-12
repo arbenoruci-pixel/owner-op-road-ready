@@ -23,9 +23,13 @@ export function nartaEnvelope(input){
  const cc=Array.isArray(m.ccRecipients)?m.ccRecipients.map(address):[];
  const bcc=Array.isArray(m.bccRecipients)?m.bccRecipients.map(address):[];
  if(cc.length+bcc.length>8)throw Error('too_many_copies');
- const copies=[...new Set([...cc,...(to===nartaOffice?[]:[nartaOffice])])].filter(a=>a!==to);
- const hidden=[...new Set(bcc.filter(a=>a!==to&&a!==nartaOffice&&!copies.includes(a)))];
  const subject=m.subject,body=m.body;
+ // Sign-in and invitation links contain authentication secrets: never copy them
+ // to the office mailbox or to any CC/BCC address.
+ const privateAuth=subject==='Your RoadReady sign-in code'||subject==='Invitation to MyLoad Company Control';
+ if(privateAuth&&(cc.length>0||bcc.length>0||(m.attachments||[]).length>0))throw Error('private_auth_copies');
+ const copies=privateAuth?[]:[...new Set([...cc,...(to===nartaOffice?[]:[nartaOffice])])].filter(a=>a!==to);
+ const hidden=privateAuth?[]:[...new Set(bcc.filter(a=>a!==to&&a!==nartaOffice&&!copies.includes(a)))];
  if(typeof subject!=='string'||!subject.trim()||subject.length>250||/[\r\n\x00-\x1f]/.test(subject)||
     body?.contentType?.toLowerCase()!=='text'||typeof body.content!=='string'||body.content.length>48000)
    throw Error('invalid_content');

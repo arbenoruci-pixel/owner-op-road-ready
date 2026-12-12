@@ -6,6 +6,7 @@ on:
       - 'supabase/functions/**'
       - 'scripts/lease-operator/*mail*.test.mjs'
       - 'scripts/lease-operator/settlement-send.test.mjs'
+      - 'scripts/lease-operator/outlook-sender.test.mjs'
       - '.github/workflows/narta-domain-mail.yml'
   push:
     branches: [main]
@@ -13,6 +14,7 @@ on:
       - 'supabase/functions/**'
       - 'scripts/lease-operator/*mail*.test.mjs'
       - 'scripts/lease-operator/settlement-send.test.mjs'
+      - 'scripts/lease-operator/outlook-sender.test.mjs'
       - '.github/workflows/narta-domain-mail.yml'
 permissions:
   contents: read
@@ -40,6 +42,7 @@ jobs:
             scripts/lease-operator/pod-office-notice.test.mjs \
             scripts/lease-operator/demo-mail.test.mjs \
             scripts/lease-operator/settlement-send.test.mjs \
-            scripts/lease-operator/company-admin-mail.test.mjs
+            scripts/lease-operator/company-admin-mail.test.mjs \
+            scripts/lease-operator/outlook-sender.test.mjs
       - name: Build production app
         run: npm run build
