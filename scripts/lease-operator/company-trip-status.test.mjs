@@ -192,3 +192,17 @@ test('completed pickup on an assigned load shows In transit until arrival, inclu
     assert.notEqual(companyTripStatus(base,stops).stage,'In transit');
   }
 });
+
+test('a confirmed final signed delivery stays completed when a terminal email step is open',()=>{
+  const signed={...base,status:'delivered',final_pod_id:doc.id,actual_delivery_date:'2026-12-10'};
+  const incompleteTerminal=[
+    {...pickup,terminalWorkflow:true,doneAt:null},
+    {...drop(1),terminalWorkflow:true,doneAt:null,pods:[{id:doc.id}]},
+  ];
+  const confirmed=companyTripStatus(signed,incompleteTerminal,{docs:[doc]});
+  assert.equal(confirmed.label,'Completed');
+  assert.equal(confirmed.completed,true);
+  assert.equal(companyTripStatus({...signed,final_pod_id:null},incompleteTerminal,{docs:[doc]}).completed,false);
+  assert.equal(companyTripStatus({...signed,actual_delivery_date:null},incompleteTerminal,{docs:[doc]}).completed,false);
+  assert.equal(companyTripStatus({...signed,status:'assigned'},incompleteTerminal,{docs:[doc]}).completed,false);
+});
