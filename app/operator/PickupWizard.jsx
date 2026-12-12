@@ -89,6 +89,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   refreshBlocked.current=blocked || !!confirm;
   const interacting=useRef(false);
   const sent=mail.status==='accepted';
+  const draftPending=mail.status==='review'&&mail.draftReady===true;
   const queued=mail.status==='queued';
   const partial=!sent && mail.sentParts>0;
   const frozen=partial || queued ? (mail.documentIds || []) : null;
@@ -289,7 +290,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   }
   async function send() {
     if (!canSend || packet.issue || fileState!=='ready' || sent || step!==4 || !reviewed || recoveryError || pendingFiles) return;
-    await act('Sending…',async()=>{
+    await act('Preparing broker email…',async()=>{
       await verifyRecoveredDocuments();
       ++check.current;
       pendingRefresh.current=true;
@@ -316,9 +317,11 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   const back=(n=step-1)=><button type="button" className={ui.back} disabled={blocked} onClick={()=>confirm?setConfirm(''):go(n)}>Back</button>;
   const retry=<button type="button" disabled={blocked} onClick={reload}>Check send status</button>;
   const warning=<div className={ui.warn} role="status">
-    {mail.status==='review' || mail.status==='unknown' ? (testMail ? 'Check Narta’s inbox. This test email may have been sent.' :
-      'Check Sent in Outlook or check with dispatch before trying again.') :
+    {draftPending ? mail.reason || 'Hotmail draft saved. Office must send and confirm receipt.' :
+      mail.status==='review' || mail.status==='unknown' ? (testMail ? 'Check Narta’s inbox. This test email may have been sent.' :
+      'Check Hotmail Drafts and Sent Items or ask dispatch before trying again.') :
       mail.status==='unavailable' ? mail.reason || 'Ask dispatch to verify the broker and driver.' : 'Checking email submission…'}
+    {draftPending&&office&&<a href={mail.webLink||'https://outlook.live.com/mail/0/drafts'} target="_blank" rel="noopener noreferrer">Open unsent Hotmail draft</a>}
     {retry}
   </div>;
   const time=detentionCheckIn || progress.checkedInAt;
@@ -444,7 +447,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
           <div className={ui.actions}>{back()}{primary(approval?'Continue':'Finish pickup',()=>act('Saving…',()=>nextOrFinish()))}</div>
         </> : <>
           <h4>Finish pickup</h4>
-          <p>Finish with these reviewed files. Your progress is saved immediately and the email submission updates automatically.</p>
+          <p>MyLoad saves the original documents first. In Hotmail safety mode, the office must send the prepared draft.</p>
           {busy && mail.status==='sending' ? <small role="status">{busy}</small> : checking ? <small role="status">Checking addresses…</small> : canSend ?
             <dl className={ui.routing}><dt>To</dt><dd>{testMail?pickupOffice:mail.recipient}</dd>{!testMail&&<><dt>CC</dt><dd>{mail.cc}<small>Office copy included</small></dd></>}</dl> : warning}
           {fileState==='error' ? <button type="button" onClick={reload}>Retry loading files</button> :
@@ -458,8 +461,8 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
             <button type="button" disabled={blocked} onClick={()=>go(3)}>Review documents &amp; broker</button></div>}
           {demo && <small className={ui.hint}>{testMail?'[TEST] Only Narta receives this email and the selected files.':'Practice only. No email will be sent.'}</small>}
           <div className={ui.actions}>{back()}{canSend && primary(partial?'Send remaining & finish':testMail?'Send test to Narta':office?'Send reviewed files':'Send documents & finish pickup',send,!!packet.issue || fileState!=='ready' || !reviewed)}</div>
-          {canFinish && packet.hasBol && !partial && !required && !stale && !checking && (!done || reopened) &&
-            <button type="button" className={ui.link} disabled={blocked} onClick={()=>setConfirm('skip')}>Finish without email</button>}
+          {canFinish && packet.hasBol && !partial && !required && (!stale||draftPending) && !checking && (!done || reopened) &&
+            <button type="button" className={ui.link} disabled={blocked} onClick={()=>setConfirm('skip')}>{draftPending?'Finish pickup · office email pending':'Finish without email'}</button>}
           {!demo && !done && !office && !partial && !stale && !checking && packet.hasBol && <details className={ui.message}>
             <summary>Already emailed outside MyLoad?</summary>
             <label>Which BOL did you send?
