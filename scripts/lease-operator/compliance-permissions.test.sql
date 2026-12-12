@@ -115,6 +115,35 @@ do $$begin
  exception when insufficient_privilege then null;end;
 end $$;
 
+
+-- Run the scheduler's pure DB work as the database owner, without touching live data.
+reset role;
+select rr_compliance_private.run_daily('2026-04-01');
+select rr_compliance_private.run_daily('2026-04-01');
+select rr_compliance_private.run_daily('2026-12-12');
+select rr_compliance_private.run_daily('2026-12-12');
+do $$begin
+ if (select count(*) from rr_compliance_private.quarter_snapshots where quarter_start='2026-01-01')<>1 then raise exception 'quarter backup missing or duplicate';end if;
+ if (select day_count from rr_compliance_private.quarter_snapshots where quarter_start='2026-01-01')<>1 then raise exception 'source days invented or lost';end if;
+ if (select count(*) from public.rr_compliance_deadline_alerts where requirement='cdl' and due_on='2027-01-01' and milestone=30)<>1 then raise exception 'deadline milestone missing or duplicate';end if;
+ if rr_compliance_private.deadline_milestone('2026-12-13','2026-12-12')<>1 or rr_compliance_private.deadline_milestone('2026-12-27','2026-12-12')<>15 then raise exception 'deadline boundaries wrong';end if;
+end $$;
+set local role authenticated;
+select set_config('request.jwt.claim.sub','20000000-0000-0000-0000-000000000001',true);
+do $$declare x jsonb;b jsonb;begin
+ x:=public.rr_compliance_quarter_backup('10000000-0000-0000-0000-000000000001',null);
+ if jsonb_array_length(x)<>1 then raise exception 'owner list unavailable';end if;
+ b:=public.rr_compliance_quarter_backup('10000000-0000-0000-0000-000000000001',(x#>>'{0,id}')::uuid);
+ if b->>'stored_day_count'<>'1' or b->'records' ? '["day","other_driver","2026-01-01"]' then raise exception 'quarter source isolation wrong';end if;
+ perform public.rr_compliance_deadlines('10000000-0000-0000-0000-000000000001',true);
+end $$;
+select set_config('request.jwt.claim.sub','30000000-0000-0000-0000-000000000001',true);
+do $$begin
+ begin perform public.rr_compliance_quarter_backup('10000000-0000-0000-0000-000000000001',null);raise exception 'driver accessed owner backup';exception when insufficient_privilege then null;end;
+ begin perform public.rr_compliance_deadlines('10000000-0000-0000-0000-000000000002',true);raise exception 'driver accessed company deadlines';exception when insufficient_privilege then null;end;
+ if exists(select 1 from public.rr_compliance_deadline_alerts where operator_id<>'10000000-0000-0000-0000-000000000002') then raise exception 'other operator alerts visible';end if;
+end $$;
+
 reset role;
 set local role anon;
 do $$begin

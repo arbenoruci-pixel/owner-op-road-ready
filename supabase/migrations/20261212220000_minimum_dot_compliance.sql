@@ -357,4 +357,163 @@ language sql stable security invoker set search_path='' as $$select rr_complianc
 revoke all on function public.rr_compliance_owner_archive(uuid,date,date) from public,anon,authenticated;
 grant execute on function public.rr_compliance_owner_archive(uuid,date,date) to authenticated;
 
+
+-- Daily private deadline notifications and quarter snapshots. No network calls or AI.
+create table public.rr_compliance_deadline_alerts(
+ id uuid primary key default gen_random_uuid(), operator_id uuid not null references public.rr_lease_operators(id),
+ source_id uuid not null, requirement text not null, due_on date not null, milestone integer not null check(milestone in (-1,0,1,7,15,30,60)),
+ observed_on date not null, created_at timestamptz not null default now(),
+ unique(operator_id,source_id,requirement,due_on,milestone)
+);
+alter table public.rr_compliance_deadline_alerts enable row level security;
+revoke all on public.rr_compliance_deadline_alerts from public,anon,authenticated;
+grant select(operator_id,source_id,requirement,due_on,milestone,observed_on) on public.rr_compliance_deadline_alerts to authenticated;
+create policy rr_compliance_deadline_read on public.rr_compliance_deadline_alerts for select to authenticated using(
+ exists(select 1 from public.rr_lease_operators o where o.id=operator_id and (o.carrier_user_id=(select auth.uid()) or (o.driver_user_id=(select auth.uid()) and o.company_archived_at is null)))
+);
+create table rr_compliance_private.quarter_snapshots(
+ id uuid primary key default gen_random_uuid(), operator_id uuid not null references public.rr_lease_operators(id),
+ quarter_start date not null, quarter_end date not null, source_revision bigint not null,
+ source_updated_at timestamptz not null, day_count integer not null check(day_count>0),
+ content_sha256 text not null check(content_sha256 ~ '^[0-9a-f]{64}$'), records jsonb not null,
+ captured_at timestamptz not null default now(),
+ unique(operator_id,quarter_start,content_sha256)
+);
+alter table rr_compliance_private.quarter_snapshots enable row level security;
+revoke all on rr_compliance_private.quarter_snapshots from public,anon,authenticated;
+create function rr_compliance_private.deadline_rows(p_today date)
+returns table(operator_id uuid,source_id uuid,requirement text,due_on date)
+language sql stable security invoker set search_path='' as $$
+ with latest as (
+  select distinct on (v.evidence_id) v.* from public.rr_compliance_reviews v order by v.evidence_id,v.created_at desc,v.id desc
+ ), applicable as (
+  select distinct on (a.operator_id,a.requirement) a.operator_id,a.requirement,a.required
+  from public.rr_compliance_applicability a order by a.operator_id,a.requirement,a.created_at desc,a.id desc
+ ), valid as (
+  select e.*,v.document_on,v.due_on,v.created_at as review_at
+  from public.rr_compliance_evidence e join latest v on v.evidence_id=e.id
+  join public.rr_lease_operators o on o.id=e.operator_id
+  join public.rr_compliance_rules r on r.key=e.requirement
+  left join applicable a on a.operator_id=e.operator_id and a.requirement=e.requirement
+  where o.company_archived_at is null and v.decision='verified' and v.document_on<=p_today
+   and (not r.conditional or coalesce(a.required,false))
+   and (e.wallet_document_id is not null or exists(select 1 from storage.objects s where s.bucket_id='rr-compliance-private' and s.name=e.object_path))
+   and (e.asset_id is null or not exists(select 1 from public.rr_compliance_asset_releases ar where ar.asset_id=e.asset_id and ar.control_end<=p_today))
+ ), chosen as (
+  select distinct on (v.operator_id,v.asset_id,v.requirement) v.* from valid v
+  where v.event_id is null and v.requirement in ('cdl','medical','medical_variance','mvr_annual','mvr_review','clearinghouse_annual','random_pool','lease','limited_consent','company_financial','company_ucr','company_ifta','asset_registration','asset_annual')
+  order by v.operator_id,v.asset_id,v.requirement,v.document_on desc,v.review_at desc,v.id desc
+ ), document_due as (
+  select c.operator_id,c.id as source_id,c.requirement,
+   case when c.requirement in ('mvr_annual','mvr_review','clearinghouse_annual','asset_annual') then (c.document_on+interval '1 year')::date else c.due_on end as due_on
+  from chosen c
+ )
+ select d.operator_id,d.source_id,d.requirement,d.due_on from document_due d where d.due_on is not null
+ union all
+ select s.operator_id,s.id,'asset_service'::text,s.due_on from public.rr_compliance_asset_services s
+ join public.rr_lease_operators o on o.id=s.operator_id
+ where o.company_archived_at is null and s.record_kind='schedule' and s.record_date<=p_today
+ and not exists(select 1 from public.rr_compliance_asset_services t where t.completes_schedule_id=s.id and t.record_kind='performed' and t.record_date<=p_today)
+ and not exists(select 1 from public.rr_compliance_asset_releases ar where ar.asset_id=s.asset_id and ar.control_end<=p_today)
+ union all
+ select ev.operator_id,ev.id,k.key,ev.event_date+15 from public.rr_compliance_fleet_events ev
+ join public.rr_lease_operators o on o.id=ev.operator_id
+ cross join lateral (values ('event_roadside_cert'::text,true),('event_roadside_return'::text,ev.return_requested)) k(key,required)
+ where o.company_archived_at is null and ev.kind='roadside' and ev.event_date<=p_today and k.required
+ and not exists(select 1 from valid v where v.event_id=ev.id and v.requirement=k.key)
+$$;
+revoke all on function rr_compliance_private.deadline_rows(date) from public,anon,authenticated;
+create function rr_compliance_private.deadline_milestone(p_due date,p_today date)
+returns integer language sql immutable security invoker set search_path='' as $$
+ select case when p_due<p_today then -1 when p_due=p_today then 0 when p_due-p_today<=1 then 1 when p_due-p_today<=7 then 7
+ when p_due-p_today<=15 then 15 when p_due-p_today<=30 then 30 when p_due-p_today<=60 then 60 else null end
+$$;
+revoke all on function rr_compliance_private.deadline_milestone(date,date) from public,anon,authenticated;
+
+create function rr_compliance_private.run_daily(p_today date)
+returns void language plpgsql security invoker set search_path='' as $$
+declare q_start date:=(date_trunc('quarter',p_today::timestamp)-interval '3 months')::date;
+ q_end date:=(date_trunc('quarter',p_today::timestamp)::date-1);
+begin
+ insert into public.rr_compliance_deadline_alerts(operator_id,source_id,requirement,due_on,milestone,observed_on)
+ select d.operator_id,d.source_id,d.requirement,d.due_on,rr_compliance_private.deadline_milestone(d.due_on,p_today),p_today
+ from rr_compliance_private.deadline_rows(p_today) d where d.due_on<=p_today+60 on conflict do nothing;
+
+ -- Only one source copy per distinct set of quarter records. Later genuine corrections
+ -- create an additional preserved version. No reconstruction, normalization or source write.
+ insert into rr_compliance_private.quarter_snapshots(operator_id,quarter_start,quarter_end,source_revision,source_updated_at,day_count,content_sha256,records)
+ select o.id,q_start,q_end,w.revision,w.updated_at,d.n,encode(sha256(convert_to(d.records::text,'UTF8')),'hex'),d.records
+ from public.rr_lease_operators o join public.road_ready_account_workspaces w on w.user_id=o.carrier_user_id
+ cross join lateral (
+  select count(*)::integer as n,coalesce(jsonb_object_agg(k.key,k.value),'{}'::jsonb) as records
+  from jsonb_each(case when jsonb_typeof(w.payload->'records')='object' then w.payload->'records' else '{}'::jsonb end) k
+  where k.key like '["day","driver_primary","____-__-__"]' and split_part(k.key,'"',6) between q_start::text and q_end::text
+ ) d
+ where o.workspace_kind='carrier' and o.company_archived_at is null and w.revision>0 and w.updated_at is not null
+ and d.n>0 and octet_length(d.records::text)<=30000000 on conflict do nothing;
+end $$;
+revoke all on function rr_compliance_private.run_daily(date) from public,anon,authenticated;
+
+-- Exact caller scope, no original paths, no medical results, no private notes.
+create function rr_compliance_private.deadline_overview(p_operator_id uuid,p_all boolean)
+returns jsonb language plpgsql stable security definer set search_path='' as $$
+declare caller uuid:=auth.uid(); o public.rr_lease_operators%rowtype; today date:=(now() at time zone 'America/Chicago')::date; result jsonb;
+begin
+ select * into o from public.rr_lease_operators where id=p_operator_id;
+ if caller is null or o.id is null or (caller is distinct from o.carrier_user_id and (caller is distinct from o.driver_user_id or o.company_archived_at is not null))
+  or (p_all and (caller is distinct from o.carrier_user_id or o.workspace_kind<>'carrier'))
+ then raise exception 'Deadline access denied' using errcode='42501';end if;
+ select coalesce(jsonb_agg(jsonb_build_object('operator_id',d.operator_id,'driver_name',t.driver_name,'requirement',d.requirement,
+ 'due_on',d.due_on,'milestone',rr_compliance_private.deadline_milestone(d.due_on,today),'subject',case when d.requirement like 'asset_%' then coalesce(a.unit_number,a.serial_number) when d.requirement like 'event_%' then ev.reference else null end)
+ order by d.due_on,d.requirement,d.source_id),'[]'::jsonb) into result
+ from rr_compliance_private.deadline_rows(today) d join public.rr_lease_operators t on t.id=d.operator_id
+ left join public.rr_compliance_evidence e on e.id=d.source_id
+ left join public.rr_compliance_asset_services s on s.id=d.source_id
+ left join public.rr_compliance_assets a on a.id=coalesce(e.asset_id,s.asset_id)
+ left join public.rr_compliance_fleet_events ev on ev.id=d.source_id
+ where d.due_on<=today+60 and (d.operator_id=o.id or (p_all and t.carrier_user_id=o.carrier_user_id));
+ return result;
+end $$;
+revoke all on function rr_compliance_private.deadline_overview(uuid,boolean) from public,anon,authenticated;
+grant execute on function rr_compliance_private.deadline_overview(uuid,boolean) to authenticated;
+create function public.rr_compliance_deadlines(p_operator_id uuid,p_all boolean default false)
+returns jsonb language sql stable security invoker set search_path='' as $$select rr_compliance_private.deadline_overview(p_operator_id,p_all)$$;
+revoke all on function public.rr_compliance_deadlines(uuid,boolean) from public,anon,authenticated;
+grant execute on function public.rr_compliance_deadlines(uuid,boolean) to authenticated;
+
+create function rr_compliance_private.quarter_backup(p_operator_id uuid,p_id uuid)
+returns jsonb language plpgsql stable security definer set search_path='' as $$
+declare caller uuid:=auth.uid(); r jsonb;
+begin
+ if caller is null or not exists(select 1 from public.rr_lease_operators o where o.id=p_operator_id and o.carrier_user_id=caller and o.workspace_kind='carrier') then
+  raise exception 'Quarter backup access denied' using errcode='42501';end if;
+ if p_id is null then
+  select coalesce(jsonb_agg(to_jsonb(x) order by x.quarter_start desc,x.captured_at desc),'[]'::jsonb) into r from
+  (select id,quarter_start,quarter_end,source_revision,source_updated_at,day_count,content_sha256,captured_at from rr_compliance_private.quarter_snapshots where operator_id=p_operator_id order by quarter_start desc,captured_at desc limit 100) x;
+ else
+  select jsonb_build_object('format','road_ready_owner_logbook_quarter_source_v1','driver_key','driver_primary','requested_start',q.quarter_start,'requested_end',q.quarter_end,
+   'source_revision',q.source_revision,'source_updated_at',q.source_updated_at,'stored_day_count',q.day_count,'content_sha256',q.content_sha256,'records',q.records,
+   'purpose','Private source backup, not an independent backup or official ELD transfer.') into r from rr_compliance_private.quarter_snapshots q
+  where q.operator_id=p_operator_id and q.id=p_id and q.content_sha256=encode(sha256(convert_to(q.records::text,'UTF8')),'hex');
+  if r is null then raise exception 'Source backup unavailable or failed integrity check';end if;
+ end if;
+ return r;
+end $$;
+revoke all on function rr_compliance_private.quarter_backup(uuid,uuid) from public,anon,authenticated;
+grant execute on function rr_compliance_private.quarter_backup(uuid,uuid) to authenticated;
+create function public.rr_compliance_quarter_backup(p_operator_id uuid,p_id uuid default null)
+returns jsonb language sql stable security invoker set search_path='' as $$select rr_compliance_private.quarter_backup(p_operator_id,p_id)$$;
+revoke all on function public.rr_compliance_quarter_backup(uuid,uuid) from public,anon,authenticated;
+grant execute on function public.rr_compliance_quarter_backup(uuid,uuid) to authenticated;
+
+-- Activate only when the existing database already supports pg_cron. No new
+-- project, paid worker, Vercel job or shared fleet notification channel.
+do $schedule$
+begin
+ if exists(select 1 from pg_extension where extname='pg_cron') then
+  execute 'select cron.schedule($1,$2,$3)' using 'rr-compliance-daily-v1','30 12 * * *',
+  'select rr_compliance_private.run_daily((now() at time zone ''America/Chicago'')::date)';
+ end if;
+end $schedule$;
+
 commit;
