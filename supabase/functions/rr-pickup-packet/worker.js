@@ -1,5 +1,6 @@
 import {officeAccessToken, officeDraftAccessToken, portal, project, rpc} from '../_shared/operator-outlook.js';
 import {outgoingMailMode,createVerifiedOfficeDraft} from '../_shared/operator-mail-delivery.js';
+import {resendEnabled,submitResendGraphPacket} from '../_shared/resend-transport.js';
 import {boundedBytes, originalMailAttachment} from '../_shared/original-mail-attachment.js';
 import {pickupPacketMessage, pickupOffice, pickupMailMaxBytes, pickupMailMaxFiles} from './message.js';
 
@@ -160,13 +161,17 @@ export async function handlePickupPacket(req,deps) {
   if (job.loadNumber !== input.loadNumber || job.awaitBrokerOk !== input.awaitBrokerOk) {
     return record('retry','Pickup details changed. Review the new email before sending.');
   }
-  const draftFirst=outgoingMailMode(deps.getEnv('RR_MAIL_MODE'))==='drafts';
+  const transport=outgoingMailMode(deps.getEnv('RR_MAIL_MODE'));
+  const draftFirst=transport==='drafts',resend=transport==='resend';
   let mail,token;
   try {mail = await packet(job,input,deps);}
   catch {return record('retry','Check the selected pickup documents. This part was not sent.');}
   if (!mail) return record('retry',sizeHint);
-  try {token = await (draftFirst?officeDraftAccessToken:officeAccessToken)(call,deps);}
-  catch {return record('retry',draftFirst?'Hotmail draft permission is unavailable. Office must reconnect.':'The office mailbox is unavailable. This part was not sent.');}
+  if(resend && !resendEnabled(deps.getEnv))return record('retry','Resend domain or API key needs setup. Nothing has been sent.');
+  if(!resend){
+    try {token = await (draftFirst?officeDraftAccessToken:officeAccessToken)(call,deps);}
+    catch {return record('retry',draftFirst?'Hotmail draft permission is unavailable. Office must reconnect.':'The office mailbox is unavailable. This part was not sent.');}
+  }
   try {
     if (await mark('sending') !== true) return reply({error:'Refresh and review the pickup again.'},409);
   } catch {return checkStatus();}
@@ -184,6 +189,19 @@ export async function handlePickupPacket(req,deps) {
     } catch(error) {
       return record(error.message==='draft_provider'?'retry':'review',
         'Could not verify the Hotmail draft. Check Drafts before preparing another copy. No email was sent by MyLoad.');
+    }
+  }
+  // Explicit canary-only Resend mode. HTTP 200 means submitted to provider,
+  // never proof that the broker server accepted the message.
+  if(resend){
+    try{
+      const result=await submitResendGraphPacket(mail,{getEnv:deps.getEnv,request:deps.request,
+        idempotencyKey:'pickup:'+job.jobId+':part:'+job.part});
+      return record('accepted','Submitted through Resend. Broker SMTP acceptance not yet confirmed.',
+        {provider:result.provider,providerMessageId:result.providerMessageId,deliveryStatus:'submitted'});
+    }catch(error){
+      return record(error.message==='provider_throttled'||error.message==='provider_rejected'?'retry':'review',
+        'Resend could not confirm submission. Office must review before repeating.');
     }
   }
   let sent;

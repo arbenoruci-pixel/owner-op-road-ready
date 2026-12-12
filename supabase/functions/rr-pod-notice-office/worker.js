@@ -102,7 +102,8 @@ async function deliver(job, call, getToken, deps) {
     p_claim:job.claim_id, p_status:status, p_reason:reason,
     ...(retryAfter !== null ? {p_retry_after_seconds:retryAfter} : {}),
   });
-  const draftFirst=outgoingMailMode(deps.getEnv('RR_MAIL_MODE'))==='drafts';
+  const transport=outgoingMailMode(deps.getEnv('RR_MAIL_MODE'));
+  const draftFirst=transport==='drafts',resend=transport==='resend';
   let message, token, original;
   try {
     message = notification(job);
@@ -112,9 +113,16 @@ async function deliver(job, call, getToken, deps) {
   }
   // Office-only notices already appear in MyLoad. During the Hotmail Graph
   // outage they remain visible in-app rather than becoming failed email copies.
-  if(draftFirst&&!externalArrival){
+  if((draftFirst||resend)&&!externalArrival){
     if(!await mark('sending'))return false;
     await mark('review','Office notification available in MyLoad. Automatic Hotmail email paused.');
+    return;
+  }
+  // Arrival notification emails are nonessential while Resend is being
+  // introduced. No legacy Graph send is allowed as a silent fallback.
+  if(resend){
+    if(!await mark('sending'))return false;
+    await mark('review','Office to review arrival notification in MyLoad. No Graph email sent.');
     return;
   }
   try {

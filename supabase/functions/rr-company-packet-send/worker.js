@@ -110,7 +110,9 @@ export async function handlePacketSend(req,deps){
   // Draft-first is the default for consumer Hotmail. Legacy clients can
   // continue through their existing on-failure draft recovery path ('retry'),
   // but no direct Graph submission is made and no invoice is recorded.
-  if(outgoingMailMode(deps.getEnv('RR_MAIL_MODE'))==='drafts')return result('retry');
+  // FirstLine needs explicit approval of the new domain before factoring
+  // invoices can use the Resend transport. Keep invoice drafts unchanged.
+  if(outgoingMailMode(deps.getEnv('RR_MAIL_MODE'))!=='graph')return result('retry');
   const call=(name,body)=>rpc(name,body,deps);
   const {loadId,pdf,approved,...packet}=v;
   let job;

@@ -1,5 +1,6 @@
 import {officeAccessToken,officeDraftAccessToken,portal,project,rpc} from '../_shared/operator-outlook.js';
 import {outgoingMailMode,createVerifiedOfficeDraft} from '../_shared/operator-mail-delivery.js';
+import {resendEnabled,submitResendGraphPacket} from '../_shared/resend-transport.js';
 import {boundedBytes, originalMailAttachment} from '../_shared/original-mail-attachment.js';
 import {documentReviewMessage} from '../_shared/document-review-message.js';
 import {arrivalBodyWithPods, arrivalMessage} from '../_shared/arrival-message.js';
@@ -102,14 +103,18 @@ export async function handleArrivalPodMail(req, deps) {
     try { if (await mark(status)) return result(display,extra); } catch { /* This attempt may already be recorded. */ }
     return checkStatus();
   }
-  const draftFirst=outgoingMailMode(deps.getEnv('RR_MAIL_MODE'))==='drafts';
+  const transport=outgoingMailMode(deps.getEnv('RR_MAIL_MODE'));
+  const draftFirst=transport==='drafts',resend=transport==='resend';
   let mail, token;
   try {
     mail = await mailBody(job,input,deps);
     if (!mail) return record('retry','attachment_limit');
   } catch { return record('retry'); }
-  try { token = await (draftFirst?officeDraftAccessToken:officeAccessToken)(call,deps); }
-  catch { return record('retry','unavailable'); }
+  if(resend&&!resendEnabled(deps.getEnv))return record('retry','unavailable');
+  if(!resend){
+    try { token = await (draftFirst?officeDraftAccessToken:officeAccessToken)(call,deps); }
+    catch { return record('retry','unavailable'); }
+  }
   try {
     if (!await mark('sending')) return reply({error:'Refresh this arrival and its documents before sending.'},409);
   } catch { return checkStatus(); }
@@ -124,6 +129,17 @@ export async function handleArrivalPodMail(req, deps) {
     }catch(error){
       return record(error.message==='draft_provider'?'retry':'review', 'review',
         {reason:'Draft could not be verified. Check Hotmail Drafts before another attempt.'});
+    }
+  }
+  if(resend){
+    try{
+      const result=await submitResendGraphPacket(mail,{getEnv:deps.getEnv,request:deps.request,
+        idempotencyKey:'pod:'+job.jobId});
+      return record('accepted','accepted',
+        {provider:result.provider,providerMessageId:result.providerMessageId,deliveryStatus:'submitted'});
+    }catch(error){
+      return record(error.message==='provider_throttled'||error.message==='provider_rejected'?'retry':'review',
+        'review',{reason:'Resend submission is uncertain. Office must review before sending again.'});
     }
   }
   let sent;
