@@ -141,7 +141,7 @@ grant execute on function public.rr_compliance_summary(uuid) to authenticated;
 
 -- Scope-limited, owner-only diagnostic data. Never writes to the source logbook.
 create function rr_compliance_private.log_snapshot(p_operator_id uuid,p_start date,p_end date)
-returns jsonb language plpgsql stable security definer set search_path='' as $
+returns jsonb language plpgsql stable security definer set search_path='' as $$
 declare caller uuid:=auth.uid(); w public.road_ready_account_workspaces%rowtype; days jsonb;
 begin
  if caller is null or not exists(select 1 from public.rr_lease_operators o where o.id=p_operator_id and o.carrier_user_id=caller and o.workspace_kind='carrier') then
@@ -165,11 +165,11 @@ begin
  where k.key like '["day","driver_primary","____-__-__"]') d
  where d.day between p_start::text and p_end::text;
  return jsonb_build_object('revision',w.revision,'updated_at',w.updated_at,'days',days);
-end $;
+end $$;
 revoke all on function rr_compliance_private.log_snapshot(uuid,date,date) from public,anon,authenticated;
 grant execute on function rr_compliance_private.log_snapshot(uuid,date,date) to authenticated;
 create function public.rr_compliance_log_snapshot(p_operator_id uuid,p_start date,p_end date) returns jsonb
-language sql stable security invoker set search_path='' as $select rr_compliance_private.log_snapshot(p_operator_id,p_start,p_end)$;
+language sql stable security invoker set search_path='' as $$select rr_compliance_private.log_snapshot(p_operator_id,p_start,p_end)$$;
 revoke all on function public.rr_compliance_log_snapshot(uuid,date,date) from public,anon,authenticated;
 grant execute on function public.rr_compliance_log_snapshot(uuid,date,date) to authenticated;
 
