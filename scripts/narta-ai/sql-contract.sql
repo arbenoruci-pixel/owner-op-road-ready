@@ -45,11 +45,11 @@ set local role authenticated;
 select public.rr_company_ai_control_set(true,5000);
 reset role;
 set local role anon;
-do $begin
+do $$begin
   if public.rr_ai_budget_reserve(repeat('a',64),'00000000-0000-4000-8000-000000000020',null,'reader_classify',1) then raise exception 'Actorless reader permitted';end if;
   if not public.rr_ai_budget_reserve(repeat('a',64),'00000000-0000-4000-8000-000000000020',null,'broker_watch',1) then raise exception 'Scheduled broker reserve denied';end if;
   if public.rr_ai_budget_reserve(repeat('a',64),'00000000-0000-4000-8000-000000000021','00000000-0000-4000-8000-000000000002','broker_watch',1) then raise exception 'Driver treated as scheduled owner';end if;
-end $;
+end $$;
 reset role;
 select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000003',true);
 set local role authenticated;
