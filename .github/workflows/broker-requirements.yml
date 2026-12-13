@@ -21,6 +21,9 @@ on:
       - 'app/operator/RateMailInbox.jsx'
       - 'app/operator/BrokerMailRouting.jsx'
       - 'app/operator/BrokerWatch.jsx'
+      - 'supabase/functions/_shared/broker-operational*.js'
+      - 'supabase/migrations/*broker_operational_review.sql'
+      - 'app/api/broker-watch-ai/**'
       - '.github/workflows/broker-requirements.yml'
   push:
     branches: [main]
@@ -74,3 +77,5 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/auto-thread-sql-contract.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213022000_rate_mail_inbox.sql
           psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/rate-mail-sql-contract.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213133000_broker_operational_review.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/operational-sql-contract.sql
