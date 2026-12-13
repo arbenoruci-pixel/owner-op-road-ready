@@ -53,3 +53,25 @@ async function submitPayload(payload,credentials,idempotencyKey,request){
   if(!providerId.test(data?.id||''))throw Error('uncertain_submission');
   return data.id;
 }
+
+// Separate idempotency namespace for a verified recovery of an already filed invoice.
+export async function submitSavedFactoringInvoice({number,amountCents,pdf,rate},credentials,claimId,request){
+  if(!uuid.test(claimId||'')||!Number.isSafeInteger(amountCents)||amountCents<=0)throw Error('invalid_claim');
+  const total='$'+Math.floor(amountCents/100).toString()+'.'+String(amountCents%100).padStart(2,'0');
+  const subject='Narta Express LLC | Invoice '+number+' | Load '+number.slice(4);
+  const message={subject,toRecipients:[{emailAddress:{address:firstLine}}],
+    body:{contentType:'Text',content:['Hello,','',
+      'Please find the original invoice '+number+' for '+total+' and its supporting documents attached.',
+      'The earlier email was returned undeliverable. This is the same invoice, not a new charge. Please process it only once.',
+      ...(rate?['The updated signed Rate Confirmation is included as a separate attachment.']:[]),
+      'Please confirm receipt.','','Thank you,','Narta Express LLC'].join('\n')},
+    attachments:[{name:number+'.pdf',contentType:'application/pdf',contentBytes:pdf}]};
+  const payload={...invoiceResendPayload(message,credentials,number)};
+  if(rate!=null){
+    if(typeof rate!=='string'||!rate.startsWith('JVBERi0')||!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(rate)||
+      pdf.length+rate.length>bodyLimit)throw Error('invalid_attachment');
+    payload.attachments=[...payload.attachments,{filename:number+'-Updated-RateCon.pdf',content:rate}];
+  }
+  const messageId=await submitPayload(payload,credentials,'narta-invoice-resend:'+claimId,request);
+  return {status:'submitted',messageId,recipient:firstLine};
+}

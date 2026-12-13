@@ -32,6 +32,7 @@ function SavedInvoicePanel({client,load,doc,billing,ratecon,onView,onRefresh,bus
   const rateKey=useRef(null);
   const [open,setOpen]=useState(false),[owner,setOwner]=useState(null),[accessError,setAccessError]=useState(''),[accessAttempt,retryAccess]=useState(0);
   const [emailDraft,setEmailDraft]=useState(null),[reopened,setReopened]=useState(false);
+  const [domain,setDomain]=useState({ready:null,state:'checking'}),[domainAttempt,setDomainAttempt]=useState(false);
   const [until,setUntil]=useState(0),[check,setCheck]=useState('idle'),[notice,setNotice]=useState(''),[attempt,recheck]=useState(0);
   const lock=useRef(false),live=useRef(true),autoDraft=useRef(false),panel=useRef(null),draftGeneration=useRef(0);
   const rateRequired=canReviewSavedRate(load,billing,doc,ratecon);
@@ -46,20 +47,25 @@ function SavedInvoicePanel({client,load,doc,billing,ratecon,onView,onRefresh,bus
   const subject='Narta Express LLC | Invoice '+number+' | Load '+load.load_number;
   const draftReady=canEmail&&!updatedRate&&check!=='error'&&emailDraft?.status==='ready';
   const outlook=recorded&&billing.source==='outlook';
+  const domainPath=outlook&&domain.ready!==false;
+  const domainCanSend=canEmail&&domain.ready===true&&domain.state==='none'&&delivery==='failed'&&!domainAttempt;
   useEffect(()=>{live.current=true;return ()=>{live.current=false;};},[]);
   useEffect(()=>{
     let active=true,version=0;
     async function refreshAccess(){
       const current=++version,generation=draftGeneration.current;
-      setOwner(null);setAccessError('');setEmailDraft(null);setRateMeta(null);
+      setOwner(null);setAccessError('');setEmailDraft(null);setRateMeta(null);setDomain({ready:null,state:'checking'});
       try{
         const value=await savedInvoiceOwner(client,load.id);
         const rate=value&&rateRequired?await readSavedRateRevision(client,load,ratecon):null;
-        const draft=value&&!rate?.corrected?await savedInvoiceDraftReady(client,load,doc,billing):null;
+        const [sender,attemptState]=value&&outlook?await Promise.all([client.rpc('rr_company_resend_invoice_ready'),client.rpc('rr_company_saved_domain_resend_state',{p_load_id:load.id})]):[{data:false},{data:'none'}];
+        const domainReady=sender.error?null:sender.data===true;
+        const domainState=attemptState.error?'unavailable':attemptState.data;
+        const draft=value&&!rate?.corrected&&domainReady===false?await savedInvoiceDraftReady(client,load,doc,billing):null;
         if(!active||current!==version)return;
         const key=JSON.stringify(rate);
         if(rateKey.current!==key){setFile(null);setRateFile(null);setRateViewing(false);setUntil(0);setCheck('idle');}
-        rateKey.current=key;setRateMeta(rate);setOwner(value);
+        rateKey.current=key;setRateMeta(rate);setOwner(value);setDomain({ready:domainReady,state:domainState});
         if(generation===draftGeneration.current)setEmailDraft(value?draft:null);
         if(value&&draft?.status==='ready')autoDraft.current=true;
       }catch(error){if(active&&current===version)setAccessError(error.message);}
@@ -67,7 +73,7 @@ function SavedInvoicePanel({client,load,doc,billing,ratecon,onView,onRefresh,bus
     const visibility=()=>{if(!document.hidden)refreshAccess();};
     refreshAccess();document.addEventListener('visibilitychange',visibility);
     return ()=>{active=false;version++;document.removeEventListener('visibilitychange',visibility);};
-  },[client,load.id,doc.id,doc.sha256,billing?.revision,rateRequired,ratecon?.id,ratecon?.sha256,accessAttempt]);
+  },[client,load.id,doc.id,doc.sha256,billing?.revision,rateRequired,ratecon?.id,ratecon?.sha256,accessAttempt,outlook]);
   // Provider readiness expires. Refresh only its persisted verification while
   // visible; returning from Hotmail also removes sent or missing draft links.
   useEffect(()=>{
@@ -125,7 +131,7 @@ function SavedInvoicePanel({client,load,doc,billing,ratecon,onView,onRefresh,bus
     finally{lock.current=false;if(live.current)setWorking('');}
   }
   async function prepareDraft(previousClaimId){
-    if(lock.current||busy||!canEmail||!outlook||updatedRate)return;
+    if(lock.current||busy||!canEmail||!outlook||updatedRate||domain.ready!==false)return;
     lock.current=true;draftGeneration.current++;setWorking('draft');setOpen(true);setProblem('');setNotice('');
     try{
       const original=await checkedFile();
@@ -140,9 +146,9 @@ function SavedInvoicePanel({client,load,doc,billing,ratecon,onView,onRefresh,bus
   // A verified failed delivery goes back to an unsent draft. Repeated page
   // loads reuse the same server claim; this never sends or changes billing.
   useEffect(()=>{
-    if(delivery!=='failed'||!canEmail||!outlook||updatedRate||autoDraft.current||busy||working||lock.current)return;
+    if(delivery!=='failed'||!canEmail||!outlook||updatedRate||domain.ready!==false||autoDraft.current||busy||working||lock.current)return;
     autoDraft.current=true;prepareDraft();
-  },[delivery,canEmail,outlook,updatedRate,busy,working]);
+  },[delivery,canEmail,outlook,updatedRate,busy,working,domain.ready]);
 
   async function share(){
     if(lock.current||busy||!canEmail||!ready)return;
@@ -155,6 +161,20 @@ function SavedInvoicePanel({client,load,doc,billing,ratecon,onView,onRefresh,bus
     }catch(error){
       if(live.current&&error.name!=='AbortError')setProblem('Could not open file sharing. Download the PDF and attach it in Hotmail.');
     }finally{lock.current=false;if(live.current){setWorking('');setUntil(0);recheck(n=>n+1);}}
+  }
+  async function sendDomain(){
+    if(lock.current||busy||!domainCanSend||!ready)return;
+    lock.current=true;setWorking('domain');setProblem('');setNotice('');
+    try{
+      await verifyAccess();
+      setDomainAttempt(true);
+      const {data,error}=await client.functions.invoke('rr-company-packet-send',{body:{mode:'resend_saved',approved:true,
+        loadId:load.id,documentId:doc.id,revision:billing.revision,sha256:doc.sha256,
+        rate:updatedRate?{id:ratecon.id,revision:rateMeta.revision,sha256:rateMeta.sha256}:null}});
+      if(error||!data||data.status!=='submitted')throw Error('Could not confirm submission. Check the existing invoice and provider activity before retrying. No second send was started.');
+      if(live.current){setDomain({ready:true,state:'submitted'});setNotice('Submitted from docs@nartaexpress.com. Waiting for FirstLine receipt. Do not send the old Hotmail draft.');onRefresh?.();}
+    }catch(error){if(live.current)setProblem(error.message||'Submission requires review. Do not resend automatically.');}
+    finally{lock.current=false;if(live.current)setWorking('');}
   }
   async function notReceived(){
     if(lock.current||busy||!canEmail||!outlook||reopened)return;
@@ -171,7 +191,7 @@ function SavedInvoicePanel({client,load,doc,billing,ratecon,onView,onRefresh,bus
     finally{lock.current=false;if(live.current)setWorking('');}
   }
   const disabled=busy||Boolean(working);
-  const statusLabel=updatedRate?'Updated RateCon · ready for resend':draftReady?'Draft · ready to resend':delivery==='failed'?'Delivery failed · prepare draft':null;
+  const statusLabel=domainPath?(domain.state==='submitted'?'Domain resend submitted · awaiting receipt':domain.state==='sending'||domain.state==='review'?'Domain resend · review existing submission':delivery==='failed'?'Delivery failed · verified domain resend':null):updatedRate?'Updated RateCon · ready for resend':draftReady?'Draft · ready to resend':delivery==='failed'?'Delivery failed · prepare draft':null;
   return <div className={css.savedInvoice} aria-label={'Saved invoice '+doc.file_name} data-operator-update-pending={open||working?'true':undefined}>
     <div className={css.actions}>
       <button type="button" disabled={disabled} onClick={onView}>{single?'View existing invoice':'View '+doc.file_name}</button>
@@ -191,7 +211,12 @@ function SavedInvoicePanel({client,load,doc,billing,ratecon,onView,onRefresh,bus
       {delivery==='received'&&<small>A FirstLine receipt was recorded earlier. Resending creates another copy of the same invoice.</small>}
       <label>FirstLine email<input readOnly value={savedInvoiceRecipient} onFocus={e=>e.currentTarget.select()}/></label>
       <label>Email subject<input readOnly value={subject} onFocus={e=>e.currentTarget.select()}/></label>
-      {outlook&&!updatedRate&&<>
+      {domainPath&&<>
+        <small>From: docs@nartaexpress.com · CC / Reply-To: nartaexpress@hotmail.com</small>
+        {domainCanSend?<><small>Send the same invoice once, including the updated signed RateCon if needed. Do not send the older Hotmail draft.</small>
+          <button className={css.primary} type="button" disabled={disabled||!ready} onClick={()=>void sendDomain()}>{working==='domain'?'Submitting…':'Send original invoice from new email'}</button></>:<small>{domain.state==='submitted'?'Already submitted through the new email. Check for FirstLine receipt.':domain.state==='review'||domain.state==='sending'||domainAttempt?'Existing submission needs verification. Do not send another copy.':domain.ready!==true||domain.state==='unavailable'?'Checking verified sender and prior submission…':'Confirm a failed delivery before resending.'}</small>}
+      </>}
+      {outlook&&!updatedRate&&!domainPath&&<>
         {draftReady?<>
           <a className={css.draftLink} href={emailDraft.webLink} target="_blank" rel="noopener noreferrer">Open draft in Hotmail</a>
           <small>Draft ready with the invoice PDF attached. Press Send in Hotmail.</small>
@@ -214,11 +239,11 @@ function SavedInvoicePanel({client,load,doc,billing,ratecon,onView,onRefresh,bus
         <button type="button" disabled={disabled||!ready} onClick={()=>downloadOriginal(rateFile)}>Download updated RateCon</button>
       </div>}
       {rateViewing&&rateFile&&<CompanyDocumentViewer previewOnly file={rateFile} onClose={()=>setRateViewing(false)}/>}
-      {file&&shareable&&<button className={css.primary} type="button" disabled={disabled||!ready} onClick={share}>{working==='share'?'Opening…':updatedRate?'Share invoice & updated RateCon':'Share by email'}</button>}
-      {file&&<small>{updatedRate?(shareable?'Both files will be shared through Mail or Outlook. Use the FirstLine address above.':'Download the invoice and updated RateCon, then attach both in Hotmail.'):(shareable?'Share by email attaches this PDF through Mail or Outlook. Use the FirstLine address above.':'Download the PDF and attach it in Hotmail.')}</small>}
+      {!domainPath&&file&&shareable&&<button className={css.primary} type="button" disabled={disabled||!ready} onClick={share}>{working==='share'?'Opening…':updatedRate?'Share invoice & updated RateCon':'Share by email'}</button>}
+      {!domainPath&&file&&<small>{updatedRate?(shareable?'Both files will be shared through Mail or Outlook. Use the FirstLine address above.':'Download the invoice and updated RateCon, then attach both in Hotmail.'):(shareable?'Share by email attaches this PDF through Mail or Outlook. Use the FirstLine address above.':'Download the PDF and attach it in Hotmail.')}</small>}
       {check==='checking'&&<small role="status">Checking the saved invoice and current access…</small>}
       {check==='error'&&<div className={css.actions}><button type="button" disabled={disabled} onClick={()=>prepare('email')}>Check saved invoice again</button></div>}
-      <a href="https://outlook.live.com/mail/0/inbox" target="_blank" rel="noopener noreferrer">Open Hotmail</a>
+      {!domainPath&&<a href="https://outlook.live.com/mail/0/inbox" target="_blank" rel="noopener noreferrer">Open Hotmail</a>}
       <div className={css.actions}><button type="button" disabled={disabled} onClick={()=>setOpen(false)}>Close resend options</button></div>
     </div>}
     {notice&&<small role="status">{notice}</small>}
