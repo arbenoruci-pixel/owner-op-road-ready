@@ -4,6 +4,7 @@ import {boundedBytes} from '../_shared/original-mail-attachment.js';
 import {brokerWatchAccess as access} from '../_shared/broker-watch-access.js';
 import {refreshBrokerThread} from '../_shared/broker-thread-route.js';
 import {createRateMailIntake} from '../_shared/rate-mail-intake.js';
+import {analyzeBrokerWatch} from '../_shared/broker-operational-worker.js';
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const cors={'Access-Control-Allow-Origin':portal,'Access-Control-Allow-Methods':'POST, OPTIONS',
   'Access-Control-Allow-Headers':'authorization, apikey, content-type, x-client-info','Cache-Control':'no-store'};
@@ -52,6 +53,9 @@ export async function handleBrokerWatch(req,deps){
         catch(e){error=/^[a-z0-9_]{1,60}$/.test(e.message)?e.message:'rate_mail_unavailable';}
         if(await call('rr_rate_mail_record_files',{p_lease:lease,p_message_id:item.messageId,p_files:files,p_error:error})!==true)throw Error('rate_intake_record');
       }
+      // Current verified broker messages are processed even when MyLoad is closed.
+      // Failed analysis must not advance the mailbox cursor or hide a pending task.
+      await analyzeBrokerWatch({call,lease,matches,adapter,request:deps.request,portal});
       if(await call('rr_broker_watch_finish',{p_lease:lease,p_matches:matches,p_error:null})!==true)throw Error('finish_unverified');
       return new Response(null,{status:204});
     }
