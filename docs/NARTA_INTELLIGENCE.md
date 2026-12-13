@@ -18,3 +18,6 @@ RoadReady / MyLoad share a company role policy, existing verified layout and bro
 6. Continue event and verified solution memory using existing receipts/outboxes and immutable source references. Reuse existing financial and driver workflows; preserve exact load identity and current values. Later modules must call the same budget gate before any paid provider request.
 
 This phase does not claim that auto driver email, new problem-memory storage, or OpenAI credits are active in production. The existing DOT workflow and logbook are locked.
+
+## Verified pickup completion learning
+- The local health monitor now observes a fully accepted pickup email with a current handled stop still unfinished after 15 minutes (or 15 minutes after required clearance, if later). It ignores partial receipts, unrelated/stale stops, test and other-company loads, and legitimate clearance waits. A completed stop is learned only from its matching server completion evidence. Advisory only: never send another email, invent a driver action or edit a logbook.

@@ -18,3 +18,11 @@ insert into public.rr_lease_operators values('00000000-0000-4000-8000-0000000000
 insert into public.rr_lease_loads values('00000000-0000-4000-8000-000000000030','00000000-0000-4000-8000-000000000004','FREIGHT','123456',null),
  ('00000000-0000-4000-8000-000000000031','00000000-0000-4000-8000-000000000005','FREIGHT','other-company',null),
  ('00000000-0000-4000-8000-000000000032','00000000-0000-4000-8000-000000000004','FREIGHT','TEST-001',null);
+
+-- Extra source shapes for the pickup-completion observation only.
+alter table public.rr_lease_loads add column status text default 'assigned',add column workflow_route_changed_at timestamptz,add column test_stops jsonb default '[]'::jsonb;
+alter table rr_lease_private.pickup_mail_packets add column stop_key text,add column document_ids uuid[],add column sent_parts integer default 0,add column part_ends integer[];
+create table rr_lease_private.terminal_stop_progress(load_id uuid,stop_key text,checked_in_at timestamptz,handled_at timestamptz,broker_ok_at timestamptz,primary key(load_id,stop_key));
+create table rr_lease_private.driver_stop_completions(load_id uuid,stop_key text,done_at timestamptz,primary key(load_id,stop_key));
+create function rr_lease_private.route_stops(l public.rr_lease_loads) returns setof jsonb language sql stable as $$select value from jsonb_array_elements(l.test_stops)$$;
+create function rr_lease_private.terminal_stop_rules(l public.rr_lease_loads,s jsonb) returns jsonb language sql stable as $$select s->'terminalRules'$$;
