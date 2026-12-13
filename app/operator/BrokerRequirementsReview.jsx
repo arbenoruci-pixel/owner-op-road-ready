@@ -1,6 +1,6 @@
 'use client';
 import React,{useEffect,useRef,useState} from 'react';
-import {CATEGORIES,brokerScope,validLoadNumber,buildCandidates,memoryKey,applyMemory,applyAiSuggestions,normalizeTemplate,requirementSteps,approvedMemory,requirementAssignment} from '../../lib/broker-requirements/core.js';
+import {CATEGORIES,brokerScope,validLoadNumber,buildCandidates,memoryKey,applyMemory,applyAiSuggestions,normalizeTemplate,requirementSteps,approvedMemory,requirementAssignment,autoAiBatch} from '../../lib/broker-requirements/core.js';
 import s from './brokerRequirementsReview.module.css';
 
 async function mailRequest(client,action,payload,signal){
@@ -31,6 +31,9 @@ export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,
   const [inspected,setInspected]=useState([]);
   const reviewRef=useRef(onReview);reviewRef.current=onReview;
   const active=useRef(null),mounted=useRef(true),lock=useRef(false);
+  const attempted=useRef(new Set()),contextRef=useRef('');
+  const contextKey=JSON.stringify([scope,loadNumber,rows.map(r=>[r.id,r.key,r.quote,r.category])]);
+  contextRef.current=contextKey;
   const unknown=rows.filter(r=>!r.category);
   const aiRows=unknown.filter(r=>normalizeTemplate(r.quote).length<=500).slice(0,12);
   const dirty=manual.trim()!==pasted;
@@ -93,16 +96,32 @@ export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,
     invalidate();
     setRows(old=>old.map(row=>row.id===id?{...row,category,origin:'manual'}:row));
   }
-  async function assist(){
-    if(lock.current||!memoryOk||!aiRows.length||checking||organizing||dirty)return;
+  async function assist(batch=aiRows){
+    if(lock.current||!memoryOk||!batch.length||checking||organizing||dirty||confirmed)return;
+    const startedContext=contextRef.current;
     lock.current=true;invalidate();setNotice('');setWorking('AI review');
     const controller=new AbortController();active.current=controller;
     try{
-      const result=await mailRequest(client,'requirements-ai',{clauses:aiRows.map(r=>({id:r.id,text:normalizeTemplate(r.quote)}))},controller.signal);
-      if(mounted.current&&!controller.signal.aborted){setRows(previous=>applyAiSuggestions(previous,result.suggestions));setNotice('AI proposed categories only. Verify each against the current email before saving.');}
+      const result=await mailRequest(client,'requirements-ai',{clauses:batch.map(r=>({id:r.id,text:normalizeTemplate(r.quote)}))},controller.signal);
+      if(mounted.current&&!controller.signal.aborted&&contextRef.current===startedContext){setRows(previous=>applyAiSuggestions(previous,result.suggestions));setNotice('AI proposed categories only. Verify each against the current email before saving.');}
     }catch(e){if(mounted.current&&!controller.signal.aborted)setNotice(e.message||'AI unavailable. Review manually.');}
     finally{lock.current=false;if(mounted.current)setWorking('');}
   }
+  // Local classification and reviewed memory run first. One bounded automatic
+  // AI attempt per distinct source batch; rerenders and repeated email scans
+  // cannot cause the same batch to be billed again in this review session.
+  useEffect(()=>{
+    if(checking||organizing||working||dirty||confirmed||!memoryOk||lock.current)return;
+    const batch=autoAiBatch(rows);
+    if(!batch.length)return;
+    const key=JSON.stringify([scope,loadNumber,batch.map(r=>[r.key,r.quote])]);
+    if(attempted.current.has(key))return;
+    // Avoid cascading paid batches or retries after provider/quota errors.
+    const sourceKey=JSON.stringify([scope,loadNumber,(scan?.sources||[]).map(s=>s.messageId),pasted]);
+    if(attempted.current.has(sourceKey))return;
+    attempted.current.add(sourceKey);attempted.current.add(key);
+    void assist(batch);
+  },[rows,memoryOk,checking,organizing,working,dirty,confirmed,scope,loadNumber,scan,pasted]);
   async function confirm(){
     if(lock.current||!checked||unknown.length||checking||organizing||dirty||senderPending||confirmed)return;
     lock.current=true;setNotice('');setWorking('Saving review');
@@ -131,7 +150,7 @@ export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,
   }
   const disabled=checking||organizing||Boolean(working);
   return <section className={s.review} aria-label="Broker email requirements">
-    <header><strong>Broker email requirements</strong><small>Local reader first · company memory second · AI only for new clauses.</small></header>
+    <header><strong>Broker email requirements</strong><small>Local reader first · company memory second · AI automatically assists with unfamiliar actionable clauses; you verify before saving.</small></header>
     {checking?<p role="status">Checking the current broker emails…</p>:<div className={s.actions}>
       <span>{scan?.sources?.length||0} matched broker emails</span>
       <button type="button" disabled={disabled} onClick={()=>setRefresh(x=>x+1)}>Refresh email</button>
@@ -165,7 +184,7 @@ export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,
     {organizing&&<p role="status">Matching existing company rules…</p>}
     {!organizing&&rows.length>0&&<>
       <div className={s.actions}><strong>{rows.length} clauses · {unknown.length} need classification</strong>
-        <button type="button" disabled={disabled||!memoryOk||!aiRows.length||dirty} onClick={assist}>AI check new ({aiRows.length})</button>
+        <button type="button" disabled={disabled||!memoryOk||!aiRows.length||dirty} onClick={()=>assist()}>AI check new ({aiRows.length})</button>
       </div>
       {!memoryOk&&<small>Company memory is unavailable. Local and manual review still work; paid AI is disabled.</small>}
       <button type="button" onClick={()=>setShowAll(v=>!v)}>{showAll?'Show only unclassified':'Show all recognized and new clauses'}</button>
