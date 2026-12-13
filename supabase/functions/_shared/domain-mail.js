@@ -22,7 +22,8 @@ export function nartaEnvelope(input){
  if(!m||!Array.isArray(m.toRecipients)||m.toRecipients.length!==1)throw Error('invalid_message');
  const direct=address(m.toRecipients[0]);
  const thread=m.roadReadyBrokerThread===undefined?null:validateThread(m.roadReadyBrokerThread);
- const to=thread?thread.to:[direct];
+ // Preserve the rate confirmation's verified assigned broker in every send.
+ const to=thread?[...new Set([direct,...thread.to])]:[direct];
  const cc=[...(thread?.cc||[]),...(Array.isArray(m.ccRecipients)?m.ccRecipients.map(address):[])];
  const bcc=Array.isArray(m.bccRecipients)?m.bccRecipients.map(address):[];
  if(cc.length+bcc.length>8)throw Error('too_many_copies');
@@ -34,7 +35,7 @@ export function nartaEnvelope(input){
  if(privateAuth&&(cc.length>0||bcc.length>0||(m.attachments||[]).length>0))throw Error('private_auth_copies');
  const copies=privateAuth?[]:[...new Set([...cc,...(to.includes(nartaOffice)?[]:[nartaOffice])])].filter(a=>!to.includes(a));
  const hidden=privateAuth?[]:[...new Set(bcc.filter(a=>!to.includes(a)&&a!==nartaOffice&&!copies.includes(a)))];
- if(to.length+copies.length+hidden.length>10)throw Error('too_many_recipients');
+ if(to.length+copies.length+hidden.length>11)throw Error('too_many_recipients');
  if(typeof subject!=='string'||!subject.trim()||subject.length>250||/[\r\n\x00-\x1f]/.test(subject)||
     body?.contentType?.toLowerCase()!=='text'||typeof body.content!=='string'||body.content.length>48000)
    throw Error('invalid_content');

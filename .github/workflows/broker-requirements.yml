@@ -14,6 +14,8 @@ on:
       - 'supabase/functions/_shared/broker-thread.js'
       - 'supabase/functions/_shared/broker-identity.js'
       - 'supabase/migrations/*broker_mail_routes.sql'
+      - 'supabase/functions/_shared/broker-thread-route.js'
+      - 'supabase/functions/_shared/broker-watch-access.js'
       - 'app/operator/BrokerMailRouting.jsx'
       - 'app/operator/BrokerWatch.jsx'
       - '.github/workflows/broker-requirements.yml'
@@ -65,3 +67,5 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/sql-contract.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213013000_broker_mail_routes.sql
           psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/thread-sql-contract.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213014500_automatic_broker_mail_routes.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/auto-thread-sql-contract.sql

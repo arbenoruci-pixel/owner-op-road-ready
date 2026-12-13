@@ -1,7 +1,7 @@
 import {officePodAttachment} from './attachment.js';
 import {portal, project, rpc} from '../_shared/operator-outlook.js';
 import {nartaSender,submitNartaMail} from '../_shared/domain-mail.js';
-import {routedBrokerMail} from '../_shared/broker-thread.js';
+import {automaticBrokerMail} from '../_shared/broker-thread-route.js';
 import {retryAfterSeconds} from '../_shared/mail-request.js';
 
 const office = 'nartaexpress@hotmail.com';
@@ -132,8 +132,8 @@ async function deliver(job, call, getToken, deps) {
   }
   let mail={message};
   if(job.notice_kind==='broker_arrival'){
-    try{mail=await routedBrokerMail(call,mail,{loadId:job.load_id,jobId:job.arrival_id,
-      event:job.stop_kind==='pickup'?'pickup_arrival':'delivery_arrival',recipient:job.recipient});}
+    try{mail=await automaticBrokerMail(call,mail,{loadId:job.load_id,jobId:job.arrival_id,
+      event:job.stop_kind==='pickup'?'pickup_arrival':'delivery_arrival',recipient:job.recipient},deps);}
     catch{await mark('review','broker_email_routing_needs_review');return;}
   }
   // Any later ambiguity must be reconciled in Hotmail with the document reference.

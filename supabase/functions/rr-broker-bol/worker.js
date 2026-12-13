@@ -1,6 +1,6 @@
 import {portal, project, rpc} from '../_shared/operator-outlook.js';
 import {nartaSender,submitNartaMail} from '../_shared/domain-mail.js';
-import {routedBrokerMail} from '../_shared/broker-thread.js';
+import {automaticBrokerMail} from '../_shared/broker-thread-route.js';
 
 import {documentReviewMessage} from '../_shared/document-review-message.js';
 import {boundedBytes, originalMailAttachment} from '../_shared/original-mail-attachment.js';
@@ -55,7 +55,7 @@ export async function handleBrokerBol(req,deps) {
       toRecipients:[{emailAddress:{address:job.recipient}}], attachments:[file],
       internetMessageHeaders:[{name:'X-RoadReady-BOL-Reference',value:job.jobId}],
     },saveToSentItems:true});
-    mail=await routedBrokerMail(call,mail,{loadId:input.loadId,jobId:job.jobId,event:'pickup_documents',recipient:job.recipient});
+    mail=await automaticBrokerMail(call,mail,{loadId:input.loadId,jobId:job.jobId,event:'pickup_documents',recipient:job.recipient},deps);
     sender = await nartaSender(call);
   } catch {
     try {await mark('retry');} catch {return response({error:'Refresh to check the send status.'},503);}

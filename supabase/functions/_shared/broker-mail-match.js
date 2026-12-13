@@ -82,14 +82,15 @@ export function createBrokerMailbox({token,request}){
     }));
     return {sources,incomplete,unmatchedSenders:unmatchedMessages.length,unmatchedMessages,searchScope:'Exact load number in subject and matching broker sender'};
   }
-  const threadFields=fields+',internetMessageId,replyTo,toRecipients,ccRecipients,webLink';
-  async function threadOptions(loadNumber,brokerEmail){
+  const threadFields=fields+',internetMessageId,conversationId,replyTo,toRecipients,ccRecipients,webLink';
+  async function threadOptions(loadNumber,brokerEmail,notBefore){
     if(!validLoadNumber(loadNumber)||!brokerScope(brokerEmail))throw Error('load_identity');
     const q=new URLSearchParams({'$search':'"subject:'+loadNumber+'"','$select':threadFields,'$top':'40'});
     const page=await get(base+'?'+q);
     if(!Array.isArray(page.value))throw Error('graph_response');
     const candidates=[];
     for(const message of page.value){
+      if(notBefore&&(!Number.isFinite(Date.parse(notBefore))||Date.parse(message.receivedDateTime)<Date.parse(notBefore)))continue;
       const thread=threadFromMessage(message,loadNumber,brokerEmail);
       if(thread)candidates.push({...thread,key:await threadKey(thread),receivedAt:message.receivedDateTime||'',webLink:safeOutlookLink(message.webLink)});
     }

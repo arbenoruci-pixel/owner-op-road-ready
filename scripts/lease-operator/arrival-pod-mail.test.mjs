@@ -41,6 +41,7 @@ function fixture(options = {}) {
           assert.equal(args.p_claim,job.claim);
           marks.push(args.p_status);
           return Response.json(options.abortAt !== args.p_status);
+        case 'rr_broker_auto_route_context':
         case 'rr_broker_mail_route_snapshot': return Response.json({mode:'broker'});
         case 'rr_company_resend_invoice_grant':
           return Response.json({...domainGrant,...(options.badSender?{sender:'other@example.test'}:{})});

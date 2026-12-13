@@ -1,6 +1,6 @@
 import {portal, project, rpc} from '../_shared/operator-outlook.js';
 import {nartaSender,submitNartaMail} from '../_shared/domain-mail.js';
-import {routedBrokerMail} from '../_shared/broker-thread.js';
+import {automaticBrokerMail} from '../_shared/broker-thread-route.js';
 import {boundedBytes, originalMailAttachment} from '../_shared/original-mail-attachment.js';
 import {documentReviewMessage} from '../_shared/document-review-message.js';
 import {arrivalBodyWithPods, arrivalMessage} from '../_shared/arrival-message.js';
@@ -108,7 +108,7 @@ export async function handleArrivalPodMail(req, deps) {
     if (!mail) return record('retry','attachment_limit');
   } catch { return record('retry'); }
   // Every message in this endpoint includes POD originals, even the older arrival-with-prior-POD flow.
-  try {mail=await routedBrokerMail(call,mail,{loadId:input.loadId,jobId:job.jobId,event:'pod',recipient:job.recipient});}
+  try {mail=await automaticBrokerMail(call,mail,{loadId:input.loadId,jobId:job.jobId,event:'pod',recipient:job.recipient},deps);}
   catch {return record('retry','unavailable');}
   try { sender = await nartaSender(call); }
   catch { return record('retry','unavailable'); }
