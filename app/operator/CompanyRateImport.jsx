@@ -8,6 +8,7 @@ import {reviewWithLayout,reviewedLayout,confirmAssignment} from './companyRateLa
 import {rateSuggestionsForForm} from './companyRateSuggestions.js';
 import s from './companyRateImport.module.css';
 import BrokerRequirementsReview from './BrokerRequirementsReview.jsx';
+import RateMailInbox from './RateMailInbox.jsx';
 import {mergeRequirementSteps} from '../../lib/broker-requirements/core.js';
 
 function Field({label,name,value,area=false,...props}){
@@ -108,9 +109,10 @@ function PageCheck({client,ownerId,file,pages,onWorking,onApply,disabled}){
   </div>;
 }
 
-export default function CompanyRateImport({client,operators,ownerId,done}){
+export default function CompanyRateImport({client,operators,ownerId,done,rateMailEnabled=false}){
   const [file,setFile]=useState(null),[data,setData]=useState(null),[preview,setPreview]=useState(false);
   const [sourceNames,setSourceNames]=useState([]);
+  const [mailFileId,setMailFileId]=useState(null);
   const [extra,setExtra]=useState([]),[driver,setDriver]=useState(''),[working,setWorking]=useState(false);
   const [contacts,setContacts]=useState({});
   const [brokerIdentity,setBrokerIdentity]=useState({number:'',email:''});
@@ -142,7 +144,7 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
     active.current?.abort();active.current=null;
     edited.current.clear();
     setBrokerIdentity({number:'',email:''});setBrokerReview(null);
-    setFile(null);setData(null);setSourceNames([]);setError('');setPhase('');setWorking(false);setDriver('');
+    setFile(null);setData(null);setSourceNames([]);setMailFileId(null);setError('');setPhase('');setWorking(false);setDriver('');
     setExtra([]);setContacts({});setPreview(false);setReceipt(null);setConfirmed(null);
   }
   function applySuggestions(suggestions,text){
@@ -163,9 +165,9 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
     return count;
   }
   function makeStop(stop){return {...stop,key:'extra'+next.current++};}
-  async function open(inputs){
+  async function open(inputs,sourceId=null){
     if(!inputs?.length||active.current)return;
-    reset();
+    reset();setMailFileId(sourceId);
     const job=new AbortController(),{signal}=job;
     active.current=job;setPhase('reading');
     try{
@@ -200,7 +202,16 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
       setPhase('verifying');
       const result=await confirmAssignment(client,saved,signal);
       signal.throwIfAborted();
-      setConfirmed({...result,documentCount:sourceNames.length});setData(null);setFile(null);setReceipt(null);setPreview(false);
+      // Assignment and original verification are authoritative. A queue filing
+      // failure cannot trigger a duplicate assignment; the checksum check
+      // reconciles this message the next time it is opened.
+      let mailFiled=null;
+      if(mailFileId){
+        try{const result=await client.rpc('rr_company_rate_mail_mark_filed',{p_id:mailFileId,p_document_id:saved.documentId}).abortSignal(signal);
+          mailFiled=!result.error&&result.data===true;}catch{mailFiled=false;}
+      }
+      signal.throwIfAborted();
+      setConfirmed({...result,documentCount:sourceNames.length,mailFiled});setData(null);setFile(null);setReceipt(null);setPreview(false);setMailFileId(null);
       top.current?.scrollIntoView({block:'nearest'});
     }catch(e){
       if(!signal.aborted)setError(saved?'Assignment received. Check again to verify the load and PDF without sending twice.':e.message||'Check the driver’s loads before trying again.');
@@ -215,7 +226,9 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
     {confirmed&&<div role="status" className={s.success}>Load #{confirmed.loadNumber} assigned to {confirmed.driverName}. {confirmed.documentCount>1?'PDF packet verified.':'Original PDF verified.'}
       {confirmed.learned===true&&' Company layout saved.'}
       {confirmed.learned===false&&' The layout could not be saved. No need to assign again.'}
+      {confirmed.mailFiled===false&&' The email queue will reconcile the original checksum on reopening. Do not assign again.'}
     </div>}
+    {!pending&&rateMailEnabled&&<RateMailInbox client={client} onOpen={(original,id)=>open([original],id)}/>}
     {!pending&&<button type="button" className={s.launch} onClick={()=>chooser.current?.click()}>
       <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M4 16v4h16v-4M12 15V3m-5 5 5-5 5 5"/></svg>

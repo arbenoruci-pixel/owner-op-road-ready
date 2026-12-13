@@ -32,7 +32,7 @@ export default function BrokerWatch({client,openLoad}){
   const alerts=state?.alerts||[];
   return <section className={s.review} aria-label="Broker Watch">
     <div className={s.actions}><strong>Broker Watch</strong><small>{state?.enabled?'Enabled':state?'Off':'Checking…'}</small></div>
-    <p>Checks active freight loads every 15 minutes near appointments or when the appointment time is uncertain; every 30 minutes otherwise. No mailbox checks without active freight. Works when MyLoad is closed; no AI calls.</p>
+    <p>Checks active freight loads every 15 minutes near appointments or when the appointment time is uncertain; every 30 minutes otherwise. When there is no active freight, checks for incoming rate confirmations about once an hour. Works when MyLoad is closed; no AI calls.</p>
     {state?.lastChecked&&<small>Last successful check: {new Date(state.lastChecked).toLocaleString('en-US',{timeZone:'America/Chicago'})} CT</small>}
     {state?.enabled&&!state.lastChecked&&<small>Enabled. First successful mailbox check has not been confirmed.</small>}
     {state?.enabled&&state.checkedThrough&&Date.now()-Date.parse(state.checkedThrough)>45*60000&&<p className={s.warning}>Mailbox coverage has not caught up. Check the latest Outlook thread directly.</p>}
