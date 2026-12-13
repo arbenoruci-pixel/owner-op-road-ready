@@ -1,5 +1,6 @@
 'use client';
-import React,{useState,useRef} from 'react';
+import React,{useEffect,useState,useRef} from 'react';
+import d from './nartaDashboard.module.css';
 import {healthGuidance,recoveryLabel,HEALTH_MODULES} from '../../lib/narta-ai/health-playbooks.js';
 
 export default function NartaSystemHealth({client}){
@@ -17,27 +18,35 @@ export default function NartaSystemHealth({client}){
       setState(status.data);
     }catch(e){setError(e.message);}finally{lock.current=false;setBusy(false);}
   }
-  return <details onToggle={e=>{if(e.currentTarget.open&&!busy)void refresh();}} aria-label="System health and learned recoveries">
-    <summary><strong>System health & learning</strong>{state?' · '+state.openCount+' needs attention':''}</summary>
-    <p><small>Checks existing workflow evidence without paid AI calls. The first check starts the periodic company monitor. Recovery records never authorize a new send or change a load.</small></p>
-    {error&&<p role="alert">{error}</p>}
+  useEffect(()=>{void refresh();},[client]);
+  const stale=Boolean(state?.lastScan&&Date.now()-Date.parse(state.lastScan)>45*60000);
+  const issues=state?.issues||[];
+  function Issue({item}){
+    const g=healthGuidance(item);
+    return <article className={d.task}>
+      <small>{item.loadNumber?'Load #'+item.loadNumber:'Company workflow'}</small>
+      <strong>{g.module} · {g.reason}</strong>
+      <p>{g.action}</p>
+      {g.sourceNotRechecked&&<small>Current outcome could not be rechecked.</small>}
+      {g.seenBefore&&<small>Similar issue recovered {item.previousRecoveries} time(s). Verify current evidence.</small>}
+    </article>;
+  }
+  return <section className={d.panel} aria-label="System health and learned recoveries">
+    <div className={d.subhead}><strong>System health &amp; learning</strong><span className={d.status} data-tone={error||stale||state?.truncated||state?.openCount?'warn':state?.lastScan?'good':'neutral'}>{error?'Unavailable':stale?'Stale':state?state.openCount+' open':'Checking'}</span></div>
+    {error&&<p role="alert" className={d.warning}>{error}</p>}
     {state&&<>
-      <p>{state.lastScan?'Last verified check: '+new Date(state.lastScan).toLocaleString('en-US',{timeZone:'America/Chicago'})+' CT':'Monitoring not started'}</p>
-      {state.lastScan&&Date.now()-Date.parse(state.lastScan)>45*60000&&<p role="alert">The monitor is stale. Check the scheduled worker.</p>}
-      {state.truncated&&<p role="alert">This check was bounded. Some records were not reviewed.</p>}
-      <p><strong>{state.openCount} open cases · {state.verifiedRecoveries} observed recoveries</strong></p>
-      {state.issues.map(item=>{const g=healthGuidance(item);return <article key={item.id}>
-        <strong>{g.module}{item.loadNumber?' · #'+item.loadNumber:''}</strong>
-        <p>{g.reason} — {g.action}</p>
-        {g.sourceNotRechecked&&<small>Current outcome could not be rechecked. No recovery assumed.</small>}
-        {g.seenBefore&&<small>Similar issue recovered {item.previousRecoveries} time(s). Reuse the verified workflow; check current evidence.</small>}
-      </article>;})}
-      {state.openCount>state.issues.length&&<p>Showing the latest {state.issues.length} of {state.openCount} open cases.</p>}
-      {state.learned.length>0&&<details><summary>Verified recovery history</summary>
-        {state.learned.map(item=><p key={item.module+'-'+item.reason+'-'+item.proof}>{HEALTH_MODULES[item.module]||item.module} · {recoveryLabel(item.proof)} · {item.recoveries} time(s)</p>)}
-        <small>These are observed outcomes, not inferred causes, proof of funding or automatic execution permissions.</small>
-      </details>}
+      <small>{state.lastScan?'Last verified check: '+new Date(state.lastScan).toLocaleString('en-US',{timeZone:'America/Chicago'})+' CT':'Monitoring not started'}</small>
+      {stale&&<p role="alert" className={d.warning}>Monitor is stale. Check the scheduled worker.</p>}
+      {state.truncated&&<p role="alert" className={d.warning}>This check was bounded; some records were not reviewed.</p>}
+      {issues.length>0&&<Issue item={issues[0]}/>}
+      {issues.length>1&&<details className={d.fold}><summary><span>Other open cases</span><small>{issues.length-1}</small></summary>{issues.slice(1).map(item=><Issue key={item.id} item={item}/>)}</details>}
+      {state.openCount>issues.length&&<small>Showing {issues.length} of {state.openCount} open cases.</small>}
+      {!state.openCount&&!stale&&!state.truncated&&state.lastScan&&<p className={d.muted}>No open cases in the last verified check.</p>}
+      <details className={d.fold}><summary><span>Verified recovery history</span><small>{state.verifiedRecoveries} observed</small></summary>
+        {(state.learned||[]).map(item=><p key={item.module+'-'+item.reason+'-'+item.proof}>{HEALTH_MODULES[item.module]||item.module} · {recoveryLabel(item.proof)} · {item.recoveries} time(s)</p>)}
+        <small>Observed recovery evidence does not authorize a new send or prove funding.</small>
+      </details>
     </>}
-    <button type="button" disabled={busy} onClick={()=>void refresh(true)}>{busy?'Checking…':'Check now'}</button>
-  </details>;
+    <button className={d.button} type="button" disabled={busy} onClick={()=>void refresh(true)}>{busy?'Checking…':'Check now'}</button>
+  </section>;
 }

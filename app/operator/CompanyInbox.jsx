@@ -213,10 +213,9 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     {viewerId===ownerId&&<div className={s.filters} role="group" aria-label="Company email tools">
       <button type="button" onClick={()=>setEmailsOpen(true)}><Icon name="mail" size={16}/>Emails · Sent &amp; Replies <Icon name="arrow" size={14}/></button>
     </div>}
-    {viewerId===ownerId&&<NartaAIControl client={client}/>}
     <div className={s.search}><Icon name="search"/><input type="search" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck="false"
       aria-label="Search driver, load number, broker or city" placeholder="Search driver, load #, broker or city…" value={query} onChange={e=>setQuery(e.target.value)}/></div>
-    {viewerId===ownerId&&<BrokerWatch client={client} openLoad={a=>open('broker-watch:'+a.loadId,{operatorId:a.operatorId,loadId:a.loadId,focus:'load',issue:'broker-email'})}/>}
+    {viewerId===ownerId&&<NartaAIControl client={client}><BrokerWatch client={client} openLoad={a=>open('broker-watch:'+a.loadId,{operatorId:a.operatorId,loadId:a.loadId,focus:'load',issue:'broker-email'})}/></NartaAIControl>}
     <section className={s.attention} aria-label="Needs Attention" aria-busy={waiting}>
       <div className={s.sectionHead}><h3>Needs Attention</h3>{today&&<span className={s.count}>{issues.length}</span>}
         {issues.length>2&&<button type="button" aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>{expanded?'Show less':'See all '+issues.length}</button>}
