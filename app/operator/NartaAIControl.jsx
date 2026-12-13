@@ -1,5 +1,6 @@
 'use client';
 import React,{useState,useRef} from 'react';
+import NartaSystemHealth from './NartaSystemHealth.jsx';
 
 const dollars=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format((Number(n)||0)/1000000);
 export default function NartaAIControl({client}){
@@ -46,6 +47,7 @@ export default function NartaAIControl({client}){
       <p><small>Learning counts use existing company records. They do not claim that AI has completed an action or that a provider has delivered an email.</small></p>
     </>}
     <button type="button" disabled={busy} onClick={refresh}>Refresh verified status</button>
+    <NartaSystemHealth client={client}/>
   </details>;
   async function pauseDirect(){
     if(lock.current||!status?.provisioned)return;

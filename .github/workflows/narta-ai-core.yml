@@ -6,6 +6,8 @@ on:
       - 'lib/reader-ai/**'
       - 'scripts/narta-ai/**'
       - 'supabase/migrations/*narta_ai_control.sql'
+      - 'supabase/migrations/*narta_system_health.sql'
+      - 'app/operator/NartaSystemHealth.jsx'
       - 'app/operator/NartaAIControl.jsx'
       - 'app/operator/CompanyInbox.jsx'
       - '.github/workflows/narta-ai-core.yml'
@@ -47,3 +49,6 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/sql-fixture.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213160000_narta_ai_control.sql
           psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/sql-contract.sql
+          psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/health-fixture.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213162000_narta_system_health.sql
+          psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/health-contract.sql
