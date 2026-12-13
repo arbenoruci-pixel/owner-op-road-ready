@@ -109,7 +109,8 @@ async function officeScenario(browser,width){
   await page.getByRole('button',{name:'DOT Compliance',exact:true}).click();
   const section=page.getByRole('heading',{name:'Compliance Control',exact:true});
   await section.waitFor();
-  const selection=page.getByLabel('Driver',{exact:true}).filter({visible:true});
+  const selection=page.getByRole('combobox',{name:'Compliance driver',exact:true});
+  await selection.waitFor({state:'visible'});
   await selection.selectOption(carrier);
   await page.getByRole('heading',{name:'Smart compliance · private owner review'}).waitFor();
   await page.getByRole('button',{name:'Check my records',exact:true}).click();
