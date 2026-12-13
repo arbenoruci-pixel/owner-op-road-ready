@@ -9,7 +9,9 @@ export function identifyBrokerMail(messages,loads){
   for(const m of messages||[]){
     const sender=clean(m.from?.emailAddress?.address,320).toLowerCase();
     if(!m.id||m.id.length>2048||m.isDraft||!sender||sender===officeMailbox||!Number.isFinite(Date.parse(m.receivedDateTime)))continue;
-    const possible=loads.filter(l=>subjectMatches(m.subject,l.number));
+    const trustedTracking=sender==='noreply@truckertools.com'&&/\bload track\b/i.test(m.subject||'');
+    const trackingNumber=trustedTracking?String(m.bodyPreview||'').match(/\bload\s*(?:number\s*[:#]?|#)?\s*([a-z0-9-]{3,30})\b/i)?.[1]:'';
+    const possible=loads.filter(l=>subjectMatches(m.subject,l.number)||Boolean(trackingNumber&&trackingNumber.toLowerCase()===String(l.number).toLowerCase()));
     if(possible.length!==1)continue;
     const load=possible[0];
     const key=load.id+'\0'+m.id;
@@ -42,7 +44,7 @@ export function createBrokerMailbox({token,request}){
   const fields='id,subject,from,receivedDateTime,isDraft,hasAttachments';
   async function recentScan(from,to,loads){
     const params=new URLSearchParams({'$filter':'receivedDateTime ge '+from+' and receivedDateTime le '+to,
-      '$orderby':'receivedDateTime asc','$select':fields+',toRecipients,ccRecipients','$top':'100'});
+      '$orderby':'receivedDateTime asc','$select':fields+',toRecipients,ccRecipients,bodyPreview','$top':'100'});
     let url=base+'?'+params;const seen=new Set(),matches=[],rateMessages=[];
     for(let n=0;n<10&&url;n++){
       if(seen.has(url))throw Error('graph_pagination');
@@ -59,6 +61,16 @@ export function createBrokerMailbox({token,request}){
       rateMessages:[...new Map(rateMessages.map(m=>[m.messageId,m])).values()]};
   }
   async function recent(from,to,loads){return (await recentScan(from,to,loads)).matches;}
+  async function operationalSource(item){
+    const p=new URLSearchParams({'$select':fields+',uniqueBody,bodyPreview'});
+    const m=await get(base+'/'+encodeURIComponent(item.messageId)+'?'+p,true);
+    const sender=String(m.from?.emailAddress?.address||'').toLowerCase();
+    if(m.isDraft||m.id!==item.messageId||sender!==String(item.sender).toLowerCase()||
+       m.uniqueBody?.contentType?.toLowerCase()!=='text'||typeof m.uniqueBody.content!=='string'||m.uniqueBody.content.length>24000)throw Error('operational_source');
+    const matched=identifyBrokerMail([m],[{id:item.loadId,number:item.loadNumber,brokerEmail:item.brokerEmail}])[0];
+    if(!matched||(!matched.senderMatched&&sender!=='noreply@truckertools.com'))throw Error('operational_identity');
+    return m.uniqueBody.content;
+  }
   async function requirements(loadNumber,brokerEmail){
     if(!validLoadNumber(loadNumber)||!brokerScope(brokerEmail))throw Error('load_identity');
     const q=new URLSearchParams({'$search':'"subject:'+loadNumber+'"','$select':fields+',webLink','$top':'40'});
@@ -107,5 +119,5 @@ export function createBrokerMailbox({token,request}){
     if(!candidate||await threadKey(candidate)!==expectedKey)throw Error('thread_changed');
     return candidate;
   }
-  return {recent,recentScan,requirements,threadOptions,thread};
+  return {recent,recentScan,operationalSource,requirements,threadOptions,thread};
 }
