@@ -1,0 +1,39 @@
+name: Standard settlement PDF and mobile Pay
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/operator/weeklyStatement.js'
+      - 'app/operator/driverSettlementSnapshot.js'
+      - 'app/operator/DriverPay.jsx'
+      - 'app/operator/WeekSummaryPdf.jsx'
+      - 'scripts/lease-operator/standard-settlement.test.mjs'
+      - '.github/workflows/standard-settlement.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/operator/weeklyStatement.js'
+      - 'app/operator/driverSettlementSnapshot.js'
+      - 'app/operator/DriverPay.jsx'
+      - 'app/operator/WeekSummaryPdf.jsx'
+      - 'app/operator/WeeklyActivity.jsx'
+      - 'app/operator/weeklySummaryPdf.js'
+      - 'app/operator/payWallet.module.css'
+      - 'scripts/lease-operator/standard-settlement.test.mjs'
+      - '.github/workflows/standard-settlement.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: node --test scripts/lease-operator/standard-settlement.test.mjs scripts/lease-operator/pay-wallet.test.mjs scripts/lease-operator/pay-inbox.test.mjs scripts/lease-operator/settlement-overview.test.mjs

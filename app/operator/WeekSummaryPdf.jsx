@@ -5,22 +5,29 @@ import {PdfDialog} from './PilotRateconReview.jsx';
 import {PayStatementDialog, SavePdf} from './PayPdfViewer.jsx';
 
 export default function WeekSummaryPdf({title, heading='Settlement PDF', label='View settlement PDF', operatorName,
-  week, status, amountLabel, amount, rows, className, reader, ready=true}) {
+  week, status, amountLabel, amount, rows, className, reader, ready=true, statementSnapshot=null, requireStatement=false}) {
   const opener = useRef(null);
   const lock = useRef(false);
   const [file,setFile] = useState(null);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   async function open() {
-    if (lock.current) return;
+    if (lock.current || !ready) return;
+    // Settlement PDFs may never silently fall back to the generic activity PDF.
+    if(requireStatement&&!statementSnapshot){setError('The complete settlement is required. Refresh Pay.');return;}
     lock.current=true;
     setBusy(true);
     setError('');
     try {
-      const {buildWeeklySummaryPdf} = await import('./weeklySummaryPdf.js');
-      const bytes = await buildWeeklySummaryPdf({title,operatorName,week,status,amountLabel,amount,rows});
-      const filename = (title+' '+week).replace(/[/\\:*?"<>|]/g,'-');
-      setFile(new File([bytes],filename+'.pdf',{type:'application/pdf'}));
+      if(statementSnapshot){
+        const {buildWeeklyStatement}=await import('./weeklyStatement.js');
+        setFile(await buildWeeklyStatement(statementSnapshot));
+      }else{
+        const {buildWeeklySummaryPdf} = await import('./weeklySummaryPdf.js');
+        const bytes = await buildWeeklySummaryPdf({title,operatorName,week,status,amountLabel,amount,rows});
+        const filename = (title+' '+week).replace(/[/\\:*?"<>|]/g,'-');
+        setFile(new File([bytes],filename+'.pdf',{type:'application/pdf'}));
+      }
     } catch { setError('Could not open the weekly PDF. Try again.'); }
     finally { lock.current=false; setBusy(false); }
   }

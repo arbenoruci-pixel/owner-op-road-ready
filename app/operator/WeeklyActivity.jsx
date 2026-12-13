@@ -123,12 +123,12 @@ export function WeeklyWorkSummary({summary, rates, operatorId, report}) {
     {!!pendingLoads.length&&<section className={css.card} aria-label="Assigned and in-transit loads">
       <h4>Assigned &amp; in transit · {pendingLoads.length}</h4>
       <small>These loads belong to your weekly work history. Their gross amounts are pending until verified delivery; they are not included in payable net.</small>
-      {pendingLoads.map(load=><div className={css.amountRow} key={load.id}>
-        <dt><strong>#{load.load_number}</strong> · {load.week_stage==='in_transit'?'In transit':
-          load.week_stage==='needs_review'?'Delivery needs review':'Assigned'}
-          <small>{load.broker_name} · {load.pickup_address} → {load.delivery_address}</small></dt>
-        <dd>{money(String(load.gross_cents))} <small>pending</small></dd>
-      </div>)}
+      {pendingLoads.map(load=><article className={css.pendingLoad} key={load.id}>
+        <div className={css.pendingLoadHead}><div><strong>#{load.load_number}</strong><small>{load.week_stage==='in_transit'?'In transit':
+          load.week_stage==='needs_review'?'Delivery needs review':'Assigned'}</small></div>
+          <div className={css.pendingLoadAmount}><strong>{money(String(load.gross_cents))}</strong><small>Pending</small></div></div>
+        <small className={css.pendingLoadRoute}>{load.broker_name} · {load.pickup_address} → {load.delivery_address}</small>
+      </article>)}
     </section>}
     {rates.error && <small role="status">Scheduled rates unavailable.</small>}
     {pending > 0 && <p>{pending} fuel {pending === 1 ? 'record awaits' : 'records await'} amount verification.</p>}

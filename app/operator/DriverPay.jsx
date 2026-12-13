@@ -10,6 +10,7 @@ import {money, OriginalLink, ReadState, rpc, useRead} from './Step3Workspace.jsx
 import {DirectPayPdf, WalletWeekFiles} from './PayPdfViewer.jsx';
 import WeeklyActivity from './WeeklyActivity.jsx';
 import WeekSummaryPdf from './WeekSummaryPdf.jsx';
+import {driverSettlementSnapshot} from './driverSettlementSnapshot.js';
 import detailCss from './relayWeekDetail.module.css';
 import {PayInboxRows, usePayInboxNavigation, useRelayPayPeriods} from './PayInboxNavigation.jsx';
 import {settlementInbox} from './payInbox.js';
@@ -29,6 +30,13 @@ function Settlement({operator, statement, refresh, driverPreview, reader}) {
   const deps = [client, operatorId, id, refresh];
   const ledger = useRead(() => allRows(() => client.from('v_driver_ledger_entries').select('*')
     .eq('operator_id', operatorId).eq('settlement_id', id).order('created_at').order('id')), deps);
+  const locked=statement.status==='issued'||statement.status==='paid';
+  const statementEntries=(ledger.value||[]).filter(row=>row.status==='POSTED'||(!locked&&row.status==='DRAFT'));
+  const receiptIds = [...new Set(statementEntries.map(row=>row.source_wallet_document_id).filter(Boolean))].sort();
+  const receiptKey = receiptIds.join(',');
+  const receipts = useRead(() => receiptIds.length ? allRows(() => client.from('rr_lease_wallet_documents')
+    .select('id,title,issued_on').eq('operator_id',operatorId).in('id',receiptIds).order('id')) : Promise.resolve([]),
+    [...deps,receiptKey]);
   const routes = useRead(() => allRows(() => {
     const query = client.from('rr_lease_loads')
       .select('id,load_number,broker_name,pickup_address,delivery_address,actual_delivery_date')
@@ -78,8 +86,17 @@ function Settlement({operator, statement, refresh, driverPreview, reader}) {
     return [load?.load_number ? 'Load #' + load.load_number : line.description || 'Load revenue', money(String(line.gross))];
   });
   const pdfRows = [...pdfLoads, ...rows,totalDeductions];
-  const pdfReady = Boolean(ledger.value && costReviews.value && payment.value && routes.value && breakdown);
-  const pdfError = ledger.error || costReviews.error || payment.error || routes.error || (ledger.value && !breakdown);
+  let statementSnapshot=null, snapshotError=null;
+  const snapshotInputsReady=Boolean(ledger.value && costReviews.value && payment.value && routes.value && breakdown && receipts.value &&
+    receiptIds.every(id=>receipts.value.some(row=>row.id===id)));
+  if(snapshotInputsReady){
+    try{statementSnapshot=driverSettlementSnapshot({operator,statement,totals,status,entries:statementEntries,routes:routes.value,
+      receipts:receipts.value,paidDate,expectedDate,costReviews:costReviews.value});}
+    catch(error){snapshotError=error;}
+  }
+  const pdfReady = Boolean(snapshotInputsReady && statementSnapshot);
+  const pdfError = ledger.error || costReviews.error || payment.error || routes.error || receipts.error || snapshotError ||
+    (ledger.value && !breakdown);
   if (paidDate) pdfRows.push(['Paid on',paidDate]);
   if (expectedDate) pdfRows.push(['Expected payment',expectedDate]);
   return <>
@@ -92,10 +109,10 @@ function Settlement({operator, statement, refresh, driverPreview, reader}) {
       {expectedDate && <p>Expected payment {expectedDate}</p>}
       <h3>Weekly breakdown</h3>
       <dl className={detailCss.breakdown}>{rows.map(([label,value]) => <AmountRow key={label} label={label} value={value}/>)}</dl>
-      {reader && !pdfReady && <p role={pdfError ? 'alert' : 'status'}>{pdfError
+      {!pdfReady && <p role={pdfError ? 'alert' : 'status'}>{pdfError
         ? 'The complete statement could not be loaded. Refresh Pay to try again.'
         : 'Preparing the statement from saved RoadReady records…'}</p>}
-      <WeekSummaryPdf reader={reader} ready={pdfReady}
+      <WeekSummaryPdf reader={reader} ready={pdfReady} statementSnapshot={statementSnapshot} requireStatement
         title="Driver settlement" operatorName={[operator.driver_name,operator.company_name].filter(Boolean).join(' / ')}
         week={payWeek(statement.week_start)} status={status + ' · Generated from RoadReady records'} amountLabel={label} amount={amount} rows={pdfRows} className={detailCss.primary}/>
     </section>

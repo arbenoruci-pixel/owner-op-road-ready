@@ -54,11 +54,13 @@ function reconcile(lines,grossCents,netCents){
 const ink=rgb(.07,.14,.24),muted=rgb(.28,.35,.44),blue=rgb(.09,.3,.59);
 const green=rgb(.02,.37,.29),amber=rgb(.56,.29,.02),rule=rgb(.82,.86,.91),wash=rgb(.94,.965,.99);
 const left=40,right=572,bottom=67;
+// LOCKED template: change only with explicit approval and a versioned layout regression update.
+export const WEEKLY_SETTLEMENT_TEMPLATE='narta-weekly-settlement-v1';
 
 export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driverName,payee,lines,
   grossCents,netCents,status='Draft',reference,blockers=[],warnings=[]}){
   if(!validDay(weekStart)||mondayOf(weekStart)!==weekStart||weekEnd!==moveDay(weekStart,6)||
-    statementDate!==moveDay(weekStart,7)||!clean(driverName)||!clean(payee)||!['Preview','Draft','Reviewed'].includes(status))
+    (statementDate!=null&&(!validDay(statementDate)||statementDate<weekStart))||!clean(driverName)||!clean(payee)||!['Preview','Draft','Reviewed','Issued · Not paid','Paid','Payment details pending'].includes(status))
     throw Error('Check the driver, payee, Monday settlement date and week.');
   const groups=reconcile(lines,grossCents,netCents);
   const blocked=blockers.length>0;
@@ -70,6 +72,7 @@ export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driv
   const glyphs=new Set(regular.getCharacterSet());
   const period=formatDay(weekStart)+' – '+formatDay(weekEnd);
   pdf.setAuthor('Narta Express LLC');
+  pdf.setSubject(WEEKLY_SETTLEMENT_TEMPLATE);
   pdf.setTitle('Weekly settlement · '+clean(payee)+' · '+period);
   let page,y;
   function text(str,x,base,size,font=regular,color=ink){
@@ -129,10 +132,10 @@ export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driv
     page=pdf.addPage([612,792]);
     page.drawRectangle({x:left,y:748,width:4,height:12,color:blue});
     text('NARTA EXPRESS LLC',left+11,749,11,bold);
-    end(state,right,749,11,bold,state==='Reviewed'?green:amber);
+    end(state,right,749,11,bold,state==='Reviewed'||state==='Paid'?green:amber);
     divider(736);
     text('Weekly settlement',left,704,22,bold);
-    end('Statement date  ·  '+formatDay(statementDate),right,706,10,regular,muted);
+    end(statementDate?'Statement date  ·  '+formatDay(statementDate):'Week ending  ·  '+formatDay(weekEnd),right,706,10,regular,muted);
     text(period+'   /   Chicago time',left,684,11,regular,muted);
     y=665;
     if(!first){
@@ -143,7 +146,7 @@ export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driv
     if(height>445||identity.length>24)throw Error('Check the length of the driver, payee and reference.');
     page.drawRectangle({x:left,y:y-height,width:right-left,height,color:wash});
     text('PAYEE',left+14,y-20,9,bold,blue);
-    end(blocked?'CHECK ON HOLD':'CHECK PREVIEW  /  NON-NEGOTIABLE',right-14,y-20,8.5,bold,blue);
+    end(blocked?'CHECK ON HOLD':status==='Paid'?'PAID AMOUNT  /  NON-NEGOTIABLE':status==='Issued · Not paid'||status==='Payment details pending'?'STATEMENT  /  NON-NEGOTIABLE':'CHECK PREVIEW  /  NON-NEGOTIABLE',right-14,y-20,8.5,bold,blue);
     const amount=blocked?'Pending review':money(Math.max(0,netCents));
     const amountSize=Math.min(21,185/bold.widthOfTextAtSize(amount,1));
     end(amount,right-14,y-46,amountSize,bold,blocked?amber:netCents>0?green:ink);
@@ -164,7 +167,7 @@ export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driv
   }
   await newPage();
   if(issues.length){
-    text(blocked?'Items to resolve':'For review',left+8,y-9,10,bold,amber);
+    text(blocked?'Items to resolve':status==='Paid'?'Payment details':'For review',left+8,y-9,10,bold,status==='Paid'&&!blocked?green:amber);
     y-=24;
     for(const issue of issues){
       for(const line of wrap('•  '+issue,510,9.5,regular,muted)){
@@ -176,6 +179,8 @@ export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driv
   }
   if(!groups.length&&y<bottom+78)await newPage();
   if(!groups.length){text('No entries for this week',left,y-17,11,regular,muted);y-=38;}
+  // Preserve the original layout: Freight, Fuel, Deductions, Credits in order.
+  // Only overflow adds a page; a change of payment status never selects another template.
   for(const group of groups){
     let started=false;
     for(const row of group.items){
@@ -206,7 +211,9 @@ export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driv
   const pages=pdf.getPages();
   pages.forEach((p,i)=>{
     page=p;divider(47);
-    text('NON-NEGOTIABLE   /   Check preview only. No funds issued.',left,30,9,bold,muted);
+    text(status==='Paid'?'NON-NEGOTIABLE   /   Statement copy. Payment recorded.':
+      status==='Issued · Not paid'||status==='Payment details pending'?'NON-NEGOTIABLE   /   Statement copy. No payment confirmation.':
+      'NON-NEGOTIABLE   /   Check preview only. No funds issued.',left,30,9,bold,muted);
     end((i+1)+' / '+pages.length,right,30,9,regular,muted);
   });
   const name=clean(payee).replace(/[^\p{L}\p{N}]+/gu,'-').replace(/^-|-$/g,'').slice(0,65);
