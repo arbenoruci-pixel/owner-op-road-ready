@@ -92,7 +92,7 @@ declare office uuid:=rr_dispatch_private.layout_owner(false);
 begin
   if office is distinct from auth.uid() then raise exception 'Office owner required' using errcode='42501';end if;
   return coalesce((select jsonb_agg(to_jsonb(x) order by x."receivedAt" desc) from (
-    select distinct on (a.load_id,lower(i->>'quote')) a.load_id as "loadId",l.load_number as "loadNumber",
+    select distinct on (a.load_id,lower(i->>'quote')) a.load_id as "loadId",l.load_number as "loadNumber",l.operator_id as "operatorId",o.driver_name as "driverName",
       a.message_id as "messageId",a.sender,a.received_at as "receivedAt",i->>'quote' as quote,i->>'key' as key,
       i->>'category' as category,i->>'origin' as origin
     from rr_dispatch_private.broker_operational_review a join public.rr_lease_loads l on l.id=a.load_id
