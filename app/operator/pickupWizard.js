@@ -2,6 +2,20 @@ import {pickupMailMaxBytes,pickupMailMaxFiles} from '../../supabase/functions/rr
 
 export const pickupKinds={bol:'BOL',cargo:'Cargo',seal:'Seal'};
 
+// A durable Finish can be waiting behind the exact reviewed email or other
+// earlier work. It is saved, but not server-complete until acknowledged.
+export function pickupCompletionCommand(queue,loadId,stop,requestId=null) {
+  if(!queue || !loadId || !stop?.key)return null;
+  return queue.forStop(loadId,stop.key).filter(row=>row.kind==='workflow' && row.action==='complete' &&
+    row.loadId===loadId && row.stopKey===stop.key && (!requestId || row.requestId===requestId) &&
+    row.payload?.routeVersion===(stop.workflowRouteVersion||'initial') &&
+    row.payload?.driverVersion===(stop.workflowDriverVersion||'initial')).at(-1)||null;
+}
+
+export function pickupCompletionWaiting(command) {
+  return !!command && ['pending','sending'].includes(command.state);
+}
+
 export function pickupFiles(loadId,rows) {
   const unique=new Map();
   for (const doc of rows) {
