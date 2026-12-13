@@ -12,6 +12,7 @@ import {companyLoadDraft,dispatchChanges,loadFieldsEdit,ruleFields,stopFields} f
 import CompanyTripProgress,{InvoiceButtonLabel} from './CompanyTripProgress.jsx';
 import CompanyBilling from './CompanyBilling.jsx';
 import BrokerRequirementsReview from './BrokerRequirementsReview.jsx';
+import BrokerMailRouting from './BrokerMailRouting.jsx';
 import {mergeRequirementSteps} from '../../lib/broker-requirements/core.js';
 import {brokerEmail} from './stopGuide.js';
 import PickupBol from './PickupBol.jsx';
@@ -224,6 +225,10 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
               if(JSON.stringify(merged)!==JSON.stringify(load.steps))await rpc(c,'rr_company_edit_load',{p_operator_id:load.operator_id,p_load_id:load.id,p_version:load.updated_at,p_changes:{steps:merged}});
               saved('Broker email requirements reviewed and saved. Check any changed appointment, pickup reference or temperature before dispatch.');
             }}/>
+        </details>}
+      {viewerId===operator.carrier_user_id&&load.load_type==='FREIGHT'&&['assigned','picked_up','delivered'].includes(load.status)&&
+        <details className={css.card}><summary>Email routing · Broker only / Reply All</summary>
+          <BrokerMailRouting key={load.id+':'+load.updated_at} client={c} loadId={load.id}/>
         </details>}
       {target?<><h4 {...(focus==='documents'?anchor:{})}>Load documents</h4>
         {docs.length?<div className={jump.attachments}>{docs.map(d=><DocumentButton key={d.id} doc={d} tile/>)}</div>:<p>No documents filed.</p>}</>:
