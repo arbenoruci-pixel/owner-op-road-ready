@@ -8,6 +8,8 @@ on:
       - 'supabase/migrations/*narta_ai_control.sql'
       - 'supabase/migrations/*narta_system_health.sql'
       - 'supabase/migrations/*narta_ai_hard_budget.sql'
+      - 'supabase/migrations/*narta_ai_setup_check.sql'
+      - 'app/api/narta-ai/setup/route.js'
       - 'supabase/migrations/*narta_pickup_finish_health.sql'
       - 'app/operator/NartaSystemHealth.jsx'
       - 'app/operator/NartaAIControl.jsx'
@@ -58,3 +60,5 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/pickup-finish-contract.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213165000_narta_ai_hard_budget.sql
           psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/hard-budget-contract.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213170000_narta_ai_setup_check.sql
+          psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/setup-contract.sql

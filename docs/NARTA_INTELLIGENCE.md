@@ -24,3 +24,6 @@ This phase does not claim that auto driver email, new problem-memory storage, or
 
 ## Release test maintenance
 The existing Date Transfer and duty graph contracts now use the previously tested stage-specific transfer callback and actual owned driving session fixture. All original behavioral checks remain. CI uses the project's required Node 24. No protected source or runtime lock files change. Browser regressions still require their own verification; do not bypass them.
+
+## Owner setup verification
+The owner can verify the direct OpenAI configuration before enabling it. The private-budget token check is read-only and the OpenAI request retrieves only the pinned model metadata (`GET /v1/models/{model}`); no freight data, inference, reservations or payment requests are involved. The UI requires a successful check and rechecks on enable. It cannot guarantee available provider credits or completion permissions; the subsequent separately authorized synthetic inference remains necessary. Missing/invalid credentials or an unverified budget gate fail closed. The existing legacy reader path is unchanged until cutover.

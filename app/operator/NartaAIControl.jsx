@@ -2,12 +2,13 @@
 import React,{useState,useRef} from 'react';
 import NartaSystemHealth from './NartaSystemHealth.jsx';
 
+const setupLabels={verified:'OpenAI model access and budget gate verified. No inference used.',owner_required:'Sign in as the company owner.',unprovisioned:'Company AI setup is not provisioned.',legacy_mode:'Legacy gateway is still selected. Direct OpenAI is not configured.',disabled:'Direct OpenAI configuration is disabled.',missing_configuration:'The server API key or direct AI configuration is missing.',budget_gate_unverified:'The server budget gate could not be verified.',model_access_denied:'The configured OpenAI key cannot access the required model.',model_unavailable:'OpenAI model access could not be confirmed.',verification_unavailable:'Setup verification is unavailable. Try again later.'};
 const dollars=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format((Number(n)||0)/1000000);
 export default function NartaAIControl({client}){
-  const [status,setStatus]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[budget,setBudget]=useState('50');
+  const [status,setStatus]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[budget,setBudget]=useState('50'),[setup,setSetup]=useState(null);
   const lock=useRef(false);
   async function refresh(){
-    if(lock.current)return;lock.current=true;setBusy(true);setError('');
+    if(lock.current)return;lock.current=true;setBusy(true);setError('');setSetup(null);
     try{
       const {data,error}=await client.rpc('rr_company_ai_control_status');
       if(error||!data||typeof data.provisioned!=='boolean')throw Error('Could not verify AI control. Existing operations remain available.');
@@ -15,11 +16,31 @@ export default function NartaAIControl({client}){
     }catch(e){setStatus(null);setError(e.message);}
     finally{lock.current=false;setBusy(false);}
   }
+  async function readSetup(){
+    const {data,error}=await client.auth.getSession();
+    const token=data?.session?.access_token;
+    if(error||!token)return {ready:false,reason:'owner_required'};
+    try{
+      const response=await fetch('/api/narta-ai/setup',{cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token}});
+      const result=await response.json();
+      if(typeof result?.ready==='boolean'&&Object.hasOwn(setupLabels,result.reason))
+        return {ready:response.ok&&result.ready===true&&result.reason==='verified',reason:result.reason};
+    }catch{}
+    return {ready:false,reason:'verification_unavailable'};
+  }
+  async function checkSetup(){
+    if(lock.current||!status?.provisioned)return;
+    lock.current=true;setBusy(true);setError('');setSetup(null);
+    try{setSetup(await readSetup());}
+    catch{setSetup({ready:false,reason:'verification_unavailable'});}
+    finally{lock.current=false;setBusy(false);}
+  }
   async function save(enabled){
     const cents=Math.round(Number(budget)*100);
-    if(lock.current||!status?.provisioned||!Number.isSafeInteger(cents)||cents<100||cents>5000)return;
+    if(lock.current||!status?.provisioned||!Number.isSafeInteger(cents)||cents<100||cents>5000||enabled&&!status.enabled&&!setup?.ready)return;
     lock.current=true;setBusy(true);setError('');
     try{
+      if(enabled&&!status.enabled){const nextSetup=await readSetup();setSetup(nextSetup);if(!nextSetup.ready)throw Error('Direct AI was not enabled. Verify the connection first.');}
       const {data,error}=await client.rpc('rr_company_ai_control_set',{p_enabled:enabled,p_budget_cents:cents});
       if(error||data!==true)throw Error('AI settings were not confirmed. Refresh before trying again.');
       const next=await client.rpc('rr_company_ai_control_status');
@@ -40,7 +61,9 @@ export default function NartaAIControl({client}){
       {status.cycleStart&&<p>Budget cycle: {status.cycleStart} to {status.cycleEnd} (Chicago)</p>}
       <label>Cycle budget (USD, maximum $50)<input type="number" min="1" max="50" step="1" value={budget} disabled={busy||!status.provisioned} onChange={e=>setBudget(e.target.value)}/></label>
       <button type="button" disabled={busy||!status.provisioned} onClick={()=>save(status.enabled)}>Save budget</button>
-      {status.enabled?<button type="button" disabled={busy} onClick={()=>{setBudget(String(status.budgetCents/100));void pauseDirect();}}>Pause direct AI</button>:<button type="button" disabled={busy||!status.provisioned} onClick={()=>save(true)}>Enable direct AI</button>}
+      <button type="button" disabled={busy||!status.provisioned} onClick={checkSetup}>Verify OpenAI connection</button>
+      {setup&&<p role="status">{setupLabels[setup.reason]}</p>}
+      {status.enabled?<button type="button" disabled={busy} onClick={()=>{setBudget(String(status.budgetCents/100));void pauseDirect();}}>Pause direct AI</button>:<button type="button" disabled={busy||!status.provisioned||!setup?.ready} onClick={()=>save(true)}>Enable direct AI</button>}
       <p><strong>Company learning</strong></p>
       <dl><dt>Verified rate layouts</dt><dd>{status.rateLayouts}</dd><dt>Broker patterns</dt><dd>{status.brokerPatterns}</dd><dt>Completed rate page checks</dt><dd>{status.completedRateChecks}</dd></dl>
       <p><strong>Broker Watch</strong> · {status.brokerWatch?.hasError?'Needs attention':status.brokerWatch?.lastSuccess?'Last successful mailbox check: '+new Date(status.brokerWatch.lastSuccess).toLocaleString('en-US',{timeZone:'America/Chicago'})+' CT':'No successful check verified'}</p>
