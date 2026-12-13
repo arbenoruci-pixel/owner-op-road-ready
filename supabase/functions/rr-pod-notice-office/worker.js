@@ -1,6 +1,7 @@
 import {officePodAttachment} from './attachment.js';
 import {portal, project, rpc} from '../_shared/operator-outlook.js';
 import {nartaSender,submitNartaMail} from '../_shared/domain-mail.js';
+import {routedBrokerMail} from '../_shared/broker-thread.js';
 import {retryAfterSeconds} from '../_shared/mail-request.js';
 
 const office = 'nartaexpress@hotmail.com';
@@ -129,11 +130,17 @@ async function deliver(job, call, getToken, deps) {
       message.body.content+=original.status==='too_large'?'\n\nOriginal exceeds the direct Hotmail attachment limit. Open the private RoadReady link to retrieve it.':'\n\nOriginal could not be attached. Open the private RoadReady link to retrieve it.';
     }
   }
+  let mail={message};
+  if(job.notice_kind==='broker_arrival'){
+    try{mail=await routedBrokerMail(call,mail,{loadId:job.load_id,jobId:job.arrival_id,
+      event:job.stop_kind==='pickup'?'pickup_arrival':'delivery_arrival',recipient:job.recipient});}
+    catch{await mark('review','broker_email_routing_needs_review');return;}
+  }
   // Any later ambiguity must be reconciled in Hotmail with the document reference.
   if (!await mark('sending')) return;
   let sent;
   try {
-    sent = await submitNartaMail({message},token,request,'rr-notice-'+job.claim_id);
+    sent = await submitNartaMail(mail,token,request,'rr-notice-'+job.claim_id);
   } catch {
     await mark('review', 'uncertain_delivery_check_resend');
     return;

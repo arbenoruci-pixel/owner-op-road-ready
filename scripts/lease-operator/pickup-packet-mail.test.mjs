@@ -39,6 +39,7 @@ function fixture(opts={}) {
           assert.equal(body.p_job,job.jobId);
           phases.push(body.p_status);
           return Response.json(opts.refuse !== body.p_status);
+        case 'rr_broker_mail_route_snapshot': return Response.json({mode:'broker'});
         case 'rr_company_resend_invoice_grant':
           return Response.json({...domainGrant,...(opts.badSender?{sender:'invalid@example.test'}:{})});
       }

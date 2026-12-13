@@ -25,6 +25,7 @@ export function threadFromMessage(message,loadNumber,assignedBroker){
   const cc=unique(list(message.ccRecipients)).filter(a=>!own.has(a)&&!to.includes(a));
   if(!to.length||to.length+cc.length>7)return null;
   const subject=/^re:\s*/i.test(message.subject)?message.subject:'Re: '+message.subject;
+  if(!safeSubject(subject))return null;
   return {messageId:message.id,internetMessageId:message.internetMessageId,subject,to,cc,sender};
 }
 export function validateThread(thread){
@@ -53,5 +54,10 @@ export function routeBrokerMail(mail,route){
 export async function routedBrokerMail(call,mail,{loadId,jobId,event,recipient,startedParts=0}){
   const route=await call('rr_broker_mail_route_snapshot',{p_load_id:loadId,p_job_id:jobId,p_event:event,
     p_recipient:recipient,p_started_parts:startedParts});
+  if(route?.mode==='thread'&&['pickup_arrival','delivery_arrival'].includes(event)){
+    const input=typeof mail==='string'?JSON.parse(mail):mail;
+    if(!input?.message?.internetMessageHeaders?.length)mail={...input,message:{...input.message,
+      internetMessageHeaders:[{name:'X-RoadReady-Broker-Arrival-Reference',value:jobId}]}};
+  }
   return routeBrokerMail(mail,route);
 }
