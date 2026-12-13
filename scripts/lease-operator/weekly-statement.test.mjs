@@ -94,5 +94,5 @@ test('a stale, invalid or paid summary cannot generate a new preview',async()=>{
     {netCents:sample.netCents+1},{grossCents:0},{status:'Paid'},{status:'Issued · Not paid'},{status:'Payment details pending'},{weekStart:'2026-11-29'},{weekEnd:'2026-12-07'},
     {statementDate:'2026-12-06'},{driverName:' '},{payee:null},{lines:[{kind:'fee',label:'rate',amountCents:0.03}]},
     {lines:[{kind:'other',label:'new',amountCents:0}]},{lines:[{kind:'load',date:'2026-11-31',label:'bad date',amountCents:0}]},
-  ])await assert.rejects(build({...sample,...change}));
+  ])await assert.rejects(build({...sample,...change}),undefined,JSON.stringify(change));
 });
