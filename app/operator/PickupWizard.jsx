@@ -2,7 +2,7 @@
 
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {pickupOffice,pickupPacketMessage} from '../../supabase/functions/rr-pickup-packet/message.js';
-import {pickupDraft,pickupFiles,pickupKinds,pickupMailStatus,rememberPickup,selectedPacket,submitPickup} from './pickupWizard.js';
+import {pickupDraft,pickupFiles,pickupKinds,pickupMailStatus,pickupCompletionCommand,pickupCompletionWaiting,rememberPickup,selectedPacket,submitPickup} from './pickupWizard.js';
 import {stopArrivalTime} from './stopGuide.js';
 import {loadOriginal} from './portalData.js';
 import {FiledOriginalPreview} from './PickupBol.jsx';
@@ -63,8 +63,10 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   const cleared=progress.brokerOkAt || immediate.terminalProgress?.brokerOkAt;
   const done=Boolean(stop.doneAt || immediate.doneAt);
   const reopened=Boolean(stop.pickupReopened);
+  const completionCommand=pickupCompletionCommand(workflowFor(client),load.id,stop);
+  const completionPending=!!completionCommand && completionCommand.state!=='confirmed' && !reopened;
   const [step,setStep]=useState(()=>done && !reopened ? 4 : reopened ? 2 : handled ? (compact&&initial.step===3?2:initial.step) : 1);
-  const [summary,setSummary]=useState(done && !reopened);
+  const [summary,setSummary]=useState((done || completionPending) && !reopened);
   const [docs,setDocs]=useState([]);
   const [excluded,setExcluded]=useState(()=>new Set(initial.exclude));
   const [fileState,setFileState]=useState('loading');
@@ -192,9 +194,9 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   },[client,load.id,stop.key,handled,done,refresh,reload]);
   useEffect(()=>{
     if (demo) return;
-    if (summary) rememberPickup(key,null,excluded);
+    if (summary && !completionPending) rememberPickup(key,null,excluded);
     else if (step>1) rememberPickup(key,step,excluded,reviewStamp);
-  },[key,step,summary,excluded,demo,reviewStamp]);
+  },[key,step,summary,excluded,demo,reviewStamp,completionPending]);
   function go(n,scan=false) {
     if (blocked) return;
     if(n===4&&step===3)setReviewStamp(packetReviewKey);
@@ -252,7 +254,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       throw Error('Unfinished documents are saved on this phone. Resume or review them in Files before finishing.');
     }
   }
-  async function record(action,officeConfirmed=false) {
+  async function record(action,officeConfirmed=false,dependencies=[]) {
     if(action==='complete'&&(!recoveryChecked||recoveryError||pendingFiles))throw Error('Recover or review the unfinished documents before finishing this pickup.');
     if(action==='complete')await verifyRecoveredDocuments();
     if (office && !(action==='complete' && officeConfirmed && confirm==='office-complete' && officeReady)) {
@@ -262,11 +264,14 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     const document=action.startsWith('sent:')?docs.find(doc=>doc.id===action.slice(5)):null;
     const {data,error}=durableWorkflow && !office ? {data:await durableWorkflow.record(load.id,stop.key,action,{
       basis:{...stop,...immediate,terminalProgress:{...progress,...immediate.terminalProgress}},
+      dependencies,
       payload:{...((action==='broker_ok'||action.startsWith('sent:'))&&{confirmed:true}),
         ...(document?.workflowRequestId&&{documentRequestId:document.workflowRequestId})},
     })} : await client.rpc('rr_driver_terminal_step',{p_load_id:load.id,p_stop_key:stop.key,p_action:action});
-    if (error || data?.key!==stop.key || (action==='complete' && !data.doneAt)) {
-      throw Error(error?.message || 'Could not verify this step. Refresh the pickup.');
+    const savedCompletion=action==='complete' && data?.localRequestId && !office ?
+      pickupCompletionCommand(durableWorkflow,load.id,stop,data.localRequestId) : null;
+    if (error || data?.key!==stop.key || (action==='complete' && !data.doneAt && !pickupCompletionWaiting(savedCompletion))) {
+      throw Error(error?.message || savedCompletion?.lastError || 'Could not verify this step. Refresh the pickup.');
     }
     if (mounted.current) {setImmediate(data);setConfirm('');}
     return data;
@@ -281,10 +286,13 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
         const {data,error}=await client.rpc('rr_pickup_loading',{p_load_id:load.id,p_stop_key:stop.key,p_open:false});
         if (error || data!==true) throw Error('Files saved. Refresh to finish this pickup.');
       }
-    } else if (!done && !office) await record('complete');
+    } else if (!done && !office) {
+      const savedMail=queuedStopMail(client,load.id,stop.key,'pickup');
+      const dependency=receipt?.status==='queued'?receipt.requestId:savedMail?.status==='queued'?savedMail.requestId:null;
+      await record('complete',false,dependency?[dependency]:[]);
+    }
     if (!mounted.current) return;
     setConfirm('');setSummary(true);setStep(4);
-    if (!demo) rememberPickup(key,null,excluded);
     if (receipt?.status==='accepted') onReceipt?.(sentLabel(receipt.source));
     onChanged?.();
   }
@@ -366,9 +374,12 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     {!recoveryChecked&&<small role="status">Checking this phone for unfinished documents…</small>}
     {recoveryError&&<div className={ui.warn} role="alert">{recoveryError}<button type="button" onClick={()=>setRecoveryRevision(n=>n+1)}>Retry document recovery</button></div>}
     {summary ? <>
-      <strong className={ui.done}>✓ Pickup complete</strong>
+      {completionPending ? <>
+        <strong className={ui.hint} role="status">{pickupCompletionWaiting(completionCommand)?'Pickup finish saved · Sync pending':'Pickup finish needs review'}</strong>
+        <small>{pickupCompletionWaiting(completionCommand)?'Your finish request is saved on this phone. Completion will update after server confirmation.':completionCommand.lastError||'Check updates or contact dispatch to verify this saved step.'}</small>
+      </> : <strong className={ui.done}>✓ Pickup complete</strong>}
       {fileState==='ready' && (!packet.hasBol || (!sent&&!queued) || unsentExtras.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}
-      {sent ? <Receipt mail={mail} zone={stop.zone}/> : queued ? <small role="status">Pickup and reviewed files saved. Email submission will update automatically.</small> : stale ? warning :
+      {sent ? <Receipt mail={mail} zone={stop.zone}/> : queued ? <small role="status">Reviewed files and email request saved. Email submission will update automatically.</small> : stale ? warning :
         <small>{checking?'Checking email…':docs.length ? docs.length+' files saved · Email not submitted' : 'No pickup files confirmed'}</small>}
       {!packet.hasBol && fileState==='ready' && <small>No file is labeled BOL. Review the saved files and correct the file type.</small>}
       {unsentExtras.length>0 && <small>{unsentExtras.length} saved files are outside the previous email receipt.</small>}
