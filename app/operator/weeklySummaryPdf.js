@@ -68,6 +68,8 @@ export async function buildWeeklySummaryPdf({title, operatorName, week, status, 
   if (status) await paragraph(status,bold,11,muted);
   y -= 15;
   await paragraph(amountLabel,normal,13,muted);
+  // The following 28pt baseline needs its own clearance from the 13pt label.
+  y -= 15;
   await paragraph(amount,bold,28,ink);
   y -= 12;
   for (const [label,rawValue] of rows) {

@@ -84,3 +84,13 @@
 .readerToolbar > div + div { border-top:1px solid var(--line); margin-top:.25rem; flex-wrap:wrap; }
 .readerToolbar button { border:0; background:transparent; color:var(--fg); }
 .readerToolbar small { display:block; color:var(--muted); }
+
+/* Pending load addresses use the full row. Currency and its status cannot split into fragments. */
+.pendingLoad { display:grid; gap:.45rem; padding:.8rem 0; min-width:0; }
+.pendingLoad + .pendingLoad { border-top:1px solid var(--line); }
+.pendingLoadHead { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:flex-start; gap:.5rem 1rem; min-width:0; }
+.pendingLoadHead > div { display:grid; gap:.15rem; }
+.pendingLoadHead small,.pendingLoadRoute { display:block; color:var(--muted); }
+.pendingLoadAmount { flex:0 0 auto; text-align:right; margin-left:auto; font-variant-numeric:tabular-nums; }
+.pendingLoadAmount strong,.pendingLoadAmount small { white-space:nowrap; overflow-wrap:normal; word-break:normal; }
+.pendingLoadRoute { min-width:0; overflow-wrap:anywhere; }

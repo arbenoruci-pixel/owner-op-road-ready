@@ -58,7 +58,7 @@ const left=40,right=572,bottom=67;
 export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driverName,payee,lines,
   grossCents,netCents,status='Draft',reference,blockers=[],warnings=[]}){
   if(!validDay(weekStart)||mondayOf(weekStart)!==weekStart||weekEnd!==moveDay(weekStart,6)||
-    statementDate!==moveDay(weekStart,7)||!clean(driverName)||!clean(payee)||!['Preview','Draft','Reviewed'].includes(status))
+    (statementDate!=null&&(!validDay(statementDate)||statementDate<weekStart))||!clean(driverName)||!clean(payee)||!['Preview','Draft','Reviewed','Issued · Not paid','Paid','Payment details pending'].includes(status))
     throw Error('Check the driver, payee, Monday settlement date and week.');
   const groups=reconcile(lines,grossCents,netCents);
   const blocked=blockers.length>0;
@@ -132,7 +132,7 @@ export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driv
     end(state,right,749,11,bold,state==='Reviewed'?green:amber);
     divider(736);
     text('Weekly settlement',left,704,22,bold);
-    end('Statement date  ·  '+formatDay(statementDate),right,706,10,regular,muted);
+    end(statementDate?'Statement date  ·  '+formatDay(statementDate):'Week ending  ·  '+formatDay(weekEnd),right,706,10,regular,muted);
     text(period+'   /   Chicago time',left,684,11,regular,muted);
     y=665;
     if(!first){
@@ -176,7 +176,14 @@ export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driv
   }
   if(!groups.length&&y<bottom+78)await newPage();
   if(!groups.length){text('No entries for this week',left,y-17,11,regular,muted);y-=38;}
+  // One canonical layout: check and freight first, costs and net on the following page(s).
+  // Keep rows intact and continue across additional pages for longer weeks.
+  let costsStarted=false;
   for(const group of groups){
+    if(group.name!=='Freight'&&!costsStarted){
+      costsStarted=true;
+      await newPage();
+    }
     let started=false;
     for(const row of group.items){
       const rows=[...wrap(row.label,310,10,bold),...wrap(row.detail,310,9.5,regular,muted)];
@@ -199,6 +206,7 @@ export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driv
     }
     y-=9;
   }
+  if(!costsStarted&&groups.some(group=>group.name==='Freight'))await newPage();
   if(y<bottom+41)await newPage();
   text(blocked?'Partial total · Review required':'Net settlement',left+8,y-23,13,bold);
   end(money(netCents),right-8,y-23,16,bold,blocked||netCents<0?amber:green);
@@ -206,7 +214,9 @@ export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driv
   const pages=pdf.getPages();
   pages.forEach((p,i)=>{
     page=p;divider(47);
-    text('NON-NEGOTIABLE   /   Check preview only. No funds issued.',left,30,9,bold,muted);
+    text(status==='Paid'?'NON-NEGOTIABLE   /   Statement copy. Payment recorded.':
+      status==='Issued · Not paid'||status==='Payment details pending'?'NON-NEGOTIABLE   /   Statement copy. No payment confirmation.':
+      'NON-NEGOTIABLE   /   Check preview only. No funds issued.',left,30,9,bold,muted);
     end((i+1)+' / '+pages.length,right,30,9,regular,muted);
   });
   const name=clean(payee).replace(/[^\p{L}\p{N}]+/gu,'-').replace(/^-|-$/g,'').slice(0,65);
