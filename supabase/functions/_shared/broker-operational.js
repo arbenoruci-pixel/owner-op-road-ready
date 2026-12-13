@@ -18,7 +18,7 @@ const patterns=[
  ['detention',/\b(?:detention|layover|TONU)\b/i],
  ['scale',/\b(?:scale ticket|scale after|scale immediately|weigh station)\b/i],
  ['billing',/\b(?:invoice|factoring|payment terms)\b/i],
- ['dispatch',/\b(?:reply all|after hours|driver information|truck\/trailer)\b/i]
+ ['dispatch',/\b(?:reply all|after hours|driver information|driver info|driver(?:'s)? (?:full )?name|who is (?:the )?(?:assigned )?driver|truck\/trailer)\b/i]
 ];
 export const validCategories=new Set(['pickup_ref','appointment','tracking','driver_hours','truck_photos','pre_cool','temperature','count_check','securement','loaded_documents','scale','updates','delay','delivery','pod','lumper','detention','fee','billing','dispatch','other']);
 export function template(value){

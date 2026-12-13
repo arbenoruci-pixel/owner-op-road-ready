@@ -6,6 +6,7 @@ import {refreshBrokerThread} from '../_shared/broker-thread-route.js';
 import {createRateMailIntake} from '../_shared/rate-mail-intake.js';
 import {analyzeBrokerWatch,revisitBrokerWatch} from '../_shared/broker-operational-worker.js';
 import {dispatchDriverRequirements} from '../_shared/broker-driver-auto.js';
+import {dispatchProactiveOperations} from '../_shared/proactive-operations.js';
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const cors={'Access-Control-Allow-Origin':portal,'Access-Control-Allow-Methods':'POST, OPTIONS',
   'Access-Control-Allow-Headers':'authorization, apikey, content-type, x-client-info','Cache-Control':'no-store'};
@@ -60,6 +61,8 @@ export async function handleBrokerWatch(req,deps){
       try{await revisitBrokerWatch({call,lease,request:deps.request,portal});}catch{/* Evidence already preserved; review remains available. */}
       // Owner opt-in is enforced in the database. This sends only to the assigned driver.
       try{await dispatchDriverRequirements({call,lease,request:deps.request});}catch{/* Mail failures stay isolated from the mailbox cursor. */}
+      // Proactive notices reuse the same verified owner mailbox lease. No paid inference.
+      try{await dispatchProactiveOperations({call,lease,request:deps.request});}catch{/* Keep original evidence and durable mail state; never retry an uncertain send. */}
       if(await call('rr_broker_watch_finish',{p_lease:lease,p_matches:matches,p_error:null})!==true)throw Error('finish_unverified');
       return new Response(null,{status:204});
     }

@@ -2,11 +2,13 @@
 import React,{useEffect,useState,useRef} from 'react';
 import d from './nartaDashboard.module.css';
 import BrokerMemoInbox from './BrokerMemoInbox.jsx';
+import NartaOperationsWatch from './NartaOperationsWatch.jsx';
 import {memoArchiveSelection} from '../../lib/narta-ai/office-dashboard.js';
 
 export default function BrokerWatch({client,openLoad}){
   const [state,setState]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [insights,setInsights]=useState([]),[insightError,setInsightError]=useState(false);
+  const [proactive,setProactive]=useState(null);
   const [autoDriver,setAutoDriver]=useState(null),[memoLoading,setMemoLoading]=useState(true),[archiveNotice,setArchiveNotice]=useState('');
   const active=useRef(false),lock=useRef(false),refreshVersion=useRef(0);
   async function refresh(){
@@ -17,10 +19,11 @@ export default function BrokerWatch({client,openLoad}){
     if(!current())return;
     if(failure||!data){setError('Broker Watch status unavailable. Continue checking Outlook.');setInsightError(true);setMemoLoading(false);return;}
     setState(data);setError('');
-    if(!data.owner){setAutoDriver(null);setInsights([]);setInsightError(false);setMemoLoading(false);return;}
-    const auto=await client.rpc('rr_company_broker_driver_auto_status');
+    if(!data.owner){setProactive(null);setAutoDriver(null);setInsights([]);setInsightError(false);setMemoLoading(false);return;}
+    const [auto,operations]=await Promise.all([client.rpc('rr_company_broker_driver_auto_status'),client.rpc('rr_company_proactive_status')]);
     if(!current())return;
     setAutoDriver(!auto.error&&auto.data?auto.data:null);
+    setProactive(!operations.error&&operations.data?operations.data:null);
     // Keep reviewed history accessible when monitoring is paused.
     const review=await client.rpc('rr_company_broker_memo_inbox');
     if(!current())return;
@@ -55,6 +58,12 @@ export default function BrokerWatch({client,openLoad}){
     }catch(e){setError(e.message);}
     finally{lock.current=false;setBusy(false);}
   }
+  async function setNameReply(value){
+    if(lock.current||!state?.owner||!proactive)return;
+    lock.current=true;setBusy(true);setError('');
+    try{const {data,error}=await client.rpc('rr_company_broker_name_reply_set',{p_enabled:value});if(error||data!==true)throw Error('Could not change the narrow broker name-reply authorization.');await refresh();}
+    catch(e){setError(e.message);}finally{lock.current=false;setBusy(false);}
+  }
   const alerts=Array.isArray(state?.alerts)?state.alerts:[];
   const stale=Boolean(state?.enabled&&state.checkedThrough&&Date.now()-Date.parse(state.checkedThrough)>45*60000);
   async function archive(items,value){
@@ -76,6 +85,7 @@ export default function BrokerWatch({client,openLoad}){
     {state?.error&&<p className={d.warning}>Last mailbox check incomplete. Check Outlook directly.</p>}
     {error&&<p role="alert" className={d.warning}>{error}</p>}
     {state?.owner&&<div className={d.inline}><span>Automatic driver notifications</span><strong className={autoDriver?.enabled?d.good:d.muted}>{!autoDriver?'Unavailable':autoDriver.enabled?'ON':'OFF'}</strong></div>}
+    {state?.owner&&<NartaOperationsWatch status={proactive} busy={busy} onNameReply={setNameReply}/>}
     {archiveNotice&&<p role="status" className={d.memoNotice}>{archiveNotice}</p>}
     {state?.owner&&<BrokerMemoInbox client={client} items={insights} error={insightError} loading={memoLoading} busy={busy} onArchive={archive} openLoad={openLoad}/>}
     {alerts.length>0&&<details className={d.fold}><summary><span>Mailbox review details</span><small>{alerts.length} loads</small></summary>
@@ -88,7 +98,7 @@ export default function BrokerWatch({client,openLoad}){
         <button className={d.button} type="button" disabled={busy||(!state.enabled&&!state.available)} onClick={()=>enable(!state.enabled)}>{busy?'Updating…':state.enabled?'Turn off Broker Watch':'Enable read-only Broker Watch'}</button>
         {state&&!state.available&&!state.enabled&&<small>Office Outlook read permission is unavailable.</small>}
         <label className={d.toggle}><input type="checkbox" checked={Boolean(autoDriver?.enabled)} disabled={busy||!autoDriver||(!state.enabled&&!autoDriver?.enabled)} onChange={e=>setDriverAuthorization(e.target.checked)}/><span>Automatically notify driver and add broker requirements</span></label>
-        <small>Internal authority: new, verified requests on active assigned loads can automatically create a driver task and send an internal email. Ambiguous instructions and financial, safety or route changes stay with dispatch. AI-originated broker drafts require owner approval; this setting never authorizes broker email. Turn off at any time.</small>
+        <small>Internal authority: new, verified requests on active assigned loads can automatically create a driver task and send an internal email. Ambiguous instructions and financial, safety or route changes stay with dispatch. AI-originated broker drafts require owner approval; the internal driver setting never authorizes broker email. The separate narrow driver-name reply is controlled above. Turn off at any time.</small>
         {!autoDriver&&<small>Automatic driver authorization unavailable.</small>}
         {autoDriver?.items?.length>0&&<details className={d.source}><summary>Recent automatic driver requirements</summary>{autoDriver.items.map(item=><p key={item.id}>#{item.loadNumber} · {item.phase} · {item.action}<br/><small>{item.status==='accepted'?'Email accepted by provider':item.status==='unknown'?'Email outcome unknown — check manually':item.status}{item.driverConfirmedAt?' · Driver reported completed':''}</small></p>)}</details>}
       </div>
