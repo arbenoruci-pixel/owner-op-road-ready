@@ -77,7 +77,7 @@ export default function BrokerWatch({client,openLoad}){
     {error&&<p role="alert" className={d.warning}>{error}</p>}
     {state?.owner&&<div className={d.inline}><span>Automatic driver notifications</span><strong className={autoDriver?.enabled?d.good:d.muted}>{!autoDriver?'Unavailable':autoDriver.enabled?'ON':'OFF'}</strong></div>}
     {archiveNotice&&<p role="status" className={d.memoNotice}>{archiveNotice}</p>}
-    {state?.owner&&<BrokerMemoInbox items={insights} error={insightError} loading={memoLoading} busy={busy} onArchive={archive} openLoad={openLoad}/>}
+    {state?.owner&&<BrokerMemoInbox client={client} items={insights} error={insightError} loading={memoLoading} busy={busy} onArchive={archive} openLoad={openLoad}/>}
     {alerts.length>0&&<details className={d.fold}><summary><span>Mailbox review details</span><small>{alerts.length} loads</small></summary>
       <small className={d.muted}>Raw unmatched review counts can include archived memo evidence. These are not new tasks.</small>
       {alerts.map(a=><button key={a.loadId} className={d.button} type="button" onClick={()=>openLoad(a)}>#{a.loadNumber} · {a.driverName||'Driver'} · {a.count} email(s){a.senderReview?' · Verify sender':''}</button>)}</details>}
@@ -88,7 +88,7 @@ export default function BrokerWatch({client,openLoad}){
         <button className={d.button} type="button" disabled={busy||(!state.enabled&&!state.available)} onClick={()=>enable(!state.enabled)}>{busy?'Updating…':state.enabled?'Turn off Broker Watch':'Enable read-only Broker Watch'}</button>
         {state&&!state.available&&!state.enabled&&<small>Office Outlook read permission is unavailable.</small>}
         <label className={d.toggle}><input type="checkbox" checked={Boolean(autoDriver?.enabled)} disabled={busy||!autoDriver||(!state.enabled&&!autoDriver?.enabled)} onChange={e=>setDriverAuthorization(e.target.checked)}/><span>Automatically notify driver and add broker requirements</span></label>
-        <small>Only new, verified requests on active assigned loads. Ambiguous instructions and financial or route changes stay with dispatch. Turn off at any time.</small>
+        <small>Internal authority: new, verified requests on active assigned loads can automatically create a driver task and send an internal email. Ambiguous instructions and financial, safety or route changes stay with dispatch. AI-originated broker drafts require owner approval; this setting never authorizes broker email. Turn off at any time.</small>
         {!autoDriver&&<small>Automatic driver authorization unavailable.</small>}
         {autoDriver?.items?.length>0&&<details className={d.source}><summary>Recent automatic driver requirements</summary>{autoDriver.items.map(item=><p key={item.id}>#{item.loadNumber} · {item.phase} · {item.action}<br/><small>{item.status==='accepted'?'Email accepted by provider':item.status==='unknown'?'Email outcome unknown — check manually':item.status}{item.driverConfirmedAt?' · Driver reported completed':''}</small></p>)}</details>}
       </div>

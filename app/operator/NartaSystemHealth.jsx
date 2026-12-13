@@ -1,6 +1,8 @@
 'use client';
 import React,{useEffect,useState,useRef} from 'react';
 import d from './nartaDashboard.module.css';
+import {SolutionDetails} from './NartaCaseAdvisor.jsx';
+import {recoverySolution} from '../../lib/narta-ai/advisor-policy.js';
 import {healthGuidance,recoveryLabel,HEALTH_MODULES} from '../../lib/narta-ai/health-playbooks.js';
 
 export default function NartaSystemHealth({client}){
@@ -27,6 +29,7 @@ export default function NartaSystemHealth({client}){
       <small>{item.loadNumber?'Load #'+item.loadNumber:'Company workflow'}</small>
       <strong>{g.module} · {g.reason}</strong>
       <p>{g.action}</p>
+      <details className={d.fold}><summary>Recommended solution</summary><SolutionDetails solution={recoverySolution(item)}/></details>
       {g.sourceNotRechecked&&<small>Current outcome could not be rechecked.</small>}
       {g.seenBefore&&<small>Similar issue recovered {item.previousRecoveries} time(s). Verify current evidence.</small>}
     </article>;

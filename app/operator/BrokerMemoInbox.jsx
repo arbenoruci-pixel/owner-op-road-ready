@@ -1,10 +1,12 @@
 'use client';
 import React,{useState} from 'react';
 import d from './nartaDashboard.module.css';
+import NartaCaseAdvisor from './NartaCaseAdvisor.jsx';
+import {brokerSolution} from '../../lib/narta-ai/advisor-policy.js';
 import {CATEGORIES} from '../../lib/broker-requirements/core.js';
 import {groupBrokerMemo,partitionBrokerMemo,priorityLabel} from '../../lib/narta-ai/office-dashboard.js';
 
-function Evidence({entry,onArchive,busy}){
+function Evidence({entry,onArchive,busy,client}){
   const {evidence:a,guidance:g}=entry;
   const historical=['delivered','closed','cancelled'].includes(a.loadStatus);
   return <div className={d.evidence}>
@@ -12,6 +14,7 @@ function Evidence({entry,onArchive,busy}){
       {!historical&&!a.archived&&<small data-priority={g.priority}>{priorityLabel(g.priority)}</small>}
     </div>
     {!historical&&!a.archived&&<p>{g.action}</p>}
+    {!historical&&!a.archived&&['assigned','picked_up'].includes(a.loadStatus)&&<NartaCaseAdvisor key={a.memoId+':'+a.messageId} client={client} evidence={a} solution={brokerSolution(a.category,g.title==='Temperature conflict')}/>}
     <small className={d.memoSource}>{a.archived?'Archived by office':historical?'Completed load · historical evidence':a.origin==='ai'?'AI suggestion · verify':a.origin==='learned'?'Company memory · verify':'Email evidence'} · {a.receivedAt?new Date(a.receivedAt).toLocaleString('en-US',{timeZone:'America/Chicago'})+' CT':'Time unavailable'}</small>
     <details className={d.source}><summary>Original message excerpt</summary><p className={d.quote}>{a.quote}</p><small>{a.sender}</small></details>
     {(!historical||a.archived)&&<div className={d.memoButtons}>
@@ -21,15 +24,15 @@ function Evidence({entry,onArchive,busy}){
     </div>}
   </div>;
 }
-function LoadMemo({group,onArchive,openLoad,busy}){
+function LoadMemo({group,onArchive,openLoad,busy,client}){
   const a=group.items[0].evidence;
   const archivable=group.items.map(x=>x.evidence).filter(x=>!x.archived&&!['delivered','closed','cancelled'].includes(x.loadStatus));
   return <article className={d.task}>
     <div className={d.subhead}><strong>Load #{a.loadNumber||'—'}</strong><small>{group.items.length} item{group.items.length===1?'':'s'}</small></div>
     <small>{a.driverName||'Driver'} · {a.loadStatus==='picked_up'?'In transit':a.loadStatus==='assigned'?'Assigned':a.loadStatus||'Review'}</small>
-    <Evidence entry={group.items[0]} onArchive={onArchive} busy={busy}/>
+    <Evidence entry={group.items[0]} onArchive={onArchive} busy={busy} client={client}/>
     {group.items.length>1&&<details className={d.fold}><summary><span>More evidence for this load</span><small>{group.items.length-1}</small></summary>
-      {group.items.slice(1).map(item=><Evidence key={item.evidence.memoId} entry={item} onArchive={onArchive} busy={busy}/>)}
+      {group.items.slice(1).map(item=><Evidence key={item.evidence.memoId} entry={item} onArchive={onArchive} busy={busy} client={client}/>)}
     </details>}
     <div className={d.memoButtons}>
       <button className={d.button} type="button" onClick={()=>openLoad(a)}>Review load</button>
@@ -38,7 +41,7 @@ function LoadMemo({group,onArchive,openLoad,busy}){
     </div>
   </article>;
 }
-export default function BrokerMemoInbox({items,error,loading,busy,onArchive,openLoad}){
+export default function BrokerMemoInbox({items,error,loading,busy,onArchive,openLoad,client}){
   const [tab,setTab]=useState('action');
   const parts=partitionBrokerMemo(items);
   const groups=groupBrokerMemo(parts[tab]);
@@ -53,9 +56,9 @@ export default function BrokerMemoInbox({items,error,loading,busy,onArchive,open
       loading?<p role="status" className={d.muted}>Checking email evidence…</p>:<>
         <small>{tab==='action'?'Current active-load requests requiring review.':tab==='review'?'Acknowledgements, office copies and less certain suggestions.':'Archived warnings and completed-load evidence.'} Original email history is kept. Archive applies to the displayed warning; a new matching message can appear again. Showing evidence from the last 7 days.</small>
         {groups.length>0?<>
-          <LoadMemo group={groups[0]} onArchive={onArchive} openLoad={openLoad} busy={busy}/>
+          <LoadMemo group={groups[0]} onArchive={onArchive} openLoad={openLoad} busy={busy} client={client}/>
           {groups.length>1&&<details className={d.fold}><summary><span>Other loads</span><small>{groups.length-1}</small></summary>
-            {groups.slice(1).map(g=><LoadMemo key={g.id} group={g} onArchive={onArchive} openLoad={openLoad} busy={busy}/>)}
+            {groups.slice(1).map(g=><LoadMemo key={g.id} group={g} onArchive={onArchive} openLoad={openLoad} busy={busy} client={client}/>)}
           </details>}
         </>:<p className={d.muted}>{tab==='action'?'No actionable email suggestions in the checked records.':tab==='review'?'No additional review items.':'No recent archived or completed-load evidence.'}</p>}
       </>}

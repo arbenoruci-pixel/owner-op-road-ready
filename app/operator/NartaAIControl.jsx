@@ -58,7 +58,7 @@ export default function NartaAIControl({client,children}){
   return <details className={d.dashboard} aria-label="Narta AI Control">
     <summary className={d.collapsedHeader}>
       <span className={d.aiIcon} aria-hidden="true">AI</span>
-      <span className={d.aiTitle}><strong>Narta AI</strong><small>Dispatch memo · System checks</small></span>
+      <span className={d.aiTitle}><strong>Narta AI</strong><small>Operations adviser · Dispatch memo</small></span>
       <span className={d.status} data-tone={error?'warn':status?.enabled?'good':status?'warn':'neutral'}>{error?'Check status':status?.enabled?'Enabled':status?'Paused':'Checking'}</span>
     </summary>
     <div className={d.dashboardBody}>

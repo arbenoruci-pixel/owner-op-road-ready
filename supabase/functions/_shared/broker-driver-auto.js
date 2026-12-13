@@ -4,6 +4,17 @@ const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const address=/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
 const loadNumber=/^[A-Za-z0-9][A-Za-z0-9._/-]{1,59}$/;
 
+// Explain why a verified canonical action matters. The reason never comes
+// from model output or from a broker-provided recipient or arbitrary command.
+export function driverTaskPurpose(action){
+  const s=String(action||'').toLowerCase();
+  if(/\b(?:photos?|pictures?|boxes|cases|cartons)\b/.test(s))return 'These photos help document cargo condition and satisfy the broker’s current evidence request, protecting the driver and Narta Express if a claim or shortage is disputed.';
+  if(/\blumper\b/.test(s))return 'The receipt and verified payer help recover eligible carrier-paid costs and prevent duplicate billing.';
+  if(/\b(?:bills|bol|pod|paperwork)\b/.test(s))return 'The original paperwork helps prove what was picked up or delivered and supports accurate billing.';
+  if(/\b(?:check-out|check-in|loading completion)\b/.test(s))return 'The actual facility event helps dispatch give accurate updates and preserve evidence of any waiting time.';
+  return 'This task supports the current broker requirement and helps dispatch document the shipment accurately.';
+}
+
 // Only a lease-bound database claim can supply the recipient and exact
 // approved requirement. The model never selects a recipient or mail body.
 export function driverRequirementMail(job){
@@ -14,9 +25,11 @@ export function driverRequirementMail(job){
     subject:'[MyLoad] New '+job.phase+' requirement | Load #'+job.loadNumber,
     body:{contentType:'Text',content:[
       'A new broker requirement was identified for your assigned load #'+job.loadNumber+'.',
-      job.action,
-      'Open MyLoad to review the requirement. If it conflicts with the rate confirmation or current conditions, contact dispatch before acting.',
-      'This is an automated operations notice. It does not authorize payments or changes to the shipment.',
+      'WHAT TO DO: '+job.action,
+      'WHY IT MATTERS: '+driverTaskPurpose(job.action),
+      'WHEN: Follow the stated timing. Read and respond only when safely stopped.',
+      'Confirm the requested task in MyLoad when done. If the facility restricts the request, the task conflicts with the current RateCon/BOL, or you cannot safely complete it, contact dispatch and preserve the actual evidence.',
+      'This internal Narta AI operations notice does not authorize payments, changes to the shipment, external email or unsafe work. Dispatch handles broker communication.',
       'Narta Express LLC'
     ].join('\n\n')},
     toRecipients:[{emailAddress:{address:job.recipient}}],
