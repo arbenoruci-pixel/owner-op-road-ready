@@ -49,17 +49,19 @@ export default function NartaAIControl({client}){
     }catch(e){setError(e.message);}
     finally{lock.current=false;setBusy(false);}
   }
-  const total=(status?.estimatedUsedMicros||0)+(status?.heldMicros||0),remaining=Math.max(0,(status?.budgetCents||0)*10000-total);
+  const total=(status?.estimatedUsedMicros||0)+(status?.heldMicros||0);
+  const grantCents=status?.confirmedGrantCents??0,totalBudgetCents=status?.totalBudgetCents??status?.budgetCents??0;
+  const remaining=Math.max(0,totalBudgetCents*10000-total);
   return <details onToggle={e=>{if(e.currentTarget.open&&!busy)void refresh();}} aria-label="Narta AI Control">
     <summary><strong>Narta AI · Control & Learning</strong></summary>
     {busy&&!status&&<p role="status">Checking verified AI settings…</p>}
     {error&&<p role="alert">{error}</p>}
     {status&&<>
       <p><strong>{!status.provisioned?'Setup required':status.enabled?'Direct AI budget enabled':'Direct AI budget paused'}</strong></p>
-      <p><small>This panel controls the new direct OpenAI path. Legacy gateway configuration and actual OpenAI credit balance are separate. No automatic reload.</small></p>
-      <dl><dt>Verified usage estimate</dt><dd>{dollars(status.estimatedUsedMicros)}</dd><dt>Reserved / unresolved</dt><dd>{dollars(status.heldMicros)}</dd><dt>Remaining application budget</dt><dd>{dollars(remaining)}</dd><dt>Requests reserved</dt><dd>{status.calls}</dd><dt>Daily usage and reservations</dt><dd>{dollars(status.dailyMicros)} / $5</dd></dl>
+      <p><small>Promotional credits are used first by OpenAI. The confirmed grant below is a cycle-specific snapshot, not a live organization balance. The extra allowance is capped at $50. No automatic recharge is performed by RoadReady.</small></p>
+      <dl><dt>Confirmed promotional grant for this cycle</dt><dd>{dollars(grantCents*10000)}</dd><dt>Extra allowance</dt><dd>{dollars((status.budgetCents||0)*10000)}</dd><dt>Total application budget</dt><dd>{dollars(totalBudgetCents*10000)}</dd><dt>Verified usage estimate</dt><dd>{dollars(status.estimatedUsedMicros)}</dd><dt>Reserved / unresolved</dt><dd>{dollars(status.heldMicros)}</dd><dt>Remaining estimated application budget</dt><dd>{dollars(remaining)}</dd><dt>Requests reserved</dt><dd>{status.calls}</dd><dt>Daily usage and reservations</dt><dd>{dollars(status.dailyMicros)} / $5</dd></dl>
       {status.cycleStart&&<p>Budget cycle: {status.cycleStart} to {status.cycleEnd} (Chicago)</p>}
-      <label>Cycle budget (USD, maximum $50)<input type="number" min="1" max="50" step="1" value={budget} disabled={busy||!status.provisioned} onChange={e=>setBudget(e.target.value)}/></label>
+      <label>Extra allowance (USD, maximum $50)<input type="number" min="1" max="50" step="1" value={budget} disabled={busy||!status.provisioned} onChange={e=>setBudget(e.target.value)}/></label>
       <button type="button" disabled={busy||!status.provisioned} onClick={()=>save(status.enabled)}>Save budget</button>
       <button type="button" disabled={busy||!status.provisioned} onClick={checkSetup}>Verify OpenAI connection</button>
       {setup&&<p role="status">{setupLabels[setup.reason]}</p>}
