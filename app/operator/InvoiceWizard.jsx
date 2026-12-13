@@ -8,6 +8,7 @@ import FirstLineDelivery from './FirstLineDelivery.jsx';
 import {attachedReceipt,decimal,importReceipt,invoiceCents,invoiceSource,packetStatus,canStart} from './invoiceWizard.js';
 import css from './invoiceWizard.module.css';
 import {lumperChoiceReady} from './lumperChoice.js';
+import {readDeliveryLumpers,driverLumperPrefill} from './deliveryLumper.js';
 
 // Approval refreshes the draft and remounts the review. Reuse only the last
 // successful rate read for this session, after checking the bytes and revision.
@@ -35,6 +36,7 @@ function useReading(client,doc,load,kind){
 function Evidence({result,amount}){
   if(!result)return <small role="status">Reading document…</small>;
   if(!result.cents)return <small data-tone="amber">{result.reason||'Check the amount on the original.'}</small>;
+  if(result.source==='driver')return <small data-tone="green">Driver reported · {usd(result.cents)} · View receipt to check</small>;
   return <small data-tone={amount&&amount!==result.cents?'amber':'green'}>
     {result.source==='ocr'?'Scan':'PDF'} · Page {result.page} · {result.label} · {usd(result.cents)}
   </small>;
@@ -68,6 +70,7 @@ function Receipt({client,load,row,update,remove,open,locked}){
       <button type="button" className={css.remove} aria-label={'Remove receipt '+doc.file_name} onClick={remove}>×</button>
     </div>
     {doc.kind==='pod'&&<small>Already attached with this POD</small>}
+    {row.reported&&<small data-tone="green">Delivery receipt · Driver reported {row.reported==='broker'?'broker paid':'we paid'}</small>}
     <Evidence result={read}/>
     <label>Receipt total ($)<input inputMode="decimal" autoComplete="off" placeholder="0.00" value={row.amount}
       disabled={!read} onChange={e=>update({amount:e.target.value})}/></label>
@@ -141,6 +144,22 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
   // Every invoice requires an explicit choice, including receipts inside a POD.
   const [lumperDecision,setLumperDecision]=useState('');
   const noLumper=lumperDecision==='none';
+  const [driverLumper,setDriverLumper]=useState({state:'loading',reports:[],complete:false});
+  const [lumperRetry,retryLumper]=useState(0);
+  useEffect(()=>{
+    if(!canStart(result))return;
+    let live=true;
+    setDriverLumper({state:'loading',reports:[],complete:false});
+    readDeliveryLumpers(client,load.id).then(reports=>{
+      if(!live)return;
+      const pref=driverLumperPrefill(reports,eligible,draft.deliveries.total);
+      const extra=eligible.filter(attachedReceipt).filter(doc=>!pref.rows.some(row=>row.doc.id===doc.id));
+      setItems([...pref.rows,...extra.map(blank)]);
+      setLumperDecision(pref.decision==='none'&&extra.length?'':pref.decision);
+      setDriverLumper({state:'ready',reports,complete:pref.complete});
+    }).catch(()=>{if(live)setDriverLumper({state:'error',reports:[],complete:false});});
+    return ()=>{live=false;};
+  },[client,load.id,result?.status,lumperRetry]);
   useEffect(()=>{
     let live=true;
     packetStatus(client,load.id).then(value=>{if(live)status(value);}).catch(()=>{if(live)status({status:'unknown'});});
@@ -160,7 +179,7 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
     setLumperDecision(decision);error('');setSearch('');
     if(decision==='none'){set([]);return;}
     set(rows=>(rows.length?rows:eligible.filter(attachedReceipt).map(blank))
-      .map(row=>({...row,payer:decision,included:decision==='broker'?false:row.included})));
+      .map(row=>row.reported?row:{...row,payer:decision,included:decision==='broker'?false:row.included}));
   }
   function add(doc){
     error('');
@@ -227,7 +246,7 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
   const receipts=items.map(r=>({docId:r.doc.id,payer:r.payer,cents:invoiceCents(r.amount),
     treatment:r.payer==='broker'?'records':r.included||rate?.lumperIncluded?'included':'reimburse',reference:r.reference||null}));
   const extra=receipts.reduce((sum,r)=>sum+(r.treatment==='reimburse'&&r.payer==='carrier'?r.cents||0:0),0);
-  const valid=lumperChoiceReady(lumperDecision,items.length,items.every(reviewed));
+  const valid=driverLumper.state==='ready'&&lumperChoiceReady(lumperDecision,items.length,items.every(reviewed));
   const charges={freightCents,receipts,confirmedOverride:confirmed,lumperIncluded:Boolean(rate?.lumperIncluded),lumperDecision};
   const checked=[{doc:ratecon,revision:rate?.revision},...items.map(r=>({doc:r.doc,revision:r.read?.revision}))];
   if(!result)return <p role="status">Checking previous invoices…</p>;
@@ -259,9 +278,12 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
     </>}
     {step===2&&<>
       <h4>Who paid the lumper?</h4>
+      {driverLumper.state==='loading'&&<small role="status">Checking driver delivery reports…</small>}
+      {driverLumper.state==='error'&&<div role="alert">Could not verify delivery reports. <button type="button" onClick={()=>retryLumper(n=>n+1)}>Retry</button></div>}
+      {driverLumper.state==='ready'&&driverLumper.reports.length>0&&<small data-tone={driverLumper.complete?'green':'amber'}>{driverLumper.complete?'Driver reported all deliveries.':'Some deliveries have no driver report.'} {driverLumper.reports.filter(r=>r.payer==='broker').length} broker paid · {driverLumper.reports.filter(r=>r.payer==='carrier').length} we paid. Check the receipts below.</small>}
       <div className={css.lumperChoices} role="group" aria-label="Lumper payment">
         {[['none','No lumper'],['broker','Broker paid'],['carrier','We paid']].map(([value,label])=>
-          <button type="button" key={value} aria-pressed={lumperDecision===value} disabled={adding} onClick={()=>chooseLumper(value)}>{label}</button>)}
+          <button type="button" key={value} aria-pressed={lumperDecision===value} disabled={adding||driverLumper.state!=='ready'} onClick={()=>chooseLumper(value)}>{label}</button>)}
       </div>
       {!lumperDecision&&<small data-tone="amber">Choose one option, including when the receipt is inside the POD.</small>}
       {lumperDecision==='broker'&&<small data-tone="green">Broker paid · $0.00 added. A receipt already inside the signed POD is included automatically. Add a separate receipt only if needed.</small>}
