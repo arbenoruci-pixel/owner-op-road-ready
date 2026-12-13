@@ -71,7 +71,7 @@ export default function BrokerWatch({client,openLoad}){
       <small>One-time authorization: for new, verified broker requests on an active assigned load, MyLoad adds recognized driver requirements and sends the assigned driver an email. Ambiguous instructions and financial or route changes remain for dispatch review. Turn off at any time.</small>
       {!autoDriver&&<small>Automatic driver authorization is unavailable.</small>}
       {autoDriver?.items?.length>0&&<details><summary>Recent automatic driver requirements</summary>
-        {autoDriver.items.map(item=><p key={item.id}>#{item.loadNumber} · {item.phase} · {item.action}<br/><small>{item.status==='accepted'?'Email accepted by provider':item.status==='unknown'?'Email outcome unknown — check manually':item.status}</small></p>)}
+        {autoDriver.items.map(item=><p key={item.id}>#{item.loadNumber} · {item.phase} · {item.action}<br/><small>{item.status==='accepted'?'Email accepted by provider':item.status==='unknown'?'Email outcome unknown — check manually':item.status}{item.driverConfirmedAt?' · Driver reported completed':''}</small></p>)}
       </details>}
     </div>}
     {insightError&&<p className={s.warning}>Operational email analysis is unavailable. Check the original Outlook thread.</p>}

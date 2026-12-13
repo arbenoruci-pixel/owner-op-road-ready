@@ -49,3 +49,14 @@ insert into public.rr_lease_loads(id,operator_id,load_number,load_type,status,st
 create function rr_lease_private.pickup_bol_recipient(l public.rr_lease_loads) returns text language sql immutable as $$select lower(l.broker_rules->>'brokerEmail')$$;
 
 create table public.rr_lease_documents(id uuid primary key default gen_random_uuid(),load_id uuid,kind text,is_ready boolean,created_at timestamptz default clock_timestamp(),sha256 text);
+
+-- Narrow synthetic implementation of the existing production route resolver.
+-- Production function remains untouched.
+create table rr_lease_private.driver_stop_completions(load_id uuid,stop_key text,done_at timestamptz);
+create function rr_lease_private.route_stops(l public.rr_lease_loads) returns setof jsonb language sql stable as $fn$
+  select jsonb_build_object('kind',k,'key',k||'-'||ord) from (
+    select case when lower(coalesce(s->>'kind',s->>'title',''))~'^pickup' then 'pickup' else 'delivery' end k,ord
+    from jsonb_array_elements(l.steps) with ordinality x(s,ord)
+    where lower(coalesce(s->>'kind',s->>'title',''))~'^(pickup|delivery)'
+  ) r
+$fn$;

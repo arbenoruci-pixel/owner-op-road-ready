@@ -19,6 +19,11 @@ create table rr_dispatch_private.broker_driver_requirements(
   phase text not null check(phase in ('pickup','delivery')),
   action_text text not null check(length(action_text) between 1 and 500),
   action_key text not null check(action_key ~ '^[0-9a-f]{64}$'),
+  stop_key text not null check(length(stop_key) between 1 and 120),
+  source_pattern_key text not null check(source_pattern_key ~ '^[0-9a-f]{64}$'),
+  source_category text not null check(source_category in ('count_check','updates','delivery','pod','lumper','loaded_documents')),
+  driver_confirmed_at timestamptz,
+  check(driver_confirmed_at is null or driver_confirmed_at>=created_at),
   created_at timestamptz not null default clock_timestamp(),
   mail_status text not null default 'queued' check(mail_status in ('queued','submitting','accepted','failed','unknown','cancelled')),
   claim_lease uuid,
@@ -91,7 +96,7 @@ begin
   if office is null or office is distinct from auth.uid() then return null;end if;
   select * into settings_ from rr_dispatch_private.broker_driver_auto_settings where owner_id=office;
   return jsonb_build_object('enabled',coalesce(settings_.enabled,false) and office=rr_dispatch_private.broker_watch_owner(),
-    'items',coalesce((select jsonb_agg(to_jsonb(x)) from (select r.id,l.load_number as "loadNumber",r.action_text as action,r.phase,r.created_at as "createdAt",
+    'items',coalesce((select jsonb_agg(to_jsonb(x)) from (select r.id,l.load_number as "loadNumber",r.action_text as action,r.phase,r.created_at as "createdAt",r.driver_confirmed_at as "driverConfirmedAt",
       case when r.mail_status='submitting' and r.claimed_at<clock_timestamp()-interval '3 minutes' then 'unknown' else r.mail_status end as status
       from rr_dispatch_private.broker_driver_requirements r join public.rr_lease_loads l on l.id=r.load_id
       where r.owner_id=office order by r.created_at desc limit 20) x),'[]'::jsonb));
@@ -106,15 +111,16 @@ begin
   if office is null then return 0;end if;
   select enabled_at into enabled_since from rr_dispatch_private.broker_driver_auto_settings where owner_id=office and enabled;
   if not found then return 0;end if;
-  insert into rr_dispatch_private.broker_driver_requirements(owner_id,load_id,operator_id,driver_id,message_id,source_received_at,phase,action_text,action_key)
+  insert into rr_dispatch_private.broker_driver_requirements(owner_id,load_id,operator_id,driver_id,message_id,source_received_at,phase,action_text,action_key,stop_key,source_pattern_key,source_category)
     select office,l.id,o.id,u.id,a.message_id,a.received_at,b.action->>'phase',b.action->>'action',
-      encode(extensions.digest(b.action::text,'sha256'),'hex')
+      encode(extensions.digest((b.action||jsonb_build_object('stopKey',route.stop_key))::text,'sha256'),'hex'),route.stop_key,item->>'key',item->>'category'
     from rr_dispatch_private.broker_operational_review a
     join public.rr_lease_loads l on l.id=a.load_id
     join public.rr_lease_operators o on o.id=l.operator_id and o.carrier_user_id=office
     join auth.users u on u.id=o.driver_user_id
     cross join lateral jsonb_array_elements(a.items) item
     cross join lateral (select rr_dispatch_private.broker_driver_action(a.sender,item->>'category',item->>'quote') as action) b
+    cross join lateral (select min(s->>'key') as stop_key from rr_lease_private.route_stops(l) s where s->>'kind'=b.action->>'phase' having count(*)=1) route
     where a.owner_id=office and a.analyzed_at is not null and a.received_at>=enabled_since
       and a.received_at>clock_timestamp()-interval '24 hours'
       and l.load_type='FREIGHT' and l.status in ('assigned','picked_up') and l.cancelled_at is null
@@ -129,7 +135,9 @@ begin
         and split_part(lower(a.sender),'@',2) !~ '^(gmail|outlook|hotmail|live|yahoo|aol|icloud|msn|proton|protonmail)[.]com$'))
       and b.action is not null
       and (b.action->>'phase'<>'pickup' or l.status='assigned')
-      and (select count(*) from jsonb_array_elements(coalesce(l.steps,'[]')) s where lower(s->>'kind')=b.action->>'phase')=1
+      and route.stop_key is not null
+      and not exists(select 1 from rr_lease_private.driver_stop_completions d where d.load_id=l.id and d.stop_key=route.stop_key)
+      and coalesce(item->>'key','')~'^[0-9a-f]{64}$'
     order by a.received_at desc limit 80
     on conflict(owner_id,load_id,action_key) do nothing;
   get diagnostics n=row_count;
@@ -155,6 +163,9 @@ begin
       and r.source_received_at>clock_timestamp()-interval '24 hours'
       and l.status in ('assigned','picked_up') and (r.phase<>'pickup' or l.status='assigned')
       and l.load_type='FREIGHT' and l.cancelled_at is null and o.company_archived_at is null
+      and (select count(*) from rr_lease_private.route_stops(l) s where s->>'kind'=r.phase)=1
+      and exists(select 1 from rr_lease_private.route_stops(l) s where s->>'kind'=r.phase and s->>'key'=r.stop_key)
+      and not exists(select 1 from rr_lease_private.driver_stop_completions d where d.load_id=l.id and d.stop_key=r.stop_key)
       and u.email_confirmed_at is not null and not coalesce(u.is_anonymous,false) and u.deleted_at is null
       and coalesce(u.banned_until<=clock_timestamp(),true)
       and lower(u.email) ~ '^[a-z0-9._%+-]+@[a-z0-9.-]+[.][a-z]{2,}$'
@@ -181,15 +192,56 @@ declare who uuid:=auth.uid();
 begin
   if who is null then return '[]'::jsonb;end if;
   return coalesce((select jsonb_agg(to_jsonb(x)) from (
-    select r.id,r.phase,r.action_text as action,r.created_at as "createdAt"
+    select r.id,r.phase,r.stop_key as "stopKey",r.action_text as action,r.created_at as "createdAt",r.driver_confirmed_at as "driverConfirmedAt",(who=r.driver_id) as "canConfirm"
     from rr_dispatch_private.broker_driver_requirements r
     join public.rr_lease_loads l on l.id=r.load_id and l.operator_id=r.operator_id
     join public.rr_lease_operators o on o.id=l.operator_id and o.carrier_user_id=r.owner_id and o.driver_user_id=r.driver_id
     where r.load_id=p_load_id and (who=r.driver_id or who=r.owner_id) and o.company_archived_at is null
-      and l.cancelled_at is null and l.status in ('assigned','picked_up')
+      and l.cancelled_at is null and l.status in ('assigned','picked_up') and r.mail_status<>'cancelled'
+      and exists(select 1 from rr_lease_private.route_stops(l) s where s->>'kind'=r.phase and s->>'key'=r.stop_key)
     order by r.created_at,r.id limit 50
   ) x),'[]'::jsonb);
 end $fn$;
+
+-- Driver self-report is a distinct receipt. It never completes a stop,
+-- verifies a POD, changes pay, or marks a broker email as delivered.
+-- Learn only the independently allowlisted category and exact normalized
+-- source key. A prior approved classification is never overwritten.
+create function rr_dispatch_private.broker_driver_confirm(p_id uuid,p_load_id uuid,p_stop_key text)
+returns boolean language plpgsql security definer set search_path='' as $fn$
+declare who uuid:=auth.uid(); item rr_dispatch_private.broker_driver_requirements;
+begin
+  if who is null or p_id is null or p_load_id is null or coalesce(length(p_stop_key),0) not between 1 and 120 then return false;end if;
+  if not exists(select 1 from auth.users u where u.id=who and u.email_confirmed_at is not null
+    and not coalesce(u.is_anonymous,false) and u.deleted_at is null and coalesce(u.banned_until<=clock_timestamp(),true)) then return false;end if;
+  select r.* into item from rr_dispatch_private.broker_driver_requirements r
+    join public.rr_lease_loads l on l.id=r.load_id and l.operator_id=r.operator_id
+    join public.rr_lease_operators o on o.id=r.operator_id and o.carrier_user_id=r.owner_id and o.driver_user_id=r.driver_id
+    where r.id=p_id and r.load_id=p_load_id and r.stop_key=p_stop_key and r.driver_id=who
+      and r.mail_status<>'cancelled' and l.cancelled_at is null and l.load_type='FREIGHT'
+      and l.status in ('assigned','picked_up') and o.company_archived_at is null
+      and exists(select 1 from rr_lease_private.route_stops(l) s where s->>'kind'=r.phase and s->>'key'=r.stop_key)
+    for update of r;
+  if not found then return false;end if;
+  if item.driver_confirmed_at is not null then return true;end if;
+  update rr_dispatch_private.broker_driver_requirements set driver_confirmed_at=clock_timestamp() where id=item.id;
+  if (select count(*) from rr_dispatch_private.broker_requirement_memory where owner_id=item.owner_id)<4096 then
+    insert into rr_dispatch_private.broker_requirement_memory(owner_id,pattern_key,category)
+      select item.owner_id,item.source_pattern_key,item.source_category
+      where exists(select 1 from rr_dispatch_private.broker_operational_review a
+        cross join lateral jsonb_array_elements(a.items) i
+        where a.owner_id=item.owner_id and a.load_id=item.load_id and a.message_id=item.message_id
+          and a.analyzed_at is not null and i->>'key'=item.source_pattern_key and i->>'category'=item.source_category
+          and rr_dispatch_private.broker_driver_action(a.sender,i->>'category',i->>'quote')=jsonb_build_object('phase',item.phase,'action',item.action_text))
+      on conflict(owner_id,pattern_key) do nothing;
+  end if;
+  return true;
+end $fn$;
+
+create function public.rr_broker_driver_requirement_confirm(p_id uuid,p_load_id uuid,p_stop_key text)
+returns boolean language sql security invoker set search_path='' as $fn$ select rr_dispatch_private.broker_driver_confirm(p_id,p_load_id,p_stop_key) $fn$;
+revoke all on function rr_dispatch_private.broker_driver_confirm(uuid,uuid,text),public.rr_broker_driver_requirement_confirm(uuid,uuid,text) from public,anon,authenticated,service_role;
+grant execute on function rr_dispatch_private.broker_driver_confirm(uuid,uuid,text),public.rr_broker_driver_requirement_confirm(uuid,uuid,text) to authenticated;
 
 create function public.rr_company_broker_driver_auto_set(p_enabled boolean) returns boolean language sql security invoker set search_path='' as $fn$ select rr_dispatch_private.broker_driver_auto_set(p_enabled) $fn$;
 create function public.rr_company_broker_driver_auto_status() returns jsonb language sql security invoker set search_path='' as $fn$ select rr_dispatch_private.broker_driver_auto_status() $fn$;

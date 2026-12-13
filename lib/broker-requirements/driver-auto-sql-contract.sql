@@ -43,13 +43,27 @@ select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000003'
 set local role authenticated;
 do $$begin
   if jsonb_array_length(public.rr_broker_driver_requirements_for_load('00000000-0000-4000-8000-000000000030'))<>1 then raise exception 'Assigned driver cannot see requirement';end if;
+  if public.rr_broker_driver_requirements_for_load('00000000-0000-4000-8000-000000000030')->0->>'stopKey'<>'pickup-1' then raise exception 'Wrong exact stop';end if;
 end $$;
 reset role;
+select set_config('rr.test.requirement_id',(select id::text from rr_dispatch_private.broker_driver_requirements limit 1),true);
+set local role authenticated;
+do $$declare rid uuid:=current_setting('rr.test.requirement_id')::uuid; lid uuid:='00000000-0000-4000-8000-000000000030';begin
+  if public.rr_broker_driver_requirement_confirm(rid,lid,'wrong-stop') then raise exception 'Wrong stop accepted';end if;
+  if not public.rr_broker_driver_requirement_confirm(rid,lid,'pickup-1') then raise exception 'Driver confirmation failed';end if;
+  if not public.rr_broker_driver_requirement_confirm(rid,lid,'pickup-1') then raise exception 'Idempotent confirmation failed';end if;
+end $$;
+reset role;
+do $$begin
+  if (select count(*) from rr_dispatch_private.broker_requirement_memory where owner_id='00000000-0000-4000-8000-000000000001' and pattern_key=repeat('a',64) and category='count_check')<>1 then raise exception 'Verified pattern not learned once';end if;
+  if exists(select 1 from rr_lease_private.driver_stop_completions) then raise exception 'Confirmation completed actual stop';end if;
+end $$;
 select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000002',true);
 set local role authenticated;
 do $$begin
   if jsonb_array_length(public.rr_broker_driver_requirements_for_load('00000000-0000-4000-8000-000000000030'))<>0 then raise exception 'Other office can see requirement';end if;
   if public.rr_company_broker_driver_auto_set(true) is not false then raise exception 'Other office enabled automation';end if;
+  if public.rr_broker_driver_requirement_confirm(current_setting('rr.test.requirement_id')::uuid,'00000000-0000-4000-8000-000000000030','pickup-1') then raise exception 'Other office confirmed driver task';end if;
 end $$;
 reset role;
 select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000001',true);
