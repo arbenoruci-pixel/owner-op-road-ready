@@ -32,7 +32,7 @@ export async function handleBrokerWatch(req,deps){
   if(req.method!=='POST')return reply({error:'Method not allowed'},405);
   if(deps.getEnv('SUPABASE_URL')?.replace(/\/$/,'')!==project||!deps.getEnv('SUPABASE_SERVICE_ROLE_KEY'))return reply({error:'Broker Watch unavailable'},503);
   let input;
-  try{input=JSON.parse(new TextDecoder().decode(await boundedBytes(req.body,4096)));}catch{return reply({error:'Invalid request'},400);}
+  try{input=JSON.parse(new TextDecoder().decode(await boundedBytes(req.body,14000)));}catch{return reply({error:'Invalid request'},400);}
   const call=(name,args)=>rpc(name,args,deps);
   let lease;
   try{
@@ -73,7 +73,7 @@ export async function handleBrokerWatch(req,deps){
           if(!cache.has(key))cache.set(key,await adapter.thread(choice.messageId,ctx.loadNumber,ctx.brokerEmail,choice.key));
           settings[event]={mode:'thread',thread:cache.get(key)};
         }
-        const saved=await call('rr_broker_mail_routes_save',{p_actor:user.id,p_load_id:input.loadId,p_broker:ctx.brokerEmail,
+        const saved=await call('rr_broker_mail_routes_save',{p_actor:user.id,p_load_id:input.loadId,p_broker:ctx.brokerEmail,p_number:ctx.loadNumber,
           p_expected:input.expected??null,p_settings:settings});
         return saved?reply({saved:true,revision:saved}):reply({error:'Load or routing changed. Reopen and review.'},409);
       }

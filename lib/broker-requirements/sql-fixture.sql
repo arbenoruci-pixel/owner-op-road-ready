@@ -45,3 +45,5 @@ insert into public.rr_lease_operators(id,carrier_user_id,driver_name) values
  ('00000000-0000-4000-8000-000000000020','00000000-0000-4000-8000-000000000001','Test Driver');
 insert into public.rr_lease_loads(id,operator_id,load_number,load_type,status,steps,broker_rules) values
  ('00000000-0000-4000-8000-000000000030','00000000-0000-4000-8000-000000000020','123456','FREIGHT','assigned','[]','{"brokerEmail":"dispatch@broker.example"}');
+
+create function rr_lease_private.pickup_bol_recipient(l public.rr_lease_loads) returns text language sql immutable as $$select lower(l.broker_rules->>'brokerEmail')$$;

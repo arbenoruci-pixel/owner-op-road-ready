@@ -11,6 +11,10 @@ on:
       - 'supabase/migrations/*broker_watch.sql'
       - 'supabase/functions/rr-broker-watch/**'
       - 'supabase/functions/_shared/broker-mail-match.js'
+      - 'supabase/functions/_shared/broker-thread.js'
+      - 'supabase/functions/_shared/broker-identity.js'
+      - 'supabase/migrations/*broker_mail_routes.sql'
+      - 'app/operator/BrokerMailRouting.jsx'
       - 'app/operator/BrokerWatch.jsx'
       - '.github/workflows/broker-requirements.yml'
   push:
@@ -59,3 +63,5 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213010000_broker_requirement_memory.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213011500_broker_watch.sql
           psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/sql-contract.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213013000_broker_mail_routes.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/thread-sql-contract.sql
