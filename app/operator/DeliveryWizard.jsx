@@ -18,6 +18,7 @@ import {DocumentCard,FileGallery,FileSources} from './WizardDocuments.jsx';
 import PodDeliveryOutcomes from './PodDeliveryOutcomes.jsx';
 import StopWizardSteps from './StopWizardSteps.jsx';
 import StopDocumentCheck from './StopDocumentCheck.jsx';
+import DeliveryLumper,{useDeliveryLumper} from './DeliveryLumper.jsx';
 import {deriveStopWorkflow} from './stopWorkflow.js';
 import ui from './pickupWizard.module.css';
 import filesUI from './pickupWizardFiles.module.css';
@@ -44,6 +45,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const [immediate,setImmediate]=useState({});
   const progress={...immediate.terminalProgress,...Object.fromEntries(Object.entries(stop.terminalProgress||{}).filter(([,value])=>value))};
   const done=!!(stop.doneAt || immediate.doneAt);
+  const lumper=useDeliveryLumper(client,load,stop,done);
   const [summary,setSummary]=useState(!!stop.doneAt);
   const [step,setStep]=useState(stop.doneAt?4:stop.terminalProgress?.handledAt?2:1);
   const originals=(stop.pods||[]).filter(doc=>doc.original===true && !doc.rejected);
@@ -93,14 +95,14 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const tooLarge=!!packet.issue;
   const recipient=brokerEmail(load);
   const reviewKey=deliveryReviewKey(recipient,selected.length?selected:chosen);
-  const blocked=!!(busy || checkingDocument || uploading || staging || failed.length || Scanner || preview || restoring);
+  const blocked=!!(busy || checkingDocument || uploading || staging || failed.length || Scanner || preview || restoring || lumper.preparing);
   const accepted=status==='accepted';
   const queued=status==='queued';
   const acknowledged=accepted || status==='manual';
   const mailSaved=acknowledged || queued;
   const mailLocked=!!reviewedIds || ['unknown','review','preparing','sending','accepted','manual','queued'].includes(status);
   const needsClearance=!!stop.terminalRules?.awaitBrokerOk && !progress.brokerOkAt && !done;
-  refreshBlocked.current=!!(busy || checkingDocument || uploading || staging || Scanner || preview || restoring || confirm);
+  refreshBlocked.current=!!(busy || checkingDocument || uploading || staging || Scanner || preview || restoring || confirm || lumper.preparing);
   const refresh=useCallback((notifyParent=true)=>{
     if(refreshBlocked.current || lock.current || (typeof document!=='undefined' && document.visibilityState==='hidden')){
       pendingRefresh.current=true;return;
@@ -230,6 +232,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   }
   async function finish(emailAccepted=accepted,needsOfficeFollowup=false,mailRequestId=null){
     await verifyRecoveryComplete();
+    await lumper.persist();
     const pendingMail=queuedStopMail(client,load.id,stop.key,'delivery');
     const dependency=mailRequestId||(!needsOfficeFollowup&&pendingMail?.status==='queued'?pendingMail.requestId:null);
     if(!done)await record('complete',dependency?[dependency]:[]);
@@ -243,10 +246,11 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   // strand a newly filed POD on the final step.
   async function sendAndFinish(){
     const packetNow=oneTapDeliverySelection(docs,excluded,knownAccepted,manuallySent);
-    if((!progress.handledAt&&!done) || !packetNow.chosen.length || scanDraftCount || fileState!=='ready' || !recipient || deliveryPacket(packetNow.pending).issue)return;
+    if((!progress.handledAt&&!done) || !packetNow.chosen.length || scanDraftCount || fileState!=='ready' || !recipient || deliveryPacket(packetNow.pending).issue || !lumper.ready)return;
     if(emailWaived){await act('Finishing delivery…',()=>finish(false));return;}
     await act('Sending POD & finishing delivery…',async()=>{
       await verifyRecoveryComplete();
+      await lumper.persist();
       setStep(4);
       ++statusVersion.current;
       const existing=queuedStopMail(client,load.id,stop.key,'delivery');
@@ -290,7 +294,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   }
   async function finishDocuments(){
     if(blocked || (!progress.handledAt&&!done) || scanDraftCount ||
-       fileState!=='ready' || !oneTap.chosen.length)return;
+       fileState!=='ready' || !oneTap.chosen.length || !lumper.ready)return;
     if((needsClearance && (mailSaved||emailWaived)) || !recipient || oneTapPacket.issue){
       go(4);return;
     }
@@ -475,10 +479,11 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   </>;
 
   return <section id={'rr-delivery-pod-'+load.id+'-'+stop.key} className={ui.wizard} data-delivery-wizard={step} data-simple-stop="true"
-    data-operator-update-pending={blocked || !!confirm || undefined} aria-label={label+' paperwork'} ref={root} tabIndex={-1}>
+    data-operator-update-pending={blocked || !!confirm || lumper.dirty || undefined} aria-label={label+' paperwork'} ref={root} tabIndex={-1}>
     {summary ? <>
       <strong className={!done||queued?ui.hint:ui.done}>{queued?'Delivery saved · Email pending':!done?'Delivery saved · Completion pending':'✓ Delivery complete'}</strong>
       <small>{docs.length} POD files saved</small>
+      {lumper.saved&&<DeliveryLumper model={lumper} disabled/>}
       <small role="status">{messages[status]}</small>
       {fileState==='ready' && (!docs.length || !mailSaved || outsideReview.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}
       <button type="button" className={ui.secondary} onClick={()=>go(2)}>Review delivery files &amp; email</button>
@@ -538,10 +543,11 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
         </div>
         {mailLocked && <small className={ui.hint}>These files belong to an existing email submission. Keep this selection while checking its status.</small>}
         {!chosen.length && !uploading && <small className={ui.hint}>Signed POD required.</small>}
+        <DeliveryLumper model={lumper} disabled={blocked}/>
         <small className={ui.simpleNote}>{recipient?'To: '+recipient:'Broker email missing · Ask dispatch'}</small>
         {oneTapPacket.groups.length>1&&<small>{oneTap.chosen.length} selected files · {oneTapPacket.groups.length} emails</small>}
         {oneTapPacket.issue&&<small className={ui.hint}>{oneTapPacket.issue}</small>}
-        <div className={ui.actions}>{primary('Finish',finishDocuments,!!scanDraftCount||!oneTap.chosen.length||fileState!=='ready'||(!progress.handledAt&&!done))}</div>
+        <div className={ui.actions}>{primary('Finish',finishDocuments,!!scanDraftCount||!oneTap.chosen.length||fileState!=='ready'||(!progress.handledAt&&!done)||!lumper.ready)}</div>
       </>}
       {step===3 && <>
         <h4>Review delivery</h4><p>Check every signed page and the broker address. This step does not send email.</p>
@@ -552,21 +558,22 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       </>}
       {step===4 && <>
         <h4>Delivery email</h4>
+        <DeliveryLumper model={lumper} disabled={blocked}/>
         <strong>{oneTap.chosen.length} saved POD {oneTap.chosen.length===1?'file':'files'} · {recipient || 'Broker email missing'}</strong>
         {needsClearance && (mailSaved || emailWaived) ? <>
           <p>Broker clearance is required before leaving this stop.</p>
           {confirm==='clearance' ? <div className={ui.actions}>
-            {primary('Yes, broker approved',()=>act('Finishing delivery…',async()=>{await record('broker_ok');await finish();}),!!scanDraftCount || fileState!=='ready' || !oneTap.chosen.length)}
+            {primary('Yes, broker approved',()=>act('Finishing delivery…',async()=>{await lumper.persist();await record('broker_ok');await finish();}),!!scanDraftCount || fileState!=='ready' || !oneTap.chosen.length || !lumper.ready)}
             </div>
             : primary('Broker gave OK',()=>setConfirm('clearance'))}
         </> : confirm==='skip' ? <>
           <p>Finish without sending another email? The signed POD remains saved for dispatch.</p>
           {primary('Yes, finish without email',()=>act('Finishing delivery…',async()=>{
-            await verifyRecoveryComplete();setEmailWaived(true);setConfirm('');
+            await verifyRecoveryComplete();await lumper.persist();setEmailWaived(true);setConfirm('');
             if(!needsClearance)await finish(false,true);
-          }),!!scanDraftCount || fileState!=='ready' || !oneTap.chosen.length)}
+          }),!!scanDraftCount || fileState!=='ready' || !oneTap.chosen.length || !lumper.ready)}
         </> : primary('Finish',sendAndFinish,
-          !!scanDraftCount || fileState!=='ready' || !oneTap.chosen.length || !recipient || !!oneTapPacket.issue)}
+          !!scanDraftCount || fileState!=='ready' || !oneTap.chosen.length || !recipient || !!oneTapPacket.issue || !lumper.ready)}
         <details className={filesUI.files}>
           <summary>Details or fix a problem</summary>
           <small role="status">{emailWaived?'Finish without email confirmed.':messages[status] || 'The POD is saved.'}</small>
