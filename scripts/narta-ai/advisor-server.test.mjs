@@ -25,7 +25,7 @@ function fixture({ownerStatus=200,rows=[row],budget=true,quota=true,output=advic
  return {handler:createNartaAdvisorHandler({env,fetcher}),calls};
 }
 test('only current owner-visible source can request advice; no arbitrary text or sending',async()=>{
- const f=fixture({rows:[row,{...row,messageId:'related',memoId:'b'.repeat(64),quote:'Please confirm check-in.'},{...row,loadId:'00000000-0000-4000-8000-000000000009',quote:'UNRELATED_PRIVATE_LOAD'},{...row,operatorId:'different-driver',quote:'UNRELATED_DRIVER'}]});
+ const f=fixture({rows:[row,{...row,messageId:'related',memoId:'b'.repeat(64),quote:'Please confirm check-in.'},{...row,loadId:'00000000-0000-4000-8000-000000000009',quote:'UNRELATED_PRIVATE_LOAD'},{...row,operatorId:'different-driver',memoId:'c'.repeat(64),messageId:'other-driver',quote:'UNRELATED_DRIVER'}]});
  const res=await f.handler(req());assert.equal(res.status,200);assert.deepEqual((await res.json()).advice,advice);
  const model=f.calls.find(x=>x.url===OPENAI_ENDPOINT);
  assert.ok(model);assert.equal(model.body.store,false);
@@ -38,6 +38,7 @@ test('unauthorized, archived, stale and quota-limited selections make no model c
  for(const [options,input,auth,expected] of [
   [{},selection,false,401],[{ownerStatus:403},selection,true,403],
   [{rows:[{...row,archived:true}]},selection,true,409],
+  [{rows:[row,{...row,operatorId:'different-driver'}]},selection,true,409],
   [{rows:[{...row,messageId:'newer'}]},selection,true,409],
   [{quota:false},selection,true,429],[{budget:false},selection,true,429]
  ]){
