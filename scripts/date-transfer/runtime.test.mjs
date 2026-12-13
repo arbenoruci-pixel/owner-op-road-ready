@@ -4,7 +4,16 @@ import {getHomeTerminalTimeZone} from '../../source/src/core/time/homeTerminalTi
 import {rawCoverageIssues} from '../../source/src/core/compliance/rawRodsChecks.js';
 const read=f=>fs.readFileSync(f,'utf8');
 assert.equal(read('source/src/modules/backup/BackupLogsScreen.jsx').split('<TransferPanel').length-1,1);
-assert(read('source/src/app/App.jsx').includes('onApplyTransfer={next => setState(next)}'));
+// This regression runs during the Date Transfer installer and again on the
+// final build. The later terminal-zone installer deliberately resolves the
+// driver's existing clock choice when restoring a package.
+const appSource=read('source/src/app/App.jsx');
+const hasDriverZone=appSource.includes("import {chooseDriverZone, resolveDriverZone} from '../core/time/driverZone.js';");
+const expectedTransfer=hasDriverZone
+  ? 'onApplyTransfer={next => setState(resolveDriverZone(next))}'
+  : 'onApplyTransfer={next => setState(next)}';
+assert.equal(appSource.split('onApplyTransfer={').length-1,1,'One transfer callback');
+assert(appSource.includes(expectedTransfer),'Transfer must use the correct callback for the installed clock stage');
 assert.equal(getHomeTerminalTimeZone({}),'America/Chicago');assert.equal(getHomeTerminalTimeZone({homeTerminalTimeZone:'America/New_York'}),'America/New_York');
 // DST and midnight assertions use Intl directly and the app's terminal helpers.
 for(const [utc,expected]of [['2026-10-05T04:59:00Z','10/04/2026'],['2026-10-05T05:00:00Z','10/05/2026']])assert.equal(new Intl.DateTimeFormat('en-US',{timeZone:getHomeTerminalTimeZone({}),year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(utc)),expected);

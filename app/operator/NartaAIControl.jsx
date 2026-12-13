@@ -17,7 +17,7 @@ export default function NartaAIControl({client}){
   }
   async function save(enabled){
     const cents=Math.round(Number(budget)*100);
-    if(lock.current||!status?.provisioned||!Number.isSafeInteger(cents)||cents<100||cents>10000)return;
+    if(lock.current||!status?.provisioned||!Number.isSafeInteger(cents)||cents<100||cents>5000)return;
     lock.current=true;setBusy(true);setError('');
     try{
       const {data,error}=await client.rpc('rr_company_ai_control_set',{p_enabled:enabled,p_budget_cents:cents});
@@ -38,7 +38,7 @@ export default function NartaAIControl({client}){
       <p><small>This panel controls the new direct OpenAI path. Legacy gateway configuration and actual OpenAI credit balance are separate. No automatic reload.</small></p>
       <dl><dt>Verified usage estimate</dt><dd>{dollars(status.estimatedUsedMicros)}</dd><dt>Reserved / unresolved</dt><dd>{dollars(status.heldMicros)}</dd><dt>Remaining application budget</dt><dd>{dollars(remaining)}</dd><dt>Requests reserved</dt><dd>{status.calls}</dd><dt>Daily usage and reservations</dt><dd>{dollars(status.dailyMicros)} / $5</dd></dl>
       {status.cycleStart&&<p>Budget cycle: {status.cycleStart} to {status.cycleEnd} (Chicago)</p>}
-      <label>Cycle budget (USD)<input type="number" min="1" max="100" step="1" value={budget} disabled={busy||!status.provisioned} onChange={e=>setBudget(e.target.value)}/></label>
+      <label>Cycle budget (USD, maximum $50)<input type="number" min="1" max="50" step="1" value={budget} disabled={busy||!status.provisioned} onChange={e=>setBudget(e.target.value)}/></label>
       <button type="button" disabled={busy||!status.provisioned} onClick={()=>save(status.enabled)}>Save budget</button>
       {status.enabled?<button type="button" disabled={busy} onClick={()=>{setBudget(String(status.budgetCents/100));void pauseDirect();}}>Pause direct AI</button>:<button type="button" disabled={busy||!status.provisioned} onClick={()=>save(true)}>Enable direct AI</button>}
       <p><strong>Company learning</strong></p>
