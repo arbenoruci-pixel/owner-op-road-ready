@@ -3,7 +3,7 @@
 const tidy=s=>String(s??'').replace(/\s+/g,' ').trim();
 const patterns=[
  ['pickup_ref',/\b(?:pu|p\/u|pick[ -]?up)\s*(?:#|number\b|no\.?)\s*[:#]?\s*[a-z0-9][a-z0-9-]{2,}\b/i],
- ['count_check',/\b(?:pictures?|photos?|images?)\b.{0,150}\b(?:boxes|cases|cartons|produce|product|cargo|pallets)\b|\b(?:boxes|cases|cartons|produce|product|cargo|pallets)\b.{0,120}\b(?:pictures?|photos?|images?)\b/i],
+ ['count_check',/\b(?:pics?|pictures?|photos?|images?)\b.{0,150}\b(?:boxes|cases|cartons|produce|product|cargo|pallets)\b|\b(?:boxes|cases|cartons|produce|product|cargo|pallets)\b.{0,120}\b(?:pics?|pictures?|photos?|images?)\b/i],
  ['delivery',/\b(?:check[ -]?out|dock[ -]?out)\s+time\b/i],
  ['pod',/\b(?:clean\s+(?:bills|paperwork)|signed\s+(?:bills|delivery receipt)|proof of delivery|PODs?)\b/i],
  ['lumper',/\b(?:lumper|unloading fee|unloading receipt)\b/i],
@@ -32,6 +32,7 @@ async function hash(value){
 export const patternKey=(scope,quote)=>hash(JSON.stringify(['broker-rule-v1',scope,template(quote)]));
 export const digestPayload=value=>hash(value);
 const action=/\b(?:please|must|required|need(?:s|ed)?|send|submit|provide|confirm|ensure|remember|before|within|do not|missing|deadline|mandatory|notify|report|attach|upload|verify|due|message)\b/i;
+const notificationNoise=/^(?:latest message from\s*(?:ai|driver\s*via\s*sms|team member)|if you do not want to receive these emails, please update your notification settings from settings\s*>\s*profile)[.!]?\s*$/i;
 const boiler=/^(?:hello[,!]?|good (?:morning|evening|afternoon)[,!]?|thank(?:s| you)(?: very much)?[.!]?|view conversation|open in chain|recent conversation|showing latest \d+ messages|new message from|latest message from|you received this email|unsubscribe|click here|contact support)\b/i;
 export function extractOperationalQuotes(body){
   const raw=String(body??'').replace(/\r\n?/g,'\n').slice(0,24000);
@@ -41,7 +42,7 @@ export function extractOperationalQuotes(body){
   const pieces=current.replace(/\b\d{1,2}:\d{2}\s*(?:AM|PM)\s*(?:[ECMP][SD]T)\b/gi,'\n')
     .split(/\n\s*\n|\n|(?<=[.!?])\s+(?=[A-Z][a-z])/)
     .map(x=>tidy(x.replace(/^(?:[|>*# -]+|\d+[.)]\s*)+/,'')))
-    .filter(x=>x.length>=4&&x.length<=500&&!boiler.test(x)&&!/^https?:\/\//i.test(x));
+    .filter(x=>x.length>=4&&x.length<=500&&!boiler.test(x)&&!notificationNoise.test(x)&&!/^https?:\/\//i.test(x));
   const rows=[],seen=new Set();
   for(const quote of pieces){
     const category=patterns.find(([,rx])=>rx.test(quote))?.[0]||'';
