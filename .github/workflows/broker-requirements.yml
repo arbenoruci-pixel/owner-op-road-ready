@@ -1,0 +1,86 @@
+name: Broker requirements local-first tests
+on:
+  pull_request:
+    paths:
+      - 'lib/broker-requirements/**'
+      - 'lib/email-import/**'
+      - 'app/operator/BrokerRequirementsReview.jsx'
+      - 'app/operator/CompanyRateImport.jsx'
+      - 'app/operator/CompanyDirectory.jsx'
+      - 'supabase/migrations/*broker_requirement_memory.sql'
+      - 'supabase/migrations/*broker_watch.sql'
+      - 'supabase/functions/rr-broker-watch/**'
+      - 'supabase/functions/_shared/broker-mail-match.js'
+      - 'supabase/functions/_shared/broker-thread.js'
+      - 'supabase/functions/_shared/broker-identity.js'
+      - 'supabase/migrations/*broker_mail_routes.sql'
+      - 'supabase/functions/_shared/broker-thread-route.js'
+      - 'supabase/functions/_shared/broker-watch-access.js'
+      - 'supabase/functions/_shared/rate-mail-intake.js'
+      - 'supabase/migrations/*rate_mail_inbox.sql'
+      - 'app/operator/RateMailInbox.jsx'
+      - 'app/operator/BrokerMailRouting.jsx'
+      - 'app/operator/BrokerWatch.jsx'
+      - 'app/operator/DriverBrokerRequirements.jsx'
+      - 'supabase/functions/_shared/broker-driver-auto.js'
+      - 'supabase/migrations/*broker_driver_auto.sql'
+      - 'supabase/functions/_shared/broker-operational*.js'
+      - 'supabase/migrations/*broker_operational_review.sql'
+      - 'app/api/broker-watch-ai/**'
+      - '.github/workflows/broker-requirements.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'lib/broker-requirements/**'
+      - '.github/workflows/broker-requirements.yml'
+permissions:
+  contents: read
+jobs:
+  local-first:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test lib/broker-requirements/*.test.mjs
+
+  sql-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic-test
+          POSTGRES_DB: broker_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d broker_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test
+      PGDATABASE: broker_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check migrations and permission boundaries against disposable PostgreSQL
+        run: |
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/sql-fixture.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213010000_broker_requirement_memory.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213011500_broker_watch.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/sql-contract.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213013000_broker_mail_routes.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/thread-sql-contract.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213014500_automatic_broker_mail_routes.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/auto-thread-sql-contract.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213022000_rate_mail_inbox.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/rate-mail-sql-contract.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213143000_broker_operational_review.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/operational-sql-contract.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213150000_broker_driver_auto.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/driver-auto-sql-contract.sql

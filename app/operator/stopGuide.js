@@ -34,6 +34,7 @@ function sentences(value) {
 function instructionScope(step, stop) {
   const title = text(step.title);
   const kind = text(step.kind || step.type || title.split(/[·|]/)[0]);
+  if (step.brokerRequirementReview || step.brokerRequirement?.actor==='dispatch') return null;
   if (/^broker contact$/i.test(title) || step.brokerEmail || step.brokerPhone) return null;
   if (step.appliesTo && ['pickup', 'delivery'].includes(step.appliesTo) && step.appliesTo !== stop.kind) return null;
   if (stopTitle.test(kind)) return null; // The route RPC already selected this stop's note.

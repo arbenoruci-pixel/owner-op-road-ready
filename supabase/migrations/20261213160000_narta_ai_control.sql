@@ -49,11 +49,13 @@ create function rr_ai_private.reserve(p_token text,p_id uuid,p_actor uuid,p_modu
 returns boolean language plpgsql security definer set search_path='' as $fn$
 declare c rr_ai_private.control; d date; cycle_ date; held bigint; daily bigint; count_ bigint; cost_ bigint;
 begin
-  if coalesce(p_token,'')!~'^[0-9a-f]{64}$' or p_id is null or p_actor is null or p_calls is null or p_calls not between 1 and 2
+  if coalesce(p_token,'')!~'^[0-9a-f]{64}$' or p_id is null or (p_actor is null and p_module is distinct from 'broker_watch') or p_calls is null or p_calls not between 1 and 2
     or coalesce(p_module,'') not in ('reader_classify','reader_extract','reader_read','broker_watch','broker_review')
     or (p_module='reader_read' and p_calls<>2) or (p_module<>'reader_read' and p_calls<>1) then return false;end if;
   select * into c from rr_ai_private.control where singleton and enabled and token_hash=extensions.digest(p_token,'sha256') for update;
   if not found then return false;end if;
+  -- A server-only scheduled request reaches this point only after its one-use broker ticket.
+  p_actor:=coalesce(p_actor,c.owner_id);
   if not exists(select 1 from auth.users u where u.id=p_actor and u.email_confirmed_at is not null
       and not coalesce((to_jsonb(u)->>'is_anonymous')::boolean,false) and to_jsonb(u)->>'deleted_at' is null
       and coalesce((to_jsonb(u)->>'banned_until')::timestamptz<=clock_timestamp(),true)) then return false;end if;

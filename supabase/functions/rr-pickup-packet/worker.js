@@ -1,5 +1,6 @@
 import {portal, project, rpc} from '../_shared/operator-outlook.js';
 import {nartaSender,submitNartaMail} from '../_shared/domain-mail.js';
+import {automaticBrokerMail} from '../_shared/broker-thread-route.js';
 import {boundedBytes, originalMailAttachment} from '../_shared/original-mail-attachment.js';
 import {pickupPacketMessage, pickupOffice, pickupMailMaxBytes, pickupMailMaxFiles} from './message.js';
 
@@ -164,6 +165,9 @@ export async function handlePickupPacket(req,deps) {
   try {mail = await packet(job,input,deps);}
   catch {return record('retry','Check the selected pickup documents. This part was not sent.');}
   if (!mail) return record('retry',sizeHint);
+  try {mail=await automaticBrokerMail(call,mail,{loadId:input.loadId,jobId:job.jobId,event:'pickup_documents',
+    recipient:job.recipient,startedParts:job.sentParts||0},deps);}
+  catch {return record('retry','Review broker email routing in Company Control. This part was not sent.');}
   try {sender = await nartaSender(call);}
   catch {return record('retry','Narta domain sender is unavailable. This part was not sent.');}
   try {
