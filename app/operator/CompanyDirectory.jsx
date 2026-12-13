@@ -11,6 +11,10 @@ import {sourceKind} from './stopPresentation.js';
 import {companyLoadDraft,dispatchChanges,loadFieldsEdit,ruleFields,stopFields} from './companyLoadEdit.js';
 import CompanyTripProgress,{InvoiceButtonLabel} from './CompanyTripProgress.jsx';
 import CompanyBilling from './CompanyBilling.jsx';
+import BrokerRequirementsReview from './BrokerRequirementsReview.jsx';
+import BrokerMailRouting from './BrokerMailRouting.jsx';
+import {mergeRequirementSteps} from '../../lib/broker-requirements/core.js';
+import {brokerEmail} from './stopGuide.js';
 import PickupBol from './PickupBol.jsx';
 import PickupWizard from './PickupWizard.jsx';
 import DriverPay from './DriverPay.jsx';
@@ -212,6 +216,20 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
       {trip?.completed&&load.billing_channel==='FIRSTLINE_FACTORED'&&
         <CompanyBilling load={load} billing={billing} invoiceFiled={invoiceFiles.length>0} onSaved={updateBilling}/>}
       {notice&&<p role="status">{notice}</p>}
+      {viewerId===operator.carrier_user_id&&load.load_type==='FREIGHT'&&['assigned','picked_up'].includes(load.status)&&
+        <details className={css.card} open={target?.issue==='broker-email'||undefined}>
+          <summary>Broker email requirements · check for new instructions</summary>
+          <BrokerRequirementsReview key={load.id+':'+load.updated_at} client={c} loadNumber={load.load_number} brokerEmail={brokerEmail(load)}
+            onSave={async steps=>{
+              const merged=mergeRequirementSteps(load.steps,steps);
+              if(JSON.stringify(merged)!==JSON.stringify(load.steps))await rpc(c,'rr_company_edit_load',{p_operator_id:load.operator_id,p_load_id:load.id,p_version:load.updated_at,p_changes:{steps:merged}});
+              saved('Broker email requirements reviewed and saved. Check any changed appointment, pickup reference or temperature before dispatch.');
+            }}/>
+        </details>}
+      {viewerId===operator.carrier_user_id&&load.load_type==='FREIGHT'&&['assigned','picked_up','delivered'].includes(load.status)&&
+        <details className={css.card}><summary>Email routing · Broker only / Reply All</summary>
+          <BrokerMailRouting key={load.id+':'+load.updated_at} client={c} loadId={load.id}/>
+        </details>}
       {target?<><h4 {...(focus==='documents'?anchor:{})}>Load documents</h4>
         {docs.length?<div className={jump.attachments}>{docs.map(d=><DocumentButton key={d.id} doc={d} tile/>)}</div>:<p>No documents filed.</p>}</>:
         <p>{load.gross_cents!=null&&'Gross '+usd(load.gross_cents)+' · '}{stateName(load.billing_channel)}</p>}

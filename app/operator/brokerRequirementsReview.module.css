@@ -1,0 +1,12 @@
+.review{display:grid;gap:10px;min-width:0;padding:12px;border:1px solid var(--mail-line,var(--line,#d1d5db));border-radius:12px;background:var(--mail-field,var(--surface));overflow-wrap:anywhere}
+.review header,.review label{display:grid;gap:4px}
+.review p,.review small{font-size:13px;line-height:1.45;margin:0}
+.review small{color:var(--mail-muted,var(--muted))}
+.review button,.review select,.review textarea{font:inherit;min-height:44px;max-width:100%;min-width:0;border:1px solid var(--mail-line,var(--line,#d1d5db));border-radius:9px;padding:8px;color:var(--mail-text,var(--fg));background:var(--mail-bg,var(--bg))}
+.review button:disabled{opacity:.5}.review textarea{width:100%;resize:vertical}.review select{width:100%}.review summary{cursor:pointer}
+.review pre{white-space:pre-wrap;overflow:auto;max-height:260px;font:13px/1.45 system-ui;margin:8px 0}
+.actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
+.source,.clause{display:grid;gap:6px;padding:10px;border-top:1px solid var(--mail-line,var(--line,#d1d5db))}
+.review .confirm{display:flex;align-items:flex-start;gap:9px;font-size:13px;font-weight:500}.confirm input{width:20px;height:20px;flex:none}
+.review .warning{color:var(--mail-gold,var(--fg));border-left:3px solid currentColor;padding-left:8px}
+.review button.primary{color:#fff;background:#1959bf;border:none;font-weight:650;width:100%;min-height:48px}

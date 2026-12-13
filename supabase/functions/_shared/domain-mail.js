@@ -1,5 +1,6 @@
 // RoadReady outbound mail: verified Narta domain via Resend.
 // Secret is fetched by the service-role RPC from Supabase Vault. Resend 200 = submitted, not delivered.
+import {validateThread} from './broker-thread.js';
 export const nartaFrom='docs@nartaexpress.com';
 export const nartaOffice='nartaexpress@hotmail.com';
 const endpoint='https://api.resend.com/emails';
@@ -19,17 +20,22 @@ export function nartaEnvelope(input){
  const source=typeof input==='string'?JSON.parse(input):input;
  const m=source?.message||source;
  if(!m||!Array.isArray(m.toRecipients)||m.toRecipients.length!==1)throw Error('invalid_message');
- const to=address(m.toRecipients[0]);
- const cc=Array.isArray(m.ccRecipients)?m.ccRecipients.map(address):[];
+ const direct=address(m.toRecipients[0]);
+ const thread=m.roadReadyBrokerThread===undefined?null:validateThread(m.roadReadyBrokerThread);
+ // Preserve the rate confirmation's verified assigned broker in every send.
+ const to=thread?[...new Set([direct,...thread.to])]:[direct];
+ const cc=[...(thread?.cc||[]),...(Array.isArray(m.ccRecipients)?m.ccRecipients.map(address):[])];
  const bcc=Array.isArray(m.bccRecipients)?m.bccRecipients.map(address):[];
  if(cc.length+bcc.length>8)throw Error('too_many_copies');
- const subject=m.subject,body=m.body;
+ const originalSubject=m.subject,subject=thread?thread.subject:originalSubject,body=m.body;
  // Sign-in and invitation links contain authentication secrets: never copy them
  // to the office mailbox or to any CC/BCC address.
- const privateAuth=subject==='Your RoadReady sign-in code'||subject==='Invitation to MyLoad Company Control';
+ const privateAuth=originalSubject==='Your RoadReady sign-in code'||originalSubject==='Invitation to MyLoad Company Control';
+ if(thread&&(privateAuth||direct===nartaOffice||!m.internetMessageHeaders?.some(h=>/^X-RoadReady-(?:Pickup|BOL|Delivery-Review|Arrival|Broker-Arrival)-Reference$/.test(h.name))))throw Error('invalid_thread_scope');
  if(privateAuth&&(cc.length>0||bcc.length>0||(m.attachments||[]).length>0))throw Error('private_auth_copies');
- const copies=privateAuth?[]:[...new Set([...cc,...(to===nartaOffice?[]:[nartaOffice])])].filter(a=>a!==to);
- const hidden=privateAuth?[]:[...new Set(bcc.filter(a=>a!==to&&a!==nartaOffice&&!copies.includes(a)))];
+ const copies=privateAuth?[]:[...new Set([...cc,...(to.includes(nartaOffice)?[]:[nartaOffice])])].filter(a=>!to.includes(a));
+ const hidden=privateAuth?[]:[...new Set(bcc.filter(a=>!to.includes(a)&&a!==nartaOffice&&!copies.includes(a)))];
+ if(to.length+copies.length+hidden.length>11)throw Error('too_many_recipients');
  if(typeof subject!=='string'||!subject.trim()||subject.length>250||/[\r\n\x00-\x1f]/.test(subject)||
     body?.contentType?.toLowerCase()!=='text'||typeof body.content!=='string'||body.content.length>48000)
    throw Error('invalid_content');
@@ -45,6 +51,7 @@ export function nartaEnvelope(input){
      safeHeaders[entry.name]=entry.value;
    }
  }
+ if(thread)safeHeaders={...safeHeaders,'In-Reply-To':thread.internetMessageId,References:thread.internetMessageId};
  const files=m.attachments||[];
  if(!Array.isArray(files)||files.length>30)throw Error('too_many_attachments');
  const paperwork=!!(safeHeaders?.['X-RoadReady-Pickup-Reference']||
@@ -61,7 +68,7 @@ export function nartaEnvelope(input){
    return {filename:f.name,content:f.contentBytes};
  });
  if(new Set(attachments.map(f=>f.filename)).size!==attachments.length)throw Error('duplicate_filename');
- return {from:'Narta Express LLC <'+nartaFrom+'>',to:[to],
+ return {from:'Narta Express LLC <'+nartaFrom+'>',to,
    ...(copies.length?{cc:copies}:{}),...(hidden.length?{bcc:hidden}:{}),reply_to:nartaOffice,subject,text:body.content,
    ...(attachments.length?{attachments}:{}),...(safeHeaders?{headers:safeHeaders}:{})};
 }

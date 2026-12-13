@@ -7,6 +7,9 @@ import {dispatchDraft,dispatchDrivers,sendRate,stopFromReading,terms,zones} from
 import {reviewWithLayout,reviewedLayout,confirmAssignment} from './companyRateLayouts.js';
 import {rateSuggestionsForForm} from './companyRateSuggestions.js';
 import s from './companyRateImport.module.css';
+import BrokerRequirementsReview from './BrokerRequirementsReview.jsx';
+import RateMailInbox from './RateMailInbox.jsx';
+import {mergeRequirementSteps} from '../../lib/broker-requirements/core.js';
 
 function Field({label,name,value,area=false,...props}){
   const Control=area?'textarea':'input';
@@ -106,11 +109,14 @@ function PageCheck({client,ownerId,file,pages,onWorking,onApply,disabled}){
   </div>;
 }
 
-export default function CompanyRateImport({client,operators,ownerId,done}){
+export default function CompanyRateImport({client,operators,ownerId,done,rateMailEnabled=false}){
   const [file,setFile]=useState(null),[data,setData]=useState(null),[preview,setPreview]=useState(false);
   const [sourceNames,setSourceNames]=useState([]);
+  const [mailFileId,setMailFileId]=useState(null);
   const [extra,setExtra]=useState([]),[driver,setDriver]=useState(''),[working,setWorking]=useState(false);
   const [contacts,setContacts]=useState({});
+  const [brokerIdentity,setBrokerIdentity]=useState({number:'',email:''});
+  const [brokerReview,setBrokerReview]=useState(null);
   const [receipt,setReceipt]=useState(null),[confirmed,setConfirmed]=useState(null);
   const [phase,setPhase]=useState(''),[error,setError]=useState('');
   const chooser=useRef(null),next=useRef(0),active=useRef(null),top=useRef(null);
@@ -123,10 +129,22 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
     setContacts(previous=>({...previous,[key]:{...previous[key],...patch}}));
   }
   useEffect(()=>()=>active.current?.abort(),[]);
+  function updateBrokerIdentity(number,email){
+    setBrokerIdentity(previous=>previous.number===number&&previous.email===email?previous:{number,email});
+    setBrokerReview(previous=>previous?.number===number&&previous?.email===email?previous:null);
+  }
+  function trackFormInput(e){
+    if(e.target.name)edited.current.add(e.target.name);
+    if(['loadNumber','brokerEmail'].includes(e.target.name)){
+      const form=e.target.form;
+      if(form)updateBrokerIdentity(String(form.elements.namedItem('loadNumber')?.value||'').trim(),String(form.elements.namedItem('brokerEmail')?.value||'').trim().toLowerCase());
+    }
+  }
   function reset(){
     active.current?.abort();active.current=null;
     edited.current.clear();
-    setFile(null);setData(null);setSourceNames([]);setError('');setPhase('');setWorking(false);setDriver('');
+    setBrokerIdentity({number:'',email:''});setBrokerReview(null);
+    setFile(null);setData(null);setSourceNames([]);setMailFileId(null);setError('');setPhase('');setWorking(false);setDriver('');
     setExtra([]);setContacts({});setPreview(false);setReceipt(null);setConfirmed(null);
   }
   function applySuggestions(suggestions,text){
@@ -143,12 +161,13 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
       if(name==='pickupPlace'||name==='deliveryPlace')updateContact(name.replace('Place',''),{place:value,arrivalNotifyEmail:''});
       count++;
     }
+    updateBrokerIdentity(String(form.elements.namedItem('loadNumber')?.value||'').trim(),String(form.elements.namedItem('brokerEmail')?.value||'').trim().toLowerCase());
     return count;
   }
   function makeStop(stop){return {...stop,key:'extra'+next.current++};}
-  async function open(inputs){
+  async function open(inputs,sourceId=null){
     if(!inputs?.length||active.current)return;
-    reset();
+    reset();setMailFileId(sourceId);
     const job=new AbortController(),{signal}=job;
     active.current=job;setPhase('reading');
     try{
@@ -158,6 +177,7 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
       const reading=await reviewWithLayout(client,pages,local,signal);
       signal.throwIfAborted();
       setData(reading);setExtra(reading.extraStops.map(makeStop));
+      updateBrokerIdentity(String(reading.loadNumber||'').trim(),String(reading.brokerEmail||'').trim().toLowerCase());
     }catch(e){
       if(!signal.aborted){setFile(null);setError(e.message||'Could not open this PDF.');}
     }finally{if(!signal.aborted){active.current=null;setPhase('');}}
@@ -171,6 +191,9 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
       if(!saved){
         const values=new FormData(form);
         const draft=dispatchDraft(values,operators,ownerId,extra);
+        const number=String(values.get('loadNumber')||'').trim(),email=String(values.get('brokerEmail')||'').trim().toLowerCase();
+        if(!brokerReview||brokerReview.number!==number||brokerReview.email!==email)throw Error('Review the broker email requirements for this load before assigning.');
+        draft.fields.steps=mergeRequirementSteps(draft.fields.steps,brokerReview.steps);
         const layout=reviewedLayout(data,values,extra);
         setPhase('assigning');
         saved={...await sendRate(client,draft,file,signal),layout};
@@ -179,7 +202,16 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
       setPhase('verifying');
       const result=await confirmAssignment(client,saved,signal);
       signal.throwIfAborted();
-      setConfirmed({...result,documentCount:sourceNames.length});setData(null);setFile(null);setReceipt(null);setPreview(false);
+      // Assignment and original verification are authoritative. A queue filing
+      // failure cannot trigger a duplicate assignment; the checksum check
+      // reconciles this message the next time it is opened.
+      let mailFiled=null;
+      if(mailFileId){
+        try{const result=await client.rpc('rr_company_rate_mail_mark_filed',{p_id:mailFileId,p_document_id:saved.documentId}).abortSignal(signal);
+          mailFiled=!result.error&&result.data===true;}catch{mailFiled=false;}
+      }
+      signal.throwIfAborted();
+      setConfirmed({...result,documentCount:sourceNames.length,mailFiled});setData(null);setFile(null);setReceipt(null);setPreview(false);setMailFileId(null);
       top.current?.scrollIntoView({block:'nearest'});
     }catch(e){
       if(!signal.aborted)setError(saved?'Assignment received. Check again to verify the load and PDF without sending twice.':e.message||'Check the driver’s loads before trying again.');
@@ -194,7 +226,9 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
     {confirmed&&<div role="status" className={s.success}>Load #{confirmed.loadNumber} assigned to {confirmed.driverName}. {confirmed.documentCount>1?'PDF packet verified.':'Original PDF verified.'}
       {confirmed.learned===true&&' Company layout saved.'}
       {confirmed.learned===false&&' The layout could not be saved. No need to assign again.'}
+      {confirmed.mailFiled===false&&' The email queue will reconcile the original checksum on reopening. Do not assign again.'}
     </div>}
+    {!pending&&rateMailEnabled&&<RateMailInbox client={client} onOpen={(original,id)=>open([original],id)}/>}
     {!pending&&<button type="button" className={s.launch} onClick={()=>chooser.current?.click()}>
       <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M4 16v4h16v-4M12 15V3m-5 5 5-5 5 5"/></svg>
@@ -211,8 +245,7 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
         {!!data.layoutFields?.length&&<p role="status">Company layout matched. MyLoad filled {data.layoutFields.length} more {data.layoutFields.length===1?'field':'fields'} from this PDF.</p>}
         <p>Compare the details with the original. Check each stop, rate and appointment before assigning.</p>
         {data.identifiedRate&&<PageCheck key={ownerId} ownerId={ownerId} client={client} file={file} pages={data.pageText} onWorking={setWorking} onApply={applySuggestions} disabled={!!phase}/>}
-        <form ref={formRef} onSubmit={e=>e.preventDefault()} onInput={e=>{if(e.target.name)edited.current.add(e.target.name);}}
-          onChange={e=>{if(e.target.name)edited.current.add(e.target.name);}}>
+        <form ref={formRef} onSubmit={e=>e.preventDefault()} onInput={trackFormInput} onChange={trackFormInput}>
           <fieldset disabled={!!phase}>
             <div className={s.block}>
               <strong>Load details</strong>
@@ -246,13 +279,15 @@ export default function CompanyRateImport({client,operators,ownerId,done}){
                 </div>)}
               </details>
             </div>
+            <BrokerRequirementsReview key={brokerIdentity.number+'|'+brokerIdentity.email} client={client}
+              loadNumber={brokerIdentity.number} brokerEmail={brokerIdentity.email} onReview={setBrokerReview}/>
             <label>Assign to<select name="operatorId" required value={driver} onChange={e=>setDriver(e.target.value)}>
               <option value="">Choose a driver</option>
               {drivers.map(d=><option key={d.id} value={d.id}>{[d.driver_name,d.company_name].filter(Boolean).join(' · ')}</option>)}
             </select></label>
             {!!data.layoutIndex&&!extra.length&&<p>After assignment, MyLoad remembers matching labels and positions for your company. Each new load is read from its own PDF.</p>}
             <p>{drivers.length?(sourceNames.length>1?'The selected driver will receive the load details and both documents in one PDF packet.':'The selected driver will receive the load details and original PDF.'):'No active drivers are linked to this company.'}</p>
-            <button type="button" className={s.primary} disabled={!driver||working||!!phase}
+            <button type="button" className={s.primary} disabled={!driver||working||!!phase||!brokerReview}
               onClick={e=>{const form=e.currentTarget.form;if(form.reportValidity())assign(form);}}>Assign to driver</button>
           </fieldset>
         </form>
