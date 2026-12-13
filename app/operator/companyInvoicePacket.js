@@ -51,7 +51,8 @@ function invoiceAmounts(charges,load,documents,proofs){
   }
   const totalCents=freightCents+extraCents;
   if(!Number.isSafeInteger(totalCents))throw Error('Check the invoice total.');
-  return {freightCents,extraCents,totalCents,items,attachments};
+  const brokerPaidNoDetail=charges.lumperDecision==='broker'&&receipts.length===0;
+  return {freightCents,extraCents,totalCents,items,attachments,brokerPaidNoDetail};
 }
 
 // The draft RPC proves rate approval and coverage. The fresh detail read supplies
@@ -102,7 +103,7 @@ function selectEvidence({draft,load,billing,ratecon,documents,date,charges}){
   return {selected,amounts,podCount};
 }
 
-async function addInvoice(pdf,load,number,date,{freightCents,extraCents,totalCents,items},testOnly=false){
+async function addInvoice(pdf,load,number,date,{freightCents,extraCents,totalCents,items,brokerPaidNoDetail},testOnly=false){
   const regular=await pdf.embedFont(StandardFonts.Helvetica),bold=await pdf.embedFont(StandardFonts.HelveticaBold);
   let page=pdf.addPage([612,792]);
   const ink=rgb(.07,.12,.2),subtle=rgb(.26,.33,.43),blue=rgb(.1,.30,.61),rule=rgb(.82,.86,.91);
@@ -158,6 +159,7 @@ async function addInvoice(pdf,load,number,date,{freightCents,extraCents,totalCen
   write(testOnly?'TEST ONLY - NOT FOR PAYMENT OR FACTORING.':'Remit to FirstLine Funding Group according to the Notice of Assignment on file.',48,y-134,11);
   if(testOnly)write('TEST COPY - DO NOT PROCESS',48,760,12,bold,rgb(.7,.12,.1));
   y-=178;
+  if(brokerPaidNoDetail)write('Lumper paid by broker / No reimbursement requested.',48,y,10,regular,subtle);
   // Keep the full amount due on page one even for a long list of receipts.
   for(const [index,item] of items.entries()){
     const continuation=y<116;
