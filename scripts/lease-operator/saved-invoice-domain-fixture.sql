@@ -16,7 +16,14 @@ create table rr_lease_private.company_invoice_bounce_evidence(claim_id uuid,load
 create table rr_lease_private.company_invoice_resend_drafts(load_id uuid,status text,checked_at timestamptz);
 create table rr_lease_private.company_scan_versions(document_id uuid,load_id uuid,carrier_user_id uuid,revision int,original_sha256 text,sha256 text,pdf bytea,byte_size int);
 create table public.rr_lease_audit_events(operator_id uuid,entity_type text,entity_id uuid,event_type text,actor_id uuid,db_role text,after_data jsonb,created_at timestamptz default clock_timestamp());
-create function rr_lease_private.lock_company_team(uuid) returns void language plpgsql as $$begin return;end$$;
+-- Mimic the actual browser-only company lock; a service call has no auth.uid().
+create function rr_lease_private.lock_company_team(p_owner uuid) returns void language plpgsql as $begin
+  if auth.uid() is distinct from p_owner then raise insufficient_privilege using message='Company access unavailable';end if;
+end$;
+create function rr_lease_private.step2c_lock_carrier(p_carrier uuid) returns void language plpgsql as $begin
+  if p_carrier is null or not exists(select from public.rr_lease_operators where carrier_user_id=p_carrier) then raise insufficient_privilege using message='Carrier required';end if;
+  perform pg_advisory_xact_lock(hashtextextended('rr-step2c-carrier:'||p_carrier::text,0));
+end$;
 create function rr_lease_private.invoice_resend_context(uuid,uuid,uuid,int,text,boolean) returns jsonb language sql as $$
   select jsonb_build_object('status','valid','number','NEX-100','amountCents',200000,'pdf','JVBERi0xLjQKJSVFT0Y=')
 $$;
