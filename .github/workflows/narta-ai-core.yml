@@ -1,0 +1,49 @@
+name: Narta Intelligence core
+on:
+  pull_request:
+    paths:
+      - 'lib/narta-ai/**'
+      - 'lib/reader-ai/**'
+      - 'scripts/narta-ai/**'
+      - 'supabase/migrations/*narta_ai_control.sql'
+      - 'app/operator/NartaAIControl.jsx'
+      - 'app/operator/CompanyInbox.jsx'
+      - '.github/workflows/narta-ai-core.yml'
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test scripts/narta-ai/*.test.mjs scripts/reader-ai/test-*.mjs
+  database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic-test
+          POSTGRES_DB: narta_ai_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d narta_ai_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test
+      PGDATABASE: narta_ai_test
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/sql-fixture.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213160000_narta_ai_control.sql
+          psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/sql-contract.sql
