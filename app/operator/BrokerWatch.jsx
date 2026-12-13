@@ -2,6 +2,7 @@
 import React,{useEffect,useState,useRef} from 'react';
 import s from './brokerRequirementsReview.module.css';
 import {CATEGORIES} from '../../lib/broker-requirements/core.js';
+import {brokerNextAction} from '../../lib/reader-ai/roadready-policy.js';
 
 export default function BrokerWatch({client,openLoad}){
   const [state,setState]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
@@ -53,7 +54,7 @@ export default function BrokerWatch({client,openLoad}){
     {insights.length>0&&<><strong>Needs attention · broker evidence ({insights.length})</strong>
       {insights.map((a,i)=><article className={s.clause} key={a.loadId+'-'+a.messageId+'-'+a.key+'-'+i}>
         <small>#{a.loadNumber} · {CATEGORIES[a.category]||'Unclassified — review'} · {a.origin==='ai'?'AI suggestion — verify':a.origin==='learned'?'Company memory':'Current email'}</small>
-        <p>{a.quote}</p><small>{a.sender} · {new Date(a.receivedAt).toLocaleString('en-US',{timeZone:'America/Chicago'})} CT</small>
+        <p>{a.quote}</p><small><strong>Suggested next step:</strong> {brokerNextAction(a.category,a.quote).action}</small><small>{a.sender} · {new Date(a.receivedAt).toLocaleString('en-US',{timeZone:'America/Chicago'})} CT</small>
         <button type="button" onClick={()=>openLoad(a)}>Review load</button>
       </article>)}
     </>}
