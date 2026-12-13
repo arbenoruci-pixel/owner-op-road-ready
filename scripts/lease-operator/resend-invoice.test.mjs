@@ -112,3 +112,58 @@ test('sender, recipient and invoice attachment immutable by transport',async()=>
  assert.throws(()=>invoiceResendPayload({...payload,toRecipients:[{emailAddress:{address:'evil@example.com'}}]},config,'NEX-1234'));
  await assert.rejects(()=>submitFactoringInvoice({},config,'NEX-1234','not-uuid',async()=>({status:200})));
 });
+
+
+// Original invoice recovery: the provider is mocked; no real network traffic.
+test('saved invoice recovery retains original bytes, includes corrected RateCon, and reserves once',async()=>{
+  const v=await invoice(),rate=Buffer.from(v.pdf,'base64'),rateHash=hash(rate);
+  const body={mode:'resend_saved',approved:true,loadId:v.loadId,documentId:id(4),revision:1,sha256:v.sha256,
+    rate:{id:id(2),revision:1,sha256:rateHash}};
+  const messages=[],finishes=[],claims=[];
+  const deps={getEnv:key=>key==='SUPABASE_URL'?project:'stub',async request(url,init){
+    if(url===project+'/auth/v1/user')return Response.json({id:owner});
+    if(url.endsWith('/rr_company_resend_invoice_grant'))return Response.json(config);
+    if(url.endsWith('/rr_company_saved_domain_resend_claim')){
+      claims.push(JSON.parse(init.body));
+      return Response.json(claims.length>1?{status:'submitted'}:{status:'claimed',claimId:id(7),number:v.number,amountCents:v.totalCents,
+        pdf:v.pdf,sha256:v.sha256,rate:{pdf:rate.toString('base64'),sha256:rateHash}});
+    }
+    if(url==='https://api.resend.com/emails'){messages.push({headers:init.headers,payload:JSON.parse(init.body)});return Response.json({id:id(8)});}
+    if(url.endsWith('/rr_company_saved_domain_resend_finish')){finishes.push(JSON.parse(init.body));return Response.json(true);}
+    throw Error('Unexpected request');
+  }};
+  assert.equal((await (await handlePacketSend(requestBody(body),deps)).json()).status,'submitted');
+  assert.equal((await (await handlePacketSend(requestBody(body),deps)).json()).status,'submitted');
+  assert.equal(messages.length,1);
+  assert.deepEqual(messages[0].payload.to,['ffg@firstlinefundinggroup.com']);
+  assert.deepEqual(messages[0].payload.cc,['nartaexpress@hotmail.com']);
+  assert.equal(messages[0].payload.from,'Narta Express LLC <docs@nartaexpress.com>');
+  assert.equal(messages[0].payload.attachments[0].content,v.pdf);
+  assert.equal(messages[0].payload.attachments[1].filename,v.number+'-Updated-RateCon.pdf');
+  assert.equal(messages[0].headers['Idempotency-Key'],'narta-invoice-resend:'+id(7));
+  assert.deepEqual(finishes,[{p_load_id:v.loadId,p_claim_id:id(7),p_status:'submitted',p_provider_message_id:id(8)}]);
+});
+test('saved recovery cannot override recipient, attach unverified bytes, or retry an uncertain send',async()=>{
+  const v=await invoice(),body={mode:'resend_saved',approved:true,loadId:v.loadId,documentId:id(4),revision:1,sha256:v.sha256,rate:null};
+  for(const scenario of ['tamper','denied','wrong_hash','disconnect','review']){
+    let claimed=0,sent=0,finished=[];
+    const deps={getEnv:key=>key==='SUPABASE_URL'?project:'stub',async request(url,init){
+      if(url===project+'/auth/v1/user')return Response.json({id:scenario==='denied'?id(5):owner});
+      if(url.endsWith('/rr_company_resend_invoice_grant'))return Response.json(config);
+      if(url.endsWith('/rr_company_saved_domain_resend_claim')){
+        claimed++;
+        return Response.json(scenario==='review'||claimed>1?{status:'review'}:{status:'claimed',claimId:id(7),number:v.number,
+          amountCents:v.totalCents,pdf:scenario==='wrong_hash'?'JVBERi0xLjQKJSVFT0Y=':v.pdf,sha256:v.sha256,rate:null});
+      }
+      if(url==='https://api.resend.com/emails'){sent++;throw Error('response lost');}
+      if(url.endsWith('/rr_company_saved_domain_resend_finish')){finished.push(JSON.parse(init.body).p_status);return Response.json(true);}
+      throw Error('Unexpected request');
+    }};
+    const input=scenario==='tamper'?{...body,recipient:'evil@example.test'}:body;
+    const res=await handlePacketSend(requestBody(input),deps);
+    assert.equal((await res.json()).status,scenario==='tamper'?'invalid':scenario==='denied'?'denied':'review');
+    if(scenario==='disconnect'){await handlePacketSend(requestBody(body),deps);assert.deepEqual(finished,['review']);}
+    assert.equal(sent,scenario==='disconnect'?1:0);
+    if(['tamper','denied'].includes(scenario))assert.equal(claimed,0);
+  }
+});

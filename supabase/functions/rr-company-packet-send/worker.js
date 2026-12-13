@@ -2,6 +2,7 @@ import {PDFDocument} from 'pdf-lib';
 import {portal,project,rpc} from '../_shared/operator-outlook.js';
 import {submitFactoringInvoice} from '../_shared/resend-invoice.js';
 import {boundedBytes} from '../_shared/original-mail-attachment.js';
+import {handleSavedInvoiceResend} from './saved-resend.js';
 
 const owner='adfe5868-3256-4fc4-80a3-27acb7c77404';
 const recipient='ffg@firstlinefundinggroup.com';
@@ -107,6 +108,7 @@ export async function handlePacketSend(req,deps){
     v=JSON.parse(new TextDecoder().decode(bytes));
     // Retired rehearsal clients must never fall through to real factoring.
     if(Object.hasOwn(v||{},'testOnly'))return result('invalid',400);
+    if(v?.mode==='resend_saved')return await handleSavedInvoiceResend(v,{owner,call:(name,body)=>rpc(name,body,deps),request:deps.request,result});
     if(!validManifest(v)||!await validatePdf(v))return result('invalid',400);
   }catch{return result('invalid',400);}
 
