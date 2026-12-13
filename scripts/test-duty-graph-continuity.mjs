@@ -84,7 +84,11 @@ test('closed and active Driving use exact projected minutes, never a display ext
 });
 test('graph and list share the view while editor and selection remain exact',()=>{
   const day=fs.readFileSync('source/src/modules/logbook/DayLogScreen.jsx','utf8');
-  assert.match(day,/<LogGraph\s+events=\{eventListEvents\}/);
+  // The shared-boundary UI adds props, but the graph and list must still use the identical view.
+  assert.match(day,/<LogGraph(?:\s+\{\.\.\.boundaryProps\})?\s+events=\{eventListEvents\}/);
+  if(day.includes('<SharedBoundaryPanel')){
+    assert.match(day,/<SharedBoundaryPanel\s+state=\{state\}[^>]*onCommit=\{onSaveSharedBoundary\}>\s*\{boundaryProps=><LogGraph\s+\{\.\.\.boundaryProps\}\s+events=\{eventListEvents\}/);
+  }
   assert.match(day,/<EventList events=\{eventListEvents\}/);
   assert.match(day,/state\.selectMode \|\| isMoving \|\| bulkMoveDelta/);
   assert.match(day,/const exactViewEventsV110 = useMemo\(\(\) => projectLogbookEvents/);
