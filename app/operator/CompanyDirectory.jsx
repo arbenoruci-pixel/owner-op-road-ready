@@ -216,7 +216,7 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
         <CompanyBilling load={load} billing={billing} invoiceFiled={invoiceFiles.length>0} onSaved={updateBilling}/>}
       {notice&&<p role="status">{notice}</p>}
       {viewerId===operator.carrier_user_id&&load.load_type==='FREIGHT'&&['assigned','picked_up'].includes(load.status)&&
-        <details className={css.card}>
+        <details className={css.card} open={target?.issue==='broker-email'||undefined}>
           <summary>Broker email requirements · check for new instructions</summary>
           <BrokerRequirementsReview key={load.id+':'+load.updated_at} client={c} loadNumber={load.load_number} brokerEmail={brokerEmail(load)}
             onSave={async steps=>{

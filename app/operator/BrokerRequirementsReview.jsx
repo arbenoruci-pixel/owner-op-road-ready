@@ -27,7 +27,7 @@ export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,
   const [rows,setRows]=useState([]),[organizing,setOrganizing]=useState(false),[memoryOk,setMemoryOk]=useState(false);
   const [overflow,setOverflow]=useState(false),[checked,setChecked]=useState(false);
   const [working,setWorking]=useState(''),[notice,setNotice]=useState(''),[confirmed,setConfirmed]=useState(false);
-  const [showAll,setShowAll]=useState(false);
+  const [showAll,setShowAll]=useState(true);
   const reviewRef=useRef(onReview);reviewRef.current=onReview;
   const active=useRef(null),mounted=useRef(true),lock=useRef(false);
   const unknown=rows.filter(r=>!r.category);
@@ -44,9 +44,18 @@ export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,
     async function check(){
       try{
         if(!validLoadNumber(loadNumber)||!scope)throw Error('Enter the correct load number and broker email, or review the broker emails manually.');
-        const status=await mailRequest(client,'status',null,signal);
-        if(!status.connected||!status.connectionId)throw Error('Connect Outlook in Smart Reader or paste the broker email below.');
-        const result=await mailRequest(client,'requirements',{connectionId:status.connectionId,loadNumber,brokerEmail},signal);
+        const office=await client.rpc('rr_company_broker_watch_status').abortSignal(signal);
+        let result;
+        if(!office.error&&office.data?.enabled&&office.data?.owner){
+          const read=await client.functions.invoke('rr-broker-watch',{body:{action:'requirements',loadNumber,brokerEmail},timeout:55000});
+          signal.throwIfAborted();
+          if(read.error||!read.data)throw Error('Office broker mailbox unavailable. Check Outlook or paste the email below.');
+          result=read.data;
+        }else{
+          const status=await mailRequest(client,'status',null,signal);
+          if(!status.connected||!status.connectionId)throw Error('Enable Broker Watch in Company Inbox, connect Outlook in Smart Reader, or paste the broker email below.');
+          result=await mailRequest(client,'requirements',{connectionId:status.connectionId,loadNumber,brokerEmail},signal);
+        }
         if(!Array.isArray(result.sources))throw Error('Outlook returned an incomplete result.');
         setScan(result);
       }catch(e){if(!signal.aborted)setScan({sources:[],incomplete:true,error:e.message||'Could not check Outlook.'});}
@@ -98,7 +107,7 @@ export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,
     try{
       const steps=requirementSteps(rows);
       steps.push({title:'Broker email review',detail:'Dispatch reviewed broker email instructions and compared them with the current rate confirmation.',
-        brokerRequirementReview:{version:1,reviewedAt:new Date().toISOString(),matchedEmails:scan?.sources?.length||0,manualCheck:uncertain||Boolean(pasted)}});
+        brokerRequirementReview:{version:1,reviewedAt:new Date().toISOString(),matchedEmails:scan?.sources?.length||0,messageIds:(scan?.sources||[]).map(s=>s.messageId).filter(id=>typeof id==='string'&&id.length<=2048),manualCheck:uncertain||Boolean(pasted)}});
       const patterns=approvedMemory(rows);
       let learned=0,notSaved=false;
       if(Object.keys(patterns).length){
