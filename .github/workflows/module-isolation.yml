@@ -22,7 +22,7 @@ jobs:
         run: git ls-files -z source scripts lib app pages public package.json package-lock.json 'next.config.*' vercel.json module-locks.v1.json | tar --null -T - -czf /tmp/owner-op-versioned.tar.gz
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           cache: npm
       - run: npm ci
       - name: Exact production build and behavioral contracts

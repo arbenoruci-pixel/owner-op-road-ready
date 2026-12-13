@@ -1,5 +1,14 @@
 name: Standard settlement PDF and mobile Pay
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'app/operator/weeklyStatement.js'
+      - 'app/operator/driverSettlementSnapshot.js'
+      - 'app/operator/DriverPay.jsx'
+      - 'app/operator/WeekSummaryPdf.jsx'
+      - 'scripts/lease-operator/standard-settlement.test.mjs'
+      - '.github/workflows/standard-settlement.yml'
   pull_request:
     branches: [main]
     paths:

@@ -30,7 +30,9 @@ function Settlement({operator, statement, refresh, driverPreview, reader}) {
   const deps = [client, operatorId, id, refresh];
   const ledger = useRead(() => allRows(() => client.from('v_driver_ledger_entries').select('*')
     .eq('operator_id', operatorId).eq('settlement_id', id).order('created_at').order('id')), deps);
-  const receiptIds = [...new Set((ledger.value || []).map(row=>row.source_wallet_document_id).filter(Boolean))].sort();
+  const locked=statement.status==='issued'||statement.status==='paid';
+  const statementEntries=(ledger.value||[]).filter(row=>row.status==='POSTED'||(!locked&&row.status==='DRAFT'));
+  const receiptIds = [...new Set(statementEntries.map(row=>row.source_wallet_document_id).filter(Boolean))].sort();
   const receiptKey = receiptIds.join(',');
   const receipts = useRead(() => receiptIds.length ? allRows(() => client.from('rr_lease_wallet_documents')
     .select('id,title,issued_on').eq('operator_id',operatorId).in('id',receiptIds).order('id')) : Promise.resolve([]),
@@ -88,7 +90,7 @@ function Settlement({operator, statement, refresh, driverPreview, reader}) {
   const snapshotInputsReady=Boolean(ledger.value && costReviews.value && payment.value && routes.value && breakdown && receipts.value &&
     receiptIds.every(id=>receipts.value.some(row=>row.id===id)));
   if(snapshotInputsReady){
-    try{statementSnapshot=driverSettlementSnapshot({operator,statement,totals,status,entries:ledger.value,routes:routes.value,
+    try{statementSnapshot=driverSettlementSnapshot({operator,statement,totals,status,entries:statementEntries,routes:routes.value,
       receipts:receipts.value,paidDate,expectedDate,costReviews:costReviews.value});}
     catch(error){snapshotError=error;}
   }
@@ -110,7 +112,7 @@ function Settlement({operator, statement, refresh, driverPreview, reader}) {
       {!pdfReady && <p role={pdfError ? 'alert' : 'status'}>{pdfError
         ? 'The complete statement could not be loaded. Refresh Pay to try again.'
         : 'Preparing the statement from saved RoadReady records…'}</p>}
-      <WeekSummaryPdf reader={reader} ready={pdfReady} statementSnapshot={statementSnapshot}
+      <WeekSummaryPdf reader={reader} ready={pdfReady} statementSnapshot={statementSnapshot} requireStatement
         title="Driver settlement" operatorName={[operator.driver_name,operator.company_name].filter(Boolean).join(' / ')}
         week={payWeek(statement.week_start)} status={status + ' · Generated from RoadReady records'} amountLabel={label} amount={amount} rows={pdfRows} className={detailCss.primary}/>
     </section>

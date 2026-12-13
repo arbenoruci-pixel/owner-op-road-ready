@@ -5,7 +5,7 @@ import {PdfDialog} from './PilotRateconReview.jsx';
 import {PayStatementDialog, SavePdf} from './PayPdfViewer.jsx';
 
 export default function WeekSummaryPdf({title, heading='Settlement PDF', label='View settlement PDF', operatorName,
-  week, status, amountLabel, amount, rows, className, reader, ready=true, statementSnapshot=null}) {
+  week, status, amountLabel, amount, rows, className, reader, ready=true, statementSnapshot=null, requireStatement=false}) {
   const opener = useRef(null);
   const lock = useRef(false);
   const [file,setFile] = useState(null);
@@ -13,6 +13,8 @@ export default function WeekSummaryPdf({title, heading='Settlement PDF', label='
   const [error,setError] = useState('');
   async function open() {
     if (lock.current || !ready) return;
+    // Settlement PDFs may never silently fall back to the generic activity PDF.
+    if(requireStatement&&!statementSnapshot){setError('The complete settlement is required. Refresh Pay.');return;}
     lock.current=true;
     setBusy(true);
     setError('');

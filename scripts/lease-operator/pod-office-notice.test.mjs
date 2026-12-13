@@ -38,7 +38,9 @@ function setup(options = {}) {
             assert.equal(body.p_document,job.document_id);
             assert.equal(body.p_claim,job.claim_id);
             return Response.json(options.original || {status:'unavailable'});
-          case 'rr_company_resend_invoice_grant': return Response.json({...grant,...options.grant});
+          case 'rr_broker_auto_route_context':
+        case 'rr_broker_mail_route_snapshot': return Response.json({mode:'broker'});
+        case 'rr_company_resend_invoice_grant': return Response.json({...grant,...options.grant});
           case 'rr_operator_mail_save':
             writes.push(body);
             return Response.json(options.saved !== false);

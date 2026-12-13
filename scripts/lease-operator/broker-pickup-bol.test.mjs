@@ -26,6 +26,8 @@ function fixture(options={}) {
         case 'rr_claim_broker_bol_mail':
           assert.equal(body.p_actor,actor);assert.equal(body.p_recipient,action.recipient);
           return Response.json(job);
+        case 'rr_broker_auto_route_context':
+        case 'rr_broker_mail_route_snapshot': return Response.json({mode:'broker'});
         case 'rr_company_resend_invoice_grant':
           return Response.json({...domainGrant,...(options.badSender?{sender:'invalid@example.test'}:{})});
         case 'rr_advance_broker_bol_mail':

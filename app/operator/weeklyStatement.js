@@ -54,6 +54,8 @@ function reconcile(lines,grossCents,netCents){
 const ink=rgb(.07,.14,.24),muted=rgb(.28,.35,.44),blue=rgb(.09,.3,.59);
 const green=rgb(.02,.37,.29),amber=rgb(.56,.29,.02),rule=rgb(.82,.86,.91),wash=rgb(.94,.965,.99);
 const left=40,right=572,bottom=67;
+// LOCKED template: change only with explicit approval and a versioned layout regression update.
+export const WEEKLY_SETTLEMENT_TEMPLATE='narta-weekly-settlement-v1';
 
 export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driverName,payee,lines,
   grossCents,netCents,status='Draft',reference,blockers=[],warnings=[]}){
@@ -70,6 +72,7 @@ export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driv
   const glyphs=new Set(regular.getCharacterSet());
   const period=formatDay(weekStart)+' – '+formatDay(weekEnd);
   pdf.setAuthor('Narta Express LLC');
+  pdf.setSubject(WEEKLY_SETTLEMENT_TEMPLATE);
   pdf.setTitle('Weekly settlement · '+clean(payee)+' · '+period);
   let page,y;
   function text(str,x,base,size,font=regular,color=ink){
@@ -129,7 +132,7 @@ export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driv
     page=pdf.addPage([612,792]);
     page.drawRectangle({x:left,y:748,width:4,height:12,color:blue});
     text('NARTA EXPRESS LLC',left+11,749,11,bold);
-    end(state,right,749,11,bold,state==='Reviewed'?green:amber);
+    end(state,right,749,11,bold,state==='Reviewed'||state==='Paid'?green:amber);
     divider(736);
     text('Weekly settlement',left,704,22,bold);
     end(statementDate?'Statement date  ·  '+formatDay(statementDate):'Week ending  ·  '+formatDay(weekEnd),right,706,10,regular,muted);
@@ -143,7 +146,7 @@ export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driv
     if(height>445||identity.length>24)throw Error('Check the length of the driver, payee and reference.');
     page.drawRectangle({x:left,y:y-height,width:right-left,height,color:wash});
     text('PAYEE',left+14,y-20,9,bold,blue);
-    end(blocked?'CHECK ON HOLD':'CHECK PREVIEW  /  NON-NEGOTIABLE',right-14,y-20,8.5,bold,blue);
+    end(blocked?'CHECK ON HOLD':status==='Paid'?'PAID AMOUNT  /  NON-NEGOTIABLE':status==='Issued · Not paid'||status==='Payment details pending'?'STATEMENT  /  NON-NEGOTIABLE':'CHECK PREVIEW  /  NON-NEGOTIABLE',right-14,y-20,8.5,bold,blue);
     const amount=blocked?'Pending review':money(Math.max(0,netCents));
     const amountSize=Math.min(21,185/bold.widthOfTextAtSize(amount,1));
     end(amount,right-14,y-46,amountSize,bold,blocked?amber:netCents>0?green:ink);
@@ -164,7 +167,7 @@ export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driv
   }
   await newPage();
   if(issues.length){
-    text(blocked?'Items to resolve':'For review',left+8,y-9,10,bold,amber);
+    text(blocked?'Items to resolve':status==='Paid'?'Payment details':'For review',left+8,y-9,10,bold,status==='Paid'&&!blocked?green:amber);
     y-=24;
     for(const issue of issues){
       for(const line of wrap('•  '+issue,510,9.5,regular,muted)){
@@ -176,14 +179,9 @@ export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driv
   }
   if(!groups.length&&y<bottom+78)await newPage();
   if(!groups.length){text('No entries for this week',left,y-17,11,regular,muted);y-=38;}
-  // One canonical layout: check and freight first, costs and net on the following page(s).
-  // Keep rows intact and continue across additional pages for longer weeks.
-  let costsStarted=false;
+  // Preserve the original layout: Freight, Fuel, Deductions, Credits in order.
+  // Only overflow adds a page; a change of payment status never selects another template.
   for(const group of groups){
-    if(group.name!=='Freight'&&!costsStarted){
-      costsStarted=true;
-      await newPage();
-    }
     let started=false;
     for(const row of group.items){
       const rows=[...wrap(row.label,310,10,bold),...wrap(row.detail,310,9.5,regular,muted)];
@@ -206,7 +204,6 @@ export async function buildWeeklyStatement({weekStart,weekEnd,statementDate,driv
     }
     y-=9;
   }
-  if(!costsStarted&&groups.some(group=>group.name==='Freight'))await newPage();
   if(y<bottom+41)await newPage();
   text(blocked?'Partial total · Review required':'Net settlement',left+8,y-23,13,bold);
   end(money(netCents),right-8,y-23,16,bold,blocked||netCents<0?amber:green);

@@ -8,6 +8,8 @@ import {readCompanyToday,companyToday} from './companyToday.js';
 import {billingLabel} from './companyBilling.js';
 import CompanyDirectory from './CompanyDirectory.jsx';
 import CompanyEmails from './CompanyEmails.jsx';
+import NartaAIControl from './NartaAIControl.jsx';
+import BrokerWatch from './BrokerWatch.jsx';
 import s from './companyInbox.module.css';
 
 const paths={
@@ -213,6 +215,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     </div>}
     <div className={s.search}><Icon name="search"/><input type="search" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck="false"
       aria-label="Search driver, load number, broker or city" placeholder="Search driver, load #, broker or city…" value={query} onChange={e=>setQuery(e.target.value)}/></div>
+    {viewerId===ownerId&&<NartaAIControl client={client}><BrokerWatch client={client} openLoad={a=>open('broker-watch:'+a.loadId,{operatorId:a.operatorId,loadId:a.loadId,focus:'load',issue:'broker-email'})}/></NartaAIControl>}
     <section className={s.attention} aria-label="Needs Attention" aria-busy={waiting}>
       <div className={s.sectionHead}><h3>Needs Attention</h3>{today&&<span className={s.count}>{issues.length}</span>}
         {issues.length>2&&<button type="button" aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>{expanded?'Show less':'See all '+issues.length}</button>}
