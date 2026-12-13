@@ -5,7 +5,7 @@ import {fetchRecordOriginal} from './quarterExport.js';
 import {ChunkedZip,inspectBlob,sha256} from '../../scripts/v110431/chunkedZip.js';
 import {validDay,dayShift} from './complianceCore.js';
 import {vehicleLinkVersionsInScope} from './complianceFleetCore.js';
-import {auditRange,dateRelation,planPacket} from './compliancePacketCore.js';
+import {auditRange,dateRelation,planPacket,ucrReceiptRelation} from './compliancePacketCore.js';
 
 export const SOURCE_OPTIONS=[
  ['freight','MyLoad BOL / POD / dispatch documents'],
@@ -100,6 +100,11 @@ export async function prepareAuditPacket({client,operator,data,start,end,chosen,
   const refs=[e.id,...[e.asset_id,e.event_id].filter(Boolean)];
   if(e.wallet_document_id){const w=walletById.get(e.wallet_document_id);if(!w)throw Error('A linked wallet original is unavailable.');add('wallet',w,[e.requirement],relation,refs);}
   else add('compliance',e,[e.requirement],relation,refs);
+ }
+ // Explicit UCR requests must include available year-specific originals even
+ // before the office links them. Do not filter on an internal review decision.
+ if(operator.workspace_kind==='carrier'&&selected.has('company_ucr')){
+  for(const w of data.wallet||[]){const relation=ucrReceiptRelation(w,operator.id,start,end);if(relation&&relation!=='outside')add('wallet',w,['company_ucr'],relation,[w.slot_key]);}
  }
  if(selected.has('freight')||selected.has('invoices')){
   const loadFields='id,load_number,broker_name,status,pickup_at,delivery_at,pickup_timezone,delivery_timezone,pickup_address,delivery_address,pickup_number,delivery_number,actual_delivery_date,steps,settlement_id,broker_rules,cancelled_at';

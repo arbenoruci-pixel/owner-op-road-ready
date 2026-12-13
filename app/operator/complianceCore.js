@@ -353,3 +353,15 @@ const quarters=rule.period==='archive'?recentQuarterCoverage(accepted,today,hist
 export function checklist(operator,entries,today,conditionalKeys=[],history=null){if(!validDay(today))throw new Error("Invalid assessment date");return RULES.filter(r=>!r.scope&&(!r.leased||operator.workspace_kind==="leased")&&(!r.ownerOnly||operator.workspace_kind==="carrier")&&(!r.conditional||conditionalKeys.includes(r.key))).map(r=>assess(r,entries,today,history))}
 
 export function auditIndex(entries,keys,start,end){if(!validDay(start)||!validDay(end)||start>end)throw new Error("Invalid audit period");const selected=new Set(keys);return entries.filter(e=>selected.has(e.requirement)&&e.uploaded&&(e.requirement!=="hos_archive"||!validDay(e.coverage_start)||!validDay(e.coverage_end)||(e.coverage_start<=end&&e.coverage_end>=start))).map(e=>({id:e.id,requirement:e.requirement,file_name:e.file_name,sha256:e.sha256,document_on:e.document_on||null,coverage_start:e.coverage_start||null,coverage_end:e.coverage_end||null,source:e.wallet_document_id?"existing_wallet":"compliance_original"}));}
+
+// Canonical annual UCR source slots identify registration-year receipts,
+// not the general permit category. Metadata does not verify the original.
+export function ucrReceiptYear(row,operatorId){
+ if(!row||row.operator_id!==operatorId||row.category!=='permit'||row.is_ready!==true)return null;
+ const m=/^permit[.]ucr[.]([0-9]{4})$/.exec(row.slot_key||'');
+ return m?m[1]:null;
+}
+export function existingUcrReceipts(wallet,operatorId){
+ return (wallet||[]).filter(w=>ucrReceiptYear(w,operatorId)!==null)
+ .sort((a,b)=>ucrReceiptYear(b,operatorId).localeCompare(ucrReceiptYear(a,operatorId))||Number(b.is_current===true)-Number(a.is_current===true)||String(b.issued_on||'').localeCompare(String(a.issued_on||'')));
+}

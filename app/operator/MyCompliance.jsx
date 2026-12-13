@@ -3,7 +3,7 @@ import {useEffect,useState,useRef} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
 import {loadOriginal} from './portalData.js';
 import {chicagoDay,formatDay} from './financials.js';
-import {RULES,checklist,yearDue,closedQuarter,validDay,dayShift,parseArchiveGaps,validServiceHistory} from './complianceCore.js';
+import {RULES,checklist,yearDue,closedQuarter,validDay,dayShift,parseArchiveGaps,validServiceHistory,existingUcrReceipts,ucrReceiptYear} from './complianceCore.js';
 import css from './compliance.module.css';
 import ComplianceInternal from './ComplianceInternal.jsx';
 import SmartCompliance from './SmartCompliance.jsx';
@@ -38,7 +38,8 @@ async function submit(c,operator,rule,entries,file,walletDoc){
 }
 function Upload({c,operator,rule,entries,wallet,office,refresh}){
  const input=useRef(null),lock=useRef(false);const [busy,setBusy]=useState(false),[error,setError]=useState(''),[linked,setLinked]=useState('');
- const candidates=office?wallet.filter(d=>rule.wallet?.includes(d.category)&&d.is_current&&(rule.scope||d.operator_id===operator.id)):[];
+ const candidates=office?(rule.key==='company_ucr'?existingUcrReceipts(wallet,operator.id).filter(d=>d.is_current):wallet.filter(d=>rule.wallet?.includes(d.category)&&d.is_current&&(rule.scope||d.operator_id===operator.id))):[];
+ const picked=candidates.find(d=>d.id===linked);
  const isArchive=rule.key==='hos_archive';
  const [progress,setProgress]=useState('');
  async function run(file,doc){if(lock.current)return;lock.current=true;setBusy(true);setError('');try{
@@ -49,17 +50,19 @@ function Upload({c,operator,rule,entries,wallet,office,refresh}){
  }catch(e){setError(e.message+' Earlier successfully saved originals remain on file. Refresh before retrying.');}finally{lock.current=false;setBusy(false);setProgress('');if(input.current)input.current.value='';}}
  return <div className={css.actions}>
  <label className={css.button}>{busy?(progress||'Saving…'):isArchive?'Import log files':'Upload original'}<input ref={input} disabled={busy} type="file" multiple={isArchive} accept={isArchive?'.pdf,.zip,.csv,.txt,.eld,.dat':'application/pdf,image/jpeg,image/png,image/webp'} onChange={e=>{const files=Array.from(e.target.files||[]);if(files.length)run(isArchive?files:files[0],null);}}/></label>
- {candidates.length>0&&<div className={css.linkRow}><select aria-label="Existing original" value={linked} onChange={e=>setLinked(e.target.value)}><option value="">Use existing document…</option>{candidates.map(d=><option key={d.id} value={d.id}>{d.title}</option>)}</select><button type="button" disabled={!linked||busy} onClick={()=>run(null,candidates.find(d=>d.id===linked))}>Link</button></div>}
+ {candidates.length>0&&<div className={css.linkRow}><select aria-label="Existing original" value={linked} onChange={e=>setLinked(e.target.value)}><option value="">Use existing document…</option>{candidates.map(d=><option key={d.id} value={d.id}>{d.title}{rule.key==='company_ucr'?' · '+ucrReceiptYear(d,operator.id):''}</option>)}</select><button type="button" disabled={!picked||busy} onClick={()=>run(null,picked)}>Link</button></div>}
  {error&&<p role="alert">{error} <button type="button" onClick={refresh}>Refresh</button></p>}
  </div>;
 }
 function OfficeReview({c,item,entry,wallet,refresh}){
- const [opened,setOpened]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[date,setDate]=useState(entry.document_on||''),[due,setDue]=useState(entry.due_on||''),[start,setStart]=useState(entry.coverage_start||''),[end,setEnd]=useState(entry.coverage_end||''),[note,setNote]=useState(''),[checked,setChecked]=useState(entry.coverage_checked===true),[gapText,setGapText]=useState((entry.coverage_gaps||[]).join(', '));
+ const receipt=item.key==='company_ucr'?wallet.find(w=>w.id===entry.wallet_document_id&&ucrReceiptYear(w,entry.wallet_operator_id||w.operator_id)!==null):null;
+ const [opened,setOpened]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[date,setDate]=useState(entry.document_on||(validDay(receipt?.issued_on)?receipt.issued_on:'')),[due,setDue]=useState(entry.due_on||(validDay(receipt?.expires_on)?receipt.expires_on:'')),[start,setStart]=useState(entry.coverage_start||''),[end,setEnd]=useState(entry.coverage_end||''),[note,setNote]=useState(''),[checked,setChecked]=useState(entry.coverage_checked===true),[gapText,setGapText]=useState((entry.coverage_gaps||[]).join(', '));
  const lock=useRef(false),dueRequired=['expiry','ongoing'].includes(item.period);
  async function run(fn){if(lock.current)return;lock.current=true;setBusy(true);setError('');try{await fn();}catch(e){setError(e.message);}finally{lock.current=false;setBusy(false);}}
  function review(decision){return run(async()=>{if(decision==='verified'&&(!opened||!date||date>chicagoDay()||(dueRequired&&!due)||(item.period==='archive'&&(!start||!end||start>end||!checked||end>chicagoDay()))))throw Error('Open and inspect the original, then confirm the actual dates.');const archiveVerified=item.period==='archive'&&decision==='verified';const gaps=archiveVerified?parseArchiveGaps(gapText,start,end):[];await result(c.from('rr_compliance_reviews').insert({evidence_id:entry.id,decision,document_on:date||null,due_on:item.period==='annual'?yearDue(date):due||null,coverage_start:item.period==='archive'?start||null:null,coverage_end:item.period==='archive'?end||null:null,coverage_checked:archiveVerified,coverage_gaps:gaps,note}));refresh();});}
  return <details className={css.evidence}><summary>{entry.file_name||'Original'} · {entry.uploaded?(entry.decision||'awaiting review'):'incomplete'}</summary>
  {entry.uploaded&&<button type="button" disabled={busy} onClick={()=>run(async()=>{const file=await original(c,entry,wallet);download(file,entry.file_name);setOpened(true);})}>Open original &amp; check integrity</button>}
+ {receipt&&<small>Registration year {ucrReceiptYear(receipt,receipt.operator_id)}. Dates prefilled from the source metadata; verify against the actual receipt before saving.</small>}
  <label>Document / query date<input type="date" value={date} max={chicagoDay()} onChange={e=>setDate(e.target.value)}/></label>
  {item.period==='annual'&&date&&<small>Next due {yearDue(date)}</small>}
  {['expiry','ongoing','contract'].includes(item.period)&&<label>{item.period==='ongoing'?'Next verification date':'Expiry / end date'}<input type="date" value={due} onChange={e=>setDue(e.target.value)}/></label>}
@@ -142,7 +145,7 @@ function DriverServiceHistory({c,operator,data,refresh}){
 
 function Conditional({c,operator,data,refresh}){
  const [key,setKey]=useState(''),[required,setRequired]=useState(true),[reason,setReason]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
- return <details className={css.section}><summary>Conditional legal requirements</summary><p>Review applicability before use. Activate only when legally required.</p><select aria-label="Requirement" value={key} onChange={e=>setKey(e.target.value)}><option value="">Choose…</option>{RULES.filter(r=>r.conditional&&(!r.scope||operator.workspace_kind==='carrier')).map(r=><option key={r.key} value={r.key}>{r.title} {data.conditions.includes(r.key)?'(active)':''}</option>)}</select><label><input type="checkbox" checked={required} onChange={e=>setRequired(e.target.checked)}/> Applies to this driver</label><label>Reason<input value={reason} onChange={e=>setReason(e.target.value)} maxLength={1000}/></label><button type="button" disabled={!key||!reason.trim()||busy} onClick={async()=>{setBusy(true);setError('');try{await result(c.from('rr_compliance_applicability').insert({operator_id:operator.id,requirement:key,required,reason}));setReason('');refresh();}catch(e){setError(e.message);}finally{setBusy(false);}}}>Save applicability</button>{error&&<p role="alert">{error}</p>}</details>;
+ return <details className={css.section}><summary>Conditional legal requirements</summary><p>Review applicability before use. Activate only when legally required.</p><select aria-label="Requirement" value={key} onChange={e=>setKey(e.target.value)}><option value="">Choose…</option>{RULES.filter(r=>r.conditional&&(!r.scope||operator.workspace_kind==='carrier')).map(r=><option key={r.key} value={r.key}>{r.title} {data.conditions.includes(r.key)?'(active)':''}</option>)}</select><label><input type="checkbox" checked={required} onChange={e=>setRequired(e.target.checked)}/> {RULES.find(r=>r.key===key)?.scope==='company'?'Applies to this carrier':'Applies to this driver'}</label><label>Reason<input value={reason} onChange={e=>setReason(e.target.value)} maxLength={1000}/></label><button type="button" disabled={!key||!reason.trim()||busy} onClick={async()=>{setBusy(true);setError('');try{await result(c.from('rr_compliance_applicability').insert({operator_id:operator.id,requirement:key,required,reason}));setReason('');refresh();}catch(e){setError(e.message);}finally{setBusy(false);}}}>Save applicability</button>{error&&<p role="alert">{error}</p>}</details>;
 }
 export default function MyCompliance({operator,office=false,refreshToken=0,drivers=[]}){
  const client=usePortalClient(),c=client.networkClient||client;const [data,setData]=useState(null),[error,setError]=useState(''),[revision,setRevision]=useState(0);const refresh=()=>setRevision(n=>n+1);

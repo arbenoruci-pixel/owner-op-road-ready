@@ -105,6 +105,7 @@ async function officeScenario(browser,width){
   assert.equal(m.requests.length,0,'Office compliance should be lazy.');
   await page.locator('summary').filter({hasText:/^Profile$/}).click();
   await page.getByRole('button',{name:'Company control',exact:true}).click();
+  await page.getByRole('button',{name:'Office tools',exact:true}).click();
   await page.getByRole('button',{name:'DOT Compliance',exact:true}).click();
   const section=page.getByRole('heading',{name:'Compliance Control',exact:true});
   await section.waitFor();
@@ -155,7 +156,7 @@ async function officeScenario(browser,width){
   await noHorizontalOverflow(page);
   assert.deepEqual(m.writes,['rr_compliance_evidence','storage-upload','rr_compliance_evidence','storage-upload']);
   f.check();
- }finally{await f.context.close();}
+ }catch(error){console.error('Synthetic office screen on failure:\n'+(await f.page.locator('body').innerText()).slice(0,4500));throw error;}finally{await f.context.close();}
 }
 for(const [name,engine,width] of [['Android Chromium',chromium,320],['iPhone WebKit',webkit,390]]){
  const browser=await engine.launch({headless:true});

@@ -4,6 +4,7 @@ import {allRows} from './portalData.js';
 import {chicagoDay,formatDay} from './financials.js';
 import {fleetItems,eventItems,eventAttention,activeAssets,serviceAttention,expirySeverity,currentVehicleLinks} from './complianceFleetCore.js';
 import css from './compliance.module.css';
+import {existingUcrReceipts} from './complianceCore.js';
 
 async function write(q){const {data,error}=await q;if(error)throw Error(error.message||'Save failed.');return data;}
 const title=a=>[a.kind==='truck'?'Truck':'Trailer',a.unit_number||a.serial_number,a.make].filter(Boolean).join(' · ');
@@ -130,6 +131,7 @@ export default function ComplianceFleet({client,operator,data,drivers=[],renderI
  return <details className={css.section} onToggle={e=>setOpen(e.currentTarget.open)}><summary>Company, trucks &amp; trailers</summary>{open&&<>
  <h3>Company documents</h3>{company.map(item=>renderItem(item,'company'))}
  <small>One copy for the carrier. Activate UCR/IFTA only where applicable in Conditional legal requirements.</small>
+ {!data.conditions.includes('company_ucr')&&existingUcrReceipts(data.wallet,operator.id).length>0&&<p>Existing UCR receipt found. Confirm applicability above and link this original in Company documents. No repeat upload or payment is required for the same receipt.</p>}
  {error?<p role="alert">{error} <button onClick={refresh}>Retry</button></p>:!dataFleet?<p role="status">Loading fleet records…</p>:<>
  <h3>Equipment</h3><AddAsset client={client} operator={operator} refresh={refresh}/>
  {dataFleet.assets.length===0&&<p>Equipment inventory has not been registered. Confirm all trucks and trailers under carrier control.</p>}

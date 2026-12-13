@@ -1,4 +1,4 @@
-import {validDay,dayShift} from './complianceCore.js';
+import {validDay,dayShift,ucrReceiptYear} from './complianceCore.js';
 export const PART_BUDGET=48*1024*1024;
 export function auditRange(start,end,today){return validDay(start)&&validDay(end)&&validDay(today)&&start<=end&&end<=today&&end<=dayShift(start,365);}
 export function dateRelation(dates,start,end){
@@ -32,4 +32,13 @@ export function planPacket(inputs,budget=PART_BUDGET){
  }
  if(part.files.length||!parts.length)parts.push(part);
  return {parts,manifest,oversize};
+}
+
+export function ucrReceiptRelation(row,operatorId,start,end){
+ const year=ucrReceiptYear(row,operatorId);
+ if(!year)return null;
+ const coverage=year+'-01-01'<=end&&year+'-12-31'>=start;
+ const issued=validDay(row.issued_on)&&row.issued_on>=start&&row.issued_on<=end;
+ if(coverage||issued)return row.expires_on===year+'-12-31'&&validDay(row.issued_on)?'registration_reference':'unconfirmed';
+ return 'outside';
 }

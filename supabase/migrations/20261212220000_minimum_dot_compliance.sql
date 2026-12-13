@@ -309,7 +309,7 @@ begin
  where e.operator_id=o.id;
  select coalesce(jsonb_agg(a.requirement),'[]'::jsonb) into conditions from (
  select distinct on (requirement) requirement,required from public.rr_compliance_applicability where operator_id=o.id order by requirement,created_at desc,id desc) a where a.required;
- select coalesce(jsonb_agg(jsonb_build_object('id',w.id,'operator_id',w.operator_id,'category',w.category,'title',w.title,'file_name',w.file_name,
+ select coalesce(jsonb_agg(jsonb_build_object('id',w.id,'operator_id',w.operator_id,'slot_key',w.slot_key,'category',w.category,'title',w.title,'file_name',w.file_name,
  'mime_type',w.mime_type,'byte_size',w.byte_size,'sha256',w.sha256,'chunk_count',w.chunk_count,'is_ready',w.is_ready,'is_current',w.is_current,
  'issued_on',w.issued_on,'expires_on',w.expires_on) order by w.created_at desc),'[]'::jsonb) into wallet
  from public.rr_lease_wallet_documents w join public.rr_lease_operators wo on wo.id=w.operator_id
