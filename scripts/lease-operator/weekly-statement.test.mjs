@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {buildWeeklyStatement as build} from '../../app/operator/weeklyStatement.js';
+import {buildWeeklyStatement as build} from '../../app/operator/weeklyStatementPreview.js';
 
 const sample={
   status:'Draft',driverName:'Test Dërgesa',payee:'Fixture Trucking LLC',reference:'Weekly pay · R5',
@@ -91,7 +91,7 @@ test('rollovers, long payees, unbroken references and multiple pages keep every 
 
 test('a stale, invalid or paid summary cannot generate a new preview',async()=>{
   for(const change of [
-    {netCents:sample.netCents+1},{grossCents:0},{status:'Paid'},{weekStart:'2026-11-29'},{weekEnd:'2026-12-07'},
+    {netCents:sample.netCents+1},{grossCents:0},{status:'Paid'},{status:'Issued · Not paid'},{status:'Payment details pending'},{weekStart:'2026-11-29'},{weekEnd:'2026-12-07'},
     {statementDate:'2026-12-06'},{driverName:' '},{payee:null},{lines:[{kind:'fee',label:'rate',amountCents:0.03}]},
     {lines:[{kind:'other',label:'new',amountCents:0}]},{lines:[{kind:'load',date:'2026-11-31',label:'bad date',amountCents:0}]},
   ])await assert.rejects(build({...sample,...change}));

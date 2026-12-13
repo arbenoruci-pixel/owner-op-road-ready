@@ -183,7 +183,7 @@ function Review({client,raw,active,change,setBusy,busy,onSave}){
         await saveDraft(raw);
         return;
       }
-      const {buildWeeklyStatement,buildDriverStatement}=await import('./weeklyStatement.js');
+      const {buildWeeklyStatement,buildDriverStatement}=await import('./weeklyStatementPreview.js');
       let fresh=await checkedWeek(raw);
       const open=fresh.week_start>=currentWeek();
       // A tap labelled as an open-week preview must never save, even at rollover.

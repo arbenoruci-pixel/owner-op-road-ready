@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - 'app/operator/weeklyStatement.js'
+      - 'app/operator/weeklyStatementPreview.js'
+      - 'scripts/lease-operator/weekly-statement.test.mjs'
       - 'app/operator/driverSettlementSnapshot.js'
       - 'app/operator/DriverPay.jsx'
       - 'app/operator/WeekSummaryPdf.jsx'
@@ -13,6 +15,8 @@ on:
     branches: [main]
     paths:
       - 'app/operator/weeklyStatement.js'
+      - 'app/operator/weeklyStatementPreview.js'
+      - 'scripts/lease-operator/weekly-statement.test.mjs'
       - 'app/operator/driverSettlementSnapshot.js'
       - 'app/operator/DriverPay.jsx'
       - 'app/operator/WeekSummaryPdf.jsx'
