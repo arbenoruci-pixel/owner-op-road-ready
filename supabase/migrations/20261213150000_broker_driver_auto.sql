@@ -47,7 +47,7 @@ begin
   q:=regexp_replace(q,'[[:space:]]+',' ','g');
   q:=regexp_replace(q,'[.!?]+$','');
   if p_category='count_check' then
-    m:=regexp_match(q,'^(please )?(remember to )?(send|take|provide) (pictures|photos|images) of ([1-9]|1[0-9]|20) (boxes|cases|cartons) of (tomatoes|apples|produce|fruit|vegetables)(,? (taking the lids off of them|with (the )?lids (off|removed)))? before (departing|departure|leaving( the pickup)?)$');
+    m:=regexp_match(q,'^(please )?(remember to )?(send|take|provide) (pictures|photos|images) of ([1-9]|1[0-9]|20) (boxes|cases|cartons) of (tomatoes|apples|produce|fruit|vegetables)(,? (taking the lids off of them|with (the )?lids (off|removed)))?,? before (departing|departure|leaving( the pickup)?)$');
     if m is not null then
       phase_:='pickup';
       instruction_:='Before leaving pickup, take and upload photos of '||m[5]||' '||m[6]||' of '||m[7]||case when m[8] is not null then ' with the lids removed' else '' end||' in MyLoad.';
