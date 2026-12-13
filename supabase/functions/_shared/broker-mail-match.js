@@ -1,20 +1,6 @@
-export function brokerScope(email){
-  const value=String(email??'').trim().toLowerCase();
-  if(!/^[a-z0-9.!#$%&'*+/=?^_~-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(value))return '';
-  const domain=value.split('@').at(-1);
-  return /^(?:gmail\.com|outlook\.com|hotmail\.com|live\.com|yahoo\.com|aol\.com|icloud\.com|msn\.com|proton(?:mail)?\.com)$/.test(domain)?value:domain;
-}
-export function senderMatches(email,assignedEmail){
-  const scope=brokerScope(assignedEmail),candidate=String(email??'').trim().toLowerCase();
-  return Boolean(scope&&brokerScope(candidate)===scope);
-}
-export function validLoadNumber(value){return typeof value==='string'&&/^[A-Za-z0-9][A-Za-z0-9._/-]{1,59}$/.test(value);}
-export function subjectMatches(subject,loadNumber){
-  if(!validLoadNumber(loadNumber))return false;
-  const escaped=loadNumber.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&');
-  return new RegExp('(?:^|[^A-Za-z0-9._/-])'+escaped+'(?=$|[^A-Za-z0-9._/-])','i').test(String(subject??''));
-}
-
+import {brokerScope,senderMatches,validLoadNumber,subjectMatches} from './broker-identity.js';
+export {brokerScope,senderMatches,validLoadNumber,subjectMatches};
+import {threadFromMessage,threadKey} from './broker-thread.js';
 export const officeMailbox='nartaexpress@hotmail.com';
 const clean=(value,max)=>String(value??'').slice(0,max);
 export function identifyBrokerMail(messages,loads){
@@ -96,5 +82,25 @@ export function createBrokerMailbox({token,request}){
     }));
     return {sources,incomplete,unmatchedSenders:unmatchedMessages.length,unmatchedMessages,searchScope:'Exact load number in subject and matching broker sender'};
   }
-  return {recent,requirements};
+  const threadFields=fields+',internetMessageId,replyTo,toRecipients,ccRecipients,webLink';
+  async function threadOptions(loadNumber,brokerEmail){
+    if(!validLoadNumber(loadNumber)||!brokerScope(brokerEmail))throw Error('load_identity');
+    const q=new URLSearchParams({'$search':'"subject:'+loadNumber+'"','$select':threadFields,'$top':'40'});
+    const page=await get(base+'?'+q);
+    if(!Array.isArray(page.value))throw Error('graph_response');
+    const candidates=[];
+    for(const message of page.value){
+      const thread=threadFromMessage(message,loadNumber,brokerEmail);
+      if(thread)candidates.push({...thread,key:await threadKey(thread),receivedAt:message.receivedDateTime||'',webLink:safeOutlookLink(message.webLink)});
+    }
+    return {candidates,incomplete:Boolean(page['@odata.nextLink'])||page.value.length>=40};
+  }
+  async function thread(messageId,loadNumber,brokerEmail,expectedKey){
+    if(typeof messageId!=='string'||!messageId||messageId.length>2048||!/^[a-f0-9]{64}$/.test(expectedKey||''))throw Error('invalid_thread');
+    const m=await get(base+'/'+encodeURIComponent(messageId)+'?'+new URLSearchParams({'$select':threadFields}));
+    const candidate=threadFromMessage(m,loadNumber,brokerEmail);
+    if(!candidate||await threadKey(candidate)!==expectedKey)throw Error('thread_changed');
+    return candidate;
+  }
+  return {recent,requirements,threadOptions,thread};
 }

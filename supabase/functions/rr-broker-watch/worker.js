@@ -1,6 +1,7 @@
 import {project,portal,rpc,clientId,mailbox} from '../_shared/operator-outlook.js';
 import {brokerScope,validLoadNumber,createBrokerMailbox,officeMailbox} from '../_shared/broker-mail-match.js';
 import {boundedBytes} from '../_shared/original-mail-attachment.js';
+import {routingEvents} from '../_shared/broker-thread.js';
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const cors={'Access-Control-Allow-Origin':portal,'Access-Control-Allow-Methods':'POST, OPTIONS',
   'Access-Control-Allow-Headers':'authorization, apikey, content-type, x-client-info','Cache-Control':'no-store'};
@@ -47,13 +48,38 @@ export async function handleBrokerWatch(req,deps){
       return new Response(null,{status:204});
     }
     if(req.headers.get('origin')&&req.headers.get('origin')!==portal)return reply({error:'Open MyLoad'},403);
-    if(input?.action!=='requirements'||!validLoadNumber(input.loadNumber)||!brokerScope(input.brokerEmail))return reply({error:'Check the load number and broker email'},400);
+    const routing=['thread-options','thread-save'].includes(input?.action);
+    if(routing?!uuid.test(input.loadId||''):(input?.action!=='requirements'||!validLoadNumber(input.loadNumber)||!brokerScope(input.brokerEmail)))return reply({error:'Check the load number and broker email'},400);
     const authorization=req.headers.get('authorization')||'',anon=deps.getEnv('SUPABASE_ANON_KEY');
     if(!anon||!/^Bearer [^\s,]{1,8192}$/i.test(authorization))return reply({error:'Sign in to Company Control'},401);
     const response=await deps.request(project+'/auth/v1/user',{headers:{apikey:anon,Authorization:authorization}});
     if(!response.ok)return reply({error:'Sign in to Company Control'},401);
     const user=await response.json();
     if(!uuid.test(user.id||'')||!user.email_confirmed_at||user.email?.toLowerCase()!==officeMailbox)return reply({error:'Office owner required'},403);
+    if(routing){
+      const ctx=await call('rr_broker_mail_route_context',{p_actor:user.id,p_load_id:input.loadId});
+      if(!ctx||!validLoadNumber(ctx.loadNumber)||!brokerScope(ctx.brokerEmail))return reply({error:'Current assigned broker could not be verified'},409);
+      if(input.action==='thread-save'){
+        if(!input.choices||Object.keys(input.choices).length!==routingEvents.length||
+          !routingEvents.every(e=>Object.hasOwn(input.choices,e)))return reply({error:'Select the routing for each event'},400);
+        const settings={},cache=new Map();
+        let adapter;
+        for(const event of routingEvents){
+          const choice=input.choices[event];
+          if(choice?.mode==='broker'){settings[event]={mode:'broker'};continue;}
+          if(choice?.mode!=='thread')return reply({error:'Choose Broker only or a reviewed email thread'},400);
+          adapter??=createBrokerMailbox({token:await access(call,deps,{p_actor:user.id,p_lease:null}),request:deps.request});
+          const key=choice.messageId+'\0'+choice.key;
+          if(!cache.has(key))cache.set(key,await adapter.thread(choice.messageId,ctx.loadNumber,ctx.brokerEmail,choice.key));
+          settings[event]={mode:'thread',thread:cache.get(key)};
+        }
+        const saved=await call('rr_broker_mail_routes_save',{p_actor:user.id,p_load_id:input.loadId,p_broker:ctx.brokerEmail,
+          p_expected:input.expected??null,p_settings:settings});
+        return saved?reply({saved:true,revision:saved}):reply({error:'Load or routing changed. Reopen and review.'},409);
+      }
+      const token=await access(call,deps,{p_actor:user.id,p_lease:null});
+      return reply(await createBrokerMailbox({token,request:deps.request}).threadOptions(ctx.loadNumber,ctx.brokerEmail));
+    }
     const token=await access(call,deps,{p_actor:user.id,p_lease:null});
     const adapter=createBrokerMailbox({token,request:deps.request});
     return reply(await adapter.requirements(input.loadNumber,input.brokerEmail));

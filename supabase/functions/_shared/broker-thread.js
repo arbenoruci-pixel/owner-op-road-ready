@@ -1,0 +1,57 @@
+// Reply routing is deterministic and explicit. Never parse recipients from email
+// body text, reuse a prior shipment's addresses, or copy a hidden BCC recipient.
+import {senderMatches,subjectMatches} from './broker-identity.js';
+export const routingEvents=Object.freeze(['pickup_arrival','pickup_documents','delivery_arrival','pod']);
+const own=new Set(['nartaexpress@hotmail.com','docs@nartaexpress.com']);
+const email=/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
+export const normalizedAddress=value=>typeof value==='string'&&value.length<=254&&email.test(value.trim())?value.trim().toLowerCase():'';
+export const validMessageId=value=>typeof value==='string'&&value.length<=300&&/^<[!-;=?-~]+@[!-;=?-~]+>$/.test(value)&&!/[<>\s]/.test(value.slice(1,-1));
+const safeSubject=value=>typeof value==='string'&&value.trim().length>0&&value.length<=246&&!/[\x00-\x1f\x7f]/.test(value);
+function list(values){
+  if(!Array.isArray(values))return [];
+  return values.map(v=>normalizedAddress(v?.emailAddress?.address)).filter(Boolean);
+}
+const unique=values=>[...new Set(values)];
+export function threadFromMessage(message,loadNumber,assignedBroker){
+  if(!message||message.isDraft===true||!message.id||message.id.length>2048||
+     !subjectMatches(message.subject,loadNumber)||!safeSubject(message.subject)||
+     !validMessageId(message.internetMessageId))return null;
+  const sender=normalizedAddress(message.from?.emailAddress?.address);
+  if(!sender||own.has(sender)||!senderMatches(sender,assignedBroker))return null;
+  const groups=[message.replyTo,message.toRecipients,message.ccRecipients];
+  if(groups.some(g=>g!=null&&(!Array.isArray(g)||g.some(r=>!normalizedAddress(r?.emailAddress?.address)))))return null;
+  const replies=list(message.replyTo);
+  const to=unique([...(replies.length?replies:[sender]),...list(message.toRecipients)]).filter(a=>!own.has(a));
+  const cc=unique(list(message.ccRecipients)).filter(a=>!own.has(a)&&!to.includes(a));
+  if(!to.length||to.length+cc.length>7)return null;
+  const subject=/^re:\s*/i.test(message.subject)?message.subject:'Re: '+message.subject;
+  return {messageId:message.id,internetMessageId:message.internetMessageId,subject,to,cc,sender};
+}
+export function validateThread(thread){
+  if(!thread||!validMessageId(thread.internetMessageId)||!safeSubject(thread.subject)||!/^re:\s*/i.test(thread.subject)||
+     !Array.isArray(thread.to)||!Array.isArray(thread.cc)||thread.to.length<1||thread.to.length+thread.cc.length>7||
+     ![...thread.to,...thread.cc].every(a=>normalizedAddress(a)===a&&!own.has(a))||
+     new Set([...thread.to,...thread.cc]).size!==thread.to.length+thread.cc.length)throw Error('invalid_broker_thread');
+  return thread;
+}
+export async function threadKey(thread){
+  validateThread(thread);
+  const data=JSON.stringify([thread.messageId,thread.internetMessageId,thread.subject,thread.to,thread.cc,thread.sender]);
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(data))),n=>n.toString(16).padStart(2,'0')).join('');
+}
+// Only service-worker callers can attach the database-pinned routing snapshot.
+// Keep the assigned recipient in the original request for existing authorization
+// checks; the outbound provider receives the separately approved Reply-All set.
+export function routeBrokerMail(mail,route){
+  if(route?.mode==='broker')return mail;
+  if(route?.mode!=='thread')throw Error('broker_route_unavailable');
+  validateThread(route.thread);
+  const input=typeof mail==='string'?JSON.parse(mail):mail;
+  if(!input?.message)throw Error('invalid_broker_message');
+  return {...input,message:{...input.message,roadReadyBrokerThread:route.thread}};
+}
+export async function routedBrokerMail(call,mail,{loadId,jobId,event,recipient,startedParts=0}){
+  const route=await call('rr_broker_mail_route_snapshot',{p_load_id:loadId,p_job_id:jobId,p_event:event,
+    p_recipient:recipient,p_started_parts:startedParts});
+  return routeBrokerMail(mail,route);
+}
