@@ -5,6 +5,7 @@ import {brokerWatchAccess as access} from '../_shared/broker-watch-access.js';
 import {refreshBrokerThread} from '../_shared/broker-thread-route.js';
 import {createRateMailIntake} from '../_shared/rate-mail-intake.js';
 import {analyzeBrokerWatch} from '../_shared/broker-operational-worker.js';
+import {dispatchDriverRequirements} from '../_shared/broker-driver-auto.js';
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const cors={'Access-Control-Allow-Origin':portal,'Access-Control-Allow-Methods':'POST, OPTIONS',
   'Access-Control-Allow-Headers':'authorization, apikey, content-type, x-client-info','Cache-Control':'no-store'};
@@ -56,6 +57,8 @@ export async function handleBrokerWatch(req,deps){
       // Current verified broker messages are processed even when MyLoad is closed.
       // Failed analysis must not advance the mailbox cursor or hide a pending task.
       await analyzeBrokerWatch({call,lease,matches,adapter,request:deps.request,portal});
+      // Owner opt-in is enforced in the database. This sends only to the assigned driver.
+      try{await dispatchDriverRequirements({call,lease,request:deps.request});}catch{/* Mail failures stay isolated from the mailbox cursor. */}
       if(await call('rr_broker_watch_finish',{p_lease:lease,p_matches:matches,p_error:null})!==true)throw Error('finish_unverified');
       return new Response(null,{status:204});
     }
