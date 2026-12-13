@@ -20,7 +20,7 @@ create table rr_lease_private.carrier_intake_mailboxes(carrier_user_id uuid,emai
 create table vault.decrypted_secrets(id uuid primary key,decrypted_secret text);
 create table public.rr_lease_operators(id uuid primary key,carrier_user_id uuid,company_archived_at timestamptz,driver_name text);
 create table public.rr_lease_loads(id uuid primary key,operator_id uuid references public.rr_lease_operators(id),
-  load_number text,load_type text,status text,cancelled_at timestamptz,updated_at timestamptz default now(),steps jsonb default '[]',broker_rules jsonb default '{}');
+  load_number text,load_type text,status text,cancelled_at timestamptz,updated_at timestamptz default now(),pickup_at timestamptz,delivery_at timestamptz,steps jsonb default '[]',broker_rules jsonb default '{}');
 create table cron.jobs(name text,spec text,command text);
 create function cron.schedule(text,text,text) returns bigint language sql as $$insert into cron.jobs values($1,$2,$3);select 1::bigint$$;
 create table net.requests(url text,body jsonb,timeout_milliseconds int);

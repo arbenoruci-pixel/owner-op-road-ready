@@ -94,16 +94,38 @@ begin
     'lastChecked',info.last_success,'checkedThrough',info.checked_through,'error',info.error_code,'alerts',alerts);
 end $fn$;
 
+-- Conservative scheduling: unknown appointment timestamps stay on the
+-- faster interval; a written window never becomes a guessed instant.
+create function rr_dispatch_private.broker_watch_delay(p_owner uuid,p_stamp timestamptz)
+returns interval language sql stable security invoker set search_path='' as $fn$
+  select case when count(*)=0 then null
+    when bool_or(l.pickup_at is null and l.status='assigned' or l.delivery_at is null
+      or (l.status='assigned' and l.pickup_at between p_stamp-interval '2 hours' and p_stamp+interval '2 hours')
+      or l.delivery_at between p_stamp-interval '2 hours' and p_stamp+interval '2 hours'
+      or exists(select from jsonb_array_elements(coalesce(l.steps,'[]'::jsonb)) s
+        where lower(s->>'kind') in ('pickup','delivery') and
+          case when nullif(s->>'at','') is null then true
+            when s->>'at' ~ '^20[0-9]{2}-[0-9]{2}-[0-9]{2}T' then
+              (s->>'at')::timestamptz between p_stamp-interval '2 hours' and p_stamp+interval '2 hours'
+            else true end))
+    then interval '15 minutes' else interval '30 minutes' end
+  from public.rr_lease_loads l join public.rr_lease_operators o on o.id=l.operator_id
+  where o.carrier_user_id=p_owner and o.company_archived_at is null and l.load_type='FREIGHT'
+    and l.cancelled_at is null and l.status in ('assigned','picked_up') and l.load_number !~* '^TEST[-_]'
+$fn$;
+
 create function rr_dispatch_private.wake_broker_watch()
 returns void language plpgsql security definer set search_path='' as $fn$
 declare office uuid:=rr_dispatch_private.broker_watch_owner(); ticket text; stamp timestamptz:=clock_timestamp();
+  delay_ interval;
 begin
-  if office is null or not exists(select from public.rr_lease_loads l join public.rr_lease_operators o on o.id=l.operator_id
-    where o.carrier_user_id=office and o.company_archived_at is null and l.load_type='FREIGHT'
-    and l.cancelled_at is null and l.status in ('assigned','picked_up') and l.load_number !~* '^TEST[-_]') then return;end if;
+  if office is null then return;end if;
+  delay_:=rr_dispatch_private.broker_watch_delay(office,stamp);
+  if delay_ is null then return;end if;
   ticket:=encode(extensions.gen_random_bytes(32),'hex');
   update rr_dispatch_private.broker_watch_state set ticket_hash=extensions.digest(ticket,'sha256'),ticket_expires=stamp+interval '90 seconds'
-    where owner_id=office and next_run<=stamp and (lease_until is null or lease_until<=stamp) and (ticket_expires is null or ticket_expires<=stamp);
+    where owner_id=office and (next_run<=stamp or (error_code is null and last_success<=stamp-delay_))
+      and (lease_until is null or lease_until<=stamp) and (ticket_expires is null or ticket_expires<=stamp);
   if found then
     perform net.http_post(url:='https://ghwkcgczuwctzxsxmqzx.supabase.co/functions/v1/rr-broker-watch',
       body:=jsonb_build_object('ticket',ticket),timeout_milliseconds:=100000);
@@ -117,7 +139,7 @@ declare office uuid:=rr_dispatch_private.broker_watch_owner(); stamp timestamptz
 begin
   if office is null or coalesce(p_ticket,'')!~'^[a-f0-9]{64}$' then return null;end if;
   select * into state_ from rr_dispatch_private.broker_watch_state where owner_id=office and ticket_expires>stamp
-    and ticket_hash=extensions.digest(p_ticket,'sha256') and next_run<=stamp and (lease_until is null or lease_until<=stamp) for update;
+    and ticket_hash=extensions.digest(p_ticket,'sha256') and (lease_until is null or lease_until<=stamp) for update;
   if not found then return null;end if;
   through_:=least(stamp,state_.checked_through+interval '1 day');
   update rr_dispatch_private.broker_watch_state set ticket_hash=null,ticket_expires=null,lease_id=lease_,
@@ -177,7 +199,7 @@ begin
         on conflict do nothing;
     end loop;
     update rr_dispatch_private.broker_watch_state set checked_through=state_.window_end,last_success=clock_timestamp(),
-      error_code=null,next_run=clock_timestamp()+interval '15 minutes',lease_id=null,lease_until=null,window_end=null where owner_id=office;
+      error_code=null,next_run=clock_timestamp()+coalesce(rr_dispatch_private.broker_watch_delay(office,clock_timestamp()),interval '30 minutes'),lease_id=null,lease_until=null,window_end=null where owner_id=office;
   else
     if p_error!~'^[a-z0-9_]{1,60}$' then raise exception 'Invalid broker watch error.';end if;
     update rr_dispatch_private.broker_watch_state set error_code=p_error,next_run=clock_timestamp()+interval '15 minutes',
@@ -192,7 +214,7 @@ create function public.rr_broker_watch_claim(p_ticket text) returns jsonb langua
 create function public.rr_broker_watch_grant(p_actor uuid,p_lease uuid) returns jsonb language sql security invoker set search_path='' as $fn$ select rr_dispatch_private.broker_watch_grant(p_actor,p_lease) $fn$;
 create function public.rr_broker_watch_finish(p_lease uuid,p_matches jsonb,p_error text) returns boolean language sql security invoker set search_path='' as $fn$ select rr_dispatch_private.broker_watch_finish(p_lease,p_matches,p_error) $fn$;
 revoke all on function rr_dispatch_private.broker_watch_owner(),rr_dispatch_private.broker_watch_enable(boolean),
-  rr_dispatch_private.broker_watch_status(),rr_dispatch_private.wake_broker_watch(),rr_dispatch_private.broker_watch_claim(text),
+  rr_dispatch_private.broker_watch_status(),rr_dispatch_private.broker_watch_delay(uuid,timestamptz),rr_dispatch_private.wake_broker_watch(),rr_dispatch_private.broker_watch_claim(text),
   rr_dispatch_private.broker_watch_grant(uuid,uuid),rr_dispatch_private.broker_watch_finish(uuid,jsonb,text),
   public.rr_company_broker_watch_enable(boolean),public.rr_company_broker_watch_status(),public.rr_broker_watch_claim(text),
   public.rr_broker_watch_grant(uuid,uuid),public.rr_broker_watch_finish(uuid,jsonb,text) from public,anon,authenticated,service_role;

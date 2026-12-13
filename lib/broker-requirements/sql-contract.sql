@@ -23,6 +23,19 @@ begin
   if public.rr_company_broker_watch_enable(true) is not false then raise exception 'Wrong office enabled';end if;
 end $$;
 reset role;
+-- Exercise the dynamic interval without changing any production rows.
+do $$
+declare owner_ uuid:='00000000-0000-4000-8000-000000000001'; stamp timestamptz:=clock_timestamp();
+begin
+  if rr_dispatch_private.broker_watch_delay(owner_,stamp)<>interval '15 minutes' then raise exception 'Unknown appointment not protected';end if;
+  update public.rr_lease_loads set pickup_at=stamp+interval '8 hours',delivery_at=stamp+interval '2 days' where load_number='123456';
+  if rr_dispatch_private.broker_watch_delay(owner_,stamp)<>interval '30 minutes' then raise exception 'Distant appointment polling not reduced';end if;
+  update public.rr_lease_loads set pickup_at=stamp+interval '90 minutes' where load_number='123456';
+  if rr_dispatch_private.broker_watch_delay(owner_,stamp)<>interval '15 minutes' then raise exception 'Near pickup not prioritized';end if;
+  update public.rr_lease_loads set status='delivered' where load_number='123456';
+  if rr_dispatch_private.broker_watch_delay(owner_,stamp) is not null then raise exception 'Idle mailbox poll scheduled';end if;
+  update public.rr_lease_loads set status='assigned' where load_number='123456';
+end $$;
 select rr_dispatch_private.wake_broker_watch();
 do $$
 declare ticket text; job jsonb; lease uuid; messages jsonb;
