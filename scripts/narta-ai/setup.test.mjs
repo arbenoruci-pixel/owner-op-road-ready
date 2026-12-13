@@ -34,7 +34,7 @@ test('signed-out and non-owner requests never examine provider setup',async()=>{
   assert.equal(other.calls.length,1);
 });
 test('missing configuration, gateway and unprovisioned office never access OpenAI',async()=>{
-  for(const [settings,options,reason] of [[{...env,OPENAI_API_KEY:''},{},'missing_configuration'],[{...env,ROADREADY_AI_PROVIDER:'gateway'},{},'legacy_mode'],[env,{provisioned:false},'unprovisioned']]){
+  for(const [settings,options,reason] of [[{...env,OPENAI_API_KEY:''},{},'openai_key_missing'],[{...env,OPENAI_API_KEY:'not-a-key'},{},'openai_key_format'],[{...env,ROADREADY_AI_CONTROL_TOKEN:''},{},'control_token_missing'],[{...env,ROADREADY_AI_CONTROL_TOKEN:'not-a-token'},{},'control_token_format'],[{...env,ROADREADY_OPENAI_MODEL:'unapproved'},{},'model_config_mismatch'],[{...env,ROADREADY_AI_PROVIDER:'gateway'},{},'legacy_mode'],[env,{provisioned:false},'unprovisioned']]){
     const f=fixture(settings,options);
     assert.deepEqual(await (await f.get(request())).json(),{ready:false,reason});
     assert.equal(f.calls.length,1);
@@ -55,4 +55,14 @@ test('wrong model, denied key and provider outage fail closed',async()=>{
     assert.deepEqual(await (await f.get(request())).json(),{ready:false,reason});
     assert.equal(f.calls.length,3);
   }
+});
+
+test('surrounding whitespace in pasted secrets is normalized without bypassing the owner or budget gate',async()=>{
+  const settings={...env,OPENAI_API_KEY:'  '+env.OPENAI_API_KEY+'\n',ROADREADY_AI_CONTROL_TOKEN:'\n'+env.ROADREADY_AI_CONTROL_TOKEN+' '};
+  const f=fixture(settings);
+  assert.deepEqual(await (await f.get(request())).json(),{ready:true,reason:'verified'});
+  assert.equal(f.calls.length,3);
+  const denied=fixture(settings,{gate:false});
+  assert.deepEqual(await (await denied.get(request())).json(),{ready:false,reason:'budget_gate_unverified'});
+  assert.equal(denied.calls.length,2);
 });
