@@ -179,7 +179,7 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
     setLumperDecision(decision);error('');setSearch('');
     if(decision==='none'){set([]);return;}
     set(rows=>(rows.length?rows:eligible.filter(attachedReceipt).map(blank))
-      .map(row=>row.reported?row:{...row,payer:decision,included:decision==='broker'?false:row.included})));
+      .map(row=>row.reported?row:{...row,payer:decision,included:decision==='broker'?false:row.included}));
   }
   function add(doc){
     error('');
