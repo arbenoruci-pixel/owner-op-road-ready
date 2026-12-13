@@ -7,6 +7,7 @@ import InvoicePacket from './InvoicePacket.jsx';
 import FirstLineDelivery from './FirstLineDelivery.jsx';
 import {attachedReceipt,decimal,importReceipt,invoiceCents,invoiceSource,packetStatus,canStart} from './invoiceWizard.js';
 import css from './invoiceWizard.module.css';
+import {lumperChoiceReady} from './lumperChoice.js';
 
 // Approval refreshes the draft and remounts the review. Reuse only the last
 // successful rate read for this session, after checking the bytes and revision.
@@ -137,7 +138,9 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
   const eligible=useMemo(()=>documents.filter(d=>['supporting','expense'].includes(d.kind)||
     (d.kind==='pod'&&draft.deliveries.covered.some(p=>p.document_id===d.id))),[documents,draft]);
   const [items,set]=useState(()=>eligible.filter(attachedReceipt).map(blank));
-  const [noLumper,skip]=useState(()=>!items.length);
+  // Every invoice requires an explicit choice, including receipts inside a POD.
+  const [lumperDecision,setLumperDecision]=useState('');
+  const noLumper=lumperDecision==='none';
   useEffect(()=>{
     let live=true;
     packetStatus(client,load.id).then(value=>{if(live)status(value);}).catch(()=>{if(live)status({status:'unknown'});});
@@ -152,9 +155,16 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
     set(apply);
     // Stay on step 2 until the user taps Next.
   }
+  function chooseLumper(decision){
+    if(adding)return;
+    setLumperDecision(decision);error('');setSearch('');
+    if(decision==='none'){set([]);return;}
+    set(rows=>(rows.length?rows:eligible.filter(attachedReceipt).map(blank))
+      .map(row=>({...row,payer:decision,included:decision==='broker'?false:row.included})));
+  }
   function add(doc){
-    error('');skip(false);
-    set(rows=>rows.some(r=>r.doc.id===doc.id)?rows:[...rows,blank(doc)]);
+    error('');
+    set(rows=>rows.some(r=>r.doc.id===doc.id)?rows:[...rows,{...blank(doc),payer:lumperDecision}]);
   }
   async function upload(event){
     const files=Array.from(event.currentTarget.files||[]);
@@ -192,10 +202,10 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
             if(read.reason!=='Identify the receipt page in the POD.')unread++;
             continue;
           }
-          const row={...blank(doc),amount:decimal(read.cents),reference:read.receiptReference||'',
+          const row={...blank(doc),payer:lumperDecision,amount:decimal(read.cents),reference:read.receiptReference||'',
             read:{...read,revision:source.revision}};
           set(current=>current.some(item=>item.doc.id===doc.id)?current:[...current,row]);
-          skip(false);found++;
+          found++;
         }catch{signal.throwIfAborted();unread++;}
       }
       setSearch((found?'Check each suggested receipt.':'No clear receipt found. Choose a file manually if needed.')+
@@ -217,8 +227,8 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
   const receipts=items.map(r=>({docId:r.doc.id,payer:r.payer,cents:invoiceCents(r.amount),
     treatment:r.payer==='broker'?'records':r.included||rate?.lumperIncluded?'included':'reimburse',reference:r.reference||null}));
   const extra=receipts.reduce((sum,r)=>sum+(r.treatment==='reimburse'&&r.payer==='carrier'?r.cents||0:0),0);
-  const valid=(items.length>0||noLumper)&&items.every(reviewed);
-  const charges={freightCents,receipts,confirmedOverride:confirmed,lumperIncluded:Boolean(rate?.lumperIncluded)};
+  const valid=lumperChoiceReady(lumperDecision,items.length,items.every(reviewed));
+  const charges={freightCents,receipts,confirmedOverride:confirmed,lumperIncluded:Boolean(rate?.lumperIncluded),lumperDecision};
   const checked=[{doc:ratecon,revision:rate?.revision},...items.map(r=>({doc:r.doc,revision:r.read?.revision}))];
   if(!result)return <p role="status">Checking previous invoices…</p>;
   if(!canStart(result))return <SubmissionStatus {...{client,load,result,onRefresh}} recheck={()=>{status(null);reload(n=>n+1);}}/>;
@@ -248,13 +258,20 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
       <button type="button" className={css.primary} disabled={!rateReady} onClick={()=>move(2)}>Next</button>
     </>}
     {step===2&&<>
-      <div className={css.row}><h4>Lumper receipts</h4><button type="button" aria-pressed={noLumper} onClick={()=>{set([]);skip(true);setSearch('');error('');}} disabled={adding}>No lumper</button></div>
-      {rate.lumperIncluded&&<small data-tone="amber">Lumper found in rate. Attach for records only.</small>}
-      {items.map(row=><Receipt key={row.doc.id} {...{client,load,row}} locked={rate.lumperIncluded}
+      <h4>Who paid the lumper?</h4>
+      <div className={css.lumperChoices} role="group" aria-label="Lumper payment">
+        {[['none','No lumper'],['broker','Broker paid'],['carrier','We paid']].map(([value,label])=>
+          <button type="button" key={value} aria-pressed={lumperDecision===value} disabled={adding} onClick={()=>chooseLumper(value)}>{label}</button>)}
+      </div>
+      {!lumperDecision&&<small data-tone="amber">Choose one option, including when the receipt is inside the POD.</small>}
+      {lumperDecision==='broker'&&<small data-tone="green">Broker paid · $0.00 added. A receipt already inside the signed POD is included automatically. Add a separate receipt only if needed.</small>}
+      {lumperDecision==='carrier'&&!items.length&&<small data-tone="amber">Select the receipt from the POD or add the receipt you paid.</small>}
+      {rate.lumperIncluded&&lumperDecision&&!noLumper&&<small data-tone="amber">Lumper found in rate. Attach for records only.</small>}
+      {lumperDecision&&!noLumper&&items.map(row=><Receipt key={row.doc.id} {...{client,load,row}} locked={rate.lumperIncluded}
         update={changes=>updateReceipt(row,changes)}
         remove={()=>{error('');set(rows=>rows.filter(r=>r.doc.id!==row.doc.id));}}
         open={async doc=>{try{view((await invoiceSource(client,doc)).file);}catch{error('Could not open the receipt.');}}}/>)}
-      <details className={css.more} open={adding||undefined}>
+      {lumperDecision&&!noLumper&&<details className={css.more} open={(lumperDecision==='carrier'&&!items.length)||adding||undefined}>
       <summary>{items.length?'+ Add another receipt':'Find or import a receipt'}</summary>
       {choices.length>0&&!scan.current&&<button type="button" className={css.link} disabled={adding} onClick={findReceipts}>Find receipts in PODs &amp; files</button>}
       {search&&<small role="status">{search}</small>}
@@ -265,7 +282,7 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
       </select>}
       <input type="file" hidden ref={picker} aria-label="Import receipts" multiple accept="application/pdf,image/jpeg,image/png,image/webp" onChange={upload}/>
       <button type="button" disabled={adding} onClick={()=>picker.current.click()}>{adding&&!scan.current?'Reading…':'+ Import receipt'}</button>
-      </details>
+      </details>}
       {attachments.length>0&&<small>Imported files are included in this invoice only.</small>}
       {problem&&<div role="alert">{problem} <button type="button" onClick={()=>error('')}>Dismiss</button></div>}
       <div className={css.row}><b>Invoice total</b><strong className={css.total}>{usd(freightCents+extra)}</strong></div>

@@ -35,6 +35,6 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - name: One exact invoice, no duplicates, no consumer Graph
-        run: node --test scripts/lease-operator/resend-invoice.test.mjs
+        run: node --test scripts/lease-operator/resend-invoice.test.mjs scripts/lease-operator/invoice-three-step.test.mjs scripts/lease-operator/lumper-choice.test.mjs scripts/lease-operator/company-invoice-packet.test.mjs
       - name: Build owner invoice screen and ensure it bundles
         run: npm run build

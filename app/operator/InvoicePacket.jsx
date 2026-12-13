@@ -348,7 +348,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
       draftBusy?'Sending failed · preparing draft':'Sending failed · prepare draft'):'Invoice ready'}</strong>
     <div className={css.heading}><strong>{packet.number}</strong><strong>{usd(packet.totalCents)}</strong></div>
     <div className={css.line}><span>Freight</span><b>{usd(charges.freightCents)}</b></div>
-    {!charges.receipts.length&&<small>No lumper receipt included. Use Edit charges to add one.</small>}
+    {!charges.receipts.length&&<small>{charges.lumperDecision==='broker'?'Broker paid · +$0.00. Signed POD included.':'No lumper · +$0.00.'}</small>}
     {charges.receipts.map((r,i)=><div key={r.docId} className={css.line}>
       <span>Lumper {i+1} · {r.payer==='broker'?'Broker paid':r.treatment==='included'?'In rate':'We paid'}</span>
       <b>+{usd(r.treatment==='reimburse'?r.cents:0)}</b>

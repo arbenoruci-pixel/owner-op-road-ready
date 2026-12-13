@@ -40,3 +40,6 @@
 .wrap .receipt small[data-tone=green],.wrap small[data-tone=green]{color:var(--ir-green)}
 .wrap small[data-tone=amber]{color:var(--ir-amber)}
 .wrap .total{font-size:20px;font-variant-numeric:tabular-nums;color:var(--ir-green)}
+
+.lumperChoices{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.wrap .lumperChoices button{min-height:52px;padding:9px 6px}
