@@ -28,11 +28,14 @@ export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,
   const [overflow,setOverflow]=useState(false),[checked,setChecked]=useState(false);
   const [working,setWorking]=useState(''),[notice,setNotice]=useState(''),[confirmed,setConfirmed]=useState(false);
   const [showAll,setShowAll]=useState(true);
+  const [inspected,setInspected]=useState([]);
   const reviewRef=useRef(onReview);reviewRef.current=onReview;
   const active=useRef(null),mounted=useRef(true),lock=useRef(false);
   const unknown=rows.filter(r=>!r.category);
   const aiRows=unknown.filter(r=>normalizeTemplate(r.quote).length<=500).slice(0,12);
   const dirty=manual.trim()!==pasted;
+  const unverified=scan?.unmatchedMessages||[];
+  const senderPending=unverified.some(m=>!inspected.includes(m.messageId));
   const uncertain=!scan||Boolean(scan.error)||scan.incomplete||scan.unmatchedSenders>0||!scan.sources?.length||overflow;
   function invalidate(){
     setChecked(false);setConfirmed(false);reviewRef.current?.(null);
@@ -40,7 +43,7 @@ export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;active.current?.abort();};},[]);
   useEffect(()=>{
     const controller=new AbortController(),signal=controller.signal;
-    invalidate();setScan(null);setChecking(true);setNotice('');
+    invalidate();setScan(null);setInspected([]);setChecking(true);setNotice('');
     async function check(){
       try{
         if(!validLoadNumber(loadNumber)||!scope)throw Error('Enter the correct load number and broker email, or review the broker emails manually.');
@@ -101,13 +104,13 @@ export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,
     finally{lock.current=false;if(mounted.current)setWorking('');}
   }
   async function confirm(){
-    if(lock.current||!checked||unknown.length||checking||organizing||dirty||confirmed)return;
+    if(lock.current||!checked||unknown.length||checking||organizing||dirty||senderPending||confirmed)return;
     lock.current=true;setNotice('');setWorking('Saving review');
     const controller=new AbortController();active.current=controller;
     try{
       const steps=requirementSteps(rows);
       steps.push({title:'Broker email review',detail:'Dispatch reviewed broker email instructions and compared them with the current rate confirmation.',
-        brokerRequirementReview:{version:1,reviewedAt:new Date().toISOString(),matchedEmails:scan?.sources?.length||0,messageIds:(scan?.sources||[]).map(s=>s.messageId).filter(id=>typeof id==='string'&&id.length<=2048),manualCheck:uncertain||Boolean(pasted)}});
+        brokerRequirementReview:{version:1,reviewedAt:new Date().toISOString(),matchedEmails:scan?.sources?.length||0,messageIds:[...new Set([...(scan?.sources||[]).map(s=>s.messageId),...inspected])].filter(id=>typeof id==='string'&&id.length<=2048),manualCheck:uncertain||Boolean(pasted)}});
       const patterns=approvedMemory(rows);
       let learned=0,notSaved=false;
       if(Object.keys(patterns).length){
@@ -148,6 +151,17 @@ export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,
         <pre>{source.body}</pre>
       </article>)}
     </details>}
+    {unverified.length>0&&<details open>
+      <summary>Other senders · verify these emails ({unverified.length})</summary>
+      <p>Read these in Outlook. Paste any genuine broker instructions above. The app will not learn requirements from an unverified sender automatically.</p>
+      {unverified.map(m=><article className={s.source} key={m.messageId}>
+        <strong>{m.subject}</strong><small>{m.sender} · {m.receivedAt}</small>
+        {m.webLink&&<a href={m.webLink} target="_blank" rel="noreferrer noopener">Open original email</a>}
+        <label className={s.confirm}><input type="checkbox" disabled={disabled||confirmed} checked={inspected.includes(m.messageId)}
+          onChange={e=>{invalidate();setInspected(old=>e.target.checked?[...old,m.messageId]:old.filter(id=>id!==m.messageId));}}/>
+          <span>I inspected this email and included any valid instructions.</span></label>
+      </article>)}
+    </details>}
     {organizing&&<p role="status">Matching existing company rules…</p>}
     {!organizing&&rows.length>0&&<>
       <div className={s.actions}><strong>{rows.length} clauses · {unknown.length} need classification</strong>
@@ -169,7 +183,7 @@ export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,
     <label className={s.confirm}><input type="checkbox" checked={checked} disabled={disabled||dirty||confirmed} onChange={e=>{setChecked(e.target.checked);reviewRef.current?.(null);}}/>
       <span>{uncertain?'I manually checked the complete broker email thread and attachments, compared the rate confirmation, and reviewed all instructions above.':'I reviewed the matched emails, checked the full thread and attachments, and compared all requirements with the current rate confirmation.'}</span>
     </label>
-    <button type="button" className={s.primary} disabled={disabled||!checked||unknown.length>0||dirty||confirmed} onClick={confirm}>
+    <button type="button" className={s.primary} disabled={disabled||!checked||unknown.length>0||dirty||senderPending||confirmed} onClick={confirm}>
       {working|| (confirmed?'Requirements reviewed':onSave?'Review and save to load':'Confirm broker requirements')}
     </button>
     {notice&&<p role="status">{notice}</p>}

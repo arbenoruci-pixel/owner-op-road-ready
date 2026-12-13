@@ -11,7 +11,7 @@ create table rr_dispatch_private.broker_watch_authorization(
 );
 create table rr_dispatch_private.broker_watch_state(
   owner_id uuid primary key references auth.users(id) on delete cascade,
-  checked_through timestamptz not null default clock_timestamp()-interval '7 days',
+  checked_through timestamptz not null default clock_timestamp()-interval '1 day',
   next_run timestamptz not null default clock_timestamp(),
   last_success timestamptz, error_code text, ticket_hash bytea, ticket_expires timestamptz,
   lease_id uuid, lease_until timestamptz, window_end timestamptz
@@ -91,7 +91,7 @@ begin
     group by l.id,l.operator_id,l.load_number,o.driver_name order by max(m.received_at) desc limit 60
   ) x;
   return jsonb_build_object('enabled',enabled,'available',available,'owner',office=auth.uid(),
-    'lastChecked',info.last_success,'error',info.error_code,'alerts',alerts);
+    'lastChecked',info.last_success,'checkedThrough',info.checked_through,'error',info.error_code,'alerts',alerts);
 end $fn$;
 
 create function rr_dispatch_private.wake_broker_watch()
@@ -119,7 +119,7 @@ begin
   select * into state_ from rr_dispatch_private.broker_watch_state where owner_id=office and ticket_expires>stamp
     and ticket_hash=extensions.digest(p_ticket,'sha256') and next_run<=stamp and (lease_until is null or lease_until<=stamp) for update;
   if not found then return null;end if;
-  through_:=least(stamp,state_.checked_through+interval '12 hours');
+  through_:=least(stamp,state_.checked_through+interval '1 day');
   update rr_dispatch_private.broker_watch_state set ticket_hash=null,ticket_expires=null,lease_id=lease_,
     lease_until=stamp+interval '3 minutes',window_end=through_ where owner_id=office;
   select coalesce(jsonb_agg(to_jsonb(x)),'[]'::jsonb) into loads_ from (

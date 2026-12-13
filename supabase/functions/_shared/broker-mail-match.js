@@ -33,6 +33,7 @@ export function identifyBrokerMail(messages,loads){
   }
   return out;
 }
+const safeOutlookLink=value=>{try{const u=new URL(value);return u.protocol==='https:'&&['outlook.live.com','outlook.office.com','outlook.office365.com'].includes(u.hostname)?u.href:'';}catch{return '';}};
 const base='https://graph.microsoft.com/v1.0/me/messages';
 const validUrl=value=>{
   const u=new URL(value);
@@ -70,7 +71,7 @@ export function createBrokerMailbox({token,request}){
   }
   async function requirements(loadNumber,brokerEmail){
     if(!validLoadNumber(loadNumber)||!brokerScope(brokerEmail))throw Error('load_identity');
-    const q=new URLSearchParams({'$search':'"subject:'+loadNumber+'"','$select':fields,'$top':'40'});
+    const q=new URLSearchParams({'$search':'"subject:'+loadNumber+'"','$select':fields+',webLink','$top':'40'});
     const page=await get(base+'?'+q);
     if(!Array.isArray(page.value))throw Error('graph_response');
     let incomplete=Boolean(page['@odata.nextLink'])||page.value.length>=40;
@@ -90,7 +91,10 @@ export function createBrokerMailbox({token,request}){
           body:m.uniqueBody.content,webLink,hasAttachments:m.hasAttachments===true});
       }catch{incomplete=true;}
     }
-    return {sources,incomplete,unmatchedSenders:exact.length-matched.length,searchScope:'Exact load number in subject and matching broker sender'};
+    const unmatchedMessages=exact.filter(m=>!senderMatches(m.from?.emailAddress?.address,brokerEmail)).map(m=>({
+      messageId:clean(m.id,2048),subject:clean(m.subject,300),sender:clean(m.from?.emailAddress?.address,320),receivedAt:m.receivedDateTime||'',webLink:safeOutlookLink(m.webLink)
+    }));
+    return {sources,incomplete,unmatchedSenders:unmatchedMessages.length,unmatchedMessages,searchScope:'Exact load number in subject and matching broker sender'};
   }
   return {recent,requirements};
 }

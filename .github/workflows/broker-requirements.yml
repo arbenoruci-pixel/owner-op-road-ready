@@ -8,6 +8,10 @@ on:
       - 'app/operator/CompanyRateImport.jsx'
       - 'app/operator/CompanyDirectory.jsx'
       - 'supabase/migrations/*broker_requirement_memory.sql'
+      - 'supabase/migrations/*broker_watch.sql'
+      - 'supabase/functions/rr-broker-watch/**'
+      - 'supabase/functions/_shared/broker-mail-match.js'
+      - 'app/operator/BrokerWatch.jsx'
       - '.github/workflows/broker-requirements.yml'
   push:
     branches: [main]
@@ -26,3 +30,32 @@ jobs:
         with:
           node-version: '24'
       - run: node --test lib/broker-requirements/*.test.mjs
+
+  sql-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic-test
+          POSTGRES_DB: broker_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d broker_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test
+      PGDATABASE: broker_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check migrations and permission boundaries against disposable PostgreSQL
+        run: |
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/sql-fixture.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213010000_broker_requirement_memory.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213011500_broker_watch.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/sql-contract.sql

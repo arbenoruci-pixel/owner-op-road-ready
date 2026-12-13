@@ -35,6 +35,7 @@ export default function BrokerWatch({client,openLoad}){
     <p>Checks active freight loads for new broker email every 15 minutes when enabled, including while MyLoad is closed. No AI calls.</p>
     {state?.lastChecked&&<small>Last successful check: {new Date(state.lastChecked).toLocaleString('en-US',{timeZone:'America/Chicago'})} CT</small>}
     {state?.enabled&&!state.lastChecked&&<small>Enabled. First successful mailbox check has not been confirmed.</small>}
+    {state?.enabled&&state.checkedThrough&&Date.now()-Date.parse(state.checkedThrough)>45*60000&&<p className={s.warning}>Mailbox coverage has not caught up. Check the latest Outlook thread directly.</p>}
     {state?.error&&<p className={s.warning}>The last mailbox check was incomplete. Check Outlook directly.</p>}
     {error&&<p role="alert" className={s.warning}>{error}</p>}
     {state?.owner&&<button type="button" disabled={busy||(!state.enabled&&!state.available)} onClick={()=>enable(!state.enabled)}>
