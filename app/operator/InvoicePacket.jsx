@@ -64,7 +64,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
   const [viewing,setViewing]=useState(null),[viewed,setViewed]=useState(false),[reviewed,setReviewed]=useState(false);
   const [busy,setBusy]=useState(false),[shared,setShared]=useState(false),[downloaded,setDownloaded]=useState(false);
   const [mobile,setMobile]=useState(false);
-  const [manual,setManual]=useState(true),[shareFailed,setShareFailed]=useState(false);
+  const [manual,setManual]=useState(false),[shareFailed,setShareFailed]=useState(false);
   const [invoiceResendReady,setInvoiceResendReady]=useState(false);
   const [selectedIds,setSelectedIds]=useState([]),[attachmentViewing,setAttachmentViewing]=useState(null);
   const [emailDraft,setEmailDraft]=useState(null),[draftBusy,setDraftBusy]=useState(false);
@@ -191,18 +191,17 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
   }
   function closePreview(){
     setViewing(null);setViewed(true);
-    if(viewing==='send'&&direct)setConfirm(true);
-    else if(viewing==='email')requestAnimationFrame(()=>{
+    if(viewing==='email')requestAnimationFrame(()=>{
       (reviewBox.current||emailPanel.current)?.scrollIntoView({block:'center'});
       reviewBox.current?.querySelector('input')?.focus({preventScroll:true});
     });
     else requestAnimationFrame(()=>preview.current?.focus());
   }
   async function reviewForSend(){
-    if(!owner||lock.current||shared||mobile||viewing)return;
+    if(!owner||!invoiceResendReady||lock.current||shared||mobile||viewing||emailDraft)return;
     setManual(false);setNotice('');
     if(direct){
-      if(viewed)setConfirm(true);
+      if(viewed||!needsReview)void submit(true);
       else setViewing('send');
       return;
     }
@@ -219,9 +218,11 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     }catch{if(live.current&&!controller.signal.aborted)setNotice('This PDF could not fit the email limit safely. Share or download the full PDF below.');}
     finally{optimization.current=null;lock.current=false;setBusy(false);compress(false);}
   }
-  async function submit(){
-    if(!confirm||!viewed||!allowed||!direct||lock.current)return;
+  async function submit(reviewApproved=false){
+    if(!owner||!invoiceResendReady||!direct||busy||shared||mobile||emailDraft||lock.current||
+      (needsReview&&!reviewed&&!reviewApproved))return;
     lock.current=true;setBusy(true);setNotice('');
+    if(reviewApproved){setViewed(true);setReviewed(true);}
     try{
       await checkCurrent(client,load,draft,packet);
       if(!live.current||document.hidden)return;
@@ -239,7 +240,9 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
           'Sending failed. The draft still needs attention. Use the email options below to continue.');
       }
       if(result==='unavailable')setNotice('Could not confirm submission. Check Hotmail Sent Items and your inbox for a FirstLine receipt or an Undeliverable notice before sending again.');
-      if(['invalid','denied','stale'].includes(result))setProblem('Invoice could not be sent. Refresh and check the latest documents and billing access.');
+      if(result==='stale')setNotice('The invoice or its documents changed. Refresh invoice before sending.');
+      if(result==='denied')setNotice('Only the authorized billing owner can send this invoice. Refresh or check billing access.');
+      if(result==='invalid')setNotice('The invoice file did not pass validation. Refresh invoice to rebuild it.');
     }catch{if(live.current)setProblem(changed);}
     finally{lock.current=false;setBusy(false);setDraftBusy(false);setConfirm(false);}
   }
@@ -359,8 +362,9 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     <button type="button" ref={preview} disabled={busy} onClick={()=>setViewing('preview')}>Preview invoice &amp; documents</button>
     {viewing&&<CompanyDocumentViewer previewOnly file={packet.file} onClose={closePreview}
       reviewAction={viewing==='email'?<button type="button" onClick={closePreview}>Continue to email</button>:
-        viewing==='send'&&direct&&<button type="button" onClick={closePreview}>Continue to confirmation</button>}/>}
+        viewing==='send'&&direct&&<button type="button" disabled={busy} onClick={()=>{setViewing(null);void submit(true);}}>Done · Send to FirstLine</button>}/>}
     {attachmentViewing&&<CompanyDocumentViewer previewOnly file={attachmentViewing.file} onClose={()=>setAttachmentViewing(null)}/>}
+    <details open={manual||undefined}><summary>Documents ({packet.attachments.length})</summary>
     <fieldset className={css.attachments} aria-label="Email attachments">
       <legend>Email attachments</legend>
       <small>{chosen.length} files selected · Each selected file is attached separately in Outlook.</small>
@@ -374,8 +378,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
           <button type="button" disabled={busy} aria-label={'Download '+item.label} onClick={()=>downloadOriginal(item.file)}>Download</button>
         </div>
       </div>)}
-    </fieldset>
-    {!manual&&reviewControl}
+    </fieldset></details>
     {mobile&&<div className={css.confirm} aria-live="polite">
       <b>Upload in FirstLine Mobile</b>
       <span>Open FirstLine Mobile and submit {packet.file.name} from Files. Saving the PDF does not submit it.</span>
@@ -383,20 +386,15 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
       <small>Check for a receipt before marking the invoice. Use only one submission method.</small>
       <button type="button" onClick={()=>{setMobile(false);setNotice('Check FirstLine before submitting this invoice.');}}>I haven’t submitted it · Go back</button>
     </div>}
-    {!shared&&!mobile&&<button type="button" className={css.main} disabled={busy} onClick={openEmailOptions}>Email it myself</button>}
-    {!shared&&!mobile&&owner&&invoiceResendReady&&outcome!=='retry'&&(confirm&&direct?<div className={css.confirm} ref={decision}>
-      <b>Send {usd(packet.totalCents)} to FirstLine?</b>
-      <small>From docs@nartaexpress.com to {packet.recipient}. CC and Reply-To: nartaexpress@hotmail.com. Check FirstLine acknowledgement before submitting this invoice again.</small>
-      <button type="button" className={css.main} disabled={!allowed||!viewed} onClick={submit}>{busy?'Submitting…':'Confirm send'}</button>
-      <button type="button" disabled={!allowed||!viewed} onClick={saveForMobile}>Save PDF for FirstLine Mobile</button>
-      <small>Use FirstLine Mobile to submit without email. Choose only one method.</small>
-      <button type="button" disabled={busy} onClick={()=>setConfirm(false)}>Cancel</button>
-    </div>:<>
-      {!direct?<small>The full PDF exceeds 2.75 MB. Send to FirstLine prepares a smaller copy for your review.</small>:
-        !viewed&&<small>Review the PDF before you confirm sending.</small>}
+    {!shared&&!mobile&&owner&&invoiceResendReady&&outcome!=='retry'&&!emailDraft&&!['stale','invalid','denied','unavailable'].includes(outcome)&&<>
+      {needsReview&&!viewed&&<small>Check the corrected pages in the preview before sending.</small>}
+      {!direct&&<small>The PDF will be optimized for email and shown for review.</small>}
       {optimizing?<button type="button" onClick={()=>optimization.current?.abort()}>Optimizing… Cancel</button>:
-        <button className={css.main} type="button" disabled={busy||!!emailDraft} onClick={reviewForSend}>Send to FirstLine via Resend</button>}
-    </>)}
+        <button className={css.main} type="button" disabled={busy} onClick={reviewForSend}>{busy?'Sending…':'Send to FirstLine'}</button>}
+    </>}
+    {['stale','invalid','denied','unavailable'].includes(outcome)&&<button type="button" disabled={busy} onClick={()=>onRefresh?.()}>Refresh invoice</button>}
+    {!shared&&!mobile&&!manual&&!['unavailable','stale','invalid','denied'].includes(outcome)&&
+      <button type="button" disabled={busy} onClick={openEmailOptions}>Email it myself</button>}
     {manual&&!shared&&!mobile&&<section className={css.confirm} ref={emailPanel} aria-label="Email invoice yourself">
       <b>Prepare your invoice email</b>
       <small>{chosen.length} selected attachments · You review and press Send in Outlook.</small>

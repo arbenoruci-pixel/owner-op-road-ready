@@ -150,9 +150,7 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
   function updateReceipt(row,changes){
     const apply=rows=>rows.map(r=>r.doc.id===row.doc.id?{...r,...changes}:r);
     set(apply);
-    // Only an explicit payer choice can advance the last receipt. Let people
-    // finish typing amounts or adding another receipt without changing screens.
-    if(changes.payer&&!adding&&!problem&&apply(items).every(reviewed))move(3);
+    // Stay on step 2 until the user taps Next.
   }
   function add(doc){
     error('');skip(false);
@@ -213,7 +211,7 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
   const manualTotal=rate&&!rate.cents&&rate.reason==='Check the carrier total on the signed rate con.';
   const check=rate&&(!approved||(!manualTotal&&freightCents!==rate.cents));
   const rateReady=rate&&!rate.error&&!rate.loadMismatch&&freightCents&&(!check||confirmed);
-  const step=!rate?0:!rateReady?1:chosenStep??(items.length||!noLumper?2:3);
+  const step=!rate?0:!rateReady?1:chosenStep??1;
   const attachments=items.map(r=>r.doc).filter(d=>d.localFile);
   const choices=eligible.filter(d=>!items.some(r=>r.doc.id===d.id));
   const receipts=items.map(r=>({docId:r.doc.id,payer:r.payer,cents:invoiceCents(r.amount),
@@ -227,7 +225,7 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
   if(!step)return <p role="status">Checking the signed rate…</p>;
   return <section className={css.wrap} aria-label="Generate invoice" ref={heading} data-operator-update-pending="true">
     <Steps step={step}/>
-    {result.owner===true&&onSignRate&&<button type="button" className={css.link} disabled={signatureBusy||adding} onClick={onSignRate}>Add Signature to RateCon</button>}
+    {step===1&&result.owner===true&&onSignRate&&<button type="button" className={css.link} disabled={signatureBusy||adding} onClick={onSignRate}>Add Signature to RateCon</button>}
     {step===1&&<>
       <div className={css.row}><h4>Freight rate</h4><button type="button" className={css.link} onClick={e=>onView(e,ratecon,true)}>View rate con ↗</button></div>
       <label>Invoice freight ($)<input className={css.money} inputMode="decimal" disabled={!rate||rate.error||rate.loadMismatch}
@@ -247,16 +245,16 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
             <span>Delivery {s.delivery}</span><span>View &amp; fix ›</span></button>;
         })}
       </div>
-      <button type="button" className={css.primary} disabled={!rateReady} onClick={()=>move(valid?3:2)}>Use reviewed rate</button>
+      <button type="button" className={css.primary} disabled={!rateReady} onClick={()=>move(2)}>Next</button>
     </>}
     {step===2&&<>
-      <div className={css.row}><h4>Lumper receipts</h4><button type="button" aria-pressed={noLumper} onClick={()=>{set([]);skip(true);setSearch('');move(3);}} disabled={adding}>No lumper</button></div>
+      <div className={css.row}><h4>Lumper receipts</h4><button type="button" aria-pressed={noLumper} onClick={()=>{set([]);skip(true);setSearch('');error('');}} disabled={adding}>No lumper</button></div>
       {rate.lumperIncluded&&<small data-tone="amber">Lumper found in rate. Attach for records only.</small>}
       {items.map(row=><Receipt key={row.doc.id} {...{client,load,row}} locked={rate.lumperIncluded}
         update={changes=>updateReceipt(row,changes)}
         remove={()=>{error('');set(rows=>rows.filter(r=>r.doc.id!==row.doc.id));}}
         open={async doc=>{try{view((await invoiceSource(client,doc)).file);}catch{error('Could not open the receipt.');}}}/>)}
-      <details className={css.more} open={items.length===0||adding||undefined}>
+      <details className={css.more} open={adding||undefined}>
       <summary>{items.length?'+ Add another receipt':'Find or import a receipt'}</summary>
       {choices.length>0&&!scan.current&&<button type="button" className={css.link} disabled={adding} onClick={findReceipts}>Find receipts in PODs &amp; files</button>}
       {search&&<small role="status">{search}</small>}
@@ -271,8 +269,8 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
       {attachments.length>0&&<small>Imported files are included in this invoice only.</small>}
       {problem&&<div role="alert">{problem} <button type="button" onClick={()=>error('')}>Dismiss</button></div>}
       <div className={css.row}><b>Invoice total</b><strong className={css.total}>{usd(freightCents+extra)}</strong></div>
-      <div className={css.buttons}><button type="button" disabled={adding} onClick={()=>move(1)}>Edit freight</button>
-        <button type="button" className={css.primary} disabled={!valid||adding||!!problem} onClick={()=>move(3)}>Update invoice</button></div>
+      <div className={css.buttons}><button type="button" disabled={adding} onClick={()=>move(1)}>Back</button>
+        <button type="button" className={css.primary} disabled={!valid||adding||!!problem} onClick={()=>move(3)}>Next</button></div>
       {preview&&<CompanyDocumentViewer previewOnly file={preview} onClose={()=>view(null)}/>}
     </>}
     {step===3&&<InvoicePacket {...{client,draft,load,ratecon,onRefresh,charges,checked}} documents={[...documents,...attachments]}
