@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {readerAiConfiguration} from '../../../lib/reader-ai/server.js';
 import {CATEGORIES} from '../../../lib/broker-requirements/core.js';
 import {brokerRolePrompt} from '../../../lib/reader-ai/roadready-policy.js';
+import {providerBodyOptions} from '../../../lib/reader-ai/provider-config.js';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 const cloud='https://ghwkcgczuwctzxsxmqzx.supabase.co';
@@ -34,8 +35,8 @@ export async function POST(request){
     const schema={type:'object',additionalProperties:false,required:['categories'],properties:{categories:{
       type:'array',items:{type:'object',additionalProperties:false,required:['id','category'],properties:{id:{type:'integer'},category:{type:'string',enum:choices}}}
     }}};
-    const r=await fetch(gateway,{method:'POST',headers:{Authorization:'Bearer '+config.key,'Content-Type':'application/json'},cache:'no-store',redirect:'error',signal,
-      body:JSON.stringify({model:config.model,stream:false,max_completion_tokens:600,messages:[
+    const r=await fetch(config.endpoint||gateway,{method:'POST',headers:{Authorization:'Bearer '+config.key,'Content-Type':'application/json'},cache:'no-store',redirect:'error',signal,
+      body:JSON.stringify({...providerBodyOptions(config),model:config.model,stream:false,max_completion_tokens:600,messages:[
         {role:'system',content:brokerRolePrompt(CATEGORIES)},
         {role:'user',content:JSON.stringify(clauses)}
       ],response_format:{type:'json_schema',json_schema:{name:'broker_operational_categories',strict:true,schema}}})});
