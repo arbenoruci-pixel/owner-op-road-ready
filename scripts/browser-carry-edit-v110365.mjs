@@ -82,7 +82,13 @@ for(const[name,type]of[['chromium',chromium],['webkit',webkit]]){
    for(const key of ['signatureByDay','routeLegsByDay','loadGuidesById','currentStatus'])assert.deepEqual(saved[key],before[key],'correction preserves '+key);
    const history=saved.logbookEditHistoryByDay[activeDay];assert.equal(history.length,(before.logbookEditHistoryByDay[activeDay]||[]).length+1);
    assert.deepEqual(history.at(-1).beforeEvents,before.eventsByDay[activeDay]||[]);
-   if(scenario==='full-day')assert.deepEqual(saved.eventsByDay[activeDay].map(e=>[e.status,e.startMin,e.endMin]),[['OFF',0,240],['SB',240,600],['OFF',600,1440]]);
+   if(scenario==='full-day'){
+    // The user confirmed only 04:00–10:00. A display-only carry is not proof
+    // of OFF before or after that interval and must never become saved duty.
+    assert.deepEqual(before.eventsByDay[activeDay]||[],[]);
+    assert.deepEqual(saved.eventsByDay[activeDay].map(e=>[e.status,e.startMin,e.endMin]),[['SB',240,600]]);
+    assert.deepEqual(history.at(-1).afterEvents,saved.eventsByDay[activeDay]);
+   }
    else assert.deepEqual(saved.eventsByDay[activeDay].filter(e=>e.id!==correction.id),before.eventsByDay[activeDay],'recorded neighboring events remain intact');
    await page.reload();await openLog(page);
    const reopened=await stored(page);assert.deepEqual(reopened.eventsByDay,saved.eventsByDay);assert.deepEqual(reopened.logbookEditHistoryByDay,saved.logbookEditHistoryByDay);

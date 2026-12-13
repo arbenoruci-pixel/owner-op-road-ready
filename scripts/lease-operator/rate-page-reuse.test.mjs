@@ -5,6 +5,8 @@ import {createAiReaderHandlers} from '../../lib/reader-ai/server.js';
 import {createCompanyRateAI} from '../../app/operator/companyRateAI.js';
 import {createRatePageMemory} from '../../app/operator/ratePageMemory.js';
 
+// Test-local deferred promise works on the legacy Node runtime used by release checks.
+function deferred(){let resolve,reject;const promise=new Promise((ok,fail)=>{resolve=ok;reject=fail;});return {promise,resolve,reject};}
 const pdf=(version=1,name='dispatch.pdf')=>new File(['%PDF-1.7\nsynthetic '+version+'\n%%EOF'],name,{type:'application/pdf'});
 const text='Rate Confirmation\nLoad # Z-7701\nCarrier pay: $1,850.00\nUse gate 7';
 const pay=(amount='$1,850.00')=>({field:'totalRate',rawValue:amount,quote:'Carrier pay: '+amount,location:'middle'});
@@ -118,7 +120,7 @@ test('signed-out sessions cannot use previous reviews, reserve a page or send it
 
 test('a simultaneous check from another tab cannot create a second provider request',async()=>{
   const {gateway,tab}=fixture();
-  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  const started=deferred(),release=deferred();
   const first=tab({hold:()=>{started.resolve();return release.promise;}})();
   await started.promise;
   try{
@@ -131,7 +133,7 @@ test('a simultaneous check from another tab cannot create a second provider requ
 
 test('closing an import during a provider request keeps the browser reservation until expiry',async()=>{
   const {calls,gateway,tab}=fixture(),controller=new AbortController();
-  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  const started=deferred(),release=deferred();
   const run=tab({hold:()=>{started.resolve();return release.promise;}})({signal:controller.signal});
   await started.promise;
   try{

@@ -130,7 +130,7 @@ for(const [name,browser] of [['chromium',chromium],['webkit',webkit]].filter(([n
     // Closing and reopening keeps confirmations; a missing optional date is editable.
     await page.getByRole('button',{name:'Reader preview · Close',exact:true}).click();
     await page.getByRole('button',{name:'Reader preview · Check source',exact:true}).click();
-    await review.getByText('BOL-129',{exact:true}).waitFor();
+    await review.locator('strong').filter({hasText:/^BOL-129$/}).waitFor();
     await review.getByRole('button',{name:'Fix next reading',exact:true}).click();
     await review.getByRole('heading',{name:'Ship date · Page 1',exact:true}).waitFor();
     assert.equal(await review.getByLabel('Source line highlight',{exact:true}).count(),0,'a missing field has no invented source highlight');

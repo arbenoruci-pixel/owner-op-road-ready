@@ -1,5 +1,6 @@
 'use client';
 import ArrivalContactField from './ArrivalContactField.jsx';
+import {ComplianceControl} from './MyCompliance.jsx';
 import CompanyRateImport from './CompanyRateImport.jsx';
 import React,{useState,useRef} from 'react';
 import TeamAccess from './TeamAccess.jsx';
@@ -345,7 +346,7 @@ export default function CarrierControl(props){
    <h2 className={css.screenReaderOnly}>Company control · private</h2>
    {office?<div className={css.stack}>
      <div className={css.bar}><button type="button" onClick={showInbox}>‹ Drivers &amp; loads</button><h3>Office tools</h3></div>
-     {props.tools}{team}<OfficeTools key={props.operators.map(o=>o.id).join(',')} {...props} openInvoices={office==='invoices'}/>
+     {props.tools}{team}<ComplianceControl operators={props.operators} ownerId={props.ownerId} viewerId={props.viewerId} refresh={props.refresh}/><OfficeTools key={props.operators.map(o=>o.id).join(',')} {...props} openInvoices={office==='invoices'}/>
    </div>:<CompanyInbox key={JSON.stringify([props.ownerId,...props.operators.map(o=>o.id)])} {...props} team={team} openOffice={showOffice}
      renderSettlement={target=><SettlementReview target={target} operator={props.operators.find(o=>o.id===target.operatorId)} viewerId={props.viewerId||props.ownerId} refresh={props.refresh} done={props.done}/>}
      renderInvoice={(id,operatorId)=><CarrierPodInvoiceInbox key={id} loadId={id} operatorId={operatorId} refresh={props.refresh} done={props.done} onClear={showInvoices}/>}/>}

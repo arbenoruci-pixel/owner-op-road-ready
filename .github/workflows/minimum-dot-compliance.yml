@@ -1,0 +1,89 @@
+name: Minimum DOT compliance
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'app/operator/*Compliance*'
+      - 'app/operator/compliance*'
+      - 'app/api/compliance/**'
+      - 'lib/reader-ai/server.js'
+      - 'supabase/migrations/20261212220000_minimum_dot_compliance.sql'
+      - 'scripts/lease-operator/compliance-*.test.mjs'
+      - 'scripts/lease-operator/browser-compliance.mjs'
+      - 'scripts/lease-operator/minimum-compliance.test.mjs'
+      - 'scripts/lease-operator/compliance-*.sql'
+      - '.github/workflows/minimum-dot-compliance.yml'
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test scripts/lease-operator/minimum-compliance.test.mjs scripts/lease-operator/compliance-coverage.test.mjs scripts/lease-operator/compliance-packet.test.mjs scripts/lease-operator/compliance-fleet.test.mjs scripts/lease-operator/compliance-smart.test.mjs scripts/lease-operator/compliance-advice.test.mjs
+  database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test-only
+          POSTGRES_DB: compliance_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      PGHOST: localhost
+      PGPORT: '5432'
+      PGUSER: postgres
+      PGPASSWORD: test-only
+      PGDATABASE: compliance_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Isolated SQL schema and permission contract
+        run: |
+          psql -v ON_ERROR_STOP=1 -f scripts/lease-operator/compliance-schema-fixture.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261212220000_minimum_dot_compliance.sql
+          psql -v ON_ERROR_STOP=1 -f scripts/lease-operator/compliance-permissions.test.sql
+  mobile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Build local application
+        run: npm run build
+      - name: Install test-only browsers
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts playwright@1.55.1
+          npx playwright install --with-deps chromium webkit
+      - name: Mobile compliance with synthetic sources
+        run: |
+          set -euo pipefail
+          npx next start --hostname 127.0.0.1 --port 3000 > /tmp/compliance-server.log 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000/operator >/dev/null; then break; fi
+            sleep 1
+          done
+          node scripts/lease-operator/browser-compliance.mjs
