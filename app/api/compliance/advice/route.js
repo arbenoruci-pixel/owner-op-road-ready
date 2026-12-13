@@ -1,6 +1,6 @@
 import {authorizeReader,complianceGatewayConfiguration} from '../../../../lib/reader-ai/server.js';
 import {portalProject,portalPublicKey} from '../../../../lib/rr-lease/portal-project.js';
-import {validateAiIssues,validateAiPlan,AI_RATIONALES} from '../../../operator/complianceSmartCore.js';
+import {validateAiIssues,validateAiPlan,AI_RATIONALES,LEARNING_VERSION,learnedPlan} from '../../../operator/complianceSmartCore.js';
 export const runtime='nodejs';
 export const dynamic='force-dynamic';
 export const maxDuration=30;
@@ -15,14 +15,19 @@ async function readInput(req){
  return {operatorId:body.operatorId,issues:validateAiIssues(body.issues)};
 }
 export async function POST(req){
- const config=complianceGatewayConfiguration(process.env,req);
- if(!config)return reply({ok:false,error:'not_configured'},503);
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000),abort=()=>controller.abort();
  req.signal.addEventListener('abort',abort,{once:true});
  try{
   if(req.signal.aborted)throw Error('cancelled');
   await authorizeReader({headers:req.headers,signal:controller.signal});
   const body=await readInput(req);
+  // Recheck approved memory server-side before a paid request, including direct API retries.
+  const memory=await fetch(portalProject+'/rest/v1/rpc/rr_compliance_learning',{method:'POST',cache:'no-store',signal:controller.signal,headers:{apikey:portalPublicKey,Authorization:req.headers.get('authorization'),'Content-Type':'application/json'},body:JSON.stringify({p_operator_id:body.operatorId,p_version:LEARNING_VERSION,p_issues:body.issues,p_action:'lookup',p_plan:null})});
+  if(!memory.ok)return reply({ok:false,error:memory.status===401||memory.status===403?'access_denied':'unavailable'},memory.status===401||memory.status===403?403:503);
+  const cached=learnedPlan(await memory.json(),body.issues);
+  if(cached)return reply({ok:true,priorities:cached,reused:true});
+  const config=complianceGatewayConfiguration(process.env,req);
+  if(!config)return reply({ok:false,error:'not_configured'},503);
   const claim=await fetch(portalProject+'/rest/v1/rpc/rr_compliance_claim_ai',{method:'POST',cache:'no-store',signal:controller.signal,headers:{apikey:portalPublicKey,Authorization:req.headers.get('authorization'),'Content-Type':'application/json'},body:JSON.stringify({p_operator_id:body.operatorId})});
   if(!claim.ok)return reply({ok:false,error:'access_denied'},403);
   if(await claim.json()!==true)return reply({ok:false,error:'daily_limit'},429);
@@ -35,7 +40,7 @@ export async function POST(req){
   const choice=(await response.json()).choices?.[0];
   if(choice?.finish_reason!=='stop'||choice.message?.refusal)return reply({ok:false,error:'invalid_ai_result'},502);
   const priorities=validateAiPlan(JSON.parse(choice.message.content),body.issues);
-  return reply({ok:true,priorities});
+  return reply({ok:true,priorities,reused:false});
  }catch(e){return reply({ok:false,error:e.message==='invalid_issues'?'invalid_issues':'unavailable'},e.message==='invalid_issues'?400:503);}
  finally{clearTimeout(timer);req.signal.removeEventListener('abort',abort);}
 }

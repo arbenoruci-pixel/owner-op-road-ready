@@ -26,7 +26,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --test scripts/lease-operator/minimum-compliance.test.mjs scripts/lease-operator/compliance-coverage.test.mjs scripts/lease-operator/compliance-packet.test.mjs scripts/lease-operator/compliance-fleet.test.mjs scripts/lease-operator/compliance-smart.test.mjs
+      - run: node --test scripts/lease-operator/minimum-compliance.test.mjs scripts/lease-operator/compliance-coverage.test.mjs scripts/lease-operator/compliance-packet.test.mjs scripts/lease-operator/compliance-fleet.test.mjs scripts/lease-operator/compliance-smart.test.mjs scripts/lease-operator/compliance-advice.test.mjs
   database:
     runs-on: ubuntu-24.04
     timeout-minutes: 8

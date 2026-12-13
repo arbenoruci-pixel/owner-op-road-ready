@@ -745,6 +745,7 @@ grant execute on function public.rr_compliance_claim_ai(uuid) to authenticated;
 -- exception creation, finding suppression, or automatic legal clearance.
 create table rr_compliance_private.learning_reviews(
  id uuid primary key default gen_random_uuid(),
+ review_order bigint generated always as identity unique,
  carrier_user_id uuid not null,
  rule_version text not null,
  issue_signature text not null check(issue_signature ~ '^[0-9a-f]{64}$'),
@@ -754,7 +755,7 @@ create table rr_compliance_private.learning_reviews(
  created_at timestamptz not null default now(),
  check((decision='approve' and plan is not null) or (decision='revoke' and plan is null))
 );
-create index rr_compliance_learning_latest on rr_compliance_private.learning_reviews(carrier_user_id,rule_version,issue_signature,created_at desc,id desc);
+create index rr_compliance_learning_latest on rr_compliance_private.learning_reviews(carrier_user_id,rule_version,issue_signature,review_order desc);
 alter table rr_compliance_private.learning_reviews enable row level security;
 revoke all on rr_compliance_private.learning_reviews from public,anon,authenticated;
 create function rr_compliance_private.learning(p_operator_id uuid,p_version text,p_issues jsonb,p_action text,p_plan jsonb)
@@ -764,7 +765,7 @@ begin
  if caller is null or not exists(select 1 from public.rr_lease_operators o where o.id=p_operator_id and o.carrier_user_id=caller) then
   raise exception 'Learning review access denied' using errcode='42501';
  end if;
- if p_version is distinct from 'smart-priority-v1' or p_action not in ('lookup','approve','revoke')
+ if p_version is distinct from 'smart-priority-v1' or p_action is null or p_action not in ('lookup','approve','revoke')
     or jsonb_typeof(p_issues) is distinct from 'array' or jsonb_array_length(p_issues)<1 or jsonb_array_length(p_issues)>16 then
   raise exception 'Invalid learning input';
  end if;
@@ -800,7 +801,7 @@ begin
   values(caller,p_version,sig,canonical,'revoke');
  elsif p_plan is not null then raise exception 'Unexpected lookup plan';end if;
  select * into rec from rr_compliance_private.learning_reviews where carrier_user_id=caller and rule_version=p_version and issue_signature=sig
- order by created_at desc,id desc limit 1;
+ order by review_order desc limit 1;
  if not found or rec.decision<>'approve' or rec.created_at<now()-interval '90 days' then return null;end if;
  return jsonb_build_object('priorities',rec.plan,'approved_at',rec.created_at,'rule_version',rec.rule_version);
 end $$;

@@ -34,7 +34,9 @@ function mock(office){
   const name=url.pathname.split('/').pop();
   if(req.method()==='OPTIONS')return false;
   const reply=async data=>{await route.fulfill({json:data});return true;};
-  if(name==='rr_lease_maintenance_receipt_history')return reply([]);
+  // Existing DOCS/PAY reads are legitimate for a driver and remain synthetic.
+  if(['rr_lease_settlements','rr_lease_settlement_totals','rr_lease_wallet_documents','rr_lease_wallet_requirements','rr_lease_adjustments'].includes(name)&&req.method()==='GET')return reply([]);
+  if(['rr_lease_driver_weekly_cost_rates','rr_lease_maintenance_receipt_history'].includes(name)&&req.method()==='POST')return reply([]);
   if(name==='rr_lease_open_driver_workspace'&&office)return reply(operators);
   if(name==='rr_lease_operators'&&office&&req.method()==='GET')return reply([]);
   if(name==='rr_compliance_summary'){
@@ -43,6 +45,8 @@ function mock(office){
    return reply({entries:args.p_operator_id===driver?entries.map(e=>({...e,uploaded:e.id===id(801)||uploaded.has(e.object_path)})):[],conditions:[],wallet:[],sources:{},service_history:null,office});
   }
   if(name==='rr_compliance_deadlines'){requests.push(name);return reply([]);}
+  if(name==='rr_compliance_smart_sources'){assert.ok(office);assert.equal(req.postDataJSON().p_operator_id,carrier);requests.push(name);return reply({legacy_wallet:[],logbook:{last_day:'2026-12-06',saved_days:5,certified_days:4,revision:9},loads:[],maintenance_count:1,ucr_candidates:[]});}
+  if(name==='rr_compliance_learning'){assert.ok(office);const a=req.postDataJSON();assert.equal(a.p_operator_id,carrier);assert.equal(a.p_action,'lookup');requests.push(name);return reply({rule_version:a.p_version,approved_at:new Date().toISOString(),priorities:a.p_issues.map(x=>({code:x.code,rationale:'verify_before_change'}))});}
   if(name==='rr_compliance_quarter_backup'){
    assert.ok(office);assert.equal(req.postDataJSON().p_operator_id,carrier);
    requests.push(name);return reply(req.postDataJSON().p_id?backup:[q]);
@@ -87,6 +91,7 @@ async function driverScenario(browser,width){
   assert.equal(await page.getByText('Internal logbook checks',{exact:true}).count(),0);
   assert.equal(await page.getByText('DOT audit · requested records',{exact:true}).count(),0);
   assert.equal(await page.getByText('Quarterly ELD Log Import',{exact:true}).count(),0);
+  assert.equal(await page.getByRole('heading',{name:'Smart compliance · private owner review'}).count(),0);
   await noHorizontalOverflow(page);
   assert.deepEqual(m.writes,[]);
   f.check();
@@ -105,6 +110,13 @@ async function officeScenario(browser,width){
   await section.waitFor();
   const selection=page.getByLabel('Driver',{exact:true}).filter({visible:true});
   await selection.selectOption(carrier);
+  await page.getByRole('heading',{name:'Smart compliance · private owner review'}).waitFor();
+  await page.getByRole('button',{name:'Check my records',exact:true}).click();
+  await page.getByText('Approved advice reused from memory.',{exact:false}).waitFor();
+  assert.ok(m.requests.includes('rr_compliance_learning'));
+  await page.getByRole('button',{name:'Check my records',exact:true}).click();
+  await page.getByText('Approved advice reused from memory.',{exact:false}).waitFor();
+  assert.equal(m.requests.filter(x=>x==='rr_compliance_learning').length,2);
   const archive=page.locator('details').filter({has:page.locator('summary').filter({hasText:/^My logbook · automatic quarterly archive$/})}).last();
   await archive.locator(':scope > summary').click();
   await archive.getByText('Review coverage',{exact:true}).first().waitFor();
