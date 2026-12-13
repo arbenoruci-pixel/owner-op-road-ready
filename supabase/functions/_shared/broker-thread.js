@@ -63,7 +63,20 @@ export function chooseAutomaticThread({candidates=[],incomplete=false}={}){
   const booking=[...groups.values()].filter(g=>g.some(t=>/\b(?:load\s+tender|rate[\s-]*(?:confirmation|con\b)|carrier\s+(?:confirmation|tender))\b/i.test(t.subject)));
   let group;
   if(booking.length===1)group=booking[0];
-  else if(booking.length>1)return {mode:'broker',reason:'ambiguous_thread'};
+  else if(booking.length>1){
+    // Outlook may split the original tender and its replies into distinct
+    // conversation IDs. Only recognize them as equivalent when the exact
+    // normalized subject, verified sender and explicit recipient set agree.
+    // Never union participants from different conversations.
+    const normalize=s=>s.replace(/^\s*(?:(?:re|fw|fwd):\s*|\[external msg\]:?\s*)+/i,'').replace(/\s+/g,' ').trim().toLowerCase();
+    const explicit=booking.map(g=>g.filter(t=>t.to.length+t.cc.length>1)
+      .sort((a,b)=>Date.parse(b.receivedAt)-Date.parse(a.receivedAt)||a.messageId.localeCompare(b.messageId))[0]);
+    const signature=t=>t&&JSON.stringify([normalize(t.subject),t.sender,[...new Set([...t.to,...t.cc])].sort()]);
+    if(explicit.some(t=>!t||t.unverifiedRecipients?.length)||new Set(explicit.map(signature)).size!==1)
+      return {mode:'broker',reason:'ambiguous_thread'};
+    // Use the newest actual message as the reply anchor, with its own To/CC.
+    group=explicit;
+  }
   else if(groups.size===1)group=[...groups.values()][0];
   else return {mode:'broker',reason:'ambiguous_thread'};
   // Keep the newest explicit group addressed to the office. A later automated
