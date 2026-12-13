@@ -18,6 +18,7 @@ on:
       - 'app/operator/InvoicePacket.jsx'
       - 'app/operator/SavedInvoiceActions.jsx'
       - 'supabase/migrations/*saved_invoice_domain_resend.sql'
+      - 'supabase/migrations/*saved_invoice_domain_resend_service_lock.sql'
       - 'scripts/lease-operator/saved-invoice-domain-*.sql'
 permissions:
   contents: read
@@ -68,4 +69,5 @@ jobs:
       - run: |
           psql -v ON_ERROR_STOP=1 -f scripts/lease-operator/saved-invoice-domain-fixture.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213212300_saved_invoice_domain_resend.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213221500_saved_invoice_domain_resend_service_lock.sql
           psql -v ON_ERROR_STOP=1 -f scripts/lease-operator/saved-invoice-domain-contract.sql

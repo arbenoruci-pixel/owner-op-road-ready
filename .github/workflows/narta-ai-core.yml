@@ -15,6 +15,11 @@ on:
       - 'app/operator/NartaSystemHealth.jsx'
       - 'app/operator/NartaAIControl.jsx'
       - 'app/operator/CompanyInbox.jsx'
+      - 'app/operator/BrokerWatch.jsx'
+      - 'app/operator/BrokerMemoInbox.jsx'
+      - 'app/operator/nartaDashboard.module.css'
+      - 'app/operator/companyInbox.module.css'
+      - 'supabase/migrations/*broker_memo_archive.sql'
       - '.github/workflows/narta-ai-core.yml'
 permissions:
   contents: read
@@ -65,3 +70,30 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/setup-contract.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213202956_narta_ai_credit_budget.sql
           psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/credit-budget-contract.sql
+
+  memo-archive-database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic-test
+          POSTGRES_DB: memo_archive_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d memo_archive_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test
+      PGDATABASE: memo_archive_test
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/memo-archive-fixture.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213220500_broker_memo_archive.sql
+          psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/memo-archive-contract.sql

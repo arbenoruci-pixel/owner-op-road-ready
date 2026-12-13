@@ -1,36 +1,39 @@
 'use client';
 import React,{useEffect,useState,useRef} from 'react';
 import d from './nartaDashboard.module.css';
-import {CATEGORIES} from '../../lib/broker-requirements/core.js';
-import {groupBrokerMemo,priorityLabel} from '../../lib/narta-ai/office-dashboard.js';
+import BrokerMemoInbox from './BrokerMemoInbox.jsx';
+import {memoArchiveSelection} from '../../lib/narta-ai/office-dashboard.js';
 
 export default function BrokerWatch({client,openLoad}){
   const [state,setState]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [insights,setInsights]=useState([]),[insightError,setInsightError]=useState(false);
-  const [autoDriver,setAutoDriver]=useState(null);
-  const active=useRef(false),lock=useRef(false);
+  const [autoDriver,setAutoDriver]=useState(null),[memoLoading,setMemoLoading]=useState(true),[archiveNotice,setArchiveNotice]=useState('');
+  const active=useRef(false),lock=useRef(false),refreshVersion=useRef(0);
   async function refresh(){
     if(!active.current)return;
+    const version=++refreshVersion.current;
+    const current=()=>active.current&&version===refreshVersion.current;
     const {data,error:failure}=await client.rpc('rr_company_broker_watch_status');
-    if(!active.current)return;
-    if(failure||!data){setError('Broker Watch status unavailable. Continue checking Outlook.');return;}
+    if(!current())return;
+    if(failure||!data){setError('Broker Watch status unavailable. Continue checking Outlook.');setInsightError(true);setMemoLoading(false);return;}
     setState(data);setError('');
-    if(!data.owner){setAutoDriver(null);setInsights([]);setInsightError(false);return;}
+    if(!data.owner){setAutoDriver(null);setInsights([]);setInsightError(false);setMemoLoading(false);return;}
     const auto=await client.rpc('rr_company_broker_driver_auto_status');
-    if(!active.current)return;
+    if(!current())return;
     setAutoDriver(!auto.error&&auto.data?auto.data:null);
-    if(!data.enabled){setInsights([]);setInsightError(false);return;}
-    const review=await client.rpc('rr_company_broker_operational_inbox');
-    if(!active.current)return;
+    // Keep reviewed history accessible when monitoring is paused.
+    const review=await client.rpc('rr_company_broker_memo_inbox');
+    if(!current())return;
     setInsightError(Boolean(review.error)||!Array.isArray(review.data));
-    setInsights(Array.isArray(review.data)?review.data.slice(0,60):[]);
+    if(!review.error&&Array.isArray(review.data))setInsights(review.data);
+    setMemoLoading(false);
   }
   useEffect(()=>{
     active.current=true;void refresh();
     const timer=setInterval(()=>{if(document.visibilityState==='visible')void refresh();},60000);
     const visible=()=>{if(document.visibilityState==='visible')void refresh();};
     document.addEventListener('visibilitychange',visible);
-    return()=>{active.current=false;clearInterval(timer);document.removeEventListener('visibilitychange',visible);};
+    return()=>{active.current=false;++refreshVersion.current;clearInterval(timer);document.removeEventListener('visibilitychange',visible);};
   },[client]);
   async function enable(value){
     if(lock.current)return;
@@ -53,24 +56,17 @@ export default function BrokerWatch({client,openLoad}){
     finally{lock.current=false;setBusy(false);}
   }
   const alerts=Array.isArray(state?.alerts)?state.alerts:[];
-  const groups=groupBrokerMemo(insights);
   const stale=Boolean(state?.enabled&&state.checkedThrough&&Date.now()-Date.parse(state.checkedThrough)>45*60000);
-  function Evidence({entry,first=false}){
-    const {evidence:a,guidance:g}=entry;
-    return <div className={d.evidence}>
-      <div className={d.subhead}><strong>{g.title|| (Object.hasOwn(CATEGORIES,a.category)?CATEGORIES[a.category]:'Review broker request')}</strong><small data-priority={g.priority}>{priorityLabel(g.priority)}</small></div>
-      <p>{g.action}</p><small>For: {g.actor==='both'?'Dispatch + driver':g.actor==='driver'?'Driver':'Dispatch'} · {a.origin==='ai'?'AI suggestion — verify':a.origin==='learned'?'Company memory':'Current email'}</small>
-      <details className={d.source}><summary>Original evidence</summary><p className={d.quote}>{a.quote}</p><small>{a.sender} · {a.receivedAt?new Date(a.receivedAt).toLocaleString('en-US',{timeZone:'America/Chicago'})+' CT':'Time unavailable'}</small></details>
-    </div>;
-  }
-  function LoadMemo({group}){
-    const a=group.items[0].evidence;
-    return <article className={d.task}>
-      <div className={d.subhead}><small>Load #{a.loadNumber||'—'}</small><small>{group.items.length} evidence item{group.items.length===1?'':'s'}</small></div>
-      <Evidence entry={group.items[0]} first/>
-      {group.items.length>1&&<details className={d.fold}><summary><span>More evidence for this load</span><small>{group.items.length-1}</small></summary>{group.items.slice(1).map((item,i)=><Evidence key={i} entry={item}/>)}</details>}
-      <button className={d.button} type="button" onClick={()=>openLoad(a)}>Review load</button>
-    </article>;
+  async function archive(items,value){
+    if(lock.current||!state?.owner||!items.length)return;
+    lock.current=true;setBusy(true);setArchiveNotice('');setError('');
+    try{
+      const {data,error}=await client.rpc('rr_company_broker_memo_archive',{p_items:memoArchiveSelection(items),p_archived:value});
+      if(error||data!==true)throw Error('Warning changed or could not be saved. Refresh and review the current message.');
+      setArchiveNotice(value?'Archived. Original messages and requirements are unchanged.':'Warning restored.');
+      await refresh();
+    }catch(e){await refresh().catch(()=>{});setError(e.message);}
+    finally{lock.current=false;setBusy(false);}
   }
   return <section className={d.panel} aria-label="Broker Watch">
     <div className={d.subhead}><strong>Broker Watch</strong><span className={d.status} data-tone={state?.enabled&&!state.error&&!stale&&!error?'good':state?'warn':'neutral'}>{!state?'Checking':state.error||stale||error?'Check needed':state.enabled?'Enabled':'Off'}</span></div>
@@ -80,14 +76,11 @@ export default function BrokerWatch({client,openLoad}){
     {state?.error&&<p className={d.warning}>Last mailbox check incomplete. Check Outlook directly.</p>}
     {error&&<p role="alert" className={d.warning}>{error}</p>}
     {state?.owner&&<div className={d.inline}><span>Automatic driver notifications</span><strong className={autoDriver?.enabled?d.good:d.muted}>{!autoDriver?'Unavailable':autoDriver.enabled?'ON':'OFF'}</strong></div>}
-    {insightError&&<p className={d.warning}>Email analysis unavailable. Review the original Outlook thread.</p>}
-    {groups.length>0&&<>
-      <div className={d.subhead}><strong>Broker evidence</strong><small>{insights.length} items · {groups.length} load group{groups.length===1?'':'s'}</small></div>
-      <LoadMemo group={groups[0]}/>
-      {groups.length>1&&<details className={d.fold}><summary><span>Review other loads</span><small>{groups.length-1}</small></summary>{groups.slice(1).map((group,i)=><LoadMemo key={group.id+'-'+i} group={group}/>)}</details>}
-    </>}
-    {alerts.length>0&&<details className={d.fold}><summary><span>Loads with email to review</span><small>{alerts.length}</small></summary>{alerts.map(a=><button key={a.loadId} className={d.button} type="button" onClick={()=>openLoad(a)}>#{a.loadNumber} · {a.driverName||'Driver'} · {a.count} new email(s){a.senderReview?' · Verify sender':''}</button>)}</details>}
-    {state?.enabled&&state.lastChecked&&!state.error&&!stale&&!error&&!alerts.length&&!insights.length&&!insightError&&<p className={d.muted}>No new matched email awaiting review. Messages without a load number still need a manual check.</p>}
+    {archiveNotice&&<p role="status" className={d.memoNotice}>{archiveNotice}</p>}
+    {state?.owner&&<BrokerMemoInbox items={insights} error={insightError} loading={memoLoading} busy={busy} onArchive={archive} openLoad={openLoad}/>}
+    {alerts.length>0&&<details className={d.fold}><summary><span>Mailbox review details</span><small>{alerts.length} loads</small></summary>
+      <small className={d.muted}>Raw unmatched review counts can include archived memo evidence. These are not new tasks.</small>
+      {alerts.map(a=><button key={a.loadId} className={d.button} type="button" onClick={()=>openLoad(a)}>#{a.loadNumber} · {a.driverName||'Driver'} · {a.count} email(s){a.senderReview?' · Verify sender':''}</button>)}</details>}
     {state?.owner&&<details className={d.fold}>
       <summary><span>Broker automation settings</span><small>{state.enabled?'On':'Off'}</small></summary>
       <div className={d.settingBody}>

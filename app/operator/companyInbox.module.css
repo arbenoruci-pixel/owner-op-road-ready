@@ -96,3 +96,22 @@
 }
 .inbox .issueAction {display:block;color:#ffd17c;font-weight:750;font-size:.88rem;line-height:1.4;margin-top:5px}
 .inbox .issue .lines > small {color:#aebdd0;font-size:.78rem;line-height:1.35}
+
+/* Company Control only. Main work stays ahead of optional tools. */
+.inbox .search input{min-height:44px}
+.inbox .attention{margin:5px var(--pad) 10px;border:1px solid var(--mail-line);border-radius:12px;background:var(--mail-field);padding:2px 0 6px}
+.inbox .attention .sectionHead{padding-inline:11px}
+.inbox .attention .issue{padding-inline:11px}
+.inbox .attention .note,.inbox .attention .warn{padding-inline:11px}
+.inbox .sectionHead h3{min-width:0}
+.inbox .sectionHead button{min-height:44px;white-space:normal;text-align:right}
+.inbox .name b,.inbox .subject>span,.inbox .preview>span:first-child{min-width:0;white-space:normal;overflow-wrap:anywhere;overflow:visible;text-overflow:clip}
+.inbox .subject{align-items:flex-start;gap:8px}
+.inbox .subject strong{flex-shrink:0;font-variant-numeric:tabular-nums}
+.inbox .headline{align-items:flex-start}
+.inbox .headline b{min-width:0;overflow-wrap:anywhere}
+.inbox .headline>span{flex-shrink:0;max-width:42%}
+.inbox .driver .appointment{line-height:1.45}
+.inbox .filters{flex-wrap:wrap}
+.inbox .driver .preview{align-items:flex-start}
+@media(max-width:360px){.inbox .name{flex-wrap:wrap}.inbox .name time{margin-left:0}.inbox .subject{flex-wrap:wrap}.inbox .subject strong{margin-left:auto}}

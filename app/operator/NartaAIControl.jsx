@@ -54,14 +54,22 @@ export default function NartaAIControl({client,children}){
   const total=(status?.estimatedUsedMicros||0)+(status?.heldMicros||0);
   const grantCents=status?.confirmedGrantCents??0,totalBudgetCents=status?.totalBudgetCents??status?.budgetCents??0;
   const remaining=Math.max(0,totalBudgetCents*10000-total);
-  return <section className={d.dashboard} aria-label="Narta AI Control">
-    <header className={d.header}>
-      <div><span className={d.eyebrow}>COMPANY CONTROL</span><h2>Narta AI · Command Center</h2></div>
-      <span className={d.status} data-tone={status?.enabled?'good':status?'warn':'neutral'}>{status?.enabled?'Enabled':status?'Paused':'Checking'}</span>
-    </header>
+  return <details className={d.dashboard} aria-label="Narta AI Control">
+    <summary className={d.collapsedHeader}>
+      <span className={d.aiIcon} aria-hidden="true">AI</span>
+      <span className={d.aiTitle}><strong>Narta AI</strong><small>Dispatch memo · System checks</small></span>
+      <span className={d.status} data-tone={error?'warn':status?.enabled?'good':status?'warn':'neutral'}>{error?'Check status':status?.enabled?'Enabled':status?'Paused':'Checking'}</span>
+    </summary>
+    <div className={d.dashboardBody}>
     {busy&&!status&&<p role="status" className={d.muted}>Checking AI status…</p>}
     {error&&<p role="alert" className={d.warning}>{error}</p>}
-    {status&&<>
+    <section className={d.memo} aria-label="Dispatch memo">
+      <div className={d.subhead}><h3>Dispatch Memo</h3><small>Review before action</small></div>
+      {children}
+    </section>
+    <details className={d.fold}><summary><span>System health &amp; learning</span><small>Open checks</small></summary><NartaSystemHealth client={client}/></details>
+    {status&&<details className={d.fold}>
+      <summary><span>AI budget</span><small>{dollars(remaining)} estimated remaining</small></summary>
       <div className={d.budget}>
         <div className={d.budgetHero}><span>Remaining estimated budget</span><strong>{dollars(remaining)}</strong><small>{dollars(totalBudgetCents*10000)} total for this cycle</small></div>
         <div className={d.metrics}>
@@ -75,20 +83,14 @@ export default function NartaAIControl({client,children}){
         {status.cycleEnd&&<small>Cycle ends {status.cycleEnd} · Chicago</small>}
         <button className={d.textButton} type="button" disabled={busy} onClick={refresh}>{busy?'Checking…':'Refresh verified status'}</button>
       </div>
-    </>}
-    <section className={d.memo} aria-label="Dispatch memo">
-      <div className={d.subhead}><h3>Dispatch Memo</h3><small>Review before action</small></div>
-      <p className={d.muted}>Current evidence and recommended next steps. No extra AI calls for this summary.</p>
-      {children}
-      <NartaSystemHealth client={client}/>
-    </section>
+    </details>}
     {status&&<>
       <details className={d.fold}>
         <summary><span>Company learning</span><small>{status.rateLayouts} rate layouts</small></summary>
         <div className={d.metrics}><div><span>Verified rate layouts</span><strong>{status.rateLayouts}</strong></div><div><span>Broker patterns</span><strong>{status.brokerPatterns}</strong></div><div><span>Completed rate page checks</span><strong>{status.completedRateChecks}</strong></div></div>
         <p className={d.muted}>Counts reflect existing records. They do not establish completed work or email delivery.</p>
       </details>
-      <details className={d.fold} open={!status.enabled}>
+      <details className={d.fold}>
         <summary><span>AI settings</span><small>{status.enabled?'Enabled':'Setup / enable'}</small></summary>
         <div className={d.settingBody}>
           <p className={d.muted}>Free credits are a confirmed cycle snapshot, not a live OpenAI balance. The extra allowance is capped at $50. RoadReady does not recharge automatically.</p>
@@ -102,7 +104,8 @@ export default function NartaAIControl({client,children}){
       </details>
     </>}
     {!status&&<button className={d.button} type="button" disabled={busy} onClick={refresh}>Refresh verified status</button>}
-  </section>;
+    </div>
+  </details>;
   async function pauseDirect(){
     if(lock.current||!status?.provisioned)return;
     lock.current=true;setBusy(true);setError('');
