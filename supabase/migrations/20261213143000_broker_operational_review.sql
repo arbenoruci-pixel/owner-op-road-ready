@@ -119,6 +119,9 @@ returns text language plpgsql security definer set search_path='' as $fn$
 declare office uuid:=rr_dispatch_private.rate_mail_lease(p_lease); ticket text; day_ date:=(clock_timestamp() at time zone 'UTC')::date;
 begin
   if office is null or coalesce(p_hash,'')!~'^[a-f0-9]{64}$' then return null;end if;
+  -- Local rules and memory keep running with the paid provider paused.
+  if to_regclass('rr_ai_private.control') is null then return null;end if;
+  if not exists(select 1 from rr_ai_private.control c where c.owner_id=office and c.enabled) then return null;end if;
   if exists(select from rr_dispatch_private.broker_requirement_ai_budget where owner_id=office and budget_day=day_ and attempts>=3) then return null;end if;
   delete from rr_dispatch_private.broker_operational_ai_tickets where expires_at<=clock_timestamp();
   ticket:=encode(extensions.gen_random_bytes(32),'hex');

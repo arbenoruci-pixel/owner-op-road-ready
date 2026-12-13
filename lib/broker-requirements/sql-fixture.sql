@@ -60,3 +60,8 @@ create function rr_lease_private.route_stops(l public.rr_lease_loads) returns se
     where lower(coalesce(s->>'kind',s->>'title',''))~'^(pickup|delivery)'
   ) r
 $fn$;
+
+-- Isolated synthetic opt-in for the central budget gate.
+create schema rr_ai_private;
+create table rr_ai_private.control(owner_id uuid primary key,enabled boolean not null default false);
+insert into rr_ai_private.control values('00000000-0000-4000-8000-000000000001',true);
