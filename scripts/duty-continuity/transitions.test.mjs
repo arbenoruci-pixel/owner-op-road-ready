@@ -127,3 +127,32 @@ test('Undo restores the exact session and cannot load another driver’s history
   assert.ok(app.includes('undoPreviousStateRef.current.activeDriverId !== nextUndoSnapshot.activeDriverId'));
   assert.ok(app.includes('applyLiveStatusTransition(existing, ev, openDutyEventId(base, day))'));
 });
+
+// The legacy Driving and mileage fixtures must model the actual owned live
+// session, rather than treating a historical source label as authorization.
+test('only an owned open Driving session projects to Now; orphan, signed and foreign rows remain exact',()=>{
+  const drive=row('drive','D',250,280);
+  const state={...book([drive]),currentStatus:'D',liveNonDrivingDuty:null,
+    manualDrivingSession:{active:true,status:'D',eventId:'drive',startDay:day,driverId:driver}};
+  const before=structuredClone(state);
+  assert.equal(openDutyEventId(state,day),'drive');
+  const projected=projectLogbookEvents(state,day,at).at(-1);
+  assert.equal(projected.endMin,660);
+  assert.equal(projected.isLive,true);
+  assert.deepEqual(state,before);
+  for(const invalid of [
+    {...state,manualDrivingSession:null},
+    {...state,manualDrivingSession:{...state.manualDrivingSession,active:false}},
+    {...state,manualDrivingSession:{...state.manualDrivingSession,driverId:'other_driver'}},
+    {...state,manualDrivingSession:{...state.manualDrivingSession,eventId:'unrelated'}},
+    {...state,signatureByDay:{[day]:{signed:true}}},
+    {...state,eventsByDay:{[day]:[{...drive,paperLogEndV110315:true}]}},
+  ]){
+    const original=structuredClone(invalid);
+    assert.equal(openDutyEventId(invalid,day),null);
+    const exact=projectLogbookEvents(invalid,day,at).at(-1);
+    assert.equal(exact.endMin,280);
+    assert.equal(exact.isLive,undefined);
+    assert.deepEqual(invalid,original);
+  }
+});
