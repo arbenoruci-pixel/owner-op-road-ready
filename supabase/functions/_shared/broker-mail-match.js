@@ -1,6 +1,7 @@
 import {brokerScope,senderMatches,validLoadNumber,subjectMatches} from './broker-identity.js';
 export {brokerScope,senderMatches,validLoadNumber,subjectMatches};
 import {threadFromMessage,threadKey} from './broker-thread.js';
+import {rateCandidate} from './rate-mail-intake.js';
 export const officeMailbox='nartaexpress@hotmail.com';
 const clean=(value,max)=>String(value??'').slice(0,max);
 export function identifyBrokerMail(messages,loads){
@@ -39,22 +40,25 @@ export function createBrokerMailbox({token,request}){
     return JSON.parse(await new Blob(chunks).text());
   }
   const fields='id,subject,from,receivedDateTime,isDraft,hasAttachments';
-  async function recent(from,to,loads){
+  async function recentScan(from,to,loads){
     const params=new URLSearchParams({'$filter':'receivedDateTime ge '+from+' and receivedDateTime le '+to,
-      '$orderby':'receivedDateTime asc','$select':fields,'$top':'100'});
-    let url=base+'?'+params;const seen=new Set(),matches=[];
+      '$orderby':'receivedDateTime asc','$select':fields+',toRecipients,ccRecipients','$top':'100'});
+    let url=base+'?'+params;const seen=new Set(),matches=[],rateMessages=[];
     for(let n=0;n<10&&url;n++){
       if(seen.has(url))throw Error('graph_pagination');
       seen.add(url);
       const p=await get(url);
       if(!Array.isArray(p.value))throw Error('graph_response');
       matches.push(...identifyBrokerMail(p.value,loads));
+      rateMessages.push(...p.value.map(rateCandidate).filter(Boolean));
       url=p['@odata.nextLink']||'';
       if(url&&validUrl(url).pathname!=='/v1.0/me/messages')throw Error('graph_pagination');
     }
     if(url)throw Error('graph_window_incomplete');
-    return [...new Map(matches.map(m=>[m.loadId+'\0'+m.messageId,m])).values()];
+    return {matches:[...new Map(matches.map(m=>[m.loadId+'\0'+m.messageId,m])).values()],
+      rateMessages:[...new Map(rateMessages.map(m=>[m.messageId,m])).values()]};
   }
+  async function recent(from,to,loads){return (await recentScan(from,to,loads)).matches;}
   async function requirements(loadNumber,brokerEmail){
     if(!validLoadNumber(loadNumber)||!brokerScope(brokerEmail))throw Error('load_identity');
     const q=new URLSearchParams({'$search':'"subject:'+loadNumber+'"','$select':fields+',webLink','$top':'40'});
@@ -103,5 +107,5 @@ export function createBrokerMailbox({token,request}){
     if(!candidate||await threadKey(candidate)!==expectedKey)throw Error('thread_changed');
     return candidate;
   }
-  return {recent,requirements,threadOptions,thread};
+  return {recent,recentScan,requirements,threadOptions,thread};
 }

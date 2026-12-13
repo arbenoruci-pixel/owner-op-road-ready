@@ -48,4 +48,4 @@ insert into public.rr_lease_loads(id,operator_id,load_number,load_type,status,st
 
 create function rr_lease_private.pickup_bol_recipient(l public.rr_lease_loads) returns text language sql immutable as $$select lower(l.broker_rules->>'brokerEmail')$$;
 
-create table public.rr_lease_documents(id uuid primary key default gen_random_uuid(),load_id uuid,kind text,is_ready boolean,created_at timestamptz default clock_timestamp());
+create table public.rr_lease_documents(id uuid primary key default gen_random_uuid(),load_id uuid,kind text,is_ready boolean,created_at timestamptz default clock_timestamp(),sha256 text);
