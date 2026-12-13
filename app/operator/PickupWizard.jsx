@@ -7,6 +7,7 @@ import {stopArrivalTime} from './stopGuide.js';
 import {loadOriginal} from './portalData.js';
 import {FiledOriginalPreview} from './PickupBol.jsx';
 import PickupWizardFiles from './PickupWizardFiles.jsx';
+import PickupEquipment from './PickupEquipment.jsx';
 import StopWizardSteps from './StopWizardSteps.jsx';
 import StopWorkflowStatus from './StopWorkflowStatus.jsx';
 import StopDocumentCheck from './StopDocumentCheck.jsx';
@@ -367,6 +368,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     {recoveryError&&<div className={ui.warn} role="alert">{recoveryError}<button type="button" onClick={()=>setRecoveryRevision(n=>n+1)}>Retry document recovery</button></div>}
     {summary ? <>
       <strong className={ui.done}>✓ Pickup complete</strong>
+      <PickupEquipment key={load.id+':'+stop.key+':complete'} client={client} load={load} stop={stop} readOnly demo={demo}/>
       {fileState==='ready' && (!packet.hasBol || (!sent&&!queued) || unsentExtras.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}
       {sent ? <Receipt mail={mail} zone={stop.zone}/> : queued ? <small role="status">Pickup and reviewed files saved. Email submission will update automatically.</small> : stale ? warning :
         <small>{checking?'Checking email…':docs.length ? docs.length+' files saved · Email not submitted' : 'No pickup files confirmed'}</small>}
@@ -377,6 +379,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       <StopWizardSteps label={compact?'Pickup':label} step={step} blocked={blocked} onStep={go} completedSteps={workflow.completedSteps}
         compact={compact} place={stop.place||stop.address} loadNumber={load.load_number}/>
       {!compact&&<StopWorkflowStatus workflow={workflow}/>}
+      <PickupEquipment key={load.id+':'+stop.key} client={client} load={load} stop={stop} readOnly={office||done} hidden={step>2} disabled={blocked} demo={demo}/>
       {step===1 && <>
         {stop.arrivedAt && <small className={compact?ui.confirmed:undefined}>✓ Arrival saved · {stopArrivalTime(stop.arrivedAt,stop.zone)}</small>}
         {arrivalNotice==='submitted'&&compact&&<small className={ui.confirmed}>✓ Broker arrival email submitted</small>}

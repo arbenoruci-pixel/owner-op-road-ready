@@ -1,0 +1,14 @@
+/* Pickup equipment controls are scoped to this wizard card. */
+.panel{display:grid;gap:8px;min-width:0;padding:10px 12px;border:1px solid #344154;border-radius:12px;background:var(--surface,#141b27);color:var(--fg,#f4f7fd);overflow-wrap:anywhere}
+.head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.panel .choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.panel button{min-height:44px;font:inherit;border-radius:9px;border:1px solid #435166;padding:8px 10px;color:inherit;background:var(--bg,#0d121b)}
+.panel .choices button[aria-pressed=true]{border-color:#64b5ff;background:#163754;color:#e5f3ff;font-weight:700}
+.panel .reading{display:grid;gap:6px;min-width:0}
+.panel .inputRow{display:flex;align-items:center;gap:8px;min-width:0}
+.panel .inputRow input{font:inherit;font-size:16px;min-width:0;flex:1;width:0;min-height:44px;padding:8px;border:1px solid #435166;border-radius:8px;color:inherit;background:var(--bg,#0d121b)}
+.panel .sign{flex:0 0 44px;padding:0;font-weight:700}
+.panel .save{background:#1959bf;color:#fff;font-weight:700;border-color:#1959bf}
+.panel .saved{color:#60dfb0;font-weight:650}.panel .warning{color:#ffc368;margin:0;font-size:.85rem}
+.panel small{line-height:1.4}.panel p{margin:0;white-space:pre-wrap}.panel summary{cursor:pointer;min-height:30px}
+.panel button:disabled{opacity:.55}.panel button:focus-visible,.panel input:focus-visible{outline:2px solid #64b5ff;outline-offset:2px}

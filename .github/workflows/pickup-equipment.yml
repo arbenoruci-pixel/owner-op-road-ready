@@ -1,0 +1,46 @@
+name: Pickup equipment and reefer reading
+on:
+  pull_request:
+    paths:
+      - 'app/operator/PickupWizard.jsx'
+      - 'app/operator/PickupEquipment.jsx'
+      - 'app/operator/pickupEquipment*'
+      - 'scripts/lease-operator/pickup-equipment*'
+      - 'supabase/migrations/*pickup_equipment_readings.sql'
+      - '.github/workflows/pickup-equipment.yml'
+permissions:
+  contents: read
+jobs:
+  client:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test scripts/lease-operator/pickup-equipment.test.mjs
+  database:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic-test
+          POSTGRES_DB: pickup_equipment_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d pickup_equipment_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test
+      PGDATABASE: pickup_equipment_test
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          psql -v ON_ERROR_STOP=1 -f scripts/lease-operator/pickup-equipment-fixture.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213210613_pickup_equipment_readings.sql
+          psql -v ON_ERROR_STOP=1 -f scripts/lease-operator/pickup-equipment-contract.sql
