@@ -1,0 +1,28 @@
+name: Broker requirements local-first tests
+on:
+  pull_request:
+    paths:
+      - 'lib/broker-requirements/**'
+      - 'lib/email-import/**'
+      - 'app/operator/BrokerRequirementsReview.jsx'
+      - 'app/operator/CompanyRateImport.jsx'
+      - 'app/operator/CompanyDirectory.jsx'
+      - 'supabase/migrations/*broker_requirement_memory.sql'
+      - '.github/workflows/broker-requirements.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'lib/broker-requirements/**'
+      - '.github/workflows/broker-requirements.yml'
+permissions:
+  contents: read
+jobs:
+  local-first:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test lib/broker-requirements/*.test.mjs
