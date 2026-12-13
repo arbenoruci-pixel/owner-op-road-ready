@@ -7,6 +7,7 @@ import {brokerNextAction} from '../../lib/reader-ai/roadready-policy.js';
 export default function BrokerWatch({client,openLoad}){
   const [state,setState]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [insights,setInsights]=useState([]),[insightError,setInsightError]=useState(false);
+  const [autoDriver,setAutoDriver]=useState(null);
   const active=useRef(false),lock=useRef(false);
   async function refresh(){
     if(!active.current)return;
@@ -14,7 +15,11 @@ export default function BrokerWatch({client,openLoad}){
     if(!active.current)return;
     if(failure||!data){setError('Broker Watch status unavailable. Continue checking Outlook.');return;}
     setState(data);setError('');
-    if(!data.owner||!data.enabled){setInsights([]);setInsightError(false);return;}
+    if(!data.owner){setAutoDriver(null);setInsights([]);setInsightError(false);return;}
+    const auto=await client.rpc('rr_company_broker_driver_auto_status');
+    if(!active.current)return;
+    setAutoDriver(!auto.error&&auto.data?auto.data:null);
+    if(!data.enabled){setInsights([]);setInsightError(false);return;}
     const review=await client.rpc('rr_company_broker_operational_inbox');
     if(!active.current)return;
     setInsightError(Boolean(review.error)||!Array.isArray(review.data));
@@ -37,6 +42,16 @@ export default function BrokerWatch({client,openLoad}){
     }catch(e){setError(e.message);}
     finally{lock.current=false;setBusy(false);}
   }
+  async function setDriverAuthorization(value){
+    if(lock.current||!state?.owner||!autoDriver)return;
+    lock.current=true;setBusy(true);setError('');
+    try{
+      const {data,error}=await client.rpc('rr_company_broker_driver_auto_set',{p_enabled:value});
+      if(error||data!==true)throw Error('Could not update automatic driver authorization.');
+      await refresh();
+    }catch(e){setError(e.message);}
+    finally{lock.current=false;setBusy(false);}
+  }
   const alerts=state?.alerts||[];
   return <section className={s.review} aria-label="Broker Watch">
     <div className={s.actions}><strong>Broker Watch</strong><small>{state?.enabled?'Enabled':state?'Off':'Checking…'}</small></div>
@@ -50,6 +65,15 @@ export default function BrokerWatch({client,openLoad}){
       {busy?'Updating…':state.enabled?'Turn off Broker Watch':'Enable read-only Broker Watch'}
     </button>}
     {state&&!state.available&&!state.enabled&&<small>Office Outlook read permission is unavailable.</small>}
+    {state?.owner&&<div className={s.clause}>
+      <label><input type="checkbox" checked={Boolean(autoDriver?.enabled)} disabled={busy||!autoDriver||(!state.enabled&&!autoDriver?.enabled)}
+        onChange={e=>setDriverAuthorization(e.target.checked)}/> <strong>Automatically notify driver and add broker requirements</strong></label>
+      <small>One-time authorization: for new, verified broker requests on an active assigned load, MyLoad adds recognized driver requirements and sends the assigned driver an email. Ambiguous instructions and financial or route changes remain for dispatch review. Turn off at any time.</small>
+      {!autoDriver&&<small>Automatic driver authorization is unavailable.</small>}
+      {autoDriver?.items?.length>0&&<details><summary>Recent automatic driver requirements</summary>
+        {autoDriver.items.map(item=><p key={item.id}>#{item.loadNumber} · {item.phase} · {item.action}<br/><small>{item.status==='accepted'?'Email accepted by provider':item.status==='unknown'?'Email outcome unknown — check manually':item.status}</small></p>)}
+      </details>}
+    </div>}
     {insightError&&<p className={s.warning}>Operational email analysis is unavailable. Check the original Outlook thread.</p>}
     {insights.length>0&&<><strong>Needs attention · broker evidence ({insights.length})</strong>
       {insights.map((a,i)=><article className={s.clause} key={a.loadId+'-'+a.messageId+'-'+a.key+'-'+i}>
