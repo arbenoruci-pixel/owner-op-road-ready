@@ -28,6 +28,7 @@ import inboxStyle from './companyInbox.module.css';
 import DriverLoadAlerts, {DriverPhoneAlertSettings} from './DriverLoadAlerts.jsx';
 import {detentionFromUrl} from './loadAlerts.js';
 import DriverNotices from './DriverNotices.jsx';
+import DriverBrokerRequirements from './DriverBrokerRequirements.jsx';
 import DriverPassword from './DriverPassword.jsx';
 import LoadCard,{trainingCardLoadId} from './TrainingLoadCard.jsx';
 import {StopDocumentComposer} from './StopBrokerUpdate.jsx';
@@ -428,6 +429,7 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
        autoOpen={Boolean(stop.pickupReopened || pickupPanel===stop.key)}
        requestApi={api} load={load} stop={stop} label={label} onSaved={()=>setRouteVersion(v=>v+1)} transportFile={driverPreview ? null : transportFile} onFilePicked={onFilePicked}/>;
    return <div className={css.stack} id={'rr-detention-'+load.id+'-'+stop.key}>
+     {arrivalActive&&!stop.doneAt&&load.id!==trainingCardLoadId&&<DriverBrokerRequirements client={c} loadId={load.id} phase={stop.kind} refreshKey={refresh+':'+routeVersion}/>}
      {stop.pickupReopened && pickupPanelView}
      {guide && <StopArrivalGuide pickupWizard={pickupWizard || deliveryWizard} pickupContacts={phoneTools} ratecon={ratecon} key={load.id + ':' + stop.key} readOnly={driverPreview} client={c} route={stops}
        load={load} stop={{...stop,address:stopPresentation(load,stop,stops).address}} label={label} quickTools={quickTools} completionAction={completion} canFile={hasDocumentTool} openPaperwork={options=>showPaperwork(stop,options)} canArrive={!completed && (arrivalActive || staged) && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
