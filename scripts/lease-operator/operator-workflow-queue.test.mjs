@@ -113,7 +113,11 @@ test('file, reviewed send, completion and the next stop replay in order while an
   const {queue,state}=fixture(t);let sendReady=false;const order=[];
   const document=await queue.enqueue({kind:'document',loadId:'load-a',stopKey:'pickup',payload:{id:'page-a'}});
   const send=await queue.enqueue({kind:'send',loadId:'load-a',stopKey:'pickup',payload:{documentIds:[document.requestId]}});
-  await queue.record('load-a','pickup','complete');await queue.arrive('load-a','delivery');await queue.arrive('load-b','pickup');
+  const finish=await queue.record('load-a','pickup','complete',{dependencies:[send.requestId]});
+  assert.ok(finish.localRequestId,'Finish is durably saved even before the server receipt');
+  assert.equal(finish.doneAt,undefined,'Do not report completion while the reviewed email is pending');
+  assert.equal(queue.forStop('load-a','pickup').find(row=>row.requestId===finish.localRequestId).state,'pending');
+  await queue.arrive('load-a','delivery');await queue.arrive('load-b','pickup');
   queue.register('document',async()=>{order.push('document');return {id:'server-document'};});
   queue.register('send',async()=>{order.push('send');if(!sendReady)throw Error('Network unavailable');return {status:'accepted'};});
   state.online=true;await replay(queue);
