@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {pickupFiles,selectedPacket,submitPickup,pickupMailStatus,pickupParts,pickupUploadRecipient,submitUploadedBols} from '../../app/operator/pickupWizard.js';
+import {pickupFiles,selectedPacket,submitPickup,pickupMailStatus,pickupParts,pickupUploadRecipient,submitUploadedBols,pickupCompletionCommand,pickupCompletionWaiting} from '../../app/operator/pickupWizard.js';
 
 const bol={id:'1',load_id:'load',kind:'bol',file_name:'BOL.pdf',sha256:'a',byte_size:550000};
 const photo={id:'2',load_id:'load',kind:'supporting',attachment_kind:'seal',sha256:'b',byte_size:510000};
@@ -148,4 +148,20 @@ test('An accepted receipt for other pickup files is not proof the newly uploaded
   const client={functions:{invoke:async()=>{calls++;return {data:{...review,status:'accepted',documentIds:['old']}};}}};
   assert.equal((await submitUploadedBols(client,upload,[savedBol])).status,'review');
   assert.equal(calls,1);
+});
+
+
+test('pickup finish accepts only the scoped durable pending completion, never a different stop or version',()=>{
+  const stop={key:'pickup',workflowRouteVersion:'r2',workflowDriverVersion:'d2'};
+  const row={kind:'workflow',action:'complete',loadId:'load-a',stopKey:'pickup',requestId:'finish-a',state:'pending',payload:{routeVersion:'r2',driverVersion:'d2'}};
+  const queue={forStop:()=>[row]};
+  assert.equal(pickupCompletionCommand(queue,'load-a',stop,'finish-a'),row);
+  assert.equal(pickupCompletionWaiting(row),true);
+  assert.equal(pickupCompletionWaiting({...row,state:'sending'}),true);
+  for(const state of ['confirmed','review','blocked'])assert.equal(pickupCompletionWaiting({...row,state}),false);
+  assert.equal(pickupCompletionCommand(queue,'load-a',stop,'another-request'),null);
+  assert.equal(pickupCompletionCommand(queue,'load-b',stop,'finish-a'),null);
+  assert.equal(pickupCompletionCommand(queue,'load-a',{...stop,key:'delivery'},'finish-a'),null);
+  assert.equal(pickupCompletionCommand(queue,'load-a',{...stop,workflowRouteVersion:'r3'},'finish-a'),null);
+  assert.equal(pickupCompletionCommand(queue,'load-a',{...stop,workflowDriverVersion:'d3'},'finish-a'),null);
 });
