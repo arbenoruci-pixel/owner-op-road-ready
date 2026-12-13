@@ -9,6 +9,8 @@ import {attachedReceipt,decimal,importReceipt,invoiceCents,invoiceSource,packetS
 import css from './invoiceWizard.module.css';
 import {lumperChoiceReady} from './lumperChoice.js';
 import {readDeliveryLumpers,driverLumperPrefill} from './deliveryLumper.js';
+import {readLumperRate} from './lumperRate.js';
+import RevisedLumperRate from './RevisedLumperRate.jsx';
 
 // Approval refreshes the draft and remounts the review. Reuse only the last
 // successful rate read for this session, after checking the bytes and revision.
@@ -57,31 +59,32 @@ function Steps({step}){
 const priced=row=>Boolean(row.read&&!row.read.error&&invoiceCents(row.amount));
 const reviewed=row=>priced(row)&&['broker','carrier'].includes(row.payer);
 const blank=doc=>({doc,amount:'',payer:'',included:false,reference:'',read:null});
-function Receipt({client,load,row,update,remove,open,locked}){
+function Receipt({client,load,row,update,remove,open,locked,rateApproval}){
   const {doc,read,payer}=row;
   const result=useReading(client,read?null:doc,load,'lumper');
   useEffect(()=>{
     if(result&&!read)update({read:result,amount:decimal(result.cents),reference:result.receiptReference||''});
   },[result,read]);
-  const included=locked||row.included;
+  const fixed=row.reported==='carrier'&&Boolean(rateApproval);
+  const included=fixed?rateApproval.mode==='included':locked||row.included;
   return <div className={css.receipt}>
     <div className={css.row}>
       <button type="button" className={css.filename} onClick={()=>open(doc)}>{doc.file_name} ↗</button>
-      <button type="button" className={css.remove} aria-label={'Remove receipt '+doc.file_name} onClick={remove}>×</button>
+      {!fixed&&<button type="button" className={css.remove} aria-label={'Remove receipt '+doc.file_name} onClick={remove}>×</button>}
     </div>
     {doc.kind==='pod'&&<small>Already attached with this POD</small>}
     {row.reported&&<small data-tone="green">Delivery receipt · Driver reported {row.reported==='broker'?'broker paid':'we paid'}</small>}
     <Evidence result={read}/>
     <label>Receipt total ($)<input inputMode="decimal" autoComplete="off" placeholder="0.00" value={row.amount}
-      disabled={!read} onChange={e=>update({amount:e.target.value})}/></label>
+      disabled={!read||fixed} onChange={e=>update({amount:e.target.value})}/></label>
     {row.reference&&<small>Receipt #{row.reference}</small>}
     <b>Who paid the lumper?</b>
     <div className={css.choices}>
-      <button type="button" disabled={!priced(row)} aria-pressed={payer==='broker'} onClick={()=>update({payer:'broker',included:false})}>Broker paid</button>
-      <button type="button" disabled={!priced(row)} aria-pressed={payer==='carrier'} onClick={()=>update({payer:'carrier'})}>We paid</button>
+      <button type="button" disabled={!priced(row)||fixed} aria-pressed={payer==='broker'} onClick={()=>update({payer:'broker',included:false})}>Broker paid</button>
+      <button type="button" disabled={!priced(row)||fixed} aria-pressed={payer==='carrier'} onClick={()=>update({payer:'carrier'})}>We paid</button>
     </div>
     {payer!=='broker'&&<label className={css.check}>
-      <input type="checkbox" checked={included} disabled={locked} onChange={e=>update({included:e.target.checked})}/>
+      <input type="checkbox" checked={included} disabled={locked||fixed} onChange={e=>update({included:e.target.checked})}/>
       Already in the freight rate
     </label>}
     {payer&&<small data-tone="green">{payer==='broker'?'Receipt only · +$0.00':included?'Included in rate · +$0.00':
@@ -146,16 +149,19 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
   const noLumper=lumperDecision==='none';
   const [driverLumper,setDriverLumper]=useState({state:'loading',reports:[],complete:false});
   const [lumperRetry,retryLumper]=useState(0);
+  const [rateStatus,setRateStatus]=useState(null);
   useEffect(()=>{
     if(!canStart(result))return;
     let live=true;
     setDriverLumper({state:'loading',reports:[],complete:false});
-    readDeliveryLumpers(client,load.id).then(reports=>{
+    Promise.all([readDeliveryLumpers(client,load.id),readLumperRate(client,load.id)]).then(([reports,rateState])=>{
       if(!live)return;
       const pref=driverLumperPrefill(reports,eligible,draft.deliveries.total);
-      const extra=eligible.filter(attachedReceipt).filter(doc=>!pref.rows.some(row=>row.doc.id===doc.id));
+      const extra=eligible.filter(attachedReceipt).filter(doc=>doc.id!==rateState.approval?.document_id&&
+        !/^Revised-RateCon-/i.test(doc.file_name||'')&&!pref.rows.some(row=>row.doc.id===doc.id));
       setItems([...pref.rows,...extra.map(blank)]);
       setLumperDecision(pref.decision==='none'&&extra.length?'':pref.decision);
+      setRateStatus(rateState);
       setDriverLumper({state:'ready',reports,complete:pref.complete});
     }).catch(()=>{if(live)setDriverLumper({state:'error',reports:[],complete:false});});
     return ()=>{live=false;};
@@ -178,7 +184,7 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
     if(adding)return;
     setLumperDecision(decision);error('');setSearch('');
     if(decision==='none'){set([]);return;}
-    set(rows=>(rows.length?rows:eligible.filter(attachedReceipt).map(blank))
+    set(rows=>(rows.length?rows:eligible.filter(attachedReceipt).filter(doc=>doc.id!==rateStatus?.approval?.document_id&&!/^Revised-RateCon-/i.test(doc.file_name||'')).map(blank))
       .map(row=>row.reported?row:{...row,payer:decision,included:decision==='broker'?false:row.included}));
   }
   function add(doc){
@@ -242,13 +248,22 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
   const rateReady=rate&&!rate.error&&!rate.loadMismatch&&freightCents&&(!check||confirmed);
   const step=!rate?0:!rateReady?1:chosenStep??1;
   const attachments=items.map(r=>r.doc).filter(d=>d.localFile);
-  const choices=eligible.filter(d=>!items.some(r=>r.doc.id===d.id));
+  const choices=eligible.filter(d=>d.id!==rateStatus?.approval?.document_id&&!/^Revised-RateCon-/i.test(d.file_name||'')&&!items.some(r=>r.doc.id===d.id));
+  const carrierReported=driverLumper.reports.some(r=>r.payer==='carrier');
+  const rateApproval=carrierReported?rateStatus?.approval:null;
+  const approvalDoc=rateApproval&&documents.find(d=>d.id===rateApproval.document_id&&d.sha256===rateApproval.sha256&&d.is_ready&&d.is_current);
   const receipts=items.map(r=>({docId:r.doc.id,payer:r.payer,cents:invoiceCents(r.amount),
-    treatment:r.payer==='broker'?'records':r.included||rate?.lumperIncluded?'included':'reimburse',reference:r.reference||null}));
+    treatment:r.payer==='broker'?'records':r.reported==='carrier'&&rateApproval?(rateApproval.mode==='added'?'reimburse':'included'):
+      r.included||rate?.lumperIncluded?'included':'reimburse',reference:r.reference||null}));
   const extra=receipts.reduce((sum,r)=>sum+(r.treatment==='reimburse'&&r.payer==='carrier'?r.cents||0:0),0);
-  const valid=driverLumper.state==='ready'&&lumperChoiceReady(lumperDecision,items.length,items.every(reviewed));
-  const charges={freightCents,receipts,confirmedOverride:confirmed,lumperIncluded:Boolean(rate?.lumperIncluded),lumperDecision};
-  const checked=[{doc:ratecon,revision:rate?.revision},...items.map(r=>({doc:r.doc,revision:r.read?.revision}))];
+  const reportedRowsValid=!carrierReported||driverLumper.reports.filter(r=>r.payer==='carrier').every(r=>receipts.some(x=>
+    x.docId===r.document_id&&x.payer==='carrier'&&x.cents===r.amount_cents));
+  const valid=driverLumper.state==='ready'&&lumperChoiceReady(lumperDecision,items.length,items.every(reviewed))&&
+    (!carrierReported||Boolean(approvalDoc&&reportedRowsValid&&freightCents===load.gross_cents&&freightCents+extra===rateApproval.total_cents));
+  const charges={freightCents,receipts,confirmedOverride:confirmed,lumperIncluded:rateApproval?rateApproval.mode==='included':Boolean(rate?.lumperIncluded),
+    lumperDecision,revisedRateId:approvalDoc?.id||null};
+  const checked=[{doc:ratecon,revision:rate?.revision},...items.map(r=>({doc:r.doc,revision:r.read?.revision})),
+    ...(approvalDoc&&approvalDoc.id!==ratecon.id?[{doc:approvalDoc,revision:rateApproval.scan_revision}]:[])];
   if(!result)return <p role="status">Checking previous invoices…</p>;
   if(!canStart(result))return <SubmissionStatus {...{client,load,result,onRefresh}} recheck={()=>{status(null);reload(n=>n+1);}}/>;
   if(!step)return <p role="status">Checking the signed rate…</p>;
@@ -283,13 +298,15 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
       {driverLumper.state==='ready'&&driverLumper.reports.length>0&&<small data-tone={driverLumper.complete?'green':'amber'}>{driverLumper.complete?'Driver reported all deliveries.':'Some deliveries have no driver report.'} {driverLumper.reports.filter(r=>r.payer==='broker').length} broker paid · {driverLumper.reports.filter(r=>r.payer==='carrier').length} we paid. Check the receipts below.</small>}
       <div className={css.lumperChoices} role="group" aria-label="Lumper payment">
         {[['none','No lumper'],['broker','Broker paid'],['carrier','We paid']].map(([value,label])=>
-          <button type="button" key={value} aria-pressed={lumperDecision===value} disabled={adding||driverLumper.state!=='ready'} onClick={()=>chooseLumper(value)}>{label}</button>)}
+          <button type="button" key={value} aria-pressed={lumperDecision===value} disabled={adding||driverLumper.state!=='ready'||(carrierReported&&value!=='carrier')} onClick={()=>chooseLumper(value)}>{label}</button>)}
       </div>
       {!lumperDecision&&<small data-tone="amber">Choose one option, including when the receipt is inside the POD.</small>}
       {lumperDecision==='broker'&&<small data-tone="green">Broker paid · $0.00 added. A receipt already inside the signed POD is included automatically. Add a separate receipt only if needed.</small>}
       {lumperDecision==='carrier'&&!items.length&&<small data-tone="amber">Select the receipt from the POD or add the receipt you paid.</small>}
-      {rate.lumperIncluded&&lumperDecision&&!noLumper&&<small data-tone="amber">Lumper found in rate. Attach for records only.</small>}
-      {lumperDecision&&!noLumper&&items.map(row=><Receipt key={row.doc.id} {...{client,load,row}} locked={rate.lumperIncluded}
+      {rate.lumperIncluded&&!rateApproval&&lumperDecision&&!noLumper&&<small data-tone="amber">Lumper found in rate. Attach for records only.</small>}
+      {carrierReported&&<RevisedLumperRate client={client} load={load} status={rateStatus} owner={result.owner===true} approvalDoc={approvalDoc}
+        onRefresh={onRefresh} reload={()=>retryLumper(n=>n+1)} onView={async doc=>{try{view((await invoiceSource(client,doc)).file);}catch{error('Could not open revised rate.');}}}/>}
+      {lumperDecision&&!noLumper&&items.map(row=><Receipt key={row.doc.id} {...{client,load,row}} locked={rateApproval?rateApproval.mode==='included':rate.lumperIncluded} rateApproval={rateApproval}
         update={changes=>updateReceipt(row,changes)}
         remove={()=>{error('');set(rows=>rows.filter(r=>r.doc.id!==row.doc.id));}}
         open={async doc=>{try{view((await invoiceSource(client,doc)).file);}catch{error('Could not open the receipt.');}}}/>)}
@@ -305,6 +322,7 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
       <input type="file" hidden ref={picker} aria-label="Import receipts" multiple accept="application/pdf,image/jpeg,image/png,image/webp" onChange={upload}/>
       <button type="button" disabled={adding} onClick={()=>picker.current.click()}>{adding&&!scan.current?'Reading…':'+ Import receipt'}</button>
       </details>}
+      {carrierReported&&rateApproval&&!valid&&<small data-tone="amber">Check the reported receipts and approved total before continuing.</small>}
       {attachments.length>0&&<small>Imported files are included in this invoice only.</small>}
       {problem&&<div role="alert">{problem} <button type="button" onClick={()=>error('')}>Dismiss</button></div>}
       <div className={css.row}><b>Invoice total</b><strong className={css.total}>{usd(freightCents+extra)}</strong></div>
