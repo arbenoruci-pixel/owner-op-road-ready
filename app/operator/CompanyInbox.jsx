@@ -8,6 +8,7 @@ import {readCompanyToday,companyToday} from './companyToday.js';
 import {billingLabel} from './companyBilling.js';
 import CompanyDirectory from './CompanyDirectory.jsx';
 import CompanyEmails from './CompanyEmails.jsx';
+import NartaAIControl from './NartaAIControl.jsx';
 import s from './companyInbox.module.css';
 
 const paths={
@@ -211,6 +212,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     {viewerId===ownerId&&<div className={s.filters} role="group" aria-label="Company email tools">
       <button type="button" onClick={()=>setEmailsOpen(true)}><Icon name="mail" size={16}/>Emails · Sent &amp; Replies <Icon name="arrow" size={14}/></button>
     </div>}
+    {viewerId===ownerId&&<NartaAIControl client={client}/>}
     <div className={s.search}><Icon name="search"/><input type="search" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck="false"
       aria-label="Search driver, load number, broker or city" placeholder="Search driver, load #, broker or city…" value={query} onChange={e=>setQuery(e.target.value)}/></div>
     <section className={s.attention} aria-label="Needs Attention" aria-busy={waiting}>
