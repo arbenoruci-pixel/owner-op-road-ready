@@ -18,7 +18,7 @@ create table rr_lease_private.operator_mail_sender(singleton boolean, sender_ema
   revision uuid,invoice_drafts_consent boolean);
 create table rr_lease_private.carrier_intake_mailboxes(carrier_user_id uuid,email text);
 create table vault.decrypted_secrets(id uuid primary key,decrypted_secret text);
-create table public.rr_lease_operators(id uuid primary key,carrier_user_id uuid,company_archived_at timestamptz,driver_name text);
+create table public.rr_lease_operators(id uuid primary key,carrier_user_id uuid,driver_user_id uuid,company_archived_at timestamptz,driver_name text);
 create table public.rr_lease_loads(id uuid primary key,operator_id uuid references public.rr_lease_operators(id),
   load_number text,load_type text,status text,cancelled_at timestamptz,updated_at timestamptz default now(),pickup_at timestamptz,delivery_at timestamptz,steps jsonb default '[]',broker_rules jsonb default '{}');
 create table cron.jobs(name text,spec text,command text);
