@@ -1,5 +1,7 @@
 // No public links or recipient overrides: the existing claimed office job is authoritative.
-const maxBytes=2900000;
+// Match the existing Narta domain envelope's 19 MiB base64 budget.
+// This replaces the obsolete direct Hotmail cap; uploads remain independent.
+const maxBytes=14942208;
 const types={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp'};
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
@@ -32,7 +34,8 @@ export async function officePodAttachment(job,call,deps) {
     let bytes, encoded;
     if (source.backend==='database' && typeof source.bytes==='string' && source.bytes.length===4*Math.ceil(source.size/3)) {
       encoded=source.bytes;
-      bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
+      if(typeof Uint8Array.fromBase64==='function')bytes=Uint8Array.fromBase64(encoded);
+      else{const raw=atob(encoded);bytes=new Uint8Array(raw.length);for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);}
     } else if (source.backend==='storage') {
       const parts=String(source.path).split('/');
       if (parts.length!==3||parts.some(p=>!uuid.test(p))||parts[1]!==job.load_id||parts[2]!==job.document_id) throw Error('Wrong original');

@@ -126,7 +126,7 @@ async function deliver(job, call, getToken, deps) {
       if (original.copy) message.subject=message.subject.replace('POD received','POD original copy').replace('POD correction received','POD correction original copy');
       message.body.content+='\n\nOriginal POD attached for office review and forwarding. Check the signature and load before sending to the broker.';
     } else {
-      message.body.content+=original.status==='too_large'?'\n\nOriginal exceeds the direct Hotmail attachment limit. Open the private RoadReady link to retrieve it.':'\n\nOriginal could not be attached. Open the private RoadReady link to retrieve it.';
+      message.body.content+=original.status==='too_large'?'\n\nOriginal exceeds the current email transport budget. Open the private RoadReady link to retrieve it.':'\n\nOriginal could not be attached. Open the private RoadReady link to retrieve it.';
     }
   }
   // Any later ambiguity must be reconciled in Hotmail with the document reference.

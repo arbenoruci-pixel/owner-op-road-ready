@@ -242,7 +242,7 @@ test('office POD preserves deployed attachment, private-link fallback, and expli
   }
   const oversized=setup({original:{status:'too_large'}});
   await handleOfficeNotice(req(),oversized.deps);
-  assert.match(oversized.messages[0].message.body.content,/exceeds the direct Hotmail attachment limit/);
+  assert.match(oversized.messages[0].message.body.content,/exceeds the current email transport budget/);
   const badCopy=setup({original:{...original,copy:true,sha256:'a'.repeat(64)}});
   await handleOfficeNotice(req(),badCopy.deps);
   assert.deepEqual(badCopy.statuses,['review']);
@@ -275,3 +275,18 @@ for (const kind of ['pickup','delivery']) {
     }
   });
 }
+
+test('office domain transport attaches a POD above the former Hotmail cap without changing its bytes',async()=>{
+  const bytes=Buffer.alloc(3077867,65);
+  bytes.write('%PDF-1.4\n');
+  const original={status:'ready',backend:'database',name:'synthetic.pdf',mime:'application/pdf',
+    size:bytes.length,bytes:bytes.toString('base64'),sha256:createHash('sha256').update(bytes).digest('hex')};
+  const state=setup({original});
+  assert.equal((await handleOfficeNotice(req(),state.deps)).status,204);
+  assert.deepEqual(state.statuses,['sending','accepted']);
+  const attachments=state.messages[0].message.attachments;
+  assert.equal(attachments.length,1);
+  assert.equal(attachments[0].contentBytes,original.bytes);
+  assert.equal(attachments[0].name,'synthetic.pdf');
+  assert.ok(attachments[0].contentBytes.length<=19*1024*1024);
+});
