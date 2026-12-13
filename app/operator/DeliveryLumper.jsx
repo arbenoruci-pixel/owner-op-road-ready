@@ -4,6 +4,7 @@ import {deliveryLumperReady,readDeliveryLumpers,saveDeliveryLumper} from './deli
 import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore} from './pendingStopDocuments.js';
 import {preparePickupFiles} from './pickupBol.js';
 import {decimal} from './invoiceWizard.js';
+import {requestLumperRate,requestText} from './lumperRate.js';
 import ui from './pickupWizard.module.css';
 import css from './invoiceWizard.module.css';
 
@@ -11,10 +12,11 @@ const empty=()=>({hasLumper:'',payer:'',amount:'',file:null});
 export function useDeliveryLumper(client,load,stop,done){
   const [form,setForm]=useState(empty),[saved,setSaved]=useState(null),[status,setStatus]=useState('loading');
   const [preparing,setPreparing]=useState(false),[problem,setProblem]=useState(''),[retry,reload]=useState(0);
-  const savedRef=useRef(null),scopeRef=useRef(null),active=useRef(true);
+  const savedRef=useRef(null),scopeRef=useRef(null),active=useRef(true),requestRef=useRef(null);
+  const [requestStatus,setRequestStatus]=useState('pending');
   useEffect(()=>{
     active.current=true;let live=true;
-    savedRef.current=null;scopeRef.current=null;setSaved(null);setStatus('loading');setProblem('');
+    savedRef.current=null;scopeRef.current=null;requestRef.current=null;setRequestStatus('pending');setSaved(null);setStatus('loading');setProblem('');
     (async()=>{
       const scope=await documentQueueScope(client,load,stop,'lumper');
       const local=await stopDocumentStore.readDraft(scope);
@@ -27,6 +29,7 @@ export function useDeliveryLumper(client,load,stop,done){
       const report=reports.find(r=>r.stop_key===stop.key)||null;
       savedRef.current=report;setSaved(report);setStatus('ready');
       if(report)await stopDocumentStore.removeDraft(scope).catch(()=>{});
+      if(report?.payer==='carrier'&&!done)void sendRateRequest(report);
     })().catch(e=>{if(live){setStatus('error');setProblem(e.message||'Could not check lumper. Retry.');}});
     return ()=>{live=false;active.current=false;};
   },[client,load.id,stop.key,retry]);
@@ -48,8 +51,19 @@ export function useDeliveryLumper(client,load,stop,done){
     }catch(e){if(active.current)setProblem(e.message||'Could not open the receipt.');}
     finally{if(active.current)setPreparing(false);}
   }
+  async function sendRateRequest(report){
+    if(report?.payer!=='carrier')return;
+    if(requestRef.current)return requestRef.current;
+    setRequestStatus('sending');
+    const pending=requestLumperRate(client,load.id,stop.key).then(result=>{
+      if(active.current)setRequestStatus(result);
+      return result;
+    });
+    requestRef.current=pending;
+    return pending;
+  }
   async function persist(){
-    if(savedRef.current)return savedRef.current;
+    if(savedRef.current){await sendRateRequest(savedRef.current);return savedRef.current;}
     if(done)return null; // Historical, already completed deliveries remain untouched.
     if(status!=='ready'||!deliveryLumperReady(form)||preparing)throw Error('Complete the lumper question before finishing delivery.');
     if(scopeRef.current){
@@ -61,10 +75,11 @@ export function useDeliveryLumper(client,load,stop,done){
     savedRef.current=report;
     if(active.current)setSaved(report);
     if(scopeRef.current)await stopDocumentStore.removeDraft(scopeRef.current).catch(()=>{});
+    await sendRateRequest(report);
     return report;
   }
   return {form,saved,status,preparing,problem,done,ready:done||Boolean(saved)||(status==='ready'&&!preparing&&deliveryLumperReady(form)),
-    dirty:!saved&&!done&&Boolean(form.hasLumper),update,select,persist,retry:()=>reload(n=>n+1)};
+    dirty:!saved&&!done&&Boolean(form.hasLumper),update,select,persist,requestStatus,retryRequest:()=>{requestRef.current=null;void sendRateRequest(savedRef.current);},retry:()=>reload(n=>n+1)};
 }
 export default function DeliveryLumper({model,disabled=false}){
   const camera=useRef(null),picker=useRef(null);
@@ -76,7 +91,9 @@ export default function DeliveryLumper({model,disabled=false}){
   },[form.file]);
   if(done&&!saved)return null;
   if(saved)return <div className={ui.simpleStop}><strong>✓ Lumper · {saved.payer==='none'?'No lumper':saved.payer==='broker'?'Broker paid':'We paid'}</strong>
-    {saved.payer!=='none'&&<small>${decimal(saved.amount_cents)} · Receipt saved for invoice</small>}</div>;
+    {saved.payer!=='none'&&<small>${decimal(saved.amount_cents)} · Receipt saved for invoice</small>}
+    {saved.payer==='carrier'&&<><small>{requestText[model.requestStatus]||'Revised rate request pending'}</small>
+      {['pending','retry','unavailable','needs_contact'].includes(model.requestStatus)&&<button type="button" disabled={disabled} onClick={model.retryRequest}>Check / request revised RateCon</button>}</>}</div>;
   const locked=disabled||preparing||status!=='ready';
   const pick=e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';void select(file);};
   return <section className={css.wrap} aria-label="Delivery lumper">
@@ -103,7 +120,7 @@ export default function DeliveryLumper({model,disabled=false}){
       {preparing&&<small role="status">Preparing receipt…</small>}
       {form.file&&<div className={css.receipt}><b>{form.file.name}</b>{preview&&<img src={preview} alt="Selected lumper receipt" style={{maxWidth:'100%',maxHeight:200,objectFit:'contain'}}/>}
         <button type="button" disabled={locked} onClick={()=>update({file:null})}>Remove receipt</button></div>}
-      <small>{form.payer==='broker'?'Receipt for records only · No reimbursement.':form.payer==='carrier'?'Office will review reimbursement against the rate confirmation.':'Choose who paid and attach the receipt.'}</small>
+      <small>{form.payer==='broker'?'Receipt for records only · No reimbursement.':form.payer==='carrier'?'Finish will automatically request a revised rate confirmation from the broker with this receipt.':'Choose who paid and attach the receipt.'}</small>
     </>}
     {problem&&<small role="alert" data-tone="amber">{problem}</small>}
     {!model.ready&&status==='ready'&&<small data-tone="amber">Complete this question before Finish.</small>}

@@ -92,6 +92,11 @@ function selectEvidence({draft,load,billing,ratecon,documents,date,charges}){
   const podCount=selected.length-1;
   const amounts=invoiceAmounts(charges,load,documents,selected);
   selected.push(...amounts.attachments);
+  if(charges?.revisedRateId&&charges.revisedRateId!==ratecon.id){
+    const revised=documents.find(d=>d.id===charges.revisedRateId&&d.kind==='supporting'&&d.mime_type==='application/pdf');
+    if(!revised)throw Error('The approved revised rate confirmation is missing.');
+    selected.push(revised);
+  }
   const ids=new Set(),hashes=new Set();
   for(const doc of selected){
     if(!doc.id||ids.has(doc.id)||doc.load_id!==load.id||!Number.isSafeInteger(doc.byte_size)||
@@ -254,12 +259,12 @@ export async function buildCompanyInvoicePacket(input){
       const pages=await pdf.copyPages(source,source.getPageIndices());
       for(const page of pages)pdf.addPage(page);
     }else await addPhoto(pdf,file);
-    const label=doc.kind==='ratecon'?'Rate confirmation':doc.kind==='pod'?'Signed POD '+(++proofIndex):'Lumper receipt '+(++receiptIndex);
+    const label=doc.id===input.charges?.revisedRateId?'Revised rate confirmation':doc.kind==='ratecon'?'Rate confirmation':doc.kind==='pod'?'Signed POD '+(++proofIndex):'Lumper receipt '+(++receiptIndex);
     const extension={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp'}[file.type];
     if(!extension)throw Error('Choose a supported document file.');
     const name=number+'-'+label.replaceAll(' ','-')+'.'+extension;
     attachments.push({id:doc.id,kind:doc.kind,label,pageCount,sha256:hash,
-      file:new File([bytes],name,{type:file.type}),required:false});
+      file:new File([bytes],name,{type:file.type}),required:doc.id===input.charges?.revisedRateId});
   }
   const file=new File([await pdf.save()],number+'.pdf',{type:'application/pdf'});
   return {file,number,pageCount:pdf.getPageCount(),subject,recipient,correctedIds,attachments,
