@@ -26,7 +26,7 @@ export default function RevisedLumperRate({client,load,status,owner,onRefresh,re
       const source=selected.type==='application/pdf'?selected:new File([selected],selected.name,{type:'application/pdf'});
       const {readInvoiceDocument}=await import('./companyInvoiceReader.js');
       const result=await readInvoiceDocument(source,'ratecon',{loadNumber:load.load_number,requireIdentity:true});
-      if(result.loadMismatch||result.reason==='Check that this is the current rate confirmation.')throw Error('Check the load number on the revised PDF.');
+      if(result.loadMismatch||result.reason==='Check that this is the current rate confirmation.'||result.error)throw Error('Choose the readable revised rate confirmation for this load.');
       setFile(source);setRead(result);setAmount(decimal(result.cents));setPreview(true);
     }catch(e){setProblem(e.message||'Could not read revised rate confirmation.');}
     finally{lock.current=false;setBusy('');}

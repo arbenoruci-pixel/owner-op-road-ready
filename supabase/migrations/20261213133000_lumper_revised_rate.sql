@@ -139,7 +139,7 @@ begin
     then raise exception 'Select the revised broker PDF up to 12 MB.' using errcode='22023';end if;
   raw:=decode(p_base64,'base64');n:=octet_length(raw);
   if n not between 10 and 12582912 or substring(raw from 1 for 5)<>'%PDF-'::bytea
-    or substring(btrim(substring(raw from greatest(1,n-1023)),decode('00090a0c0d20','hex')) from octet_length(btrim(substring(raw from greatest(1,n-1023)),decode('00090a0c0d20','hex')))-4)<>'%%EOF'::bytea
+    or substring(btrim(substring(raw from greatest(1,n-1023)),decode('00090a0c0d20','hex')) from greatest(1,octet_length(btrim(substring(raw from greatest(1,n-1023)),decode('00090a0c0d20','hex')))-4))<>'%%EOF'::bytea
     or encode(sha256(raw),'hex')<>p_sha256 then raise exception 'Incomplete revised PDF or checksum mismatch.' using errcode='22023';end if;
   perform pg_advisory_xact_lock(hashtextextended(actor_id::text||':'||p_sha256,0));
   if exists(select from public.rr_lease_documents x join public.rr_lease_loads t on t.id=x.load_id join public.rr_lease_operators o on o.id=t.operator_id

@@ -157,7 +157,8 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
     Promise.all([readDeliveryLumpers(client,load.id),readLumperRate(client,load.id)]).then(([reports,rateState])=>{
       if(!live)return;
       const pref=driverLumperPrefill(reports,eligible,draft.deliveries.total);
-      const extra=eligible.filter(attachedReceipt).filter(doc=>!pref.rows.some(row=>row.doc.id===doc.id));
+      const extra=eligible.filter(attachedReceipt).filter(doc=>doc.id!==rateState.approval?.document_id&&
+        !/^Revised-RateCon-/i.test(doc.file_name||'')&&!pref.rows.some(row=>row.doc.id===doc.id));
       setItems([...pref.rows,...extra.map(blank)]);
       setLumperDecision(pref.decision==='none'&&extra.length?'':pref.decision);
       setRateStatus(rateState);
@@ -183,7 +184,7 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
     if(adding)return;
     setLumperDecision(decision);error('');setSearch('');
     if(decision==='none'){set([]);return;}
-    set(rows=>(rows.length?rows:eligible.filter(attachedReceipt).map(blank))
+    set(rows=>(rows.length?rows:eligible.filter(attachedReceipt).filter(doc=>doc.id!==rateStatus?.approval?.document_id&&!/^Revised-RateCon-/i.test(doc.file_name||'')).map(blank))
       .map(row=>row.reported?row:{...row,payer:decision,included:decision==='broker'?false:row.included}));
   }
   function add(doc){
@@ -247,7 +248,7 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
   const rateReady=rate&&!rate.error&&!rate.loadMismatch&&freightCents&&(!check||confirmed);
   const step=!rate?0:!rateReady?1:chosenStep??1;
   const attachments=items.map(r=>r.doc).filter(d=>d.localFile);
-  const choices=eligible.filter(d=>!items.some(r=>r.doc.id===d.id));
+  const choices=eligible.filter(d=>d.id!==rateStatus?.approval?.document_id&&!/^Revised-RateCon-/i.test(d.file_name||'')&&!items.some(r=>r.doc.id===d.id));
   const carrierReported=driverLumper.reports.some(r=>r.payer==='carrier');
   const rateApproval=carrierReported?rateStatus?.approval:null;
   const approvalDoc=rateApproval&&documents.find(d=>d.id===rateApproval.document_id&&d.sha256===rateApproval.sha256&&d.is_ready&&d.is_current);

@@ -4,7 +4,7 @@ import {deliveryLumperReady,readDeliveryLumpers,saveDeliveryLumper} from './deli
 import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore} from './pendingStopDocuments.js';
 import {preparePickupFiles} from './pickupBol.js';
 import {decimal} from './invoiceWizard.js';
-import {requestLumperRate,requestText} from './lumperRate.js';
+import {requestLumperRate,requestText,readLumperRate} from './lumperRate.js';
 import ui from './pickupWizard.module.css';
 import css from './invoiceWizard.module.css';
 
@@ -13,7 +13,8 @@ export function useDeliveryLumper(client,load,stop,done){
   const [form,setForm]=useState(empty),[saved,setSaved]=useState(null),[status,setStatus]=useState('loading');
   const [preparing,setPreparing]=useState(false),[problem,setProblem]=useState(''),[retry,reload]=useState(0);
   const savedRef=useRef(null),scopeRef=useRef(null),active=useRef(true),requestRef=useRef(null);
-  const [requestStatus,setRequestStatus]=useState('pending');
+  const [requestStatus,setRequestStatus]=useState('pending'),[savingEarly,setSavingEarly]=useState(false);
+  const earlyLock=useRef(false);
   useEffect(()=>{
     active.current=true;let live=true;
     savedRef.current=null;scopeRef.current=null;requestRef.current=null;setRequestStatus('pending');setSaved(null);setStatus('loading');setProblem('');
@@ -29,7 +30,15 @@ export function useDeliveryLumper(client,load,stop,done){
       const report=reports.find(r=>r.stop_key===stop.key)||null;
       savedRef.current=report;setSaved(report);setStatus('ready');
       if(report)await stopDocumentStore.removeDraft(scope).catch(()=>{});
-      if(report?.payer==='carrier'&&!done)void sendRateRequest(report);
+      if(report?.payer==='carrier'){
+        try{
+          const state=await readLumperRate(client,load.id);
+          if(!live)return;
+          const request=state.requests.find(r=>r.stop_key===stop.key);
+          setRequestStatus(request?.status||'pending');
+          if(!done&&['pending','retry'].includes(request?.status||'pending'))void sendRateRequest(report);
+        }catch{if(live)setRequestStatus('unavailable');}
+      }
     })().catch(e=>{if(live){setStatus('error');setProblem(e.message||'Could not check lumper. Retry.');}});
     return ()=>{live=false;active.current=false;};
   },[client,load.id,stop.key,retry]);
@@ -78,7 +87,13 @@ export function useDeliveryLumper(client,load,stop,done){
     await sendRateRequest(report);
     return report;
   }
-  return {form,saved,status,preparing,problem,done,ready:done||Boolean(saved)||(status==='ready'&&!preparing&&deliveryLumperReady(form)),
+  async function saveEarly(){
+    if(earlyLock.current||form.payer!=='carrier'||!deliveryLumperReady(form)||preparing||savedRef.current)return;
+    earlyLock.current=true;setSavingEarly(true);setProblem('');
+    try{await persist();}catch(e){if(active.current)setProblem(e.message||'Could not save the receipt. Retry.');}
+    finally{earlyLock.current=false;if(active.current)setSavingEarly(false);}
+  }
+  return {form,saved,status,preparing:preparing||savingEarly,problem,done,ready:done||Boolean(saved)||(status==='ready'&&!preparing&&!savingEarly&&deliveryLumperReady(form)),saveEarly,
     dirty:!saved&&!done&&Boolean(form.hasLumper),update,select,persist,requestStatus,retryRequest:()=>{requestRef.current=null;void sendRateRequest(savedRef.current);},retry:()=>reload(n=>n+1)};
 }
 export default function DeliveryLumper({model,disabled=false}){
@@ -120,7 +135,8 @@ export default function DeliveryLumper({model,disabled=false}){
       {preparing&&<small role="status">Preparing receipt…</small>}
       {form.file&&<div className={css.receipt}><b>{form.file.name}</b>{preview&&<img src={preview} alt="Selected lumper receipt" style={{maxWidth:'100%',maxHeight:200,objectFit:'contain'}}/>}
         <button type="button" disabled={locked} onClick={()=>update({file:null})}>Remove receipt</button></div>}
-      <small>{form.payer==='broker'?'Receipt for records only · No reimbursement.':form.payer==='carrier'?'Finish will automatically request a revised rate confirmation from the broker with this receipt.':'Choose who paid and attach the receipt.'}</small>
+      <small>{form.payer==='broker'?'Receipt for records only · No reimbursement.':form.payer==='carrier'?'The broker will receive the request with this receipt as soon as you save it. Finish also saves it automatically.':'Choose who paid and attach the receipt.'}</small>
+      {form.payer==='carrier'&&<button type="button" className={css.primary} disabled={locked||!deliveryLumperReady(form)} onClick={model.saveEarly}>Save receipt &amp; request revised RateCon</button>}
     </>}
     {problem&&<small role="alert" data-tone="amber">{problem}</small>}
     {!model.ready&&status==='ready'&&<small data-tone="amber">Complete this question before Finish.</small>}
