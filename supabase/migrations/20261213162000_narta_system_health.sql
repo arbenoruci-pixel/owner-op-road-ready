@@ -46,6 +46,24 @@ revoke all on rr_ai_private.health_state,rr_ai_private.health_cases,rr_ai_privat
 
 -- Proof values intentionally describe what the underlying receipt establishes,
 -- rather than claiming that a recipient read an email or that a bill was paid.
+-- Driver notice checks are optional during the additive backend rollout.
+-- Missing automation tables are not mistaken for completed notices.
+create function rr_ai_private.health_driver_notice_observations(p_owner uuid,p_now timestamptz)
+returns table(module text,source_id uuid,load_id uuid,reason text,proof text)
+language plpgsql stable security invoker set search_path='' as $fn$
+begin
+  if to_regclass('rr_dispatch_private.broker_driver_requirements') is null then return;end if;
+  return query select 'driver_notice'::text,r.id,r.load_id,
+    case when r.mail_status in ('failed','unknown') then r.mail_status when r.mail_status='submitting' and r.claimed_at<p_now-interval '3 minutes' then 'stale_submission'
+         when r.mail_status='queued' and r.created_at<p_now-interval '30 minutes' then 'queued_notice' end,
+    case when r.mail_status='accepted' and r.provider_id is not null then 'driver_notice_accepted' end
+  from rr_dispatch_private.broker_driver_requirements r
+  join public.rr_lease_loads l on l.id=r.load_id
+  join public.rr_lease_operators o on o.id=l.operator_id and o.carrier_user_id=p_owner
+  where r.owner_id=p_owner and o.company_archived_at is null and l.load_type='FREIGHT' and l.cancelled_at is null
+    and l.load_number !~* '^TEST[-_]' and (r.created_at>=p_now-interval '14 days' or exists(select 1 from rr_ai_private.health_cases h where h.owner_id=p_owner and h.module='driver_notice' and h.source_id=r.id and h.state='open'));
+end $fn$;
+
 create function rr_ai_private.health_observations(p_owner uuid,p_now timestamptz)
 returns table(module text,source_id uuid,load_id uuid,reason text,proof text)
 language sql stable security invoker set search_path='' as $fn$
@@ -55,25 +73,35 @@ with mine as materialized (
   where o.carrier_user_id=p_owner and o.company_archived_at is null
     and l.load_type='FREIGHT' and l.cancelled_at is null and l.load_number !~* '^TEST[-_]'
 ), confirmed_resends as materialized (
-  select distinct d.previous_claim_id,d.load_id
+  select d.previous_claim_id,d.load_id,max(r.changed_at) delivered_at
   from rr_lease_private.company_invoice_resend_drafts d
   join mine m on m.id=d.load_id
   join public.rr_lease_factoring f on f.load_id=d.load_id and f.claim_id=d.claim_id and f.status in ('sent','funded')
   join rr_lease_private.company_resend_invoice_receipts r on r.load_id=d.load_id and r.claim_id=d.claim_id
   where d.owner_id=p_owner and d.previous_claim_id is not null and d.status='sent' and r.provider_status='delivered'
+  group by d.previous_claim_id,d.load_id
+), bounces as materialized (
+  select b.claim_id,b.load_id,max(b.received_at) bounced_at
+  from rr_lease_private.company_invoice_bounce_evidence b join mine m on m.id=b.load_id
+  group by b.claim_id,b.load_id
+), invoices as materialized (
+  select r.claim_id,r.load_id,r.provider_status,r.submitted_at,r.changed_at,b.bounced_at
+  from rr_lease_private.company_resend_invoice_receipts r join mine m on m.id=r.load_id
+  left join bounces b on b.claim_id=r.claim_id and b.load_id=r.load_id
+  union all
+  select b.claim_id,b.load_id,null::text,null::timestamptz,null::timestamptz,b.bounced_at
+  from bounces b where not exists(select 1 from rr_lease_private.company_resend_invoice_receipts r where r.claim_id=b.claim_id and r.load_id=b.load_id)
 ), candidates as (
   select 'invoice_delivery'::text module,r.claim_id source_id,r.load_id,
-    case when r.provider_status in ('delayed','bounced','complained') then r.provider_status
+    case when r.bounced_at is not null then 'bounce_recorded'
+         when r.provider_status in ('delayed','bounced','complained') then r.provider_status
          when r.provider_status='submitted' and r.submitted_at<p_now-interval '2 hours' then 'awaiting_provider' end reason,
-    case when r.provider_status='delivered' then 'provider_delivered'
-         when exists(select 1 from confirmed_resends x where x.previous_claim_id=r.claim_id and x.load_id=r.load_id) then 'linked_resend_delivered' end proof
-  from rr_lease_private.company_resend_invoice_receipts r join mine m on m.id=r.load_id
-  where r.changed_at>=p_now-interval '30 days' or exists(select 1 from rr_ai_private.health_cases h where h.owner_id=p_owner and h.module='invoice_delivery' and h.source_id=r.claim_id and h.state='open')
-  union all
-  select 'invoice_bounce',b.claim_id,b.load_id,'bounce_recorded',
-    case when exists(select 1 from confirmed_resends x where x.previous_claim_id=b.claim_id and x.load_id=b.load_id) then 'linked_resend_delivered' end
-  from rr_lease_private.company_invoice_bounce_evidence b join mine m on m.id=b.load_id
-  where b.received_at>=p_now-interval '30 days' or exists(select 1 from rr_ai_private.health_cases h where h.owner_id=p_owner and h.module='invoice_bounce' and h.source_id=b.claim_id and h.state='open')
+    case when exists(select 1 from confirmed_resends x where x.previous_claim_id=r.claim_id and x.load_id=r.load_id
+            and x.delivered_at>greatest(r.bounced_at,r.changed_at)) then 'linked_resend_delivered'
+         when r.provider_status='delivered' and r.bounced_at is null then 'provider_delivered' end proof
+  from invoices r
+  where greatest(r.changed_at,r.bounced_at)>=p_now-interval '30 days'
+    or exists(select 1 from rr_ai_private.health_cases h where h.owner_id=p_owner and h.module='invoice_delivery' and h.source_id=r.claim_id and h.state='open')
   union all
   select 'pickup_mail',r.id,r.load_id,
     case when r.status in ('review','retry') then r.status when r.status in ('preparing','sending') and r.changed_at<p_now-interval '15 minutes' then 'stale_submission' end,
@@ -99,12 +127,7 @@ with mine as materialized (
   from rr_lease_private.lumper_rate_requests r join mine m on m.id=r.load_id
   where r.changed_at>=p_now-interval '14 days' or exists(select 1 from rr_ai_private.health_cases h where h.owner_id=p_owner and h.module='lumper_request' and h.source_id=r.id and h.state='open')
   union all
-  select 'driver_notice',r.id,r.load_id,
-    case when r.mail_status in ('failed','unknown') then r.mail_status when r.mail_status='submitting' and r.claimed_at<p_now-interval '3 minutes' then 'stale_submission'
-         when r.mail_status='queued' and r.created_at<p_now-interval '30 minutes' then 'queued_notice' end,
-    case when r.mail_status='accepted' and r.provider_id is not null then 'driver_notice_accepted' end
-  from rr_dispatch_private.broker_driver_requirements r join mine m on m.id=r.load_id
-  where r.owner_id=p_owner and (r.created_at>=p_now-interval '14 days' or exists(select 1 from rr_ai_private.health_cases h where h.owner_id=p_owner and h.module='driver_notice' and h.source_id=r.id and h.state='open'))
+  select n.module,n.source_id,n.load_id,n.reason,n.proof from rr_ai_private.health_driver_notice_observations(p_owner,p_now) n
   union all
   select 'ai_usage',r.id,null::uuid,
     case when r.settled_at is null and r.created_at<p_now-interval '10 minutes' then 'usage_unverified' end,
@@ -202,7 +225,7 @@ begin
 end $fn$;
 create function public.rr_company_health_refresh() returns boolean language sql security invoker set search_path='' as $fn$ select rr_ai_private.company_health_refresh() $fn$;
 create function public.rr_company_health_status() returns jsonb language sql security invoker set search_path='' as $fn$ select rr_ai_private.company_health_status() $fn$;
-revoke all on function rr_ai_private.health_observations(uuid,timestamptz),rr_ai_private.refresh_health(uuid),rr_ai_private.health_tick(),rr_ai_private.company_health_refresh(),rr_ai_private.company_health_status(),public.rr_company_health_refresh(),public.rr_company_health_status() from public,anon,authenticated,service_role;
+revoke all on function rr_ai_private.health_driver_notice_observations(uuid,timestamptz),rr_ai_private.health_observations(uuid,timestamptz),rr_ai_private.refresh_health(uuid),rr_ai_private.health_tick(),rr_ai_private.company_health_refresh(),rr_ai_private.company_health_status(),public.rr_company_health_refresh(),public.rr_company_health_status() from public,anon,authenticated,service_role;
 grant execute on function rr_ai_private.company_health_refresh(),rr_ai_private.company_health_status(),public.rr_company_health_refresh(),public.rr_company_health_status() to authenticated;
 -- Job runs in PostgreSQL and never calls a paid AI provider or sends mail.
 select cron.schedule('rr-narta-system-health','*/15 * * * *','select rr_ai_private.health_tick()');

@@ -14,7 +14,7 @@ set local role authenticated;
 do $$declare s jsonb;begin
   if not public.rr_company_health_refresh() then raise exception 'Owner scan refused';end if;
   s:=public.rr_company_health_status();
-  if s->>'openCount'<>'4' or s->>'verifiedRecoveries'<>'0' then raise exception 'Wrong initial cases %',s;end if;
+  if s->>'openCount'<>'3' or s->>'verifiedRecoveries'<>'0' then raise exception 'Wrong initial cases %',s;end if;
   if exists(select 1 from jsonb_array_elements(s->'issues') i where i->>'loadNumber'<>'123456') then raise exception 'Cross-company or test load leak';end if;
   if has_function_privilege('authenticated','rr_ai_private.refresh_health(uuid)','execute') then raise exception 'Direct owner spoof allowed';end if;
   if has_table_privilege('authenticated','rr_ai_private.health_cases','select') then raise exception 'Private cases readable';end if;
@@ -25,11 +25,11 @@ reset role;
 update rr_lease_private.pickup_mail_packets set status='accepted',changed_at=clock_timestamp() where id='00000000-0000-4000-8000-000000000040';
 delete from rr_lease_private.pod_mail_outbox;
 insert into rr_lease_private.company_resend_invoice_receipts values
- ('00000000-0000-4000-8000-000000000051','00000000-0000-4000-8000-000000000030','delivered',now(),now());
+ ('00000000-0000-4000-8000-000000000051','00000000-0000-4000-8000-000000000030','delivered',clock_timestamp(),clock_timestamp());
 set local role authenticated;
 do $$declare s jsonb;begin
   perform public.rr_company_health_refresh();s:=public.rr_company_health_status();
-  if s->>'verifiedRecoveries'<>'1' or s->>'openCount'<>'3' then raise exception 'Incorrect recovery %',s;end if;
+  if s->>'verifiedRecoveries'<>'1' or s->>'openCount'<>'2' then raise exception 'Incorrect recovery %',s;end if;
   if not exists(select 1 from jsonb_array_elements(s->'issues') i where i->>'module'='pod_mail' and i->>'sourceNotRechecked'='true') then raise exception 'Missing evidence incorrectly closed';end if;
 end $$;
 reset role;
@@ -40,7 +40,7 @@ insert into public.rr_lease_factoring values
 set local role authenticated;
 do $$declare s jsonb;begin
   perform public.rr_company_health_refresh();perform public.rr_company_health_refresh();s:=public.rr_company_health_status();
-  if s->>'verifiedRecoveries'<>'3' or s->>'openCount'<>'1' then raise exception 'Linked resend learning or dedup failed %',s;end if;
+  if s->>'verifiedRecoveries'<>'2' or s->>'openCount'<>'1' then raise exception 'Linked resend learning or dedup failed %',s;end if;
 end $$;
 reset role;
 -- Same evidence can have another incident episode; the prior recovery stays.
@@ -48,8 +48,15 @@ update rr_lease_private.pickup_mail_packets set status='review',changed_at=clock
 set local role authenticated;
 do $$declare s jsonb;begin
   perform public.rr_company_health_refresh();s:=public.rr_company_health_status();
-  if s->>'verifiedRecoveries'<>'3' or s->>'openCount'<>'2' then raise exception 'Reopen lost recovery';end if;
+  if s->>'verifiedRecoveries'<>'2' or s->>'openCount'<>'2' then raise exception 'Reopen lost recovery';end if;
   if not exists(select 1 from jsonb_array_elements(s->'issues') i where i->>'module'='pickup_mail' and i->>'previousRecoveries'='1') then raise exception 'Prior verified experience not reused';end if;
+end $$;
+reset role;
+-- Optional feature not installed: the rest of health still works.
+drop table rr_dispatch_private.broker_driver_requirements;
+set local role authenticated;
+do $$begin
+  if not public.rr_company_health_refresh() then raise exception 'Missing optional driver notice table blocked monitoring';end if;
 end $$;
 reset role;
 select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000003',true);
