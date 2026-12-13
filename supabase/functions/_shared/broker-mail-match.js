@@ -10,8 +10,8 @@ export function identifyBrokerMail(messages,loads){
     const sender=clean(m.from?.emailAddress?.address,320).toLowerCase();
     if(!m.id||m.id.length>2048||m.isDraft||!sender||sender===officeMailbox||!Number.isFinite(Date.parse(m.receivedDateTime)))continue;
     const trustedTracking=sender==='noreply@truckertools.com'&&/\bload track\b/i.test(m.subject||'');
-    const trackingNumber=trustedTracking?String(m.bodyPreview||'').match(/\bload\s*(?:number\s*[:#]?|#)?\s*([a-z0-9-]{3,30})\b/i)?.[1]:'';
-    const possible=loads.filter(l=>subjectMatches(m.subject,l.number)||Boolean(trackingNumber&&trackingNumber.toLowerCase()===String(l.number).toLowerCase()));
+    const trackingNumbers=trustedTracking?[...String(m.bodyPreview||'').matchAll(/\bload\s*(?:number\s*[:#]?|#)?\s*([a-z0-9-]{3,30})\b/gi)].map(x=>x[1].toLowerCase()).filter(x=>/\d/.test(x)):[];
+    const possible=loads.filter(l=>subjectMatches(m.subject,l.number)||trackingNumbers.includes(String(l.number).toLowerCase()));
     if(possible.length!==1)continue;
     const load=possible[0];
     const key=load.id+'\0'+m.id;
