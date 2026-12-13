@@ -21,6 +21,9 @@ on:
       - 'app/operator/RateMailInbox.jsx'
       - 'app/operator/BrokerMailRouting.jsx'
       - 'app/operator/BrokerWatch.jsx'
+      - 'app/operator/DriverBrokerRequirements.jsx'
+      - 'supabase/functions/_shared/broker-driver-auto.js'
+      - 'supabase/migrations/*broker_driver_auto.sql'
       - 'supabase/functions/_shared/broker-operational*.js'
       - 'supabase/migrations/*broker_operational_review.sql'
       - 'app/api/broker-watch-ai/**'
@@ -79,3 +82,5 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/rate-mail-sql-contract.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213133000_broker_operational_review.sql
           psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/operational-sql-contract.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213150000_broker_driver_auto.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/driver-auto-sql-contract.sql
