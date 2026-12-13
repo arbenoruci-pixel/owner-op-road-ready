@@ -127,5 +127,24 @@ revoke all on function rr_dispatch_private.broker_quote_is_noise(text),rr_dispat
  public.rr_broker_pattern_replay(uuid),public.rr_broker_pattern_candidates(uuid),public.rr_broker_pattern_claim(uuid,text[],text),public.rr_broker_pattern_finish(uuid,uuid,jsonb) from public,anon,authenticated,service_role;
 grant execute on function rr_dispatch_private.broker_pattern_replay(uuid),rr_dispatch_private.broker_pattern_candidates(uuid),rr_dispatch_private.broker_pattern_claim(uuid,text[],text),rr_dispatch_private.broker_pattern_finish(uuid,uuid,jsonb),
  public.rr_broker_pattern_replay(uuid),public.rr_broker_pattern_candidates(uuid),public.rr_broker_pattern_claim(uuid,text[],text),public.rr_broker_pattern_finish(uuid,uuid,jsonb) to service_role;
+create or replace function rr_dispatch_private.broker_operational_inbox()
+returns jsonb language plpgsql security definer set search_path='' as $fn$
+declare office uuid:=rr_dispatch_private.layout_owner(false);
+begin
+  if office is distinct from auth.uid() then raise exception 'Office owner required' using errcode='42501';end if;
+  return coalesce((select jsonb_agg(to_jsonb(x) order by x."receivedAt" desc) from (
+    select distinct on (a.load_id,lower(i->>'quote')) a.load_id as "loadId",l.load_number as "loadNumber",l.operator_id as "operatorId",o.driver_name as "driverName",
+      a.message_id as "messageId",a.sender,a.received_at as "receivedAt",i->>'quote' as quote,i->>'key' as key,
+      i->>'category' as category,i->>'origin' as origin
+    from rr_dispatch_private.broker_operational_review a join public.rr_lease_loads l on l.id=a.load_id
+    join public.rr_lease_operators o on o.id=l.operator_id and o.carrier_user_id=office
+    cross join lateral jsonb_array_elements(a.items) i
+    where a.owner_id=office and a.analyzed_at is not null and a.received_at>clock_timestamp()-interval '7 days'
+      and o.company_archived_at is null and l.cancelled_at is null
+      and not rr_dispatch_private.broker_quote_is_noise(i->>'quote') and
+      not exists(select from jsonb_array_elements(coalesce(l.steps,'[]')) s where (s->'brokerRequirementReview'->'messageIds') ? a.message_id)
+    order by a.load_id,lower(i->>'quote'),a.received_at desc
+  ) x),'[]');
+end $fn$;
 notify pgrst,'reload schema';
 commit;

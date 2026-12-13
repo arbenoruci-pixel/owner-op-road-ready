@@ -33,6 +33,8 @@ begin
   if (select items->1->>'origin' from rr_dispatch_private.broker_operational_review where message_id='pattern-replay')<>'ai' then raise exception 'AI suggestion not replayed';end if;
   if (select items->1->>'quote' from rr_dispatch_private.broker_operational_review where message_id='pattern-replay')<>'Please provide the reference.' then raise exception 'Original evidence changed';end if;
   if exists(select 1 from rr_dispatch_private.broker_requirement_memory where owner_id=office and pattern_key=b) then raise exception 'Unverified AI became approved memory';end if;
+  if exists(select 1 from jsonb_array_elements(rr_dispatch_private.broker_operational_inbox()) x where x->>'quote'='Latest message fromAI') then raise exception 'Notification heading shown as task';end if;
+  if not exists(select 1 from rr_dispatch_private.broker_operational_review a cross join lateral jsonb_array_elements(a.items) i where a.message_id='pattern-replay' and i->>'quote'='Latest message fromAI') then raise exception 'Original heading removed';end if;
   if has_function_privilege('authenticated','public.rr_broker_pattern_claim(uuid,text[],text)','execute') then raise exception 'Browser may claim paid pattern';end if;
 end $test$;
 rollback;
