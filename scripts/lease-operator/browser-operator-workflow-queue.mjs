@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {pathToFileURL} from 'node:url';
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE?pathToFileURL(process.env.PLAYWRIGHT_MODULE).href:'playwright');
-const modules=new Set(['operatorWorkflowQueue.js','operatorWorkflowStore.js','operatorOfflineData.js','pendingStopDocuments.js']);
+const modules=new Set(['loadIdentity.js','operatorWorkflowQueue.js','operatorWorkflowStore.js','operatorOfflineData.js','pendingStopDocuments.js']);
 const server=createServer(async(req,res)=>{
   const name=req.url.split('/').at(-1);
   if(modules.has(name)){res.setHeader('Content-Type','application/javascript');res.end(await readFile(new URL('../../app/operator/'+name,import.meta.url)));return;}
@@ -111,8 +111,52 @@ try{
       check(await authority.saveSnapshot(scope,queryKind,{data:['stale-response']},{epoch:oldGrant.epoch})===false,'Old network response cannot bind itself to a fresh login');
       check((await authority.readSnapshot(scope,queryKind)).value.data[0].id==='query-result','New login query record remains intact');
       results.push('query cache epoch capture prevents a late prior-login response from overwriting current data');
+
+      online=false;
+      const alerts=make(),epoch=newGrant.epoch,callCount=calls.length;
+      const practice={operator_id:scope.operatorId,id:'test-a',load_number:'TEST-70299718-1212',status:'cancelled'};
+      const testScope={...fileScope,loadId:practice.id},testId=crypto.randomUUID();
+      await documents.put(testScope,{id:testId,file,category:'bol',ready:true});
+      const first=await alerts.enqueue({kind:'document',loadId:practice.id,stopKey:'pickup',requestId:testId,payload:{scope:testScope,id:testId}});
+      const finish=await alerts.enqueue({kind:'workflow',loadId:practice.id,stopKey:'delivery',action:'complete'});
+      const live=await alerts.enqueue({kind:'workflow',loadId:'real',stopKey:'delivery',action:'complete'});
+      const flight=await alerts.enqueue({kind:'send',loadId:'test-b',stopKey:'pickup'});
+      const waiting=await alerts.enqueue({kind:'workflow',loadId:'test-b',stopKey:'pickup',action:'complete'});
+      await store.update(scope,epoch,first.requestId,{state:'review',lastError:'No receipt'});
+      await store.update(scope,epoch,live.requestId,{state:'review',lastError:'No receipt'});
+      await store.update(scope,epoch,flight.requestId,{state:'sending'});
+      await store.update(scope,epoch,waiting.requestId,{state:'review'});
+      alerts.start();await alerts.refresh();await alerts.retry();
+      const countArchived=await alerts.retireTestLoads([practice,{...practice,id:'test-b'},{...practice,id:'real',load_number:'70299718'}]);
+      check(countArchived===2&&!alerts.list({loadId:practice.id}).length,'Only retired practice work and its dependent chain leave the queue');
+      check(alerts.list({loadId:'test-b'}).length===2,'An in-flight load and its dependencies stay together');
+      check(!await alerts.retireTestLoads([practice]),'Retiring the same chain twice is a no-op');
+      const late=await store.update(scope,epoch,finish.requestId,{state:'sending',attempts:3});
+      check(late.state==='archived'&&late.archivedState==='pending'&&late.dependencies.includes(testId),'Stale replay cannot start an archived command or alter dependencies');
+      check((await store.pendingLoads(scope)).includes(practice.id)&&(await documents.list(testScope))[0].file.size===file.size,
+        'Archived original bytes remain protected');
+      const again=make();again.start();await again.refresh();await again.retry();
+      check(!again.list({loadId:practice.id}).length,'Archived commands stay hidden after a fresh IndexedDB open');
+      let rejected=false;
+      try{await again.record(practice.id,'pickup','check_in');}catch{rejected=true;}
+      check(rejected,'A stale screen cannot enqueue more work on the archived practice load');
+      results.push('retired practice chains survive reload without replay, original loss or in-flight changes');
+
+      check(await alerts.dismissAlert(live.requestId),'The user can hide a real review reminder');
+      await again.refresh();const hidden=again.list({requestId:live.requestId})[0];
+      check(hidden.alertDismissed&&hidden.state==='review'&&hidden.lastError==='No receipt','Hiding keeps the exact problem and hold after reopen');
+      check(await again.restoreAlert(live.requestId),'A hidden reminder can be restored');
+      await store.update(scope,epoch,live.requestId,{state:'confirmed',result:{id:'verified'}});
+      check(!await again.dismissAlert(live.requestId),'A stale reminder cannot hide a newer receipt');
+      const verified=again.list({requestId:live.requestId})[0];
+      check(verified.state==='confirmed'&&!verified.alertDismissed&&verified.result.id==='verified','Receipt remains intact');
+      alerts.stop();again.stop();
+      await store.recoverVerified(scope,'next-session');
+      check(!(await store.list(scope,'next-session')).some(row=>row.loadId===practice.id),'Reverified recovery cannot revive archived commands');
+      check(calls.length===callCount,'Archiving, hiding and restoring make no driver workflow calls');
+      results.push('dismissal persists without changing state, racing a receipt or resuming archived work');
       return results;
     }finally{for(const queue of queues)queue.stop();}
   });
-  assert.equal(results.length,6);for(const result of results)console.log('PASS — '+result);
+  assert.equal(results.length,8);for(const result of results)console.log('PASS — '+result);
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

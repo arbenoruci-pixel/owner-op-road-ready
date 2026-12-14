@@ -80,13 +80,14 @@ export function createOperatorWorkflowStore({indexedDB=()=>globalThis.indexedDB,
       }catch(error){fail(error);}
     });
   }
-  const scoped=(entry,scope,epoch)=>entry?.scope===workflowScopeKey(scope)&&entry.epoch===epoch;
+  const scoped=(entry,scope,epoch)=>entry?.scope===workflowScopeKey(scope)&&entry.epoch===epoch&&
+    entry.userId===scope.userId&&entry.operatorId===scope.operatorId;
   return {
     async list(scope,epoch){
       const key=workflowScopeKey(scope);
       return transaction('readonly',(commands,metadata,set)=>{
         const read=commands.index('scope').getAll(key);
-        read.onsuccess=()=>set((read.result||[]).filter(row=>row.epoch===epoch).sort((a,b)=>a.sequence-b.sequence));
+        read.onsuccess=()=>set((read.result||[]).filter(row=>scoped(row,scope,epoch)&&row.state!=='archived').sort((a,b)=>a.sequence-b.sequence));
       });
     },
     async append(scope,epoch,input){
@@ -97,18 +98,19 @@ export function createOperatorWorkflowStore({indexedDB=()=>globalThis.indexedDB,
         read.onsuccess=()=>{
           if(read.result){
             const existing=read.result;
-            if(!scoped(existing,scope,epoch)||existing.signature!==record.signature){fail(Error('The saved request belongs to a different step.'));return;}
+            if(!scoped(existing,scope,epoch)||existing.signature!==record.signature||existing.state==='archived'){fail(Error('The saved request belongs to a different step.'));return;}
             set(existing);return;
           }
           const duplicate=commands.index('dedupe').get(dedupe);
           duplicate.onsuccess=()=>{
             if(duplicate.result){
-              if(duplicate.result.signature!==record.signature){fail(Error('This saved step changed. Reopen the stop before continuing.'));return;}
+              if(duplicate.result.signature!==record.signature||duplicate.result.state==='archived'){fail(Error('This saved step changed. Reopen the stop before continuing.'));return;}
               set(duplicate.result);return;
             }
             const rows=commands.index('scope').getAll(scopeKey);
             rows.onsuccess=()=>{
-              const current=(rows.result||[]).filter(row=>row.epoch===epoch);
+              if(rows.result.some(row=>row.loadId===record.loadId&&row.state==='archived')){fail(Error('This practice load has been retired.'));return;}
+              const current=rows.result.filter(row=>row.epoch===epoch&&row.state!=='archived');
               if(current.filter(row=>row.state!=='confirmed').length>=MAX_COMMANDS){fail(Error('This phone has too many waiting steps. Reconnect before adding another.'));return;}
               const metaKey=JSON.stringify(['sequence',scopeKey,epoch]),seq=metadata.get(metaKey);
               seq.onsuccess=()=>{
@@ -132,12 +134,52 @@ export function createOperatorWorkflowStore({indexedDB=()=>globalThis.indexedDB,
         read.onsuccess=()=>{
           const existing=read.result;
           if(!scoped(existing,scope,epoch)){fail(Error('This saved step is unavailable for this account.'));return;}
+          // Neither a suspended sender nor a late receipt may requeue an
+          // archived practice step. A reminder never changes replay state.
+          if(existing.state==='archived'){set(existing);return;}
+          if(Object.hasOwn(next,'alertDismissed')){
+            if(!['review','blocked'].includes(existing.state)||typeof next.alertDismissed!=='boolean'){set(existing);return;}
+            const record={...existing,alertDismissed:next.alertDismissed};
+            commands.put(record);set(record);return;
+          }
           // A suspended tab can finish after another tab has retried the same
           // request. Its late transport failure cannot undo a real receipt.
           if(existing.state==='confirmed'&&next.state&&next.state!=='confirmed'){set(existing);return;}
           const allowed=['state','attempts','nextAttemptAt','lastError','result','confirmedAt','cleanupDone','startedAt'];
           const record={...existing,...Object.fromEntries(allowed.filter(key=>Object.hasOwn(next,key)).map(key=>[key,next[key]]))};
+          if(existing.state!==record.state)delete record.alertDismissed;
           commands.put(record);set(record);
+        };
+      });
+    },
+    // Called only with IDs verified by the queue as retired test loads.
+    // Archive each load's waiting chain atomically. Keep original payloads,
+    // dependency edges, prior states, file references and receipts intact.
+    async retireTestLoads(scope,epoch,loadIds){
+      const ids=new Set(loadIds),scopeKey=workflowScopeKey(scope);
+      return transaction('readwrite',(commands,metadata,set)=>{
+        const read=commands.index('scope').getAll(scopeKey);
+        read.onsuccess=()=>{
+          const rows=read.result;
+          const candidates=new Map();
+          for(const row of rows){
+            if(!ids.has(row.loadId)||!scoped(row,scope,epoch))continue;
+            if(row.state==='sending')ids.delete(row.loadId);
+            if(['pending','review','blocked'].includes(row.state))candidates.set(row.requestId,row);
+          }
+          for(const row of rows){
+            for(const id of row.dependencies||[]){
+              const original=candidates.get(id);
+              if(original&&(row.loadId!==original.loadId||!candidates.has(row.requestId)))ids.delete(original.loadId);
+            }
+          }
+          const archivedAt=now();
+          let count=0;
+          for(const row of candidates.values()){
+            if(!ids.has(row.loadId))continue;
+            commands.put({...row,state:'archived',archivedState:row.state,archivedAt});count++;
+          }
+          set(count);
         };
       });
     },
@@ -145,14 +187,15 @@ export function createOperatorWorkflowStore({indexedDB=()=>globalThis.indexedDB,
       const key=workflowScopeKey(scope);
       return transaction('readonly',(commands,metadata,set)=>{
         const read=commands.index('scope').getAll(key);
-        read.onsuccess=()=>set((read.result||[]).some(row=>row.epoch!==epoch||row.state==='blocked'));
+        read.onsuccess=()=>set((read.result||[]).some(row=>row.state!=='archived'&&(row.epoch!==epoch||row.state==='blocked')));
       });
     },
     async pendingLoads(scope){
       const key=workflowScopeKey(scope);
       return transaction('readonly',(commands,metadata,set)=>{
         const read=commands.index('scope').getAll(key);
-        // Include quarantined prior-login work as well as this login's work.
+        // Preserve the original files of archived practice loads as well
+        // as quarantined prior-login work and this login's pending work.
         read.onsuccess=()=>set([...new Set((read.result||[]).filter(row=>row.state!=='confirmed').map(row=>row.loadId))]);
       });
     },
@@ -164,8 +207,8 @@ export function createOperatorWorkflowStore({indexedDB=()=>globalThis.indexedDB,
       return transaction('readwrite',(commands,metadata,set)=>{
         const read=commands.index('scope').getAll(scopeKey);
         read.onsuccess=()=>{
-          const rows=(read.result||[]).sort((a,b)=>a.createdAt-b.createdAt||a.sequence-b.sequence||a.requestId.localeCompare(b.requestId));
-          const occupied=new Set(rows.filter(row=>row.epoch===epoch).map(row=>row.dedupe));
+          const rows=read.result.filter(row=>row.state!=='archived').sort((a,b)=>a.createdAt-b.createdAt||a.sequence-b.sequence||a.requestId.localeCompare(b.requestId));
+          const occupied=new Set(read.result.filter(row=>row.epoch===epoch).map(row=>row.dedupe));
           let sequence=0,count=0;
           for(const row of rows){
             let dedupe=row.dedupe;
@@ -176,7 +219,7 @@ export function createOperatorWorkflowStore({indexedDB=()=>globalThis.indexedDB,
             }
             const resumed=row.state==='blocked';
             commands.put({...row,epoch,dedupe,sequence:++sequence,
-              ...(resumed?{state:'pending',nextAttemptAt:0,lastError:''}:{})});
+              ...(resumed?{state:'pending',nextAttemptAt:0,lastError:'',alertDismissed:false}:{})});
             if(resumed)count++;
           }
           metadata.put({key:JSON.stringify(['sequence',scopeKey,epoch]),value:sequence});set(count);

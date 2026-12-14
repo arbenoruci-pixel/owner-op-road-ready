@@ -1,4 +1,5 @@
 'use client';
+import {isRetiredTestLoad} from './loadIdentity.js';
 import CompanyIssueHelp from './CompanyIssueHelp.jsx';
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {ArrivalContactGroup} from './ArrivalContactField.jsx';
@@ -31,7 +32,7 @@ const stopName=s=>(s.kind==='pickup'?'Pickup ':'Delivery ')+s.number;
 const stateName=s=>String(s||'').replaceAll('_',' ');
 const channelName=value=>({FIRSTLINE_FACTORED:'FirstLine factoring',AMAZON_DIRECT:'Amazon direct'}[value]||
   stateName(value).toLowerCase().replace(/\b[a-z]/g,c=>c.toUpperCase()));
-const detailFields=loadFields+',updated_at,broker_rules,billing_channel,load_type,pod_received_at,final_pod_id';
+const detailFields=loadFields+',updated_at,cancelled_at,broker_rules,billing_channel,load_type,pod_received_at,final_pod_id';
 const kindLabel=kind=>({ratecon:'Rate con',bol:'BOL',pod:'POD',invoice:'Invoice',supporting:'Supporting'}[kind]||stateName(kind));
 const driverName=o=>o.driver_name||o.company_name||'Driver';
 const amount=cents=>usd(cents).replace(/\.00$/,'');
@@ -180,7 +181,7 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
   const state=useRead(async()=>{
     const {data:load,error}=await c.from('rr_lease_loads').select(detailFields).eq('operator_id',operator.id).eq('id',id).single();
     if(error)throw error;
-    if(!load||load.id!==id||load.operator_id!==operator.id)throw Error('This load is unavailable for the selected driver.');
+    if(!load||load.id!==id||load.operator_id!==operator.id||isRetiredTestLoad(load))throw Error('This load is unavailable for the selected driver.');
     const [route,docs,billing]=await Promise.all([reviewDate?[]:rpc(c,'rr_lease_driver_route',{p_load_id:id}),
       allRows(()=>c.from('rr_lease_documents').select(docFields).eq('load_id',id).order('created_at',{ascending:false}).order('id')),
       reviewDate?null:readCompanyBilling(c,[load]).then(rows=>rows[0]||null).catch(()=>null)]);

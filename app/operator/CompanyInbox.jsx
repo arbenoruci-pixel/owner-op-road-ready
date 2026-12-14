@@ -1,4 +1,5 @@
 'use client';
+import {isRetiredTestLoad} from './loadIdentity.js';
 import CompanyIssueHelp from './CompanyIssueHelp.jsx';
 import CompanyRateImport from './CompanyRateImport.jsx';
 import React,{useEffect,useMemo,useRef,useState} from 'react';
@@ -138,9 +139,9 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
       let operatorId=today?.drivers.find(d=>d.loads.some(l=>l.id===id))?.operatorId;
       if(!operatorId&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)){
         try{
-          const {data,error}=await client.from('rr_lease_loads').select('id,operator_id').eq('id',id)
+          const {data,error}=await client.from('rr_lease_loads').select('id,operator_id,load_number,broker_rules,status,cancelled_at').eq('id',id)
             .in('operator_id',operators.map(o=>o.id)).maybeSingle();
-          if(!error&&data?.id===id&&operators.some(o=>o.id===data.operator_id))operatorId=data.operator_id;
+          if(!error&&data?.id===id&&!isRetiredTestLoad(data)&&operators.some(o=>o.id===data.operator_id))operatorId=data.operator_id;
         }catch{ /* Keep the inbox available if the linked load is no longer visible. */ }
       }
       if(!live)return;
