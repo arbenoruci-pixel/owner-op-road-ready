@@ -188,19 +188,31 @@ async function scenario(browser,{name,state='pending',saved=true,width=390,noDra
           await send.evaluate(el=>{el.click();el.click();});
           await providerRequested;
           assert.equal(providerSends.length,1,'Double tap starts exactly one explicit submission.');
-          assert.equal(await button('Submitting…').isDisabled(),true);
+          assert.equal(await send.count(),0,'The final action disappears while the provider result is pending.');
+          assert.equal(await button('Check resend status').isDisabled(),true);
           providerRelease();
-          await review.getByText('Already submitted through the new email. Check for FirstLine receipt.',{exact:true}).waitFor();
+          await review.getByText('Already submitted from docs@nartaexpress.com. Check for FirstLine receipt.',{exact:true}).waitFor();
           assert.equal(await send.count(),0,'A submitted invoice cannot offer a second provider send.');
           assert.equal(providerSends.length,1);
         }else{
           assert.equal(await send.count(),0,'Pending or already reserved/submitted invoices have no send action.');
-          const message=domainState==='submitted'?'Already submitted through the new email. Check for FirstLine receipt.':
+          const message=domainState==='submitted'?'Already submitted from docs@nartaexpress.com. Check for FirstLine receipt.':
             domainState==='review'?'Existing submission needs verification. Do not send another copy.':'Confirm a failed delivery before resending.';
           await review.getByText(message,{exact:true}).waitFor();
           assert.deepEqual(providerSends,[]);
         }
         assert.equal(await review.getByText('Paid',{exact:true}).count(),0);
+        if(state==='failed'){
+          const count=providerSends.length;
+          await button('Close resend options').tap();
+          await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+          await button('Resend invoice').click({trial:true});
+          assert.equal(await review.getByLabel('FirstLine email',{exact:true}).count(),0,'A visibility refresh does not reopen intentionally closed recovery.');
+          assert.equal(providerSends.length,count);
+          await button('Resend invoice').tap();
+          await review.getByLabel('FirstLine email',{exact:true}).waitFor();
+          assert.equal(providerSends.length,count,'Reopening recovery cannot repeat submission.');
+        }
       }else{
         if(state!=='failed')await button('Resend invoice').tap();
         await button('Share by email').waitFor();
