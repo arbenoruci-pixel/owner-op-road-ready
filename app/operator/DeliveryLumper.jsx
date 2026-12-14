@@ -111,7 +111,7 @@ export default function DeliveryLumper({model,disabled=false}){
       {['pending','retry','unavailable','needs_contact'].includes(model.requestStatus)&&<button type="button" disabled={disabled} onClick={model.retryRequest}>Check / request revised RateCon</button>}</>}</div>;
   const locked=disabled||preparing||status!=='ready';
   const pick=e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';void select(file);};
-  return <section className={css.wrap} aria-label="Delivery lumper">
+  return <section className={css.wrap+' '+ui.stopLumper} aria-label="Delivery lumper">
     <h4>Any lumper fee?</h4>
     {status==='loading'&&<small role="status">Checking delivery report…</small>}
     {status==='error'&&<button type="button" disabled={disabled} onClick={retry}>Retry checking lumper</button>}

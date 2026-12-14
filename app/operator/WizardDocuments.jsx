@@ -1,6 +1,6 @@
 'use client';
 
-import {useRef} from 'react';
+import {useRef,useState} from 'react';
 import {Icon,savedLabel,usePickupPages} from './PickupFileUI.jsx';
 import PickupThumbnail from './PickupThumbnail.jsx';
 import ui from './pickupWizardFiles.module.css';
@@ -11,7 +11,7 @@ export function DocumentCard({category,required=false,children}){
   const paper=category==='bol'||category==='pod';
   return <section className={ui.documentCard} data-document-card={category} aria-label={paper?fileLabels[category]:fileLabels[category]+' photos'}>
     <header className={ui.documentCardHeader}>
-      <strong><Icon name={category}/>{fileLabels[category]}{paper?'':' photos'}</strong>
+      <strong><Icon name={category}/>{paper?(category==='bol'?'Bill of lading':'Signed POD'):fileLabels[category]+' photos'}</strong>
       {required&&<small data-required>Required</small>}
     </header>
     {children}
@@ -26,21 +26,22 @@ export function FileSources({category, disabled, choose, picker, scan, uploading
     event.currentTarget.value = '';
     choose(files,category);
   }
+  const canScan=scan && process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER!=='false';
   return <>
-    {scan && process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER!=='false' &&
-      <button type="button" className={ui.smartScan} disabled={disabled || uploading} onClick={scan}>
-        <Icon name="scan"/>{compact?'Smart Scan '+fileLabels[category]:'Smart Scan'}
-      </button>}
+    {canScan && <button type="button" className={ui.smartScan} disabled={disabled || uploading} onClick={scan}
+      aria-label={compact?'Smart Scan '+fileLabels[category]:undefined}>
+      <Icon name="scan"/>{compact?'Scan':'Smart Scan'}
+    </button>}
     <div className={paper ? ui.paperSources : ui.photoSources} data-photo-kind={paper?undefined:category}
       role="group" aria-label={fileLabels[category]}>
       {!paper && !compact && <strong><Icon name={category}/>{fileLabels[category]}</strong>}
-      <button type="button" disabled={disabled} aria-label={paper ? undefined : 'Add '+category+' photo'}
+      <button type="button" disabled={disabled} aria-label={paper ? 'Take Photo' : 'Add '+category+' photo'}
         onClick={()=>camera.current.click()}>
-        <Icon name="camera"/>Take Photo
+        <Icon name="camera"/>{compact?(paper?'Photo':<span>Photo</span>):'Take Photo'}
       </button>
-      <button type="button" disabled={disabled} aria-label={paper ? undefined : 'Choose '+category+' photos'}
+      <button type="button" disabled={disabled} aria-label={paper ? 'Import File' : 'Choose '+category+' photos'}
         onClick={()=>picker.current.click()}>
-        <Icon name={paper?'folder':'gallery'}/>{paper ? 'Import File' : compact?'Import':'Import Photo'}
+        <Icon name={paper?'folder':'gallery'}/>{compact?(paper?'Import':<span>Import</span>):paper?'Import File':'Import Photo'}
       </button>
       <input type="file" hidden ref={camera} accept="image/*" capture="environment"
         aria-label={'Take '+fileLabels[category]+' photo'} onChange={pick}/>
@@ -53,10 +54,16 @@ export function FileSources({category, disabled, choose, picker, scan, uploading
 // Both wizards show the same controls. Their callers own file storage and sending.
 export function FileGallery({kind,docs,client,recent,excluded,onToggle,onCategoryChange,disabled,uploading,onPreview,onSample,compact=false}) {
   const pod=kind==='pod';
+  const [editing,setEditing]=useState(false);
   const {pageCounts,onPageCount}=usePickupPages();
   const ids = new Set(docs.map(doc=>doc.id));
   const removed = [...excluded].filter(id=>ids.has(id));
   const saved = docs.filter(doc=>!excluded.has(doc.id));
+  const pending=saved.filter(doc=>doc.pendingSync).length;
+  const canEdit=compact && (onToggle||onCategoryChange) && saved.length>0;
+  const grid=compact && !(canEdit && editing);
+  const selectionLabel=!pending?'✓ '+saved.length+' saved':
+    pending===saved.length?saved.length+' on phone · Sync pending':(saved.length-pending)+' saved · '+pending+' pending';
   const numbers = {pod:0,bol:0,cargo:0,seal:0};
 
   if (!docs.length && !onSample) return null;
@@ -67,23 +74,34 @@ export function FileGallery({kind,docs,client,recent,excluded,onToggle,onCategor
         {pod?'Use sample POD':kind==='bol'?'Use sample BOL':kind==='all'?'Use sample files':'Use sample photos'}
       </button>}
     </div>}
+    {compact && saved.length>0 && <div className={ui.selection}>
+      <small role="status" data-pending={pending||undefined}>
+        {selectionLabel}
+      </small>
+      {canEdit && <button type="button" disabled={disabled || uploading} aria-expanded={editing}
+        aria-label={(editing?'Done editing ':'Edit ')+fileLabels[kind]+' files'} onClick={()=>setEditing(open=>!open)}>
+        {editing?'Done':'Edit'}
+      </button>}
+    </div>}
     {onToggle && removed.length>0 && <div className={ui.undo}>
       <small role="status">{removed.length} removed from {pod?'delivery':'email'}</small>
       <button type="button" disabled={disabled} onClick={()=>onToggle(removed.at(-1))}>Undo</button>
     </div>}
-    {!!saved.length && <div className={ui.thumbs}>{saved.map(doc=>{
+    {!!saved.length && <div className={ui.thumbs} data-grid={grid||undefined}>{saved.map(doc=>{
       const category = doc.attachment_kind || doc.kind;
       const label = fileLabels[category]+' '+(++numbers[category]);
       return <div key={doc.id} className={ui.document} data-pickup-saved={pod?undefined:category} data-delivery-saved={pod?category:undefined}>
         <button type="button" className={ui.view} aria-label={'Preview '+label} title={doc.file_name}
+          aria-description={compact?((pageCounts.get(doc.id)>1?pageCounts.get(doc.id)+' pages · ':'')+(doc.pendingSync?'Sync pending':'Saved')):undefined}
           disabled={disabled || uploading} onClick={()=>onPreview(doc)}>
           <PickupThumbnail client={client} doc={doc} file={doc.file || recent?.get(doc.id)} onPageCount={onPageCount}/>
-          <span className={ui.fileName}>{label}{pageCounts.get(doc.id)>1 && <small>{pageCounts.get(doc.id)} pages</small>}{compact&&<small className={ui.savedState} data-pending={doc.pendingSync||undefined}>{doc.pendingSync?'Sync pending':'✓ Saved'}</small>}</span>
+          {grid?<span className={ui.tileLabel} data-pending={doc.pendingSync||undefined}>{numbers[category]}{pageCounts.get(doc.id)>1&&<small>{pageCounts.get(doc.id)} pp</small>}</span>:
+          <span className={ui.fileName}>{label}{pageCounts.get(doc.id)>1 && <small>{pageCounts.get(doc.id)} pages</small>}{compact&&<small className={ui.savedState} data-pending={doc.pendingSync||undefined}>{doc.pendingSync?'Sync pending':'✓ Saved'}</small>}</span>}
           {!compact&&<Icon name="preview"/>}
         </button>
-        {onToggle && <button type="button" className={ui.remove} disabled={disabled}
+        {!grid && onToggle && <button type="button" className={ui.remove} disabled={disabled}
           aria-label={'Remove '+label} title={pod?'Remove from delivery':'Remove from email'} onClick={()=>onToggle(doc.id)}><Icon name="remove"/></button>}
-        {onCategoryChange && (compact?<details className={ui.categoryDetails}><summary aria-label={'Change type for '+label} title="Change type">⋯</summary>
+        {!grid && onCategoryChange && (compact?<details className={ui.categoryDetails}><summary aria-label={'Change type for '+label} title="Change type">⋯</summary>
           <label className={ui.category}><select aria-label={'File type for '+doc.file_name} value={category} disabled={disabled || uploading}
             onChange={event=>onCategoryChange(doc,event.target.value)}>
             <option value="bol">BOL</option><option value="cargo">Cargo photo</option><option value="seal">Seal photo</option>

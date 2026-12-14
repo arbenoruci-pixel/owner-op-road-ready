@@ -161,56 +161,71 @@
   .files .paperSources button { min-height:50px; }
 }
 
-/* Keep each saved original immediately underneath its own capture buttons. */
-.documentCard {display:grid;gap:9px;min-width:0;background:#050505;border:1px solid #161616;border-radius:14px;padding:12px;color:#fff;}
-.documentCard .documentCardHeader {display:flex;align-items:center;justify-content:space-between;gap:8px;}
-.documentCardHeader strong {display:flex;align-items:center;gap:8px;font-size:1.08rem;color:#fff;}
-.documentCardHeader strong svg {height:22px;width:22px;color:#c7c7c7;flex:none;}
-.documentCardHeader small {color:#999;white-space:nowrap;font-size:.78rem;}
-.documentCardHeader small[data-required] {color:#ffb173;font-weight:700;}
-.documentCard p {color:#aaa;font-size:.88rem;}
-.documentCard .paperSources {grid-template-columns:repeat(2,minmax(0,1fr));}
-.documentCard .paperSources button,.documentCard .photoSources button,.documentCard .photoSources button:last-of-type,.documentCard .paperSources button:last-of-type {
-  display:flex;flex-direction:column;gap:5px;background:#080808;border:1px solid #303030;color:white;min-height:58px;font-size:.9rem;font-weight:700;
+/* Paper capture and the two optional photo rows share the driver's work area. */
+.files .documentCard {
+  display:grid;grid-template-columns:minmax(0,1fr);align-items:center;
+  gap:8px;min-width:0;background:#0b1421;border:1px solid var(--line);border-radius:13px;
+  padding:10px 8px 8px;color:var(--fg);
 }
-.documentCard .smartScan {background:#087f65;color:white;border-color:#087f65;min-height:51px;}
-.documentCard .gallery {margin-top:1px;border-top:1px solid #303030;}
-.documentCard .thumbs {max-height:none;overflow:visible;gap:6px;}
-.documentCard .document {background:#202020;border:1px solid #333;min-width:0;flex-wrap:wrap;}
-.documentCard .view {min-width:0;}
-.documentCard .fileName {min-width:0;flex:1;overflow-wrap:anywhere;}
-.documentCard .fileName .savedState {color:#56d99b;font-weight:550;font-size:.75rem;}
-.documentCard .fileName .savedState[data-pending] {color:#e9bc70;}
-.documentCard .count strong {color:#56d99b;font-size:.84rem;}
-.documentCard .categoryDetails {width:100%;padding:0 8px 4px;color:#aaa;font-size:.78rem;}
-.documentCard .categoryDetails summary {min-height:30px;}
-.documentCard .categoryDetails .category {padding:3px 0;}
-.documentCard .category select {background:#222;border-color:#444;}
-.documentCard .undo {background:#252525;}
-
-/* Compact document cards, single-line actions, and one real status per file. */
-.files .documentCard{gap:5px;padding:8px;border-radius:11px}
-.files .documentCardHeader strong{gap:5px;font-size:.95rem}
-.files .documentCardHeader strong svg{width:18px;height:18px}
-.files .documentCardHeader small{font-size:.72rem}
-.files .documentCard .paperSources,.files .documentCard .photoSources{gap:5px}
-.files .documentCard button.smartScan{min-height:44px;padding:6px 8px;font-size:.95rem;gap:6px}
-.files .documentCard button.smartScan svg{width:20px;height:20px}
-.files .documentCard .paperSources button,.files .documentCard .photoSources button{
-  min-height:44px;padding:5px 3px;flex-direction:row;gap:4px;font-size:.79rem;white-space:nowrap
+.files .documentCardHeader {grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:5px}
+.files .documentCardHeader strong {display:flex;align-items:center;gap:6px;font-size:.96rem;line-height:1.25;letter-spacing:-.01em;color:var(--fg)}
+.documentCardHeader strong svg {width:19px;height:19px;color:var(--accent);flex:none}
+.files .documentCardHeader small[data-required] {font-size:.72rem;color:var(--warn);font-weight:650}
+.files .documentCard:has(.thumbs) [data-required] {display:none}
+.files .documentCard:has(.smartScan) {grid-template-columns:1fr 2fr;gap:6px}
+.files .documentCard>button:not(.smartScan),.files .documentCard .gallery {grid-column:1/-1}
+.files .documentCard .paperSources {grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.files .documentCard button.smartScan,
+.files .documentCard :is(.paperSources,.photoSources) button {
+  flex-direction:row;min-height:44px;height:100%;gap:5px;padding:6px 3px;
+  font-size:.82rem;line-height:1.2;font-weight:700;
+  background:#19293e;border:1px solid #344a64;color:#e0ecfe;border-radius:10px;
 }
-.files .documentCard .paperSources button svg,.files .documentCard .photoSources button svg{width:18px;height:18px}
-.files .documentCard .gallery{margin:0;gap:3px;border-top:0}
-.files .documentCard .thumbs{gap:4px}
-.files .documentCard .document{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:2px;padding:1px 3px 1px 0;border-radius:8px}
-.files .documentCard .document:has(.categoryDetails[open]) .categoryDetails{grid-column:1/-1}
-.files .documentCard .document .view{min-height:52px;padding:2px 5px;gap:6px;font-size:.86rem}
-.files .documentCard .document .remove{width:44px;min-height:44px;padding:0}
-.files .documentCard .document .remove svg{width:23px;height:23px}
-.files .documentCard .fileName .savedState{font-size:.7rem;line-height:1.2}
-.files .documentCard .categoryDetails{width:auto;padding:0}
-.files .documentCard .categoryDetails summary{display:grid;place-items:center;list-style:none;min-width:44px;min-height:44px;padding:0;color:#ccc;font-size:1.1rem}
-.files .documentCard .categoryDetails summary::-webkit-details-marker{display:none}
-.files .documentCard .categoryDetails[open] summary{justify-content:start;padding-left:8px}
-.files .documentCard .categoryDetails .category{padding:3px 6px 6px}
-@container(max-width:255px){.files .documentCard .paperSources button,.files .documentCard .photoSources button{white-space:normal;font-size:.74rem}}
+.files .documentCard button.smartScan {background:#193957;color:#a7d6ff;border-color:#3b6589}
+.files .documentCard :is(.paperSources,.photoSources) button svg,
+.files .documentCard button.smartScan svg {width:19px;height:19px;stroke-width:1.9}
+.files .documentCard:has(.photoSources) {
+  grid-template-columns:minmax(0,1fr) auto;padding:0 2px 5px;
+  border-radius:0;background:none;border:0;border-bottom:1px solid var(--line);
+}
+.files .documentCard:has(.photoSources) .documentCardHeader {grid-column:1}
+.files .documentCard:has(.photoSources) strong {font-size:.88rem}
+.files .documentCard .photoSources {display:flex;gap:6px}
+.files .documentCard .photoSources button {padding-inline:8px;min-width:46px}
+.files .documentCard .gallery {min-width:0;border:0;margin:0;gap:4px}
+.selection {display:flex;align-items:center;justify-content:space-between;gap:4px;min-height:25px}
+.files .selection small {font-size:.79rem;color:var(--valid);font-weight:620}
+.files .selection small[data-pending] {color:var(--warn)}
+.files .selection button {background:none;border:none;min-height:44px;min-width:48px;margin-block:-7px;padding:4px;color:var(--accent);font-size:.85rem}
+.files .documentCard .thumbs {max-height:230px;gap:5px;scrollbar-width:thin;overflow:auto}
+.files .thumbs[data-grid] {grid-template-columns:repeat(auto-fill,minmax(58px,1fr));gap:6px;max-height:148px}
+.files .documentCard .document {display:grid;grid-template-columns:minmax(0,1fr) auto auto;min-width:0;gap:1px;background:#162234;border:1px solid #30415a;border-radius:9px;padding:0}
+.files .documentCard .document .view {min-width:0;min-height:52px;padding:3px 5px;gap:7px;font-size:.85rem}
+.files .thumbs[data-grid] .document {display:block;position:relative;overflow:hidden}
+.files .thumbs[data-grid] .document .view {position:relative;padding:5px 2px;justify-content:center;min-height:64px;width:100%}
+.files .tileLabel {
+  pointer-events:none;position:absolute;left:0;bottom:0;display:flex;align-items:center;gap:3px;
+  padding:2px 5px;background:#132136ee;color:#fff;min-width:20px;justify-content:center;
+  font-size:.73rem;line-height:1.25;font-weight:740;border-top-right-radius:6px;
+}
+.files .tileLabel small {color:#d0dcee;font-size:.68rem}
+.files .tileLabel[data-pending] {background:#543610;color:#ffdb99}
+.files .documentCard .fileName {min-width:0;flex:1}
+.files .documentCard .fileName .savedState {font-weight:550;font-size:.74rem;line-height:1.25;color:var(--valid)}
+.files .documentCard .savedState[data-pending] {color:var(--warn)}
+.files .documentCard .document .remove {width:44px;min-height:44px;padding:0}
+.files .documentCard .document .remove svg {width:23px;height:23px}
+.files .documentCard .document:has(.categoryDetails[open]) .categoryDetails {grid-column:1/-1}
+.files .categoryDetails summary {display:grid;place-items:center;list-style:none;min-height:44px;min-width:44px;padding:0;color:#c3d4ec;font-size:1.1rem}
+.files .categoryDetails summary::-webkit-details-marker {display:none}
+.files .categoryDetails[open] summary {justify-content:start;padding-left:8px}
+.files .categoryDetails .category {padding:2px 6px 6px}
+@container(max-width:325px) {
+  .files .documentCard .photoSources button span {display:none}
+  .files .documentCard .photoSources button {min-width:52px}
+}
+@container(max-width:285px) {
+  .files .documentCard:has(.smartScan) :is(.paperSources button,.smartScan) {flex-direction:column}
+  .files .thumbs[data-grid] {grid-template-columns:repeat(auto-fill,minmax(50px,1fr))}
+  .files .documentCard .photoSources button {min-width:44px}
+}

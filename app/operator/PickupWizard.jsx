@@ -7,6 +7,8 @@ import {stopArrivalTime} from './stopGuide.js';
 import {loadOriginal} from './portalData.js';
 import {FiledOriginalPreview} from './PickupBol.jsx';
 import PickupWizardFiles from './PickupWizardFiles.jsx';
+import {pendingStopFinish} from './stopFinish.js';
+import StopFinishStatus,{useStopFinish} from './StopFinishStatus.jsx';
 import StopWizardSteps from './StopWizardSteps.jsx';
 import StopWorkflowStatus from './StopWorkflowStatus.jsx';
 import StopDocumentCheck from './StopDocumentCheck.jsx';
@@ -61,10 +63,11 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   const checkedIn=progress.checkedInAt || immediate.terminalProgress?.checkedInAt;
   const handled=progress.handledAt || immediate.terminalProgress?.handledAt;
   const cleared=progress.brokerOkAt || immediate.terminalProgress?.brokerOkAt;
-  const done=Boolean(stop.doneAt || immediate.doneAt);
+  const completion=useStopFinish(office||stop.pickupReopened?null:workflowFor(client),load,stop);
+  const done=!completion.waiting && !!(stop.doneAt || immediate.doneAt || completion.confirmed);
   const reopened=Boolean(stop.pickupReopened);
   const [step,setStep]=useState(()=>done && !reopened ? 4 : reopened ? 2 : handled ? (compact&&initial.step===3?2:initial.step) : 1);
-  const [summary,setSummary]=useState(done && !reopened);
+  const [summary,setSummary]=useState(done && !reopened || completion.waiting);
   const [docs,setDocs]=useState([]);
   const [excluded,setExcluded]=useState(()=>new Set(initial.exclude));
   const [fileState,setFileState]=useState('loading');
@@ -195,6 +198,9 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     if (summary) rememberPickup(key,null,excluded);
     else if (step>1) rememberPickup(key,step,excluded,reviewStamp);
   },[key,step,summary,excluded,demo,reviewStamp]);
+  useEffect(()=>{
+    if(completion.waiting&&!pendingFiles&&!recoveryError){setSummary(true);setStep(4);}
+  },[completion.waiting,pendingFiles,recoveryError]);
   function go(n,scan=false) {
     if (blocked) return;
     if(n===4&&step===3)setReviewStamp(packetReviewKey);
@@ -252,7 +258,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       throw Error('Unfinished documents are saved on this phone. Resume or review them in Files before finishing.');
     }
   }
-  async function record(action,officeConfirmed=false) {
+  async function record(action,officeConfirmed=false,dependencies=[]) {
     if(action==='complete'&&(!recoveryChecked||recoveryError||pendingFiles))throw Error('Recover or review the unfinished documents before finishing this pickup.');
     if(action==='complete')await verifyRecoveredDocuments();
     if (office && !(action==='complete' && officeConfirmed && confirm==='office-complete' && officeReady)) {
@@ -261,11 +267,11 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     const durableWorkflow=workflowFor(client);
     const document=action.startsWith('sent:')?docs.find(doc=>doc.id===action.slice(5)):null;
     const {data,error}=durableWorkflow && !office ? {data:await durableWorkflow.record(load.id,stop.key,action,{
-      basis:{...stop,...immediate,terminalProgress:{...progress,...immediate.terminalProgress}},
+      dependencies,basis:{...stop,...immediate,terminalProgress:{...progress,...immediate.terminalProgress}},
       payload:{...((action==='broker_ok'||action.startsWith('sent:'))&&{confirmed:true}),
         ...(document?.workflowRequestId&&{documentRequestId:document.workflowRequestId})},
     })} : await client.rpc('rr_driver_terminal_step',{p_load_id:load.id,p_stop_key:stop.key,p_action:action});
-    if (error || data?.key!==stop.key || (action==='complete' && !data.doneAt)) {
+    if (error || data?.key!==stop.key || (action==='complete' && !data.doneAt && (office || !pendingStopFinish(durableWorkflow,load.id,stop,data)))) {
       throw Error(error?.message || 'Could not verify this step. Refresh the pickup.');
     }
     if (mounted.current) {setImmediate(data);setConfirm('');}
@@ -281,7 +287,11 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
         const {data,error}=await client.rpc('rr_pickup_loading',{p_load_id:load.id,p_stop_key:stop.key,p_open:false});
         if (error || data!==true) throw Error('Files saved. Refresh to finish this pickup.');
       }
-    } else if (!done && !office) await record('complete');
+    } else if (!done && !office) {
+      const queuedId=receipt?.status==='queued'?receipt.requestId:null;
+      if(receipt?.status==='queued'&&!queuedId)throw Error('BOL saved. Check the email status before finishing.');
+      await record('complete',false,queuedId?[queuedId]:[]);
+    }
     if (!mounted.current) return;
     setConfirm('');setSummary(true);setStep(4);
     if (!demo) rememberPickup(key,null,excluded);
@@ -366,15 +376,16 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     {!recoveryChecked&&<small role="status">Checking this phone for unfinished documents…</small>}
     {recoveryError&&<div className={ui.warn} role="alert">{recoveryError}<button type="button" onClick={()=>setRecoveryRevision(n=>n+1)}>Retry document recovery</button></div>}
     {summary ? <>
-      <strong className={ui.done}>✓ Pickup complete</strong>
-      {fileState==='ready' && (!packet.hasBol || (!sent&&!queued) || unsentExtras.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}
+      {completion.waiting?<StopFinishStatus label="Pickup" finish={completion} disabled={blocked} refresh={reload}/>:
+        done?<strong className={ui.done}>✓ Pickup complete</strong>:<strong className={ui.hint}>Pickup saved · Completion pending</strong>}
+      {!completion.waiting && fileState==='ready' && (!packet.hasBol || (!sent&&!queued) || unsentExtras.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}
       {sent ? <Receipt mail={mail} zone={stop.zone}/> : queued ? <small role="status">Pickup and reviewed files saved. Email submission will update automatically.</small> : stale ? warning :
         <small>{checking?'Checking email…':docs.length ? docs.length+' files saved · Email not submitted' : 'No pickup files confirmed'}</small>}
       {!packet.hasBol && fileState==='ready' && <small>No file is labeled BOL. Review the saved files and correct the file type.</small>}
       {unsentExtras.length>0 && <small>{unsentExtras.length} saved files are outside the previous email receipt.</small>}
       <button type="button" className={ui.secondary} onClick={()=>go(2)}>Review pickup files &amp; email</button>
     </> : <>
-      <StopWizardSteps label={compact?'Pickup':label} step={step} blocked={blocked} onStep={go} completedSteps={workflow.completedSteps}
+      <StopWizardSteps number={stop.number} label={compact?'Pickup':label} step={step} blocked={blocked} onStep={go} completedSteps={workflow.completedSteps}
         compact={compact} place={stop.place||stop.address} loadNumber={load.load_number}/>
       {!compact&&<StopWorkflowStatus workflow={workflow}/>}
       {step===1 && <>
@@ -415,16 +426,19 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
         <PickupWizardFiles client={client} demoSamples={demo?demoSamples:undefined} kind="all" load={load} stop={stop} office={office} docs={docs}
           launchScan={launchScan} compact={compact}
           onSaved={savedFile} onBusy={setUploading} onPendingChange={pendingChanged}
-          transportFile={transportFile} onFilePicked={onFilePicked} disabled={!!busy||queued}
-          onCategoryChange={!demo && !sent && !queued && !partial && !stale && !checking ? changeCategory : null}
-          excluded={sent?new Set():excluded} onToggle={sent||queued||partial||stale||(checking && !!handled)?null:toggle}/>
-        {!packet.hasBol && fileState==='ready' && <small role="status" className={ui.hint}>{compact?'BOL required.':'BOL missing. Add it above, or change an uploaded file’s Type to BOL. Cargo and seal photos do not count as a BOL.'}</small>}
+          transportFile={transportFile} onFilePicked={onFilePicked} disabled={!!busy||(!compact&&queued)} readOnly={compact&&(queued||completion.waiting)}
+          onCategoryChange={!demo && !completion.waiting && !sent && !queued && !partial && !stale && !checking ? changeCategory : null}
+          excluded={sent?new Set():excluded} onToggle={completion.waiting||sent||queued||partial||stale||(checking && !!handled)?null:toggle}/>
+        {!packet.hasBol && fileState==='ready' && <small role="status" className={ui.hint}>{compact?'Add a BOL to finish.':'BOL missing. Add it above, or change an uploaded file’s Type to BOL. Cargo and seal photos do not count as a BOL.'}</small>}
         {partial && <small>Sending has started. Only the files from your original review will go out.</small>}
         {compact ? <>
-          <small className={ui.simpleNote}>{mail.recipient?'To: '+mail.recipient:'Broker email: checking or unavailable'}</small>
+          <small className={ui.simpleNote}>
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="m3 7 9 6 9-6"/></svg>
+            <span>{mail.recipient?'To: '+mail.recipient:'Broker email: checking or unavailable'}</span></small>
           {packet.parts>1&&<small>{packet.files.length} selected files · {packet.parts} emails</small>}
           {packet.issue&&packet.hasBol&&<small className={ui.hint}>{packet.issue}</small>}
-          <div className={ui.actions}>{primary('Finish',finishDocuments,fileState!=='ready'||!packet.hasBol||(!handled&&!done)||!!recoveryError||pendingFiles>0)}</div>
+          {completion.waiting?<StopFinishStatus label="Pickup" finish={completion} disabled={blocked} refresh={reload}/>:
+            <div className={ui.actions}>{primary('Finish',finishDocuments,fileState!=='ready'||!packet.hasBol||(!handled&&!done)||!!recoveryError||pendingFiles>0)}</div>}
         </> : <div className={ui.actions}>{back()}
           {primary('Review pickup',()=>go(3),fileState!=='ready' || (!handled && !done) || !!recoveryError || pendingFiles>0)}
         </div>}
