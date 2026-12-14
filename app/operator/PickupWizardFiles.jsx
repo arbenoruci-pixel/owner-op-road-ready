@@ -13,7 +13,7 @@ import {scannerLaunchVisible} from './scannerLaunchVisibility.js';
 import ui from './pickupWizardFiles.module.css';
 
 export default function PickupWizardFiles({client:providedClient,load, stop, kind, docs, onSaved, onBusy, excluded, onToggle,
-  onCategoryChange,transportFile, onFilePicked, disabled=false, demoSamples, launchScan=false,onPendingChange,compact=false}) {
+  onCategoryChange,transportFile, onFilePicked, disabled=false, readOnly=false, demoSamples, launchScan=false,onPendingChange,compact=false}) {
   const portalClient = usePortalClient();
   const client = providedClient || portalClient;
   const [progress,setProgress] = useState(null);
@@ -34,7 +34,8 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
   failedRef.current=failed;retainedRef.current=retained;
   const root = useRef(null), bol = useRef(null), cargo = useRef(null), seal = useRef(null);
   const pending = !!(progress || failed.length || opening || Scanner || preview || restoring || persisting || scannerPages || recoveryUnknown);
-  const blocked = !!(disabled || opening || Scanner || preview || restoring);
+  const previewBlocked = !!(disabled || opening || Scanner || preview || restoring);
+  const blocked = previewBlocked || readOnly;
   const relevant = (docs || []).filter(doc=>kind==='all' || (kind==='bol' ? doc.kind==='bol' : ['cargo','seal'].includes(doc.attachment_kind)));
   const savedFiles = relevant.filter(doc=>doc.id && doc.load_id===load.id && doc.is_ready===true && !excluded?.has(doc.id));
   const grouped=compact&&kind==='all';
@@ -286,7 +287,7 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
   const sectionGallery=category=><FileGallery kind={category} client={client}
     docs={relevant.filter(doc=>(doc.attachment_kind||doc.kind)===category)}
     recent={recent.current} excluded={excluded} onToggle={onToggle} onCategoryChange={onCategoryChange}
-    disabled={blocked} uploading={!!progress} onPreview={openSaved} compact/>;
+    disabled={previewBlocked} uploading={!!progress} onPreview={openSaved} compact/>;
   return <div ref={root} className={ui.files} data-operator-update-pending={pending}>
     {recoveryUnknown&&<div className={ui.failed} role="alert">
       <small>Could not verify this phone’s saved pages. Check again before continuing.</small>

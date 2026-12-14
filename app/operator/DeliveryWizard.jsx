@@ -16,6 +16,8 @@ import {scannerLaunchVisible} from './scannerLaunchVisibility.js';
 import {FiledOriginalPreview} from './PickupBol.jsx';
 import {DocumentCard,FileGallery,FileSources} from './WizardDocuments.jsx';
 import PodDeliveryOutcomes from './PodDeliveryOutcomes.jsx';
+import {pendingStopFinish} from './stopFinish.js';
+import StopFinishStatus,{useStopFinish} from './StopFinishStatus.jsx';
 import StopWizardSteps from './StopWizardSteps.jsx';
 import StopDocumentCheck from './StopDocumentCheck.jsx';
 import DeliveryLumper,{useDeliveryLumper} from './DeliveryLumper.jsx';
@@ -44,9 +46,10 @@ const messages={
 export default function DeliveryWizard({client,requestApi,load,stop,label,onChanged,onReceipt,detentionCheckIn,refreshKey=0}){
   const [immediate,setImmediate]=useState({});
   const progress={...immediate.terminalProgress,...Object.fromEntries(Object.entries(stop.terminalProgress||{}).filter(([,value])=>value))};
-  const done=!!(stop.doneAt || immediate.doneAt);
+  const completion=useStopFinish(workflowFor(client),load,stop);
+  const done=!completion.waiting && !!(stop.doneAt || immediate.doneAt || completion.confirmed);
   const lumper=useDeliveryLumper(client,load,stop,done);
-  const [summary,setSummary]=useState(!!stop.doneAt);
+  const [summary,setSummary]=useState(done || completion.waiting);
   const [step,setStep]=useState(stop.doneAt?4:stop.terminalProgress?.handledAt?2:1);
   const originals=(stop.pods||[]).filter(doc=>doc.original===true && !doc.rejected);
   const sourceIds=JSON.stringify(originals.map(doc=>doc.id).sort());
@@ -100,7 +103,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const queued=status==='queued';
   const acknowledged=accepted || status==='manual';
   const mailSaved=acknowledged || queued;
-  const mailLocked=!!reviewedIds || ['unknown','review','preparing','sending','accepted','manual','queued'].includes(status);
+  const mailLocked=completion.waiting || !!reviewedIds || ['unknown','review','preparing','sending','accepted','manual','queued'].includes(status);
   const needsClearance=!!stop.terminalRules?.awaitBrokerOk && !progress.brokerOkAt && !done;
   refreshBlocked.current=!!(busy || checkingDocument || uploading || staging || Scanner || preview || restoring || confirm || lumper.preparing);
   const refresh=useCallback((notifyParent=true)=>{
@@ -206,6 +209,9 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     return()=>{++statusVersion.current;};
   },[client,load.id,stop.key,recipient,filesKey,excludedKey,reviewedKey,fileState,revision,manuallySent,packetVersion]);
 
+  useEffect(()=>{
+    if(completion.waiting&&!scanDraftCount&&!failed.length){setSummary(true);setStep(4);}
+  },[completion.waiting,scanDraftCount,failed.length]);
   function go(next){
     if(blocked || (next>2 && scanDraftCount))return;
     if(next===4 && step===3)setReviewSignature(reviewKey);
@@ -225,7 +231,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       basis:{...stop,...immediate,terminalProgress:progress},payload:action==='broker_ok'?{confirmed:true}:{},dependencies,
     })} : await client.rpc('rr_driver_terminal_step',{p_load_id:load.id,p_stop_key:stop.key,p_action:action});
     const expected=action==='check_in'?'checkedInAt':action==='handled'?'handledAt':action==='broker_ok'?'brokerOkAt':null;
-    if(failure || data?.key!==stop.key || (expected && !data.terminalProgress?.[expected]) || (action==='complete' && !data.doneAt && !(dependencies.length&&data.localRequestId)))
+    if(failure || data?.key!==stop.key || (expected && !data.terminalProgress?.[expected]) || (action==='complete' && !data.doneAt && !pendingStopFinish(durableWorkflow,load.id,stop,data)))
       throw Error(failure?.message || 'Could not confirm this step. Your saved files are still on the load.');
     if(alive.current)setImmediate(data);
     return data;
@@ -235,10 +241,16 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     await lumper.persist();
     const pendingMail=queuedStopMail(client,load.id,stop.key,'delivery');
     const dependency=mailRequestId||(!needsOfficeFollowup&&pendingMail?.status==='queued'?pendingMail.requestId:null);
-    if(!done)await record('complete',dependency?[dependency]:[]);
+    const saved=!done && await record('complete',dependency?[dependency]:[]);
     if(!alive.current)return;
     setSummary(true);setConfirm('');setStep(4);
-    onReceipt?.(needsOfficeFollowup?'Delivery complete · Broker email needs office review':dependency&&!emailAccepted?'POD email queued · Completion pending':emailAccepted?'POD saved · Broker email submitted':'POD saved');
+    // The parent keeps receipts after the wizard closes. Pending state belongs
+    // only to the live status above, so it disappears as soon as sync finishes.
+    if(!saved || !pendingStopFinish(workflowFor(client),load.id,stop,saved)){
+      if(needsOfficeFollowup)onReceipt?.('Delivery complete · Broker email needs office review');
+      else if(emailAccepted)onReceipt?.('POD saved · Broker email submitted');
+      else onReceipt?.('POD saved');
+    }
     onChanged?.();
   }
   // One driver action reconciles the existing email, queues only unsubmitted
@@ -481,14 +493,15 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   return <section id={'rr-delivery-pod-'+load.id+'-'+stop.key} className={ui.wizard} data-delivery-wizard={step} data-simple-stop="true"
     data-operator-update-pending={blocked || !!confirm || lumper.dirty || undefined} aria-label={label+' paperwork'} ref={root} tabIndex={-1}>
     {summary ? <>
-      <strong className={!done||queued?ui.hint:ui.done}>{queued?'Delivery saved · Email pending':!done?'Delivery saved · Completion pending':'✓ Delivery complete'}</strong>
+      {completion.waiting?<StopFinishStatus label="Delivery" finish={completion} disabled={blocked} refresh={refresh}/>:
+        <strong className={!done||queued?ui.hint:ui.done}>{queued?'Delivery saved · Email pending':!done?'Delivery saved · Completion pending':'✓ Delivery complete'}</strong>}
       <small>{docs.length} POD files saved</small>
       {lumper.saved&&<DeliveryLumper model={lumper} disabled/>}
       <small role="status">{messages[status]}</small>
-      {fileState==='ready' && (!docs.length || !mailSaved || outsideReview.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}
+      {!completion.waiting && fileState==='ready' && (!docs.length || !mailSaved || outsideReview.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}
       <button type="button" className={ui.secondary} onClick={()=>go(2)}>Review delivery files &amp; email</button>
     </> : <>
-      <StopWizardSteps label="Delivery" step={step} blocked={blocked} onStep={go} completedSteps={workflow.completedSteps}
+      <StopWizardSteps number={stop.number} label="Delivery" step={step} blocked={blocked} onStep={go} completedSteps={workflow.completedSteps}
         compact place={stop.place||stop.address} loadNumber={load.load_number}/>
       {error && <div className={ui.warn} role="alert">{error}</div>}
       {step===1 && <>
@@ -542,12 +555,15 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
           </div>}
         </div>
         {mailLocked && <small className={ui.hint}>These files belong to an existing email submission. Keep this selection while checking its status.</small>}
-        {!chosen.length && !uploading && <small className={ui.hint}>Signed POD required.</small>}
+        {!chosen.length && !uploading && <small className={ui.hint}>Add a signed POD to finish.</small>}
         <DeliveryLumper model={lumper} disabled={blocked}/>
-        <small className={ui.simpleNote}>{recipient?'To: '+recipient:'Broker email missing · Ask dispatch'}</small>
+        <small className={ui.simpleNote}>
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="m3 7 9 6 9-6"/></svg>
+            <span>{recipient?'To: '+recipient:'Broker email missing · Ask dispatch'}</span></small>
         {oneTapPacket.groups.length>1&&<small>{oneTap.chosen.length} selected files · {oneTapPacket.groups.length} emails</small>}
         {oneTapPacket.issue&&<small className={ui.hint}>{oneTapPacket.issue}</small>}
-        <div className={ui.actions}>{primary('Finish',finishDocuments,!!scanDraftCount||!oneTap.chosen.length||fileState!=='ready'||(!progress.handledAt&&!done)||!lumper.ready)}</div>
+        {completion.waiting?<StopFinishStatus label="Delivery" finish={completion} disabled={blocked} refresh={refresh}/>:
+          <div className={ui.actions}>{primary('Finish',finishDocuments,!!scanDraftCount||!oneTap.chosen.length||fileState!=='ready'||(!progress.handledAt&&!done)||!lumper.ready)}</div>}
       </>}
       {step===3 && <>
         <h4>Review delivery</h4><p>Check every signed page and the broker address. This step does not send email.</p>

@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {createOperatorWorkflowQueue,overlayOperatorWorkflowRoute,bindOperatorWorkflowQueue,getOperatorWorkflowQueue,unbindOperatorWorkflowQueue} from '../../app/operator/operatorWorkflowQueue.js';
 import {createOperatorWorkflowStore,workflowJson} from '../../app/operator/operatorWorkflowStore.js';
+import {queueStopMail} from '../../app/operator/operatorWorkflowDocuments.js';
+import {stopDocumentStore} from '../../app/operator/pendingStopDocuments.js';
+import {finishHold,pendingStopFinish} from '../../app/operator/stopFinish.js';
 
 const copy=value=>structuredClone(value);
 function durableMemory(){
@@ -123,6 +126,114 @@ test('file, reviewed send, completion and the next stop replay in order while an
   sendReady=true;await queue.retry({force:true});
   assert.deepEqual(state.calls.map(call=>[call.p_load_id,call.p_stop_key,call.p_action]),[['load-b','pickup','arrive'],['load-a','pickup','complete'],['load-a','delivery','arrive']]);
   assert.equal(order[0],'document');assert.equal(queue.entries().every(row=>row.state==='confirmed'),true);
+});
+
+for(const [purpose,category,count] of [['pickup','bol',7],['delivery','pod',1]]){
+  test(`${purpose} Finish with ${count} pending ${category.toUpperCase()} file${count===1?'':'s'} survives reload and submits once`,async t=>{
+    const {queue,create,client,state}=fixture(t);
+    const load={id:'load-a',load_number:'sample'},stop={key:purpose,kind:purpose,workflowRouteVersion:'route-a',workflowDriverVersion:'driver-a'};
+    bindOperatorWorkflowQueue(client,queue);t.after(()=>unbindOperatorWorkflowQueue(client));
+    t.mock.method(stopDocumentStore,'touch',async()=>{});
+    const files=[];
+    for(let i=0;i<count;i++){
+      const id=randomUUID();
+      await queue.enqueue({kind:'document',loadId:load.id,stopKey:stop.key,requestId:id,payload:{id,category,purpose}});
+      files.push({id,workflowRequestId:id,load_id:load.id,attachment_kind:category,pendingSync:true});
+    }
+    const packet={load,stop,purpose,files,recipient:'broker@example.invalid',cc:purpose==='pickup'?'office@example.invalid':''};
+    const mail=await queueStopMail(client,packet);
+    assert.equal(mail.status,'queued');
+    // Simulate the original pickup's implicit dependency and delivery's explicit one.
+    const options={basis:stop,...(purpose==='delivery'&&{dependencies:[mail.requestId]})};
+    const firstTap=new Date(state.now).toISOString();
+    const receipt=await queue.record(load.id,stop.key,'complete',options);
+    assert.equal(receipt.doneAt,undefined);
+    assert.equal(receipt.pendingSync,true);
+    assert.ok(receipt.localRequestIds.includes(receipt.localRequestId));
+    const saved=pendingStopFinish(queue,load.id,stop,receipt);
+    assert.equal(saved?.requestId,receipt.localRequestId);
+    assert.deepEqual(saved.dependencies,[mail.requestId]);
+    assert.ok(!pendingStopFinish(queue,load.id,stop,{...receipt,localRequestId:mail.requestId}));
+    assert.ok(!pendingStopFinish(queue,load.id,stop,{...receipt,localRequestIds:[]}));
+    assert.ok(!pendingStopFinish(queue,load.id,stop,{...receipt,key:'another-stop'}));
+    assert.ok(!pendingStopFinish(queue,'another-load',stop,receipt));
+    assert.equal(finishHold(queue.entries(),saved),null);
+
+    state.now+=60000;
+    const reopened=create();t.after(()=>reopened.stop());await reopened.refresh();
+    bindOperatorWorkflowQueue(client,reopened);
+    const current=reopened.overlayRoute(load.id,[stop])[0];
+    assert.equal(pendingStopFinish(reopened,load.id,current)?.requestId,saved.requestId);
+    assert.ok(!pendingStopFinish(reopened,load.id,{...current,workflowDriverVersion:'another-driver'}));
+    assert.ok(!pendingStopFinish(reopened,load.id,{...current,workflowRouteVersion:'replacement'}));
+    assert.equal((await queueStopMail(client,packet)).requestId,mail.requestId);
+    await assert.rejects(queueStopMail(client,{...packet,recipient:'changed@example.invalid'}),/already saved/);
+    assert.equal((await reopened.record(load.id,stop.key,'complete',options)).localRequestId,saved.requestId);
+    assert.equal(reopened.list({kind:'send'}).length,1);
+    assert.equal(reopened.list({action:'complete'}).length,1);
+    const uploads=[],submissions=[];
+    reopened.register('document',async row=>{uploads.push(row.requestId);return {id:randomUUID()};});
+    state.online=true;await replay(reopened);
+    assert.deepEqual(uploads,files.map(file=>file.id));
+    assert.equal(state.calls.length,0);
+    assert.equal(reopened.overlayRoute(load.id,[stop])[0].doneAt,undefined);
+    reopened.register('send',async row=>{submissions.push(row.requestId);return {status:'accepted'};});
+    await reopened.retry({force:true});await reopened.retry({force:true});
+    assert.deepEqual(submissions,[mail.requestId]);
+    assert.deepEqual(state.calls.map(call=>[call.p_request_id,call.p_action,call.p_occurred_at]),[[saved.requestId,'complete',firstTap]]);
+    const confirmed=reopened.overlayRoute(load.id,[stop])[0];
+    assert.equal(confirmed.doneAt,firstTap);
+    assert.ok(!pendingStopFinish(reopened,load.id,confirmed));
+  });
+}
+
+for(const previous of ['broker_ok','document']){
+  test(`delivery Finish recognizes an implicit ${previous} dependency without a queued email`,async t=>{
+    const {queue,state}=fixture(t);
+    const stop={key:'delivery',kind:'delivery'};
+    if(previous==='broker_ok')await queue.record('load-a',stop.key,'broker_ok',{basis:stop,payload:{confirmed:true}});
+    else await queue.enqueue({kind:'document',loadId:'load-a',stopKey:stop.key,payload:{id:'pod'}});
+    assert.ok(!pendingStopFinish(queue,'load-a',queue.overlayRoute('load-a',[stop])[0]));
+    const receipt=await queue.record('load-a',stop.key,'complete',{basis:stop});
+    assert.equal(receipt.doneAt,undefined);
+    assert.equal(pendingStopFinish(queue,'load-a',stop,receipt)?.requestId,receipt.localRequestId);
+    queue.register('document',async()=>({id:'filed-pod'}));
+    state.online=true;await replay(queue);
+    assert.equal(queue.list({kind:'send'}).length,0);
+    assert.deepEqual(state.calls.map(call=>call.p_action),previous==='broker_ok'?['broker_ok','complete']:['complete']);
+    assert.ok(queue.overlayRoute('load-a',[stop])[0].doneAt);
+  });
+}
+
+test('a held BOL is the reason for a pending Finish even through an intervening broker email',async t=>{
+  const {queue,state}=fixture(t);
+  const stop={key:'pickup',kind:'pickup'};
+  const bol=await queue.enqueue({kind:'document',loadId:'load-a',stopKey:stop.key,payload:{id:'bol'}});
+  await queue.enqueue({kind:'send',loadId:'load-a',stopKey:stop.key,dependencies:[bol.requestId]});
+  const receipt=await queue.record('load-a',stop.key,'complete',{basis:stop});
+  queue.register('document',async()=>{throw Object.assign(Error('Check the saved BOL'),{reviewRequired:true});});
+  queue.register('send',async()=>({status:'accepted'}));
+  state.online=true;await replay(queue);
+  const held=finishHold(queue.entries(),pendingStopFinish(queue,'load-a',stop,receipt));
+  assert.equal(held?.requestId,bol.requestId);
+  assert.equal(held.lastError,'Check the saved BOL');
+  assert.equal(queue.list({kind:'send'})[0].attempts,0);
+  assert.equal(state.calls.length,0);
+});
+
+test('a rejected Finish stays in review even when the original phone receipt is still visible',async t=>{
+  const {queue,state}=fixture(t,{rpc:()=>({error:{code:'22023',message:'Stop assignment changed'}})});
+  const stop={key:'pickup',kind:'pickup'};
+  await queue.enqueue({kind:'document',loadId:'load-a',stopKey:stop.key,payload:{id:'bol'}});
+  const receipt=await queue.record('load-a',stop.key,'complete',{basis:stop});
+  queue.register('document',async()=>({id:'filed-bol'}));
+  state.online=true;await replay(queue);
+  assert.equal(queue.list({requestId:receipt.localRequestId})[0].state,'review');
+  const current=queue.overlayRoute('load-a',[stop])[0];
+  assert.equal(current.doneAt,undefined);
+  assert.ok(!pendingStopFinish(queue,'load-a',current));
+  assert.ok(!pendingStopFinish(queue,'load-a',stop,receipt));
+  assert.equal(state.calls.length,1);
 });
 
 test('document cleanup follows durable server acknowledgement and survives acknowledgement-storage failure',async t=>{
