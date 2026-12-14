@@ -16,6 +16,9 @@ on:
       - 'app/operator/NartaSystemHealth.jsx'
       - 'app/operator/NartaAIControl.jsx'
       - 'app/operator/NartaAutonomousOperations.jsx'
+      - 'app/operator/NartaOfficeAlerts.jsx'
+      - 'supabase/migrations/*narta_office_alerts.sql'
+      - 'supabase/functions/_shared/operations-office-alert.js'
       - 'supabase/migrations/*narta_autonomous_operations.sql'
       - 'app/operator/CompanyInbox.jsx'
       - 'app/operator/BrokerWatch.jsx'
@@ -127,3 +130,6 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/operations-fixture.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261214001500_narta_autonomous_operations.sql
           psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/operations-contract.sql
+          psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/office-alert-fixture.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261214003500_narta_office_alerts.sql
+          psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/office-alert-contract.sql
