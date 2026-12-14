@@ -23,6 +23,11 @@ const iso=minutes=>new Date(now+minutes*60000).toISOString();
 const zone='America/Chicago';
 const priorMonday=iso(-1440*(7+(new Date(now).getUTCDay()+6)%7)).slice(0,10);
 const settlement={id:id(301),operator_id:operators[2].id,driver_name:operators[2].driver_name,week_start:priorMonday,status:'draft'};
+const week={...settlement,settlement_id:settlement.id,company_name:operators[2].company_name,
+  eligible:true,revision:1,source_hash:'a'.repeat(64),saved_hash:'a'.repeat(64),schedules:[],extras:[],receipts:[],ledger:[],
+  loads:[{id:id(302),operator_id:settlement.operator_id,load_number:'6103',broker_name:'Midwest Freight',load_type:'FREIGHT',
+    status:'closed',billing_channel:'FIRSTLINE_FACTORED',ledger_mode:'ITEMIZED',billing_status:'invoiced',pod_complete:true,
+    gross_cents:100000,share_bps:9200,all_stops_done:true,actual_delivery_date:priorMonday,delivery_date:priorMonday}]};
 const cities=['Chicago, IL 60601','Madison, WI 53703','Rockford, IL 61101','Milwaukee, WI 53202','Joliet, IL 60431',
   'Kenosha, WI 53140','Indianapolis, IN 46201','Gary, IN 46402','Peoria, IL 61602','Toledo, OH 43601'];
 const places=['Midwest Freight','Capitol Foods','Summit Packaging','Harbor Cold Storage','Prairie Distribution',
@@ -87,6 +92,8 @@ function matches(filter,value){
   throw new Error('Unsupported fixture filter '+filter);
 }
 const readOnly=new Set(['rr_company_freight_week','rr_lease_open_driver_workspace','rr_lease_driver_route','rr_lease_pod_invoice_drafts','rr_lease_step3_worklist',
+  'rr_company_broker_watch_status','rr_company_health_status','rr_company_ai_control_status','rr_company_broker_mail_routes',
+  'rr_pickup_mail_status','rr_pickup_attachments','rr_lease_week_load_preview','rr_company_week_delivery',
   'rr_company_invoice_request_status','rr_company_billing_status',
   'rr_lease_step3_firstline_proofs','rr_lease_step3_company_summary','rr_driver_notices','rr_company_my_offices',
   'rr_company_office_operators','rr_company_pending_admin_invites','rr_driver_stop_mail_receipts','rr_lease_step3_pod_status',
@@ -102,7 +109,7 @@ async function run(browser,width,mode){
     if(req.method()==='OPTIONS')return false;
     const name=url.pathname.split('/').pop(),params=url.searchParams;
     async function reply(json,headers={}){await route.fulfill({json,headers});return true;}
-    if(!['GET','HEAD'].includes(req.method())&&!readOnly.has(name)){
+    if(!['GET','HEAD'].includes(req.method())&&!(req.method()==='POST'&&url.pathname.startsWith('/rest/v1/rpc/')&&readOnly.has(name))){
       writes.push(req.method()+' '+name);
       await route.abort();return true;
     }
@@ -110,6 +117,11 @@ async function run(browser,width,mode){
     if(name==='rr_company_office_operators')return reply([...officeOperators,
       {...operators[1],id:id(890),carrier_user_id:id(899),driver_name:'Foreign driver'}]);
     if(name==='rr_company_pending_admin_invites')return reply([]);
+    if(name==='rr_company_broker_watch_status'||name==='rr_company_ai_control_status')return reply({owner:false,enabled:false});
+    if(name==='rr_company_health_status')return reply({issues:[],openCount:0,verifiedRecoveries:0,lastScan:null});
+    if(name==='rr_company_broker_mail_routes')return reply({watchEnabled:false,brokerEmail:null,settings:{},stale:false});
+    if(name==='rr_pickup_mail_status')return reply({status:'none'});
+    if(name==='rr_pickup_attachments')return reply([]);
     if(name==='rr_company_my_offices')return reply([{role:admin?'admin':'owner',owner_id:officeOwner}]);
     if(!opened)return false;
     if(name==='rr_lease_loads'){
@@ -146,11 +158,22 @@ async function run(browser,width,mode){
       assert.equal(params.get('status'),'eq.draft');
       return reply(empty||failure?[]:[settlement]);
     }
-    if(name==='rr_company_freight_week'){
+    if(name==='rr_lease_freight_payments'){
+      assert.ok(params.get('operator_id')&&!params.get('operator_id').includes(id(890)));
+      return reply([]);
+    }
+    if(name==='rr_lease_settlement_totals'){
+      assert.equal(params.get('settlement_id'),'eq.'+settlement.id);
+      return reply([{...settlement,settlement_id:settlement.id,load_count:1,invoice_gross_cents:100000,
+        fee_eligible_gross_cents:100000,lumper_reimbursement_cents:0,credit_cents:0,
+        estimated_net_cents:92000,verified_net_cents:0,net_cents:null,negative_balance_cents:0}]);
+    }
+    if(['rr_company_freight_week','rr_lease_week_load_preview','rr_company_week_delivery'].includes(name)){
       assert.equal(admin,false);
-      const {p_operator_id,p_week}=req.postDataJSON();
-      assert.equal(p_operator_id,settlement.operator_id);
-      return reply({operator_id:p_operator_id,week_start:p_week,revision:0,source_hash:'a'.repeat(64),schedules:[],extras:[],eligible:false});
+      assert.deepEqual(req.postDataJSON(),{p_operator_id:settlement.operator_id,p_week:priorMonday});
+      if(name==='rr_lease_week_load_preview')return reply([]);
+      if(name==='rr_company_week_delivery')return reply({...week,email:'owen@example.test',driver_id:operators[2].driver_user_id,status:'ready'});
+      return reply(week);
     }
     if(name==='rr_lease_step3_worklist')return reply({settlements:[settlement]});
     return false;
@@ -158,6 +181,13 @@ async function run(browser,width,mode){
   const {page}=session;
   const issues=page.getByTestId('today-issue'),drivers=page.getByTestId('today-driver');
   const button=name=>page.getByRole('button',{name});
+  const help=page.getByRole('complementary',{name:'About this alert'});
+  async function checkHelp(title,instruction){
+    await help.waitFor();
+    const text=await help.innerText();
+    assert.match(text,title);
+    assert.match(text,instruction);
+  }
   const snapshot=async label=>{
     await page.waitForLoadState('networkidle');
     const [client,scroll]=await page.evaluate(()=>[document.documentElement.clientWidth,document.documentElement.scrollWidth]);
@@ -219,6 +249,7 @@ async function run(browser,width,mode){
       await drivers.click();
       await page.locator('[data-company-target="load"]').waitFor();
       assert.match(await page.locator('body').innerText(),/7700/);
+      assert.equal(await help.count(),0,'Opening a load from search should not show unrelated alert help');
       await button(/Back to overview/i).click();
       await drivers.first().waitFor();
       assert.equal(await search.inputValue(),'#7700');
@@ -260,6 +291,7 @@ async function run(browser,width,mode){
       assert.match(await target.innerText(),/Delivery 3/i);
       assert.match(await target.innerText(),/Capitol Foods/);
       assert.match(await target.innerText(),/Missing POD/i);
+      await checkHelp(/Missing POD · #7041/i,/signed POD.*other stops/i);
       assert.equal(await button(/^Review delivery coverage$/i).count(),1);
       await snapshot('delivery');
       await target.getByRole('button',{name:'Review delivery coverage'}).click();
@@ -274,7 +306,11 @@ async function run(browser,width,mode){
       await target.waitFor();
       assert.match(await target.innerText(),/Pickup 1/i);
       assert.match(await target.innerText(),/Missing BOL/i);
+      await checkHelp(/Missing BOL · #7302/i,/bill of lading.*pickup files/i);
       assert.equal(await button(/^Review delivery coverage$/i).count(),0);
+      await button(/Back to overview/i).click();
+      await issues.filter({hasText:/Pickup in \d+/i}).click();
+      await checkHelp(/Pickup in \d+.*#4208/i,/No arrival.*driver/i);
       await button(/Back to overview/i).click();
       await drivers.filter({hasText:/Owen Reed/i}).click();
       await button(/7302/).waitFor();
@@ -288,18 +324,29 @@ async function run(browser,width,mode){
       await button(/Back to overview/i).click();
       await issues.filter({hasText:/Ready to invoice/i}).click();
       await review.getByText(/6570/).first().waitFor();
+      await checkHelp(/Ready to invoice · #6570/i,/amount, recipient and documents/i);
       assert.deepEqual([...new Set(focused)],[multi.id,ready.id]);
       assert.doesNotMatch(await review.innerText(),/6897|7041/);
       await button(/^‹ Inbox$/i).click();
       await issues.filter({hasText:/Review settlement/i}).click();
+      await checkHelp(/Review settlement · Owen Reed/i,/draft.*Mark as Paid/i);
       const statement=page.getByRole('region',{name:'Settlement review'});
-      await statement.getByText(/Owen Reed/).first().waitFor();
-      assert.match(await statement.innerText(),new RegExp(priorMonday));
-      assert.equal(await statement.locator('details[open]').count(),1);
+      const weekly=statement.getByRole('region',{name:'Weekly settlement'});
+      if(!admin){
+        await weekly.getByRole('button',{name:'Paid',exact:true}).waitFor();
+        assert.equal(await weekly.getByLabel('Choose a day in the settlement week').inputValue(),priorMonday);
+        assert.match(await weekly.innerText(),/Lakeview Trucking/);
+        await statement.getByText('Statement history & ledger',{exact:true}).click();
+      }
+      await statement.getByText('Owen Reed · '+priorMonday,{exact:true}).waitFor();
+      await statement.getByText(/Estimated \$920\.00/).waitFor();
+      if(admin)assert.equal(await weekly.count(),0);
       assert.doesNotMatch(await statement.innerText(),/Alex Miller|Maya Flores/);
+      await snapshot('settlement');
     }
     session.check();
     assert.deepEqual(writes,[]);
+    assert.deepEqual(await page.evaluate(()=>window.fixtureHandoffs||[]),[]);
     console.log('Passed Company Control',mode,width,'px, scoped read-only data and mobile layout.');
   }catch(error){
     console.error(await page.locator('body').innerText(),{writes,focused});

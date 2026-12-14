@@ -378,4 +378,131 @@ try{
   assert.deepEqual(await fetchWeek(legacy,leased),original);
   assert.equal(await history(),2);
   console.log('Passed independent owner document review, deferral, replacement and paid week checks.');
+
+  // Billed trips where only the actual delivery day needs confirmation.
+  await run('reset role');
+  const carrier=await value("select id from public.rr_lease_operators where workspace_kind='carrier'");
+  const [haul,own,firstPod,lastPod,rescan,ownPod]=Array.from({length:6},()=>randomUUID());
+  await run(`
+    alter table public.rr_lease_loads add column updated_at timestamptz default clock_timestamp(),
+      add column pod_received_at timestamptz;
+    create table public.rr_lease_factoring(load_id uuid primary key);
+    create table rr_lease_private.company_packet_attempts(load_id uuid,status text);
+    ${await extract('20261126073000_leased_operator_workspace','rr_lease_private.load_guard')}
+    create trigger rr_lease_load_change before insert or update on public.rr_lease_loads
+      for each row execute function rr_lease_private.load_guard();
+    ${await extract('20261126153937_rr_phase1_ledger_backfill_and_authoritative_settlement','rr_lease_private.phase1_sync_load')}
+    ${await extract('20261126153937_rr_phase1_ledger_backfill_and_authoritative_settlement','rr_lease_private.phase1_load_sync_trigger')}
+    create trigger rr_phase1_load_sync after update on public.rr_lease_loads
+      for each row execute function rr_lease_private.phase1_load_sync_trigger();
+    insert into public.rr_lease_loads(id,operator_id,load_number,broker_name,gross_cents,status,
+      pickup_address,delivery_address,steps,pod_received_at) values
+      ('${haul}','${leased}','B1','Broker',250000,'picked_up','A','C',
+        '[{"kind":"delivery","address":"B"},{"kind":"delivery","address":"C"}]','2023-03-07T02:00Z'),
+      ('${own}','${carrier}','B2','Broker',100000,'assigned','A','B','[]','2023-03-06T16:00Z');
+    insert into rr_lease_private.fixture_billed values('${haul}'),('${own}');
+    insert into public.rr_lease_documents values
+      ('${firstPod}','${haul}','pod',true,true,repeat('a',64)),
+      ('${lastPod}','${haul}','pod',true,true,repeat('b',64)),
+      ('${rescan}','${haul}','pod',true,true,repeat('c',64)),
+      ('${ownPod}','${own}','pod',true,true,repeat('d',64));
+    insert into rr_lease_private.driver_stop_pods
+      select l.id,d.id,s->>'key',x.stamp::timestamptz from public.rr_lease_loads l
+      join public.rr_lease_documents d on d.load_id=l.id
+      join (values ('${firstPod}','1','2023-03-11T21:00Z'),('${lastPod}','2','2023-03-09T05:59Z'),
+        ('${rescan}','2','2023-03-09T06:05Z'),('${ownPod}','1','2023-03-10T09:00Z')) x(id,n,stamp)
+        on d.id=x.id::uuid cross join lateral rr_lease_private.route_stops(l) s
+      where s->>'kind'='delivery' and s->>'number'=x.n;
+    insert into rr_lease_private.driver_stop_completions select l.id,s->>'key','2023-03-08T05:55Z'
+      from public.rr_lease_loads l cross join lateral rr_lease_private.route_stops(l) s
+      where l.id in ('${haul}','${own}') and s->>'kind'='delivery' and s->>'number'='1';
+  `);
+  await run(await read('20261214051705_company_delivery_date_review'));
+  const rpc='public.rr_company_delivery_date_review';
+  for(const role of ['anon','service_role']){
+    assert.equal(await value(`select has_function_privilege('${role}','${rpc}(uuid,uuid,date,timestamptz,uuid)','execute')`),false);
+  }
+  assert.equal(await value("select has_table_privilege('authenticated','rr_lease_private.delivery_date_reviews','select')"),false);
+  const review=(oid=leased,lid=haul)=>value(`select ${rpc}($1,$2)`,[oid,lid]);
+  const confirm=(r,day=r.suggested_date,file=r.final_pod_ids[0])=>
+    value(`select ${rpc}($1,$2,$3,$4,$5)`,[r.operator_id,r.load_id,day,r.version,file]);
+  const financialWeek='2023-03-06';
+  await as(owner);
+  const context=await review();
+  assert.deepEqual(context,{operator_id:leased,load_id:haul,version:context.version,actual_delivery_date:null,
+    source:'pod',suggested_date:'2023-03-08',stop_number:2,stop_count:2,final_pod_ids:[lastPod,rescan],
+    locked_week:financialWeek,paid_week:null,recorded_date:null,blocked_reason:null});
+  for(const uid of [driver,other]){
+    await as(uid);
+    await assert.rejects(review(),{code:'42501'});
+    await assert.rejects(confirm(context),{code:'42501'});
+  }
+  await as(owner);
+  await assert.rejects(review(carrier,haul),{code:'42501'});
+  await assert.rejects(confirm({...context,version:null}),{code:'22023'});
+  await assert.rejects(confirm({...context,version:'2020-01-01T00:00Z'}),{code:'40001'});
+  await assert.rejects(confirm(context,'2023-03-08',firstPod),{code:'40001'});
+  await assert.rejects(confirm(context,'2023-03-06'),/earlier completed delivery/);
+  await assert.rejects(confirm(context,'2023-03-13'),/accounting review/);
+  await assert.rejects(confirm(context,'2099-12-20'),/today/);
+  await admin(`insert into public.rr_lease_mail_events(document_id,load_id,rejected_at) values('${firstPod}','${haul}',now())`);
+  assert.match((await review()).blocked_reason,/delivery 1 of 2/);
+  await assert.rejects(confirm(context),/delivery 1 of 2/);
+  await admin(`delete from public.rr_lease_mail_events where document_id='${firstPod}';
+    update public.rr_lease_documents set is_current=false where id='${lastPod}'`);
+  assert.deepEqual((await review()).final_pod_ids,[rescan]);
+  await assert.rejects(confirm(context),{code:'40001'});
+  await admin(`update public.rr_lease_documents set is_current=true where id='${lastPod}';
+    insert into public.rr_lease_ledger_entries(source_kind,source_id,status) values('LEGACY_LOAD','${haul}','POSTED')`);
+  await assert.rejects(confirm(context),/ledger entry/);
+  await admin(`delete from public.rr_lease_ledger_entries where source_id='${haul}';
+    insert into public.rr_lease_factoring values('${haul}')`);
+  await assert.rejects(confirm(context),/factoring/);
+  await admin(`delete from public.rr_lease_factoring where load_id='${haul}';
+    delete from rr_lease_private.fixture_billed where id='${haul}'`);
+  await assert.rejects(confirm(context),/invoice status/);
+  await admin(`insert into rr_lease_private.fixture_billed values('${haul}')`);
+  const beforePayment=await save(await fetchWeek(financialWeek,leased),[]);
+  await mark(beforePayment,{cents:230000});
+  const originalPayment=await fetchWeek(financialWeek,leased);
+  // Proof uploaded after payment must not add a missing trip to the paid week.
+  const [unlistedTrip,latePod]=[randomUUID(),randomUUID()];
+  await admin(`insert into public.rr_lease_loads(id,operator_id,load_number,broker_name,gross_cents,status,
+      pickup_address,delivery_address,steps,pod_received_at) values
+      ('${unlistedTrip}','${leased}','B3','Broker',50000,'assigned','A','B','[]','2023-03-09T12:00Z');
+    insert into rr_lease_private.fixture_billed values('${unlistedTrip}');
+    insert into public.rr_lease_documents values('${latePod}','${unlistedTrip}','pod',true,true,repeat('e',64));
+    insert into rr_lease_private.driver_stop_pods select l.id,'${latePod}',s->>'key','2023-03-09T12:00Z'
+      from public.rr_lease_loads l cross join lateral rr_lease_private.route_stops(l) s
+      where l.id='${unlistedTrip}' and s->>'kind'='delivery'`);
+  const outside=await review(leased,unlistedTrip);
+  assert.equal(outside.paid_week,null);
+  assert.match(outside.blocked_reason,/week is already locked/);
+  await assert.rejects(confirm(outside),/week is already locked/);
+  // A later completion changes the suggested date, never the prior paid week.
+  await admin(`insert into rr_lease_private.driver_stop_completions select load_id,stop_key,'2023-03-13T11:00Z'
+    from rr_lease_private.driver_stop_pods where document_id='${lastPod}'`);
+  const dateReview=await review();
+  assert.equal(dateReview.source,'stop');
+  assert.equal(dateReview.suggested_date,'2023-03-13');
+  assert.equal(dateReview.paid_week,financialWeek);
+  assert.equal(dateReview.recorded_date,'2023-03-08');
+  await assert.rejects(confirm(dateReview),/accounting review/);
+  const result=await confirm(dateReview,'2023-03-09');
+  assert.equal(result.actual_delivery_date,'2023-03-09');
+  assert.notEqual(result.version,context.version);
+  assert.deepEqual(await confirm(dateReview,'2023-03-09'),result);
+  await assert.rejects(confirm(dateReview,'2023-03-10'),{code:'40001'});
+  assert.deepEqual(await fetchWeek(financialWeek,leased),originalPayment);
+  const ownReview=await review(carrier,own);
+  assert.equal(ownReview.locked_week,null);
+  assert.equal(ownReview.suggested_date,'2023-03-07');
+  assert.equal((await confirm(ownReview)).actual_delivery_date,'2023-03-07');
+  await run('reset role');
+  assert.equal(await value(`select count(*)::int from rr_lease_private.delivery_date_reviews where actor='${owner}'`),2);
+  assert.equal(await value(`select proof_id from rr_lease_private.delivery_date_reviews where load_id='${haul}'`),lastPod);
+  assert.equal(await value(`select count(*)::int from public.rr_lease_loads where id in ('${haul}','${own}')
+    and settlement_id is null and final_pod_id is null and status in ('picked_up','assigned')`),2);
+  assert.equal(await value(`select count(*)::int from public.rr_lease_ledger_entries where load_id in ('${haul}','${own}')`),0);
+  console.log('Passed delivery date proof, owner, Chicago, stale, accounting lock and replay checks.');
 }finally{await pg.close();}

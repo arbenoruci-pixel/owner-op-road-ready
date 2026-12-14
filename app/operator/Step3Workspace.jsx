@@ -493,7 +493,7 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
  {more}{pod}
  </div></details>;
 }
-function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,done,transportFile,onFilePicked,onOpenInvoice}){
+function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,done,transportFile,onFilePicked,onOpenInvoice,savedLoad,onCloseSavedLoad}){
  const c=usePortalClient(),state=useRead(async()=>{
    const [loads,pods]=await Promise.all([allRows(()=>{
      let query=c.from('rr_lease_loads').select(loadFields+',billing_channel,broker_rules,final_pod_id,ledger_mode,cancelled_at,load_type,tonu_confirmation_id,pod_received_at,updated_at').eq('operator_id',operator.id);
@@ -581,6 +581,16 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
    acceptsAddendum={corrections.value?.includes(load.id) || false} key={load.id} load={load} previous={emptyOrigins.get(load.id)}
    transportFile={transportFile} onFilePicked={onFilePicked} pods={pods.filter(p=>p.load_id===load.id)}
    driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={done} onOpenInvoice={onOpenInvoice}/>;
+ // A held step can belong to a completed load outside the current week.
+ if (savedLoad?.operatorId===operator.id && personalLayout && !driverPreview) {
+   const target=loads.find(load=>load.id===savedLoad.loadId && load.operator_id===operator.id);
+   const current=active.includes(target);
+   return <section aria-label="Saved load" className={css.stack}>
+     <button type="button" onClick={onCloseSavedLoad}>‹ All loads</button>
+     {target?<>{!current&&<p>Tap the load to see its history and files.</p>}{card(target,!current,current?'current':'history')}</>:
+       <p role="alert">This load is unavailable in your workspace. Check the assignment with dispatch.</p>}
+   </section>;
+ }
  const historyWeek=<label>Week<input type="date" value={week} onChange={e=>{if(e.target.value)setWeek(weekStart(e.target.value))}}/></label>;
  const previous=history.map(load => card(load,personalLayout));
  if (!personalLayout) return <><h2>Active loads</h2>{active.length ? active.map(load => card(load)) : <p>No assigned loads.</p>}
@@ -638,6 +648,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  const personalLayout=own || driverView || driverPreview;
  const [podLoadId,setPodLoadId]=useState(null);
  const [directInvoice,setDirectInvoice]=useState(null);
+ const [savedLoad,setSavedLoad]=useState(null);
  useEffect(()=>{
    if (!company) return;
    const params=new URL(window.location.href).searchParams;
@@ -697,10 +708,16 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  const reload=()=>{arrivalClient.operatorLocalFirst?.invalidate();setRefresh(n=>n+1);};
  function selectTab(key){
    setDirectInvoice(null);
+   setSavedLoad(null);
    clearPodLoad();
    if (profile.current) profile.current.open=false;
    setTab(key);
    window.scrollTo(0,0);
+ }
+ function openSavedLoad(row){
+   if(!(own||driverView)||row.operatorId!==operator.id||row.userId!==session.user.id)return;
+   selectTab('load');
+   setSavedLoad({operatorId:operator.id,userId:session.user.id,loadId:row.loadId});
  }
  const noticeWorkspace = openNotice && operators.find(o=>o.id===openNotice.operatorId);
  const ownerInbox = own && tab!=='company';
@@ -761,7 +778,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    <DriverNotices key={noticeWorkspace.id} operatorId={noticeWorkspace.id} driverPreview={noticeWorkspace.workspace_kind==='leased' && noticeWorkspace.driver_user_id!==session.user.id} openNotice={openNotice} onNoticeOpened={onNoticeOpened}/>
  </aside>}
  <div className={css.content}>{!personalLayout&&<div className={css.bar}><small>{tab==='company'?'Private carrier controls':operator.company_name}</small><button type="button" onClick={reload}>Refresh</button></div>}
- {saveStatus}
+ {typeof saveStatus==='function'?saveStatus(openSavedLoad):saveStatus}
  <PendingArrivalStatus/>
  {receipt && <aside className={css.podReceipt} aria-label="POD upload receipt">
    <div role="status"><strong>{receipt.message}</strong><small>Load #{receipt.loadNumber} · {receipt.fileName}</small></div>
@@ -771,6 +788,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    <button type="button" onClick={()=>{setDirectInvoice(null);window.scrollTo(0,0);}}>‹ Completed loads</button>
    <CarrierPodInvoiceInbox key={directInvoice.loadId} loadId={directInvoice.loadId} operatorId={operator.id} refresh={refresh} done={reload}/>
  </section>:<Loads transportFile={transportFile} onFilePicked={()=>setTransportFile(null)} operator={operator} driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={received=>{setReceipt(received);reload()}}
+   savedLoad={savedLoad?.userId===session.user.id?savedLoad:null} onCloseSavedLoad={()=>selectTab('load')}
    onOpenInvoice={own?loadId=>{setDirectInvoice({operatorId:operator.id,loadId});window.scrollTo(0,0);}:undefined}/>)}
  {own && tab==='load' && directInvoice?.operatorId!==operator.id && <LegacyHistory key={session.user.id+':'+operator.id} accountId={session.user.id} operatorId={operator.id} refresh={refresh}/>}
  {tab==='pay'&&(own?<OwnPay key={session.user.id+':'+operator.id} viewerId={session.user.id} operator={operator} refresh={refresh}/>:<DriverPay key={session.user.id+':'+operator.id} viewerId={session.user.id} operator={operator} refresh={refresh} driverPreview={driverPreview}/>)}

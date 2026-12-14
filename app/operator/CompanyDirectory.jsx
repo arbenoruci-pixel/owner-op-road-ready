@@ -1,10 +1,12 @@
 'use client';
+import CompanyIssueHelp from './CompanyIssueHelp.jsx';
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {ArrivalContactGroup} from './ArrivalContactField.jsx';
 import {usePortalClient} from './PortalSession.jsx';
 import {allRows,appointment,loadFields,loadOriginal,usd} from './portalData.js';
 import {Action,ReadState,docFields,rpc,useRead} from './Step3Workspace.jsx';
 import CompanyDocumentViewer,{DownloadIcon,companyDocument,downloadOriginal,namedOriginal} from './CompanyDocumentViewer.jsx';
+import CompanyDeliveryDateReview from './CompanyDeliveryDateReview.jsx';
 import {readPod} from './PodInvoiceDrafts.jsx';
 import {stopStillOpen} from './stopGuide.js';
 import {sourceKind} from './stopPresentation.js';
@@ -173,16 +175,17 @@ function MovePod({pod,stop,route,load,onSaved}){
 }
 function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange}){
   const [savedBilling,setSavedBilling]=useState(null);
+  const reviewDate=target?.issue==='delivery-reconcile';
   const c=usePortalClient(),[editing,setEditing]=useState(false),[version,setVersion]=useState(0),[notice,setNotice]=useState('');
   const state=useRead(async()=>{
     const {data:load,error}=await c.from('rr_lease_loads').select(detailFields).eq('operator_id',operator.id).eq('id',id).single();
     if(error)throw error;
     if(!load||load.id!==id||load.operator_id!==operator.id)throw Error('This load is unavailable for the selected driver.');
-    const [route,docs,billing]=await Promise.all([rpc(c,'rr_lease_driver_route',{p_load_id:id}),
+    const [route,docs,billing]=await Promise.all([reviewDate?[]:rpc(c,'rr_lease_driver_route',{p_load_id:id}),
       allRows(()=>c.from('rr_lease_documents').select(docFields).eq('load_id',id).order('created_at',{ascending:false}).order('id')),
-      readCompanyBilling(c,[load]).then(rows=>rows[0]||null).catch(()=>null)]);
+      reviewDate?null:readCompanyBilling(c,[load]).then(rows=>rows[0]||null).catch(()=>null)]);
     return {load,route,docs,billing};
-  },[c,operator.id,id,refresh,version],{keepWhileRefreshing:true});
+  },[c,operator.id,id,refresh,version,reviewDate],{keepWhileRefreshing:true});
   const destination=useRef(null),opened=useRef(false);
   useEffect(()=>{
     if(!destination.current||opened.current)return;
@@ -204,6 +207,15 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
   const trip=state.value&&companyTripStatus(state.value.load,state.value.route,{driver:summary,docs:state.value.docs,draft});
   const progressRoute=target&&state.value&&companyTripStops(state.value.load,state.value.route,{docs:state.value.docs,draft});
   const edit=<button type="button" onClick={()=>{setNotice('');setEditing(true);}}>Edit load</button>;
+  if(reviewDate)return <ReadState state={state}>{({load,docs})=><div className={css.stack}>
+    <header className={jump.loadHeader}>
+      <h3 {...anchor}>Load #{load.load_number} · {load.broker_name}</h3>
+      <p>{driverName(operator)} · {lane(load)}</p>
+    </header>
+    <CompanyDeliveryDateReview load={load} operator={operator} viewerId={viewerId} docs={docs} DocumentButton={DocumentButton}
+      onRefresh={()=>setVersion(v=>v+1)} onSaved={()=>{setVersion(v=>v+1);c.operatorLocalFirst?.invalidate?.();}}/>
+    <button type="button" onClick={target.onOpenFullLoad}>Open full load</button>
+  </div>}</ReadState>;
   return <ReadState state={state}>{({load,route,docs})=>editing?<EditLoad load={load} route={route} onSaved={()=>saved('Load details saved.')} onCancel={()=>setEditing(false)}/>:
     <div className={css.stack}>
       {target?<header className={jump.loadHeader}>
@@ -212,6 +224,7 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
         <p>{lane(load)}</p>
         <div><Status status={trip.key} label={trip.label}/><small>{channelName(load.billing_channel)}</small>{edit}</div>
       </header>:<div className={css.title}><div><small>{operator.driver_name} · {stateName(load.status)}</small><h3>Load #{load.load_number}</h3><b>{load.broker_name}</b></div>{edit}</div>}
+      {focus==='load'&&!version&&<CompanyIssueHelp item={target?.attention}/>}
       {target&&<CompanyTripProgress load={load} route={progressRoute} trip={trip} draft={draft} onInvoice={target.onInvoice}
         billed={isBilled(billing)} tracking={Boolean(billing)} billing={billing}
         filedInvoice={invoiceFiles.length>0&&<FiledInvoice files={invoiceFiles} failed={deliveryState(billing)==='failed'}
@@ -234,6 +247,7 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
           <BrokerMailRouting key={load.id+':'+load.updated_at} client={c} loadId={load.id}/>
         </details>}
       {target?<><h4 {...(focus==='documents'?anchor:{})}>Load documents</h4>
+        {focus==='documents'&&!version&&<CompanyIssueHelp item={target?.attention}/>}
         {docs.length?<div className={jump.attachments}>{docs.map(d=><DocumentButton key={d.id} doc={d} tile/>)}</div>:<p>No documents filed.</p>}</>:
         <p>{load.gross_cents!=null&&'Gross '+usd(load.gross_cents)+' · '}{stateName(load.billing_channel)}</p>}
       {viewerId && viewerId===operator.carrier_user_id && load.load_type==='FREIGHT' &&
@@ -254,12 +268,14 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
         {...(stopKey&&stop.key===stopKey?{...anchor,'aria-label':stopName(stop)+' · Load #'+load.load_number}:{})}>
         <small>{stopName(stop)} · {!stopStillOpen(progressRoute?.[i]||stop,progressRoute||route,load.status)?'Complete':trip?.completed?'Check record':stop.arrivedAt?'Arrived':'Upcoming' }</small>
         <strong>{stop.place||stop.address||'Address pending'}</strong>
+        {stopKey===stop.key&&!version&&!['missing-pod','missing-bol'].includes(target?.issue)&&
+          <CompanyIssueHelp item={target?.attention}/>}
         {stopKey===stop.key&&target?.issue==='missing-pod'&&(!stop.pods?.length||stop.pods.every(p=>p.rejected))&&
           <div className={jump.gap}>
-            <b>{stop.pods?.length?'POD correction needed':'Missing POD'}</b>
+            <CompanyIssueHelp item={target.attention}/>
             {target.onCoverage&&<button type="button" onClick={target.onCoverage}>Review delivery coverage</button>}
           </div>}
-        {stopKey===stop.key&&target?.issue==='missing-bol'&&!trip?.completed&&!stop.bolFiles?.length&&<b className={jump.gap}>Missing BOL</b>}
+        {stopKey===stop.key&&target?.issue==='missing-bol'&&!trip?.completed&&!stop.bolFiles?.length&&<CompanyIssueHelp item={target.attention}/>}
         {stop.place&&stop.address&&<p>{stop.address}</p>}
         {(stop.schedule||stop.at)&&<p>{stop.schedule||appointment(stop.at,stop.zone)}</p>}
         {stop.reference&&<p>Reference <b>{stop.reference}</b></p>}{stop.note&&<p>{stop.note}</p>}
@@ -361,7 +377,8 @@ function OverviewDetail({operator,viewerId,refresh,target,onExit,summary,onBilli
         {(!operator||!loadId)&&<span aria-hidden="true">‹</span>}Inbox</button>
     </nav>
     {!operator?<p role="alert">This driver is no longer available in your company.</p>:
-      loadId?<LoadDetail key={loadId} viewerId={viewerId} operator={operator} id={loadId} refresh={refresh} summary={summary} onBillingChange={onBillingChange} target={{...selection,drafts:target.drafts,onInvoice:target.onInvoice}}/>:
+      loadId?<LoadDetail key={loadId+':'+(selection.issue||'')} viewerId={viewerId} operator={operator} id={loadId} refresh={refresh} summary={summary} onBillingChange={onBillingChange} target={{...selection,drafts:target.drafts,onInvoice:target.onInvoice,
+        onOpenFullLoad:()=>setSelection({loadId,focus:'load'})}}/>:
       <DriverLoads operator={operator} viewerId={viewerId} refresh={refresh} inbox summary={summary} onOpen={id=>setSelection({loadId:id,focus:'load'})}/>}
   </section>;
 }

@@ -239,3 +239,24 @@ test('Check updates verifies a held document without re-uploading it or releasin
   assert.equal(store.rows.get(unverified.requestId).state,'review');
   assert.equal(uploads,2);assert.equal(reads,2);assert.equal(cleanup,1);
 });
+
+test('banner check verifies held evidence without replaying mail, pending steps or blocked work',async t=>{
+  const {queue,state,store}=fixture(t);
+  const held=await queue.enqueue({kind:'document',loadId:'load-a',stopKey:'delivery',payload:{id:'pod-a'}});
+  const send=await queue.enqueue({kind:'send',loadId:'load-b',stopKey:'pickup'});
+  const blocked=await queue.enqueue({kind:'workflow',loadId:'load-c',stopKey:'delivery',action:'complete'});
+  await queue.enqueue({kind:'workflow',loadId:'load-d',stopKey:'pickup',action:'arrive'});
+  store.rows.get(held.requestId).state='review';
+  store.rows.get(blocked.requestId).state='blocked';
+  let uploads=0,sends=0,checks=0;
+  queue.register('document',async()=>{uploads++;},{reconcile:async()=>{checks++;return null;}});
+  queue.register('send',async()=>{sends++;});
+  await replay(queue);
+  state.online=true;
+  await queue.checkUpdates({verifyOnly:true});
+  assert.equal(state.membershipReads,0);assert.equal(state.calls.length,0);
+  assert.equal(checks,1);assert.equal(uploads,0);assert.equal(sends,0);
+  assert.equal(store.rows.get(send.requestId).state,'pending');
+  assert.equal(store.rows.get(held.requestId).state,'review');
+  assert.equal(store.rows.get(blocked.requestId).state,'blocked');
+});

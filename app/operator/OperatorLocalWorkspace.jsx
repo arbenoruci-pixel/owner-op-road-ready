@@ -7,35 +7,107 @@ import {createOperatorLocalClient} from './operatorLocalClient.js';
 import {bindOperatorWorkflowQueue,createOperatorWorkflowQueue,unbindOperatorWorkflowQueue} from './operatorWorkflowQueue.js';
 import {installOperatorWorkflowRetention} from './operatorWorkflowRetention.js';
 import {installOperatorDocumentExecutors,projectOperatorWorkflowDocuments} from './operatorWorkflowDocuments.js';
-import {bindOperatorOfflineScope,unbindOperatorOfflineScope} from './operatorOfflineData.js';
+import {bindOperatorOfflineScope,unbindOperatorOfflineScope,operatorOfflineStore} from './operatorOfflineData.js';
+import {checkStepLoads,savedStepIssue,scopedSteps} from './operatorWorkflowIssues.js';
+import styles from './operatorWorkflowIssues.module.css';
 
-export function WorkflowSaveStatus({queue}){
+export function WorkflowSaveStatus({queue,driver,onOpenLoad}){
+  const client=usePortalClient();
   const status=useSyncExternalStore(queue.subscribe,queue.snapshot,queue.snapshot);
-  const pending=status.entries.filter(row=>row.state!=='confirmed');
-  const issue=pending.find(row=>['review','blocked'].includes(row.state));
-  const [checking,setChecking]=useState(false),[checked,setChecked]=useState(null);
+  const entries=scopedSteps(status.entries,queue.scope);
+  const pending=entries.filter(row=>row.state!=='confirmed');
+  const issues=pending.filter(row=>['review','blocked'].includes(row.state));
+  const loadIds=JSON.stringify([...new Set(issues.map(row=>row.loadId))]);
+  const [expanded,setExpanded]=useState(false),[lookup,setLookup]=useState(null);
+  const [checking,setChecking]=useState(false),[checked,setChecked]=useState('');
+  const [revision,setRevision]=useState(0);
   const checkLock=useRef(false);
+  const detailsId=React.useId();
+
+  useEffect(()=>{
+    let active=true;
+    const ids=JSON.parse(loadIds);
+    if(!ids.length){
+      setLookup(null);
+      if(!status.error){setExpanded(false);setChecked('');}
+      return;
+    }
+    // Expanding only reads load status. It never replays the saved action.
+    async function read(){
+      const [saved,...routes]=await Promise.all(['loads',...ids.map(id=>'route:'+id)].map(key=>
+        operatorOfflineStore.readSnapshot(queue.scope,key).catch(()=>null)));
+      if(!active)return;
+      const cached=saved?.value?.loads||[];
+      const cachedRoutes=new Map(ids.map((id,i)=>[id,Array.isArray(routes[i]?.value)?routes[i].value:[]]));
+      setLookup(previous=>!expanded&&previous?.loadIds===loadIds&&previous.state==='current'?
+        previous:{loadIds,cachedRoutes,loads:cached,state:expanded?'checking':'cached'});
+      if(!expanded)return;
+      try{
+        if(navigator.onLine===false)throw Error('Offline');
+        const loads=await checkStepLoads(client.networkClient||client,queue.scope,ids);
+        if(active)setLookup({loadIds,cachedRoutes,loads,state:'current'});
+      }catch{
+        if(active)setLookup({loadIds,cachedRoutes,loads:cached,state:'offline'});
+      }
+    }
+    void read();
+    return()=>{active=false;};
+  },[loadIds,expanded,revision,queue,client,status.error]);
+
   async function check(){
     if(checkLock.current)return;
-    checkLock.current=true;setChecking(true);setChecked(null);
+    checkLock.current=true;setChecking(true);setChecked('');
     try{
-      const next=await queue.checkUpdates();
-      const remaining=next.entries.find(row=>row.requestId===issue?.requestId&&row.state!=='confirmed');
-      setChecked({id:remaining?.requestId||issue?.requestId||null,message:remaining?
-        'Still needs review. Your original is safe on this phone. Open the delivery to review it.':
-        next.error||'Updates checked.'});
-    }catch{setChecked({id:issue?.requestId||null,message:'Could not check updates. Try again when connected.'});}
+      const next=await queue.checkUpdates({verifyOnly:true});
+      const count=scopedSteps(next.entries,queue.scope).filter(row=>['review','blocked'].includes(row.state)).length;
+      setChecked(next.error||(navigator.onLine===false?'Reconnect to check for updates.':
+        count===1?'One saved step still needs attention.':count?count+' saved steps still need attention.':'No steps need attention.'));
+      setRevision(value=>value+1);
+    }catch{setChecked('Could not check updates. Try again when connected.');}
     finally{checkLock.current=false;setChecking(false);}
   }
+
   if(!pending.length&&!status.error)return null;
-  return <div role="status" aria-label="Saved steps" data-workflow-pending={pending.length||undefined}
-    style={{fontSize:14,lineHeight:1.45,margin:'4px 0 12px',color:issue||status.error?'#ffd17d':'#a9c4b9'}}>
-    {issue?<><strong>Saved steps need attention.</strong> {issue.lastError}</>:
-      status.error?<><strong>Your saved steps are on this phone.</strong> {status.error}</>:
-      status.busy?'Saved · updating…':'Saved on this phone · updates send automatically'}
-    {(issue||status.error)&&<button type="button" disabled={checking} onClick={check} style={{marginLeft:8}}>{checking?'Checking…':'Check updates'}</button>}
-    {checked&&checked.id===(issue?.requestId||null)&&<div role="status">{checked.message}</div>}
+  if(!issues.length&&!status.error)return <div role="status" aria-label="Saved steps" data-workflow-pending={pending.length}
+    style={{fontSize:14,lineHeight:1.45,margin:'4px 0 12px',color:'#a9c4b9'}}>
+    {status.busy?'Saved · updating…':'Saved on this phone · updates send automatically'}
   </div>;
+  const source=lookup?.loadIds===loadIds?lookup:null;
+  const details=issues.map(row=>savedStepIssue(row,queue.scope,entries,source?.loads||[],source?.cachedRoutes));
+  return <aside aria-label="Saved steps" className={styles.panel} data-workflow-pending={pending.length||undefined}>
+    <button type="button" className={styles.summary} aria-expanded={expanded} aria-controls={detailsId}
+      onClick={()=>{setChecked('');setExpanded(!expanded);}}>
+      <span><strong>Saved steps need attention{issues.length?' · '+issues.length:''}</strong>
+        <span>{driver||'Your driver account'} · This phone</span>
+        {details.length>0&&<span>{details[0].label} · {details[0].task}</span>}</span>
+      <span>{expanded?'Hide':'Details'} <span aria-hidden="true">{expanded?'⌃':'⌄'}</span></span>
+    </button>
+    <div id={detailsId} hidden={!expanded}>
+      <p>These are driver updates from this phone. They do not change settlement payments.</p>
+      {status.error&&<p role="alert">{status.error} Reconnect and check updates from this account.</p>}
+      {source?.state==='offline'&&<p role="status">Current load status unavailable. Showing information saved on this phone.</p>}
+      {details.map((info,index)=>{
+        const row=issues[index];
+        return <section key={row.requestId} className={styles.step} aria-label={info.label+' · '+info.task}>
+          <strong>{info.label}{source?.state==='current'&&info.status?' · '+info.status:''}</strong>
+          <div>{info.task}</div>
+          {info.time&&<time dateTime={row.occurredAt}>Saved here · {info.time}</time>}
+          <p>{info.reason}</p>
+          {info.progress&&<p>{info.progress}</p>}
+          <p>{info.next}</p>
+          {info.waiting>0&&<p>{info.waiting===1?'Another saved step is waiting for this one.':info.waiting+' saved steps are waiting for this one.'}</p>}
+          {source?.state==='current'&&!info.canOpen&&<p>This load is unavailable in your workspace. Verify the load number with dispatch.</p>}
+          {info.canOpen&&onOpenLoad&&<button type="button" onClick={()=>{setExpanded(false);onOpenLoad(row);}}>Open {info.label}</button>}
+        </section>;
+      })}
+      <div className={styles.actions}>
+        <button type="button" onClick={check} disabled={checking||source?.state==='checking'}>
+          {checking||source?.state==='checking'?'Checking…':'Check updates'}
+        </button>
+        <span role="status">{checked}</span>
+      </div>
+    </div>
+  </aside>;
 }
 
 export default function OperatorLocalWorkspace(props){
@@ -84,6 +156,7 @@ export default function OperatorLocalWorkspace(props){
     };
   },[runtime,scope,network]);
   return <PortalSession.Provider value={runtime.client}>
-    <Step3Workspace {...props} saveStatus={runtime.queue?<WorkflowSaveStatus queue={runtime.queue}/>:null}/>
+    <Step3Workspace {...props} saveStatus={runtime.queue?openLoad=><WorkflowSaveStatus
+      key={'saved-steps:'+scope.userId+':'+scope.operatorId} queue={runtime.queue} driver={props.operator.driver_name||props.operator.company_name} onOpenLoad={openLoad}/>:null}/>
   </PortalSession.Provider>;
 }

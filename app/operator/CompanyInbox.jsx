@@ -1,4 +1,5 @@
 'use client';
+import CompanyIssueHelp from './CompanyIssueHelp.jsx';
 import CompanyRateImport from './CompanyRateImport.jsx';
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
@@ -72,7 +73,7 @@ function Issue({item,open}){
     <span className={s.symbol}><Icon name={icon}/></span>
     <span className={s.lines}><span className={s.headline}><b>{item.title}</b><span>{item.loadNumber?'#'+item.loadNumber:item.driverName}</span></span>
       <span className={s.description}>{[item.loadNumber&&item.driverName,item.detail].filter(Boolean).join(' · ')}</span>
-      {item.action&&<span className={s.issueAction}>{item.owner} · {item.action}</span>}
+      {item.action&&<span className={s.issueAction}>{[item.owner,item.action].filter(Boolean).join(' · ')}</span>}
       {item.lastConfirmedAt&&<small>Last confirmed · {appointment(item.lastConfirmedAt,item.zone)}</small>}
     </span><Icon name="arrow" size={15}/>
   </button>;
@@ -172,6 +173,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
   function back(){setTarget(null);setRetry(n=>n+1);}
   if(['invoice','settlement'].includes(target?.focus))return <section className={s.review}>
     <button type="button" ref={anchor} className={s.back} onClick={back}>‹ Inbox</button>
+    <CompanyIssueHelp item={target.attention}/>
     {target.focus==='settlement'?renderSettlement(target):renderInvoice(target.loadId,target.operatorId||snapshot.value?.value.loads.find(l=>l.id===target.loadId)?.operator_id)}
   </section>;
   if(emailsOpen)return <section className={s.review} aria-label="Company Emails">
@@ -199,11 +201,11 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     return drivers.find(d=>d.operatorId===i.operatorId)?.loads.some(l=>l.id===i.loadId&&matchLoad(l,q));
   });
   function openItem(item){
-    if(item.kind==='settlement')return open(item.id,{...item,focus:'settlement'});
+    if(item.kind==='settlement')return open(item.id,{...item,focus:'settlement',attention:item});
     const focus=item.stopKey?'stop':item.target==='invoice'?'invoice':item.kind==='review-pod'?'documents':'load';
     const draft=snapshot.value.value.drafts.find(d=>d.load_id===item.loadId);
     open(item.id,{operatorId:item.operatorId,loadId:item.loadId,stopKey:item.stopKey,focus,
-      issue:item.kind,onCoverage:item.kind==='missing-pod'&&draft?.status==='pending_review'?
+      issue:item.kind,attention:item,onCoverage:item.kind==='missing-pod'&&draft?.status==='pending_review'?
         ()=>setTarget({operatorId:item.operatorId,loadId:item.loadId,focus:'invoice'}):null});
   }
   return <section className={s.inbox} aria-label="Company inbox" ref={anchor}>
