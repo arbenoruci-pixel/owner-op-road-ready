@@ -58,19 +58,22 @@ export async function handleBrokerWatch(req,deps){
         catch(e){error=/^[a-z0-9_]{1,60}$/.test(e.message)?e.message:'rate_mail_unavailable';}
         if(await call('rr_rate_mail_record_files',{p_lease:lease,p_message_id:item.messageId,p_files:files,p_error:error})!==true)throw Error('rate_intake_record');
       }
-      // Current verified broker messages are processed even when MyLoad is closed.
-      // Failed analysis must not advance the mailbox cursor or hide a pending task.
-      await analyzeBrokerWatch({call,lease,matches,adapter,request:deps.request,portal});
-      try{await revisitBrokerWatch({call,lease,request:deps.request,portal});}catch{/* Evidence already preserved; review remains available. */}
-      // Owner opt-in is enforced in the database. This sends only to the assigned driver.
-      try{await dispatchDriverRequirements({call,lease,request:deps.request});}catch{/* Mail failures stay isolated from the mailbox cursor. */}
-      // Proactive notices reuse the same verified owner mailbox lease. No paid inference.
-      try{await dispatchProactiveOperations({call,lease,request:deps.request});}catch{/* Keep original evidence and durable mail state; never retry an uncertain send. */}
-      // The separate office-only opt-in is enforced by the durable claim RPC.
-      try{await dispatchOpsOffice({call,lease,request:deps.request});}catch{/* Do not block broker evidence or retry an uncertain send. */}
-      // Reuse the verified mailbox lease after driver-critical work. The factor
-      // cursor is separate; errors never discard current broker evidence.
-      await runIntakeLearning({call,lease,adapter,intake});
+      try {
+        // Current verified broker messages are processed even when MyLoad is closed.
+        // Failed analysis must not advance the mailbox cursor or hide a pending task.
+        await analyzeBrokerWatch({call,lease,matches,adapter,request:deps.request,portal});
+        try{await revisitBrokerWatch({call,lease,request:deps.request,portal});}catch{/* Evidence already preserved; review remains available. */}
+        // Owner opt-in is enforced in the database. This sends only to the assigned driver.
+        try{await dispatchDriverRequirements({call,lease,request:deps.request});}catch{/* Mail failures stay isolated from the mailbox cursor. */}
+        // Proactive notices reuse the same verified owner mailbox lease. No paid inference.
+        try{await dispatchProactiveOperations({call,lease,request:deps.request});}catch{/* Keep original evidence and durable mail state; never retry an uncertain send. */}
+        // The separate office-only opt-in is enforced by the durable claim RPC.
+        try{await dispatchOpsOffice({call,lease,request:deps.request});}catch{/* Do not block broker evidence or retry an uncertain send. */}
+      } finally {
+        // Independent mailbox cursor. Even an unavailable broker analysis
+        // service must not interrupt deterministic FirstLine checks.
+        await runIntakeLearning({call,lease,adapter,intake});
+      }
       // Future-only owner consent and exact reviewed billing evidence are
       // rechecked by the queue. Unknown submissions are never repeated.
       try{await runAutomaticInvoices({call,lease,request:deps.request});}catch{/* Invoice holds remain visible without blocking broker evidence. */}
