@@ -5,6 +5,13 @@ const earnings=new Set(['FREIGHT','FSC','DETENTION','LAYOVER','TONU']);
 const charges=new Set(['FUEL','INSURANCE','ELD','OTHER','ADVANCE']);
 const extras=new Set(['eld','other','advance','credit','drug_test']);
 const references=value=>String(value??'').trim().toLowerCase().replace(/\s+/g,' ');
+const usd=new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'});
+// A personal purchase is saved at its actual value, with no effect on pay.
+// The same wording is used in the details, original receipt and draft PDF.
+export function driverFuelNote(cents,description=''){
+  const value=usd.format(cents/100);
+  return [description,description.includes(value)?'':value,'$0 deducted'].filter(Boolean).join(' · ');
+}
 const validDay=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&
   Number.isFinite(Date.parse(value))&&moveDay(value,0)===value;
 function amount(value){
@@ -13,6 +20,11 @@ function amount(value){
     if(Math.abs(cents)<=100000000000)return cents;
   }catch{}
   return null;
+}
+export function driverFuelAmount(entry){
+  if(entry?.entry_type!=='FUEL'||entry.paid_by!=='operator'||!['DRAFT','POSTED'].includes(entry.status))return null;
+  const cents=amount(entry.amount_cents);
+  return cents>0&&amount(entry.driver_effect_cents)===0?cents:null;
 }
 function driverShare(cents,bps){
   // Match the existing ledger. It rounds the driver's share on each item.
@@ -40,7 +52,7 @@ export function freightWeek(raw,edits={}){
   const receipts=new Map(),seenFiles=new Set(),usedReceipts=new Set();
   const ledger=[],revenue=new Map(),ids=new Set(),held=new Set();
   let grossCents=0,feeCents=0,fuelCents=0,driverFuelCents=0,fuelRefundCents=0,fuelCount=0,creditsCents=0,extrasCents=0;
-  let drafts=0;
+  let drafts=0,driverFuelCount=0;
   if(raw.eligible===false)blocks.add('Open the original statement for this driver.');
   if(raw.status!=='draft')blocks.add('Use the existing statement for this closed week.');
   if(raw.saved_hash&&raw.source_hash!==raw.saved_hash)warnings.add('Sources changed since the last save. Review this estimate.');
@@ -71,7 +83,7 @@ export function freightWeek(raw,edits={}){
     }
     const value=amount(e.amount_cents),effect=amount(e.driver_effect_cents);
     if(value===null||effect===null){blocks.add('Check the amount on each ledger entry.');continue;}
-    if(e.status==='DRAFT')drafts++;
+    if(e.status==='DRAFT'&&!driverFuelAmount(e))drafts++;
     if(earnings.has(type)||type==='LUMPER_REIMBURSEMENT'){
       if(!e.load_id){blocks.add('Match all earnings to a load.');continue;}
       const list=revenue.get(e.load_id)||[];
@@ -149,10 +161,16 @@ export function freightWeek(raw,edits={}){
   if([...revenue.keys()].some(id=>!included.has(id)))blocks.add('Review earnings outside the confirmed delivery list.');
 
   const recurring=new Map(),fuelRefs=new Set(),purchases=new Set();
+  // A contradicting carrier entry must not reduce the displayed check while
+  // the office reconciles a duplicate, regardless of ledger order.
+  const personal=ledger.filter(e=>e.entry_type==='FUEL'&&e.paid_by==='operator');
+  const personalIds=new Set(personal.map(e=>e.source_wallet_document_id).filter(Boolean));
+  const personalRefs=new Set(personal.map(e=>e.ref).filter(Boolean));
   for(const e of ledger){
     const type=e.entry_type,id=e.source_wallet_document_id,receipt=receipts.get(id);
     const operator=e.paid_by==='operator';
     if(charges.has(type)&&!['carrier','operator'].includes(e.paid_by)||
+      type==='FUEL'&&operator&&e.value<=0||
       e.effect!==(operator&&charges.has(type)?0:e.value)){
       blocks.add('Verify the payer and amount on each adjustment.');continue;
     }
@@ -165,7 +183,8 @@ export function freightWeek(raw,edits={}){
         blocks.add('Check the purchase week of each fuel receipt.');continue;
       }
       if(!refund){
-        if(purchases.has(id)||e.ref&&fuelRefs.has(e.ref)){
+        if(purchases.has(id)||e.ref&&fuelRefs.has(e.ref)||
+           !operator&&(personalIds.has(id)||personalRefs.has(e.ref))){
           blocks.add('Review duplicate fuel charges.');continue;
         }
         if(!receipt){blocks.add('Match every fuel charge to a receipt.');continue;}
@@ -175,8 +194,9 @@ export function freightWeek(raw,edits={}){
       }
       if(receipt)usedReceipts.add(id);
       if(operator&&type==='FUEL'){
+        driverFuelCount++;
         driverFuelCents+=e.value;
-        add('fuel',day,'Fuel · driver paid',detail,0);
+        add('fuel',day,'Fuel · driver paid',driverFuelNote(e.value,detail),0);
       }else if(refund){
         fuelRefundCents+=e.effect;creditsCents+=e.effect;
         add('credit',day,'Fuel refund',detail,e.effect);
@@ -198,7 +218,7 @@ export function freightWeek(raw,edits={}){
     }
   }
   if(receipts.size>usedReceipts.size)blocks.add('Match all fuel receipts to this week’s charges.');
-  if(reviews.get('fuel')==='deferred'||reviews.get('fuel')==='none'&&fuelCount)blocks.add('Review deferred or conflicting fuel charges.');
+  if(reviews.get('fuel')==='deferred'||reviews.get('fuel')==='none'&&fuelCount>driverFuelCount)blocks.add('Review deferred or conflicting fuel charges.');
   if(!fuelCount&&!reviews.has('fuel'))warnings.add('Confirm that there were no fuel purchases this week.');
   const schedules=sources('schedules');
   function weekly(kind,label,edit){
@@ -244,6 +264,6 @@ export function freightWeek(raw,edits={}){
   if(netCents<0)warnings.add('Negative balance. No check is due.');
   return {weekStart,weekEnd,statementDate,driverName:raw.driver_name,payee:raw.company_name||raw.driver_name,
     status:'Draft',reference:'W-'+weekStart.replaceAll('-','')+'-'+raw.operator_id.slice(-8).toUpperCase(),
-    lines,grossCents,feeCents,fuelCents,driverFuelCents,fuelRefundCents,creditsCents,insuranceCents,eldCents,
+    lines,grossCents,feeCents,fuelCents,driverFuelCount,driverFuelCents,fuelRefundCents,creditsCents,insuranceCents,eldCents,
     netCents,extrasCents,loadCount:included.size,fuelCount,warnings:[...warnings],blockers:[...blocks]};
 }

@@ -1,5 +1,7 @@
 // Read-only presentation of the exact audited freightWeek numbers.
 // This module never changes settlement status, loads, dates or expense entries.
+import {driverFuelNote} from './freightWeek.js';
+
 const dollarsAreCents=value=>Number.isSafeInteger(value)&&value>=0;
 export function settlementOverview(m,extras=[]){
   if(!m||!Array.isArray(m.lines)||!Array.isArray(extras))throw Error('Missing settlement calculation');
@@ -20,10 +22,16 @@ export function settlementOverview(m,extras=[]){
   const percentages=[...new Set(fees.map(x=>/^Carrier fee · (\d+(?:\.\d+)?%)$/.exec(x.label)?.[1]).filter(Boolean))];
   const percentage=fees.length>0&&percentages.length===1&&fees.every(x=>x.label.includes('· '+percentages[0]))?percentages[0]:null;
   const carried=m.lines.filter(x=>x.kind==='fuel'&&/carried forward/i.test(x.label)).length;
+  const personal=m.driverFuelCount??0,carrier=m.fuelCount-personal;
+  if(!dollarsAreCents(personal)||carrier<0||personal&&(!dollarsAreCents(m.driverFuelCents)||!m.driverFuelCents))
+    throw Error('Review settlement fuel receipts');
+  const receipts=count=>count+(count===1?' receipt':' receipts');
   const rows=[
     {id:'gross',label:'Completed loads',note:m.loadCount+' delivered',cents:m.grossCents},
     {id:'fee',label:percentage?'Narta fee ('+percentage+')':'Narta carrier fee',note:'Carrier commission',cents:-m.feeCents},
-    {id:'fuel',label:'Fuel',note:m.fuelCount+' receipts'+(carried?' · '+carried+' carried forward':''),cents:-m.fuelCents},
+    ...(!personal||carrier?[{id:'fuel',label:personal?'Fuel · company paid':'Fuel',
+      note:receipts(carrier)+(carried?' · '+carried+' carried forward':''),cents:m.fuelCents?-m.fuelCents:0}]:[]),
+    ...(personal?[{id:'driverFuel',label:'Fuel · driver paid',note:driverFuelNote(m.driverFuelCents,receipts(personal)),cents:0}]:[]),
     {id:'insurance',label:'Insurance',note:'Weekly',cents:-m.insuranceCents},
     {id:'eld',label:'ELD',note:monthlyEld?'Monthly provider invoice':m.eldCents?'Existing scheduled charge':'Monthly · only when billed',cents:m.eldCents+monthlyEld===0?0:-(m.eldCents+monthlyEld)},
     ...(other?[{id:'other',label:'Other deductions',note:'One-time charges',cents:-other}]:[]),

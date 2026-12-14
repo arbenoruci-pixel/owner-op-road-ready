@@ -111,6 +111,12 @@ async function run(browser,width,mode){
         const {p_operator_id,p_week}=req.postDataJSON();
         assert.equal(p_operator_id,driver.id);
         const raw=snapshot(p_week,p_week===week?status:'draft');
+        if(skipReview&&p_week===week){
+          raw.receipts.push({id:id(52),is_ready:true,is_current:true,issued_on:'2026-11-22',deferred_to:week});
+          raw.ledger.push({id:id(62),settlement_id:id(41),entry_type:'FUEL',status:'DRAFT',paid_by:'operator',
+            amount_cents:12540,driver_effect_cents:0,source_wallet_document_id:id(52),source_reference:'mudflap:fixture-02',
+            purchased_on:'2026-11-22',description:'Personal diesel receipt'});
+        }
         if(p_week===week&&paid&&!legacy)Object.assign(raw,{status:'paid',recorded_payment:paid});
         if(p_week<lastWeek)raw.blockers=['Fuel on hold'];
         return reply(raw);
@@ -304,6 +310,13 @@ async function run(browser,width,mode){
           await button('Last week').tap();
         }
         if(!skipReview)await checkDocuments();
+        if(skipReview){
+          const summary=panel.getByRole('region',{name:'How the weekly check is calculated'});
+          await summary.getByText('Fuel · driver paid',{exact:true}).waitFor();
+          assert.ok((await summary.innerText()).includes('1 receipt · $125.40 · $0 deducted'));
+          assert.ok((await summary.innerText()).includes('Fuel · company paid'));
+          assert.ok((await summary.innerText()).includes(amount));
+        }
         await prepare();
         await dialog.getByRole('button',{name:'Cancel'}).tap();
         await dialog.waitFor({state:'hidden'});

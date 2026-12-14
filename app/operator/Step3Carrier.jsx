@@ -107,7 +107,13 @@ function IntakeAssignment({item,operators,loads,settlements,done}){
        <label>Load number (new load)<input name="loadNumber" maxLength={120}/></label><Accessorials/></>}
      {expense&&<><SettlementSelect key={kind+operatorId} settlements={drafts} disabled={!operatorId}/>
        <label>Exact amount USD<input name="amount" inputMode="decimal" required/></label>
-       <label>Paid by<select name="paidBy"><option value="carrier">Carrier</option><option value="operator">Operator</option></select></label>
+       {kind==='fuel'?<label>Who paid for fuel?
+         <select key={'fuel-'+operatorId} name="paidBy" required defaultValue="">
+           <option value="" disabled>Choose who paid</option>
+           <option value="carrier">Company paid · deduct from driver pay</option>
+           <option value="operator">Driver paid · $0 deducted</option>
+         </select>
+       </label>:<label>Paid by<select name="paidBy"><option value="carrier">Carrier</option><option value="operator">Operator</option></select></label>}
        <label>Provider transaction reference<input name="transactionRef" required placeholder={kind==='fuel'?'mudflap:transaction-id':'expense:transaction-id'}/></label></>}
      {reasonField}
    </Submit>

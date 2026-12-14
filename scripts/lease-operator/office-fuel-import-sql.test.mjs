@@ -66,6 +66,8 @@ try {
     alter table public.rr_lease_adjustments add column intake_status text not null default 'POSTED' check(intake_status in ('DRAFT','POSTED'));
     create table rr_lease_private.freight_week_deliveries(operator_id uuid,week_start date,revision integer,status text,primary key(operator_id,week_start,revision));
     create table rr_lease_private.freight_fuel_deferrals(receipt_id uuid primary key, operator_id uuid, purchased_on date, week_start date);
+    create table public.rr_lease_freight_payments(operator_id uuid,week_start date,primary key(operator_id,week_start));
+    create table public.rr_lease_settlement_snapshots(settlement_id uuid primary key,operator_id uuid);
 
   `);
   await query('insert into auth.users values($1,$2,now())', [owner, office]);
@@ -78,6 +80,7 @@ try {
   await exec(await read('20261211021200_office_fuel_authorization'));
   await exec(await read('20261211021230_office_fuel_finance'));
   await exec(await read('20261211021300_office_fuel_import'));
+  await exec(await read('20261214141031_driver_paid_fuel'));
   await exec('select rr_lease_private.wake_office_fuel()');
   assert.equal(await value('count(*)::int from test.wakes'), 0, 'absent fuel consent cannot wake worker');
   assert.equal(await value('public.rr_office_fuel_read_grant($1)',[randomUUID()]),null);
@@ -146,12 +149,35 @@ try {
   assert.equal((await record(b)).finance,'existing');
   assert.equal(await value('count(*)::int from public.rr_lease_owner_expenses where amount_cents=19785'),1);
   assert.equal(await value("count(*)::int from public.rr_lease_adjustments where intake_status='DRAFT' and amount_cents=-19785"),1);
+
+  // An unfamiliar card stays uncharged. Once the owner verifies the method,
+  // retries link the same original and count the driver's payment only once.
+  const personal={...known('200000000007','Shkumbin Hasangjekaj','0806'),paymentMethod:{brand:'VISA',last4:'0098'}};
+  const first=await record(personal);
+  assert.equal(first.status,'filed');
+  assert.equal(first.finance,'review');
+  assert.equal(await value("count(*)::int from public.rr_lease_adjustments where wallet_document_id=$1",[first.document_id]),0);
+  await query(`insert into rr_lease_private.office_fuel_payers
+    (carrier_user_id,operator_id,brand,last4,valid_from,evidence_document_id,paid_by)
+    values($1,$2,'VISA','0098','2025-11-04',$3,'operator')`,[owner,leasedWorkspace,first.document_id]);
+  for(const finance of ['booked','existing']){
+    const replay=await record(personal);
+    assert.deepEqual(replay,{status:'duplicate',document_id:first.document_id,finance});
+  }
+  assert.deepEqual((await query(`select paid_by,amount_cents,settlement_effect_cents,intake_status from public.rr_lease_adjustments
+    where operator_id=$1 and wallet_document_id=$2 and evidence_reference=$3`,[leasedWorkspace,first.document_id,personal.reference])).rows,
+    [{paid_by:'operator',amount_cents:19785,settlement_effect_cents:0,intake_status:'DRAFT'}]);
+  assert.equal(await value('sum(settlement_effect_cents)::int from public.rr_lease_adjustments'),-19785,'only carrier-paid fuel reduces the check');
+  assert.equal(await value("retry_after is null from rr_lease_private.office_fuel_items where source_ref=$1",[personal.sourceRef]),true);
+  assert.equal(await value(`count(*)::int from rr_lease_private.intake_review where source_ref=$1 and attachment_ref='native-fuel-finance'
+    and resolved_at is not null and wallet_document_id=$2`,[personal.sourceRef,first.document_id]),1);
   await query("insert into rr_lease_private.freight_week_deliveries(operator_id,week_start,revision,status) values($1,'2025-11-03',1,'accepted')",[leasedWorkspace]);
+  assert.equal((await record(personal)).finance,'existing','replays preserve an existing entry on a shared statement');
   const frozen=await record(known('200000000006','Shkumbin Hasangjekaj','0806'));
   assert.equal(frozen.status,'filed');
   assert.equal(frozen.finance,'review','a shared statement cannot change');
-  assert.equal(await value('count(*)::int from public.rr_lease_adjustments'),1);
-  assert.equal(await readyCount(),5);
+  assert.equal(await value('count(*)::int from public.rr_lease_adjustments'),2);
+  assert.equal(await readyCount(),6);
   await value('public.rr_office_fuel_finish($1,true)',[job.lease_id]);
   await exec("update rr_lease_private.operator_mail_sender set subject_id='changed-subject'");
   assert.equal(await value('rr_lease_private.office_fuel_carrier()'),null,'identity change disables authorization');

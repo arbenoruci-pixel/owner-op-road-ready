@@ -4,6 +4,7 @@ import {usePortalClient} from './PortalSession.jsx';
 import {docFields,OriginalLink,ReadState,rpc,useRead} from './Step3Workspace.jsx';
 import {allRows,usd} from './portalData.js';
 import {formatDay} from './financials.js';
+import {driverFuelAmount,driverFuelNote} from './freightWeek.js';
 import s from './freightWeek.module.css';
 
 const reviewKey=(kind,id)=>kind+':'+id;
@@ -101,12 +102,15 @@ function DocumentList({raw,loads,receipts}){
         <small>Optional. You can mark the week paid without reviewing documents.</small>
       </div>
       {receipts.map(receipt=>{
-        const entry=(raw.ledger||[]).find(e=>(!e.operator_id||e.operator_id===operatorId)&&raw.settlement_id&&e.settlement_id===raw.settlement_id&&
+        const matching=(raw.ledger||[]).filter(e=>(!e.operator_id||e.operator_id===operatorId)&&raw.settlement_id&&e.settlement_id===raw.settlement_id&&
           e.status!=='VOID'&&e.entry_type==='FUEL'&&e.source_wallet_document_id===receipt.id);
+        const entry=matching.length===1?matching[0]:null;
+        const personal=driverFuelAmount(entry);
         const title=receipt.title||entry?.description||receipt.file_name||'Fuel receipt';
         return <div key={receipt.id} className={s.row}><div>
           <b>{title}</b>
-          <small>{formatDay(receipt.issued_on)}{entry?.amount_cents!=null&&' · '+usd(Math.abs(Number(entry.amount_cents)))}</small>
+          <small>{formatDay(receipt.issued_on)}{personal?' · '+driverFuelNote(personal,'Driver paid'):
+            entry?.paid_by==='carrier'&&entry.amount_cents!=null?' · '+usd(Math.abs(Number(entry.amount_cents))):' · Check fuel payment'}</small>
           {receipt.is_ready?<ReviewableFile review={review} kind="fuel" id={receipt.id} name={title}>
             <OriginalLink wallet id={receipt.id} operatorId={operatorId} label="Open fuel receipt"/>
           </ReviewableFile>:

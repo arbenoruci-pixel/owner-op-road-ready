@@ -70,6 +70,18 @@ test('single driver receives the exact wallet PDF, saved to Narta Sent Items',as
   const pdf=await PDFDocument.load(Buffer.from(file.contentBytes,'base64'));
   assert.equal(pdf.getPageCount(),1);assert.match(pdf.getTitle(),/Test Fleet/);
 });
+test('a carried personal receipt reaches the statement without changing the exact driver check',async()=>{
+  const day='2026-11-29',settlement=id(81);
+  const patch={settlement_id:settlement,receipts:[{id:id(82),issued_on:day,deferred_to:input.week,is_ready:true,is_current:true}],
+    ledger:[{id:id(83),settlement_id:settlement,entry_type:'FUEL',paid_by:'operator',status:'DRAFT',
+      amount_cents:12540,driver_effect_cents:0,source_wallet_document_id:id(82),purchased_on:day}]};
+  const f=fixture({patch});
+  assert.equal(await f.run(),'accepted');
+  assert.equal(f.docs.length,1);
+  const altered=fixture({patch});
+  assert.equal(await altered.run({...input,netCents:input.netCents-12540}),'stale');
+  assert.equal(altered.messages.length,0);
+});
 test('reject altered identity, recipient, week, net, arbitrary files and unsaved or stale data',async()=>{
   const f=fixture();
   for(const patch of [{pdf:'fake'},{email:'x@example.com,y@example.test'},{week:'2026-12-01'},{revision:0},{netCents:'9200'}])
