@@ -212,6 +212,15 @@ try{
         (select case when title='Fuel 6' then -48386 else -40000 end cost) c where operator_id='${leased}';
   `);
   await run(await read('20261214042945_company_freight_payments'));
+  await run(await read('20261214045111_company_freight_document_reviews'));
+  const reviewSignature='public.rr_company_freight_document_reviews(uuid,date,text,uuid,boolean)';
+  for(const role of ['anon','service_role']){
+    assert.equal(await value(`select has_function_privilege('${role}','${reviewSignature}','execute')`),false);
+  }
+  assert.equal(await value("select has_table_privilege('authenticated','rr_lease_private.freight_document_reviews','select')"),false);
+  const checklist=(date,...change)=>value(change.length
+    ?'select public.rr_company_freight_document_reviews($1,$2,$3,$4,$5)'
+    :'select public.rr_company_freight_document_reviews($1,$2)',[leased,date,...change]);
   const signature='public.rr_company_record_freight_payment(uuid,date,integer,text,bigint,boolean)';
   assert.equal(await value(`select has_function_privilege('anon','${signature}','execute')`),false);
   await as(owner);
@@ -229,8 +238,23 @@ try{
   for(const uid of [driver,other]){
     await as(uid);
     await assert.rejects(mark(past),{code:'42501'});
+    await assert.rejects(checklist(closed),{code:'42501'});
+    await assert.rejects(checklist(closed,'pod',pod,true),{code:'42501'});
   }
   await as(owner);
+  const fuel=past.receipts[0].id;
+  const fuelCheck={kind:'fuel',document_id:fuel},podCheck={kind:'pod',document_id:pod};
+  assert.deepEqual(await checklist(closed),[]);
+  for(const change of [['fuel',pod,true],['invoice',pod,true],['pod',null,true],['pod',pod,null],
+    ['fuel',receipt,true],['pod',doc,true],['pod',randomUUID(),false]]){
+    await assert.rejects(checklist(closed,...change),{code:'22023'});
+  }
+  await assert.rejects(checklist(issued,'fuel',fuel,true),{code:'22023'});
+  await assert.rejects(checklist(issued,'pod',pod,true),{code:'22023'});
+  for(let i=0;i<2;i++)assert.deepEqual(await checklist(closed,'fuel',fuel,true),[fuelCheck]);
+  assert.deepEqual(await checklist(closed,'pod',pod,true),[fuelCheck,podCheck]);
+  for(let i=0;i<2;i++)assert.deepEqual(await checklist(closed,'pod',pod,false),[fuelCheck]);
+  assert.deepEqual(await fetchWeek(closed,leased),past,'checks leave the draft and source hash unchanged');
   const open=await fetchWeek(current,leased);
   assert.ok(freightWeek(open).netCents>0);
   await assert.rejects(mark(open,{cents:freightWeek(open).netCents}));
@@ -245,6 +269,9 @@ try{
   const paidWeek=await fetchWeek(closed,leased);
   assert.equal(paidWeek.status,'paid');
   assert.equal(paidWeek.recorded_payment.payment_amount_cents,670328);
+  assert.deepEqual(await checklist(closed),[fuelCheck],'payment cannot check additional documents');
+  assert.deepEqual(await checklist(closed,'pod',pod,true),[fuelCheck,podCheck]);
+  assert.deepEqual(await fetchWeek(closed,leased),paidWeek,'checklist does not edit paid evidence');
   assert.equal(await value("select ($1::timestamptz at time zone 'America/Chicago')::date::text",[recorded.paid_at]),today);
   await assert.rejects(save(past,extras),/locked/);
   await assert.rejects(mark(past,{cents:1}));
@@ -311,4 +338,44 @@ try{
   assert.equal(await value(`select net_cents from public.rr_lease_settlement_snapshots where settlement_id='${draftId}'`),670328);
   assert.equal(await history(),2);
   console.log('Passed owner payment confirmation, draft receipt, history isolation and issued snapshot checks.');
+
+  // A later replacement must not inherit a mark, even when the payment
+  // snapshot predates the replacement. No receipt imported later may enter it.
+  const rate=await value(`select id from public.rr_lease_documents where load_id='${billed}' and kind='ratecon'`);
+  const replacement=randomUUID(),late=randomUUID(),carried=randomUUID();
+  await as(owner);
+  assert.deepEqual(await checklist(closed,'ratecon',rate,true),[fuelCheck,podCheck,{kind:'ratecon',document_id:rate}]);
+  await admin(`
+    update public.rr_lease_documents set is_current=false where id='${rate}';
+    insert into public.rr_lease_documents values ('${replacement}','${billed}','ratecon',true,true,repeat('f',64));
+    update public.rr_lease_wallet_documents set is_current=false where id='${fuel}';
+    insert into public.rr_lease_wallet_documents values
+      ('${late}','${leased}','fuel_receipt','${closed}','Late fuel','Late.pdf',repeat('c',64),true,true);
+  `);
+  assert.deepEqual(await checklist(closed),[podCheck]);
+  for(const [kind,id] of [['ratecon',rate],['fuel',fuel],['fuel',late]]){
+    await assert.rejects(checklist(closed,kind,id,true),{code:'22023'});
+  }
+  assert.deepEqual(await checklist(closed,'ratecon',replacement,true),[podCheck,{kind:'ratecon',document_id:replacement}]);
+  assert.deepEqual(await fetchWeek(closed,leased),paidWeek);
+  // An older paid statement has no office payment receipt and uses the
+  // live week reader. The Sunday fuel was carried into Monday's week.
+  const legacy='2024-11-25';
+  await admin(`
+    insert into public.rr_lease_settlements(id,operator_id,week_start,status,paid_at,payment_reference,payment_amount_cents)
+      values(gen_random_uuid(),'${leased}','${legacy}','paid',now(),'Legacy payment',10000);
+    insert into public.rr_lease_wallet_documents values
+      ('${carried}','${leased}','fuel_receipt','2024-11-24','Sunday fuel','Sun.pdf',repeat('d',64),true,true);
+    insert into rr_lease_private.freight_fuel_deferrals(receipt_id,operator_id,purchased_on,week_start,reason)
+      values('${carried}','${leased}','2024-11-24','${legacy}','Fixture carry');
+  `);
+  const original=await fetchWeek(legacy,leased);
+  assert.equal(original.status,'paid');
+  assert.deepEqual(await checklist(legacy),[]);
+  await assert.rejects(checklist('2024-11-18','fuel',carried,true),{code:'22023'});
+  assert.deepEqual(await checklist(legacy,'fuel',carried,true),[{kind:'fuel',document_id:carried}]);
+  assert.deepEqual(await checklist(legacy,'fuel',carried,false),[]);
+  assert.deepEqual(await fetchWeek(legacy,leased),original);
+  assert.equal(await history(),2);
+  console.log('Passed independent owner document review, deferral, replacement and paid week checks.');
 }finally{await pg.close();}
