@@ -8,6 +8,7 @@ import {money,useRead} from './Step3Workspace.jsx';
 import {appointment} from './portalData.js';
 import {readCompanyToday,companyToday} from './companyToday.js';
 import {companyDecisions} from './companyDecisions.js';
+import {AttentionActions,AttentionHistory,useAttention} from './CompanyAttention.jsx';
 import CompanyInvoiceOverview from './CompanyInvoiceOverview.jsx';
 import CompanyPayOverview,{driverPaySummary,useCompanyPayOverview} from './CompanyPayOverview.jsx';
 import {deliveredGrossCents} from './companyPayOverview.js';
@@ -87,17 +88,20 @@ function Driver({d,load,now,onOpen,expanded,pay,grossDelivered}){
     </span>
   </button>;
 }
-function Issue({item,open}){
+function Issue({item,open,control}){
   const icon=item.kind==='appointment'?'clock':item.kind==='settlement'?'pay':
     ['broker-email','firstline-receipt'].includes(item.kind)?'mail':item.tone==='urgent'?'warning':'file';
-  return <button type="button" className={s.issue} data-testid="today-issue" data-tone={item.tone} onClick={open}>
+  return <div data-return={item.id}>
+    <button type="button" className={s.issue} data-testid="today-issue" data-tone={item.tone} onClick={open}>
     <span className={s.symbol}><Icon name={icon}/></span>
     <span className={s.lines}><span className={s.headline}><b>{item.title}</b><span>{item.loadNumber?'#'+item.loadNumber:item.driverName}</span></span>
-      <span className={s.description}>{[item.loadNumber&&item.driverName,item.detail].filter(Boolean).join(' · ')}</span>
+      <span className={s.description}>{[item.loadNumber&&item.driverName,item.detail,item.receivedAt&&inboxDate(item.receivedAt,Date.now())].filter(Boolean).join(' · ')}</span>
       {item.action&&<span className={s.issueAction}>{[item.owner,item.action].filter(Boolean).join(' · ')}</span>}
       {item.lastConfirmedAt&&<small>Last confirmed · {appointment(item.lastConfirmedAt,item.zone)}</small>}
     </span><Icon name="arrow" size={15}/>
-  </button>;
+    </button>
+    <AttentionActions key={item.memoIds?.[0]} item={item} control={control}/>
+  </div>;
 }
 
 export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelectOperator,refresh,done,embedded,openOffice,renderInvoice,renderSettlement,tools,team}){
@@ -134,6 +138,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
   const today=useMemo(()=>data&&companyToday(data,now),[data,now]);
   const pay=useCompanyPayOverview(client,operators,refresh,now,snapshot.value?.value);
   const decisions=useMemo(()=>companyDecisions(today,viewerId===ownerId?brokerActions:[],now),[today,viewerId,ownerId,brokerActions,now]);
+  const controlState=useAttention({today,decisions,brokerActions,ownerId,viewerId});
   // Re-check outstanding paperwork while this inbox is on screen. Leave
   // driver details and in-progress office reviews alone.
   const watchPaperwork=today?.issues.some(item=>['missing-bol','missing-pod'].includes(item.kind)||item.kind.startsWith('stop-workflow:'));
@@ -224,7 +229,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     return [{d,load:match||d.active,match:hits.length===1?match:null}];
   }).sort((a,b)=>Number(Boolean(b.d.active))-Number(Boolean(a.d.active))||
     (Date.parse(b.load?.updated_at)||0)-(Date.parse(a.load?.updated_at)||0));
-  const issues=decisions.filter(i=>{
+  const issues=controlState.visible.filter(i=>{
     if(!q||matches(q,i.driverName,i.title,i.detail,i.loadNumber,'#'+i.loadNumber))return true;
     return drivers.find(d=>d.operatorId===i.operatorId)?.loads.some(l=>l.id===i.loadId&&matchLoad(l,q));
   });
@@ -250,9 +255,10 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
       </div>
       {waiting?<p role="status" className={s.note}>Checking stops and documents…</p>:snapshot.error?
         <p role="alert" className={s.note}>Couldn’t check the inbox. <button type="button" onClick={done}>Retry</button></p>:
-        !issues.length?<p className={s.note}>{q?'No matching items.':today.warnings.length?'No items found in the available records.':'No open alerts for the loads checked.'}</p>:
-        (expanded?issues:issues.slice(0,2)).map(item=><div key={item.id} data-return={item.id}><Issue item={item} open={()=>openItem(item)}/></div>)}
+        !issues.length?<p className={s.note}>{q?'No matching items.':today.warnings.length?'No items found in the available records.':controlState.history.length?'No other alerts to show.':'No open alerts for the loads checked.'}</p>:
+        (expanded?issues:issues.slice(0,2)).map(item=><Issue key={item.id} item={item} open={()=>openItem(item)} control={controlState}/>)}
       {brokerActions===null&&<p className={s.note}>Broker requests unavailable. Check office email.</p>}
+      <AttentionHistory control={controlState}/>
     </section>;
   const roster=<section className={s.roster} aria-label="My Drivers" aria-busy={waiting}>
       <div className={s.sectionHead}>
@@ -263,16 +269,17 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
         </div>
       </div>
       {rows.map(({d,load,match})=>{
-        const own=overview?[]:decisions.filter(i=>i.operatorId===d.operatorId);
+        const own=overview?[]:controlState.visible.filter(i=>i.operatorId===d.operatorId);
         return <div key={d.operatorId} className={s.driverRow} data-return={d.operatorId}>
           <Driver d={d} load={load} now={now} expanded={!overview} pay={driverPaySummary(pay,d.operatorId)}
             grossDelivered={!overview?deliveredGrossCents(d,data,now):null}
             onOpen={()=>open(d.operatorId,match?{operatorId:d.operatorId,loadId:match.id,focus:'load'}:{operatorId:d.operatorId,focus:'driver'})}/>
-          {own.map(issue=><div key={issue.id} data-return={issue.id}><Issue item={issue} open={()=>openItem(issue)}/></div>)}
+          {own.map(issue=><Issue key={issue.id} item={issue} open={()=>openItem(issue)} control={controlState}/>)}
         </div>;
       })}
       {today&&!rows.length&&<p className={s.note}>{!drivers.length?'No drivers assigned.':'No matching drivers.'}</p>}
       {snapshot.error&&operators.map(o=><button key={o.id} type="button" className={s.fallback} onClick={()=>open(o.id,{operatorId:o.id,focus:'driver'})}>{o.driver_name||o.company_name}<Icon name="arrow"/></button>)}
+      {!overview&&<AttentionHistory control={controlState}/>}
     </section>;
   const invoices=today&&<CompanyInvoiceOverview today={today} data={data} query={query}
     compact={overview} filter={invoiceFilter} onFilter={setInvoiceFilter}
@@ -301,13 +308,15 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     {!overview&&(waiting?<p role="status" className={s.note}>Checking records…</p>:snapshot.error&&
       <p role="alert" className={s.note}>Couldn’t refresh. <button type="button" onClick={done}>Retry</button></p>)}
     {!!today?.warnings.length&&<details className={s.warn}><summary>Some checks are incomplete</summary>{today.warnings.map(w=><p key={w}>{w}</p>)}<button type="button" onClick={done}>Check again</button></details>}
+    {controlState.error&&<p role="alert" className={s.note}>{controlState.error}</p>}
+    {controlState.notice&&(overview||page==='drivers')&&<p role="status" className={s.note}>{controlState.notice}</p>}
     {overview?<div className={control.columns}>
       <div>{attention}{roster}</div>
       {!q&&<div>{invoices}{payments}</div>}
     </div>:page==='drivers'?roster:page==='invoices'?invoices:payments}
     {viewerId===ownerId&&<NartaAIControl client={client} openOpsLoad={a=>open('ops:'+a.loadId,{operatorId:a.operatorId,loadId:a.loadId,stopKey:a.stopKey||undefined,focus:a.stopKey?'stop':'load'})}
       openInvoice={loadId=>open('auto-invoice:'+loadId,{loadId,focus:'invoice',operatorId:data?.loads.find(l=>l.id===loadId)?.operator_id})}>
-      <BrokerWatch client={client} onActions={setBrokerActions} openLoad={a=>open('broker-watch:'+a.loadId,{operatorId:a.operatorId,loadId:a.loadId,focus:'load',issue:'broker-email'})}/>
+      <BrokerWatch client={client} onActions={setBrokerActions} archiveRef={controlState.archiveRef} openLoad={a=>open('broker-watch:'+a.loadId,{operatorId:a.operatorId,loadId:a.loadId,focus:'load',issue:'broker-email'})}/>
     </NartaAIControl>}
     <div className={s.foot}>{today&&<p>Active and recent loads · Updated {inboxDate(snapshot.value.time,now)} CT</p>}
 

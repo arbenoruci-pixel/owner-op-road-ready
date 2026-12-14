@@ -22,9 +22,11 @@ const billing=loads.map((load,i)=>i===2?{load_id:load.id,status:'none',revision:
   load_id:load.id,status:'invoiced',source:'outlook',invoice_number:'INV-'+load.load_number,
   invoiced_at:'2026-12-07T12:00:00Z',firstlineDelivery:i?'pending':'received',canConfirmDelivery:i===1,can_edit:true,revision:1,
 });
-const memo={memoId:id(401),operatorId:driver.id,loadId:loads[2].id,loadNumber:loads[2].load_number,loadStatus:'picked_up',
+const memo={memoId:'a'.repeat(64),messageId:'fixture-message-401',operatorId:driver.id,loadId:loads[2].id,loadNumber:loads[2].load_number,loadStatus:'picked_up',
   category:'temperature',quote:'RC 40°F and BOL 44°F. Please confirm.',sender:'broker@example.test',receivedAt:'2026-12-07T15:30:00Z'};
-const reads=new Set(['rr_lease_open_driver_workspace','rr_company_my_offices','rr_company_pending_admin_invites',
+const tracking={...memo,memoId:'b'.repeat(64),messageId:'fixture-message-402',category:'tracking',
+  quote:'Check tracking before delivery.',receivedAt:'2026-12-07T15:31:00Z'};
+const reads=new Set(['rr_lease_open_driver_workspace','rr_company_my_offices','rr_company_office_operators','rr_company_pending_admin_invites',
   'rr_driver_notices','rr_driver_stop_mail_receipts','rr_driver_open_terminal_loads','rr_driver_detention_stops',
   'rr_lease_step3_pod_status','rr_lease_pod_correction_loads','rr_lease_pod_invoice_drafts','rr_lease_driver_route',
   'rr_company_billing_status','rr_company_health_status','rr_company_ai_control_status','rr_company_broker_watch_status',
@@ -33,21 +35,30 @@ const reads=new Set(['rr_lease_open_driver_workspace','rr_company_my_offices','r
 
 async function scenario(browser,width){
   const writes=[];
+  let archived=false,expectedArchive=null,withTracking=false;
   const fixture=await visit(browser,{width,height:844},{profile:'carrier',
     beforeNavigate:({page})=>page.clock.setFixedTime(new Date('2026-12-07T16:00:00Z')),
     intercept:async({url,req,route,stops})=>{
       if(req.method()==='OPTIONS')return false;
       const name=url.pathname.split('/').at(-1),q=url.searchParams;
       const reply=async json=>{await route.fulfill({json});return true;};
+      if(expectedArchive!==null&&req.method()==='POST'&&url.hostname.endsWith('.supabase.co')&&
+        url.pathname==='/rest/v1/rpc/rr_company_broker_memo_archive'){
+        const {memoId,loadId,messageId}=memo;
+        assert.deepEqual(req.postDataJSON(),{p_items:[{memoId,loadId,messageId}],p_archived:expectedArchive});
+        archived=expectedArchive;
+        expectedArchive=null;
+        return reply(true);
+      }
       if(!['GET','HEAD'].includes(req.method())&&!(req.method()==='POST'&&url.pathname.startsWith('/rest/v1/rpc/')&&reads.has(name))){
         writes.push(req.method()+' '+url.pathname);await route.abort();return true;
       }
-      if(name==='rr_lease_open_driver_workspace')return reply([office,driver]);
+      if(name==='rr_lease_open_driver_workspace'||name==='rr_company_office_operators')return reply([office,driver]);
       if(name==='rr_company_pending_admin_invites'||name==='rr_lease_week_work_index')return reply([]);
       if(name==='rr_company_ai_control_status')return reply({provisioned:true,enabled:true,budgetCents:5000});
       if(name==='rr_company_broker_watch_status')return reply({owner:true,enabled:true,lastChecked:memo.receivedAt});
       if(name==='rr_company_broker_driver_auto_status'||name==='rr_company_proactive_status')return reply({enabled:false});
-      if(name==='rr_company_broker_memo_inbox')return reply([memo,memo]);
+      if(name==='rr_company_broker_memo_inbox')return reply([{...memo,archived},{...memo,archived},...withTracking?[tracking]:[]]);
       if(name==='rr_company_health_status')return reply({issues:[],openCount:0});
       if(name==='rr_lease_loads'){
         const rows=loads.filter(l=>['operator_id','id','status'].every(key=>!q.has(key)||q.get(key).includes(l[key])));
@@ -73,6 +84,12 @@ async function scenario(browser,width){
   const {page}=fixture;
   const nav=page.getByRole('navigation',{name:'Company Control',exact:true});
   const tab=name=>nav.getByRole('button',{name,exact:true});
+  async function reopen(){
+    assert.deepEqual(await page.evaluate(()=>window.fixtureHandoffs||[]),[]);
+    await page.goto(new URL('/operator?company=1',page.url()).href,{waitUntil:'domcontentloaded'});
+    await tab('Today').waitFor();
+    await page.waitForLoadState('networkidle');
+  }
   async function snapshot(label){
     await page.waitForLoadState('networkidle');
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),label+' overflow at '+width);
@@ -129,6 +146,72 @@ async function scenario(browser,width){
     await back();
     await tab('Today').tap();
     await followUp.waitFor();
+    const conflict=decisions.filter({hasText:'Temperature conflict'});
+    const action=(issue,name)=>issue.locator('xpath=ancestor::*[@data-return][1]').getByRole('button',{name});
+    const restore=async()=>{
+      const summary=page.locator('details > summary').filter({hasText:/Resolved/i});
+      await summary.waitFor();
+      const details=summary.locator('..');
+      if(await details.getAttribute('open')===null)await summary.tap();
+      await details.getByRole('button',{name:/Restore/i}).tap();
+    };
+    await conflict.waitFor();
+    assert.equal(await decisions.count(),2);
+    expectedArchive=true;
+    await action(conflict,/Mark resolved/i).tap();
+    await conflict.waitFor({state:'hidden'});
+    assert.equal(archived,true);
+    await followUp.waitFor();
+    await tab('Drivers').tap();
+    await followUp.waitFor();
+    assert.equal(await conflict.count(),0,'Resolving a broker alert also clears Drivers');
+    await tab('Today').tap();
+    await snapshot('resolved');
+    await reopen();
+    await followUp.waitFor();
+    assert.equal(await conflict.count(),0,'Broker resolution survives a fresh office visit');
+    expectedArchive=false;
+    await restore();
+    await conflict.waitFor();
+    assert.equal(archived,false);
+    assert.equal(expectedArchive,null);
+    await action(followUp,/Hide for me/i).tap();
+    await followUp.waitFor({state:'hidden'});
+    await conflict.waitFor();
+    await tab('Invoices').tap();
+    await rows.filter({hasText:'8126'}).getByText('Waiting for FirstLine',{exact:true}).waitFor();
+    await tab('Today').tap();
+    await conflict.waitFor();
+    assert.equal(await followUp.count(),0,'Hiding the reminder persists without changing billing');
+    await reopen();
+    await conflict.waitFor();
+    assert.equal(await followUp.count(),0,'Local reminder is still hidden after reopening');
+    await restore();
+    await followUp.waitFor();
+    assert.equal(await decisions.count(),2);
+
+    // A second instruction on the same shipment must survive individual resolution.
+    withTracking=true;
+    await reopen();
+    await conflict.waitFor();
+    const review=page.locator('summary').filter({hasText:'Review 2 notes'});
+    await review.tap();
+    const notes=review.locator('..');
+    await notes.getByText(tracking.quote,{exact:true}).waitFor();
+    let confirmation;
+    page.once('dialog',async dialog=>{confirmation=dialog.message();await dialog.dismiss();});
+    await notes.getByRole('button',{name:'Archive all 2 notes'}).tap();
+    assert.match(confirmation,/Archive all 2 .*#9375/);
+    assert.deepEqual(writes,[],'Cancelling bulk archive must not send a change');
+    assert.equal(archived,false);
+    await review.tap();
+    expectedArchive=true;
+    await action(conflict,/Mark resolved/i).tap();
+    await decisions.filter({hasText:'Tracking'}).waitFor();
+    assert.equal(await conflict.count(),0);
+    assert.equal(archived,true);
+    await followUp.waitFor();
+    assert.equal(await decisions.count(),2);
     assert.deepEqual(writes,[]);
     assert.deepEqual(await page.evaluate(()=>window.fixtureHandoffs||[]),[]);
     fixture.check();

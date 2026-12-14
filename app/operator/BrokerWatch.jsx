@@ -1,11 +1,11 @@
 'use client';
-import React,{useEffect,useState,useRef} from 'react';
+import React,{useEffect,useState,useRef,useImperativeHandle} from 'react';
 import d from './nartaDashboard.module.css';
 import BrokerMemoInbox from './BrokerMemoInbox.jsx';
 import NartaOperationsWatch from './NartaOperationsWatch.jsx';
 import {memoArchiveSelection} from '../../lib/narta-ai/office-dashboard.js';
 
-export default function BrokerWatch({client,openLoad,onActions}){
+export default function BrokerWatch({client,openLoad,onActions,archiveRef}){
   const [state,setState]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [insights,setInsights]=useState([]),[insightError,setInsightError]=useState(false);
   const [proactive,setProactive]=useState(null);
@@ -67,15 +67,18 @@ export default function BrokerWatch({client,openLoad,onActions}){
   }
   const alerts=Array.isArray(state?.alerts)?state.alerts:[];
   const stale=Boolean(state?.enabled&&state.checkedThrough&&Date.now()-Date.parse(state.checkedThrough)>45*60000);
+  // Both inboxes share the owner gate, in-flight lock and authoritative refresh.
+  useImperativeHandle(archiveRef,()=>archive);
   async function archive(items,value){
-    if(lock.current||!state?.owner||!items.length)return;
+    if(lock.current||!state?.owner||!items.length)return false;
     lock.current=true;setBusy(true);setArchiveNotice('');setError('');
     try{
       const {data,error}=await client.rpc('rr_company_broker_memo_archive',{p_items:memoArchiveSelection(items),p_archived:value});
       if(error||data!==true)throw Error('Warning changed or could not be saved. Refresh and review the current message.');
       setArchiveNotice(value?'Archived. Original messages and requirements are unchanged.':'Warning restored.');
       await refresh();
-    }catch(e){await refresh().catch(()=>{});setError(e.message);}
+      return true;
+    }catch(e){await refresh().catch(()=>{});setError(e.message);return false;}
     finally{lock.current=false;setBusy(false);}
   }
   return <section className={d.panel} aria-label="Broker Watch">
