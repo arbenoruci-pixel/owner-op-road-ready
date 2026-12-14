@@ -1,10 +1,49 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {companyLoadDate,readCompanyDriverLoads,sortCompanyLoads} from '../../app/operator/companyLoadOrder.js';
+import {companyLoadDate,companyLoadDates,readCompanyDriverLoads,sortCompanyLoads} from '../../app/operator/companyLoadOrder.js';
+import {companyToday} from '../../app/operator/companyToday.js';
 
 const completed=(id,actual_delivery_date,extra={})=>({id,load_number:id,status:'delivered',actual_delivery_date,
   pickup_at:null,delivery_timezone:'America/Chicago',...extra});
 const ids=rows=>rows.map(row=>row.id);
+const dates=(load,route,trip)=>companyLoadDates(load,trip,route).map(d=>[d.label,d.day]);
+
+test('the current trip leads future assignments and uses first pickup and final drop from local windows',()=>{
+  const load={id:'258740',load_number:'258740',operator_id:'driver',status:'assigned',load_type:'FREIGHT',
+    pickup_at:null,delivery_at:null,updated_at:'2026-12-11T16:40:42Z'};
+  const route=[
+    {key:'p1',kind:'pickup',number:1,schedule:'12/13/2026 7:00–8:00 AM ET'},
+    {key:'p2',kind:'pickup',number:2,schedule:'12/14/2026 1000'},
+    {key:'d1',kind:'delivery',number:1,schedule:'2026-12-14 17:00'},
+    {key:'d2',kind:'delivery',number:2,schedule:'12/15/2026 7:00–9:00 AM ET'},
+  ];
+  const next={...load,id:'next',load_number:'next',pickup_at:'2026-12-17T12:00:00Z'};
+  const {tripStates,routeEndpoints}=companyToday({operators:[{id:'driver'}],loads:[next,load],routes:{[load.id]:route}},
+    Date.parse('2026-12-14T15:00:00Z')).drivers[0];
+  assert.equal(tripStates[load.id].key,'active');
+  assert.deepEqual(dates(load,routeEndpoints[load.id],tripStates[load.id]),[['Pickup','2026-12-13'],['Delivery','2026-12-15']]);
+  const done=completed('1602505','2026-12-13',{delivery_at:'2026-12-12T23:30:00-05:00'});
+  assert.deepEqual(ids(sortCompanyLoads([next,done,load],tripStates,routeEndpoints)),['258740','next','1602505']);
+  assert.deepEqual(dates(done),[['Delivered','2026-12-13']]);
+});
+
+test('separate stop zones and actual finish times survive overnight trips',()=>{
+  const pickup={at:'2026-12-12T09:00:00Z',doneAt:'2026-12-14T04:05:00Z',zone:'America/New_York'};
+  const delivery={at:'2026-12-16T05:30:00Z',zone:'America/Chicago',doneAt:'2026-12-16T06:30:00Z'};
+  assert.deepEqual(dates({status:'picked_up'},{pickup,delivery}),[['Pickup','2026-12-13'],['Delivery','2026-12-15']]);
+  const done=completed('legacy',null,{pod_received_at:'2026-12-17T12:00:00Z'});
+  assert.deepEqual(dates(done,{delivery}),[['Delivered','2026-12-16']]);
+  assert.deepEqual(dates({...done,actual_delivery_date:'2026-12-15'},{delivery}),[['Delivered','2026-12-15']]);
+});
+
+test('missing or invalid windows cannot turn an office edit into an active trip date',()=>{
+  const load={status:'assigned',updated_at:'2026-12-11T18:00:00Z'};
+  assert.deepEqual(dates(load),[]);
+  assert.deepEqual(dates(load,{pickup:{schedule:'02/30/2026 09:00'},delivery:{schedule:'12/15 9 AM'}}),[]);
+  assert.deepEqual(dates(load,{pickup:{at:'2026-02-30'},delivery:{schedule:'2026-12-15 09:00'}}),[['Delivery','2026-12-15']]);
+  assert.deepEqual(dates(load,{pickup:{schedule:'2/9/2026 1130'}}),[['Pickup','2026-02-09']]);
+  assert.deepEqual(dates(load,{delivery:{schedule:'12/15/2026 0900'}},{completed:true}),[['Delivery appointment','2026-12-15']]);
+});
 
 test('completed history uses actual delivery and ignores later invoice or payment edits',()=>{
   const echo=completed('70299718','2026-12-11',{delivery_at:'2026-12-11T21:30:00Z',pod_received_at:'2026-12-11T22:07:42Z',updated_at:'2026-12-12T12:00:00Z'});
