@@ -6,9 +6,9 @@ const {PGlite}=await import(process.env.PGLITE_MODULE||'@electric-sql/pglite');
 const pg=new PGlite();
 const read=name=>readFile(new URL('../../supabase/migrations/'+name+'.sql',import.meta.url),'utf8');
 async function extract(name,fn){
-  const sql=await read(name),start=sql.indexOf('create function '+fn+'(');
+  const sql=await read(name),start=sql.indexOf('function '+fn+'(');
   assert.ok(start>=0,fn);
-  return sql.slice(start,sql.indexOf('$$;',start)+3);
+  return sql.slice(sql.lastIndexOf('create ',start),sql.indexOf('$$;',start)+3);
 }
 const [owner,driver,other,operator,relay,trip,second,active,settlement,doc,dup,proof,receipt]=Array.from({length:13},()=>randomUUID());
 const run=sql=>pg.exec(sql);
@@ -156,4 +156,159 @@ try{
   assert.equal(await value('select count(*)::int from public.rr_lease_ledger_entries'),1);
   assert.equal(await value('select count(*)::int from rr_lease_private.freight_week_drafts'),3);
   console.log('Passed owner, driver, Relay exclusion, Chicago midnight, stop evidence, idempotence, recurring terms, one-time references, stale and locked statement tests.');
+
+  // A closed office draft with a billed, unallocated POD and six unposted fuel
+  // purchases. The adjacent issued week is governed by the real statement guard.
+  const [leased,draftId,issuedId,billed,pod]=Array.from({length:5},()=>randomUUID());
+  const closed='2024-12-02',issued='2024-12-09';
+  const today=await value("select (now() at time zone 'America/Chicago')::date::text");
+  const current=await value("select date_trunc('week',now() at time zone 'America/Chicago')::date::text");
+  await run(`
+    alter table public.rr_lease_operators add column driver_user_id uuid;
+    alter table public.rr_lease_settlements add primary key(id), add unique(operator_id,week_start),
+      add column payment_amount_cents bigint,add column payment_reference text,add column paid_at timestamptz,
+      add column expected_pay_date date,add column currency text default 'USD';
+    alter table public.rr_lease_settlement_snapshots add column net_cents bigint,add column issued_at timestamptz default now(),
+      add column snapshot jsonb;
+    alter table public.rr_lease_ledger_entries add column created_at timestamptz default now();
+    alter table public.rr_lease_loads add column tonu_confirmation_id uuid;
+    alter table public.rr_lease_mail_events add column load_id uuid,add column verified_for_billing boolean;
+    create table public.rr_lease_amazon_import_rows(load_id uuid,operator_id uuid,source_kind text,verified_at timestamptz,
+      amount_cents bigint,report_status text);
+    ${await extract('20261126154155_rr_phase1_financial_source_integrity_and_receipt_proof','rr_lease_private.phase1_load_eligible')}
+    grant usage on schema auth to authenticated;
+    grant select on public.rr_lease_operators to authenticated;
+    alter table public.rr_lease_operators enable row level security;
+    create policy fixture_reader on public.rr_lease_operators for select to authenticated
+      using (auth.uid() in (carrier_user_id,driver_user_id));
+    insert into public.rr_lease_operators(id,carrier_user_id,driver_user_id,workspace_kind)
+      values('${leased}','${owner}','${driver}','leased');
+    insert into rr_lease_private.freight_week_rates(operator_id,kind,first_week,weekly_cents)
+      values('${leased}','insurance','${closed}',33300);
+    insert into public.rr_lease_settlements(id,operator_id,status,week_start)
+      values('${draftId}','${leased}','draft','${closed}'),('${issuedId}','${leased}','issued','${issued}');
+    insert into public.rr_lease_settlement_snapshots(settlement_id,operator_id,net_cents)
+      values('${issuedId}','${leased}',597463);
+    ${await extract('20261126153937_rr_phase1_ledger_backfill_and_authoritative_settlement','rr_lease_private.statement_guard')}
+    create trigger rr_lease_statement_change before update on public.rr_lease_settlements
+      for each row execute function rr_lease_private.statement_guard();
+    insert into public.rr_lease_loads(id,operator_id,load_number,broker_name,gross_cents,status,ledger_mode,
+      pickup_address,delivery_address,steps,actual_delivery_date) values
+      ('${billed}','${leased}','A1','Broker',390000,'assigned','ITEMIZED','A','B','[]',null),
+      (gen_random_uuid(),'${leased}','A2','Broker',670000,'delivered','LEGACY_TOTAL','B','C','[]','2024-12-08'),
+      (gen_random_uuid(),'${leased}','A3','Broker',200000,'delivered','LEGACY_TOTAL','B','D','[]','${today}');
+    insert into rr_lease_private.fixture_billed values('${billed}');
+    insert into public.rr_lease_documents values('${pod}','${billed}','pod',true,true,repeat('a',64));
+    insert into rr_lease_private.driver_stop_pods select l.id,'${pod}',s->>'key','2024-12-05T12:00Z'
+      from public.rr_lease_loads l cross join lateral rr_lease_private.route_stops(l) s
+      where l.id='${billed}' and s->>'kind'='delivery';
+    insert into public.rr_lease_wallet_documents
+      select gen_random_uuid(),'${leased}','fuel_receipt','${closed}','Fuel '||i,'Fuel.pdf',repeat(i::text,64),true,true
+      from generate_series(1,6) i;
+    insert into public.rr_lease_ledger_entries(operator_id,settlement_id,entry_type,paid_by,status,source_wallet_document_id,
+      amount_cents,driver_effect_cents,source_reference)
+      select operator_id,'${draftId}','FUEL','carrier','DRAFT',id,cost,cost,title
+      from public.rr_lease_wallet_documents cross join lateral
+        (select case when title='Fuel 6' then -48386 else -40000 end cost) c where operator_id='${leased}';
+  `);
+  await run(await read('20261214042945_company_freight_payments'));
+  const signature='public.rr_company_record_freight_payment(uuid,date,integer,text,bigint,boolean)';
+  assert.equal(await value(`select has_function_privilege('anon','${signature}','execute')`),false);
+  await as(owner);
+  const extras=[{kind:'eld',reference:'ELD 001',description:'Equipment',amount_cents:13086},
+    {kind:'drug_test',reference:'Lab 002',description:'Testing',amount_cents:10100}];
+  const past=await save(await fetchWeek(closed,leased),extras);
+  const estimate=freightWeek(past);
+  assert.deepEqual(estimate.blockers,[]);
+  assert.equal(estimate.fuelCount,6);
+  assert.equal(estimate.netCents,670328);
+  const mark=(raw,{cents=estimate.netCents,confirmed=true,week=raw.week_start}={})=>
+    value('select public.rr_company_record_freight_payment($1,$2,$3,$4,$5,$6)',
+      [raw.operator_id,week,raw.revision,raw.source_hash,cents,confirmed]);
+  const history=()=>value(`select count(operator_id)::int from public.rr_lease_freight_payments where operator_id='${leased}'`);
+  for(const uid of [driver,other]){
+    await as(uid);
+    await assert.rejects(mark(past),{code:'42501'});
+  }
+  await as(owner);
+  const open=await fetchWeek(current,leased);
+  assert.ok(freightWeek(open).netCents>0);
+  await assert.rejects(mark(open,{cents:freightWeek(open).netCents}));
+  await assert.rejects(mark({...past,revision:0}),{code:'40001'});
+  await assert.rejects(mark({...past,source_hash:'f'.repeat(64)}),{code:'40001'});
+  for(const patch of [{cents:670329},{cents:0},{week:'2099-12-28'},{confirmed:false},{confirmed:null}])await assert.rejects(mark(past,patch));
+  assert.equal(await history(),0);
+  const recorded=await mark(past);
+  assert.equal(recorded.status,'paid');
+  assert.equal(recorded.payment_amount_cents,670328);
+  assert.deepEqual(await mark(past),recorded,'lost responses can be replayed without duplicating a payment');
+  const paidWeek=await fetchWeek(closed,leased);
+  assert.equal(paidWeek.status,'paid');
+  assert.equal(paidWeek.recorded_payment.payment_amount_cents,670328);
+  assert.equal(await value("select ($1::timestamptz at time zone 'America/Chicago')::date::text",[recorded.paid_at]),today);
+  await assert.rejects(save(past,extras),/locked/);
+  await assert.rejects(mark(past,{cents:1}));
+  assert.equal(await history(),1);
+  await as(driver);
+  assert.equal(await history(),1);
+  await assert.rejects(run('select * from public.rr_lease_freight_payments'),{code:'42501'});
+  await assert.rejects(run('delete from public.rr_lease_freight_payments'),{code:'42501'});
+  await as(other);
+  assert.equal(await history(),0);
+  await run('reset role');
+  assert.equal(await value(`select status from public.rr_lease_settlements where id='${draftId}'`),'draft');
+  assert.equal(await value(`select count(*)::int from public.rr_lease_ledger_entries where settlement_id='${draftId}' and status='DRAFT'`),6);
+  assert.equal(await value(`select settlement_id from public.rr_lease_loads where id='${billed}'`),null);
+  await as(owner);
+  const locked=await fetchWeek(issued,leased);
+  const paidCheck={cents:597463};
+  await assert.rejects(mark({...locked,week_start:closed},paidCheck),{code:'23505'});
+  await assert.rejects(mark(locked,{...paidCheck,cents:597464}));
+  const paidIssued=await mark(locked,paidCheck);
+  assert.equal(paidIssued.payment_amount_cents,597463);
+  assert.deepEqual(await mark(locked,paidCheck),paidIssued);
+  await assert.rejects(mark(locked,{cents:1}),{code:'23505'});
+  await run('reset role');
+  assert.equal(await value(`select status from public.rr_lease_settlements where id='${issuedId}'`),'paid');
+  assert.equal(await value(`select payment_reference from public.rr_lease_settlements where id='${issuedId}'`),'Owner confirmed in MyLoad · week of '+issued+' · no bank reference');
+
+  // Recording an external payment never skips accounting checks. When the
+  // ledger is independently reconciled later, only an exact match may issue.
+  const issue=()=>run(`update public.rr_lease_settlements set status='issued' where id='${draftId}'`);
+  await assert.rejects(issue(),/Review insurance/);
+  await run(`insert into public.rr_lease_cost_reviews select '${draftId}',kind,'complete'
+    from unnest(array['insurance','fuel','eld']) as kind`);
+  await assert.rejects(issue(),/Unverified ledger/);
+  await run(`
+    update public.rr_lease_ledger_entries set status='POSTED' where settlement_id='${draftId}';
+    update public.rr_lease_loads set status='delivered',settlement_id='${draftId}',
+      actual_delivery_date=coalesce(actual_delivery_date,'2024-12-05')
+      where operator_id='${leased}' and load_number in ('A1','A2');
+    insert into public.rr_lease_documents select gen_random_uuid(),id,'pod',true,true,repeat('b',64)
+      from public.rr_lease_loads where settlement_id='${draftId}' and load_number='A2';
+    insert into public.rr_lease_documents select gen_random_uuid(),id,'ratecon',true,true,md5(id::text)||md5(id::text)
+      from public.rr_lease_loads where settlement_id='${draftId}';
+    update public.rr_lease_loads l set final_pod_id=d.id from public.rr_lease_documents d
+      where d.load_id=l.id and d.kind='pod' and l.settlement_id='${draftId}';
+    insert into public.rr_lease_ledger_entries(operator_id,settlement_id,load_id,status,entry_type,amount_cents,driver_effect_cents)
+      select operator_id,settlement_id,id,'POSTED','FREIGHT',gross_cents,gross_cents*share_bps/10000
+      from public.rr_lease_loads where settlement_id='${draftId}';
+    insert into public.rr_lease_ledger_entries(operator_id,settlement_id,status,entry_type,amount_cents,driver_effect_cents)
+      select '${leased}','${draftId}','POSTED',kind,cents,cents from (values
+        ('INSURANCE',-33300),('ELD',-13086),('OTHER',-10101)) t(kind,cents);
+  `);
+  await assert.rejects(issue(),/official evidence/);
+  await run(`insert into public.rr_lease_mail_events(document_id,load_id,verified_for_billing)
+    select d.id,l.id,true from public.rr_lease_documents d join public.rr_lease_loads l on l.id=d.load_id
+    where l.settlement_id='${draftId}'`);
+  await assert.rejects(issue(),/Reconcile the issued total/);
+  assert.equal(await value(`select count(*)::int from public.rr_lease_settlement_snapshots where settlement_id='${draftId}'`),0);
+  await run(`update public.rr_lease_ledger_entries set amount_cents=-10100,driver_effect_cents=-10100
+    where settlement_id='${draftId}' and entry_type='OTHER'`);
+  await issue();
+  assert.equal(await value(`select status from public.rr_lease_settlements where id='${draftId}'`),'paid');
+  assert.equal(await value(`select payment_reference from public.rr_lease_settlements where id='${draftId}'`),'Owner confirmed in MyLoad · week of '+closed+' · no bank reference');
+  assert.equal(await value(`select net_cents from public.rr_lease_settlement_snapshots where settlement_id='${draftId}'`),670328);
+  assert.equal(await history(),2);
+  console.log('Passed owner payment confirmation, draft receipt, history isolation and issued snapshot checks.');
 }finally{await pg.close();}

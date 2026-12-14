@@ -47,6 +47,13 @@ async function run(browser,admin,width){
     const name=url.pathname.split('/').pop(),q=url.searchParams;
     async function reply(json,headers={}){await route.fulfill({json,headers});return true;}
     if(req.method()==='OPTIONS')return false;
+    if(name==='rr_lease_freight_payments'){
+      assert.equal(req.method(),'GET');
+      assert.ok(q.get('operator_id')&&!q.get('operator_id').includes(id(90)));
+      return reply([]);
+    }
+    if(['rr_company_broker_watch_status','rr_company_health_status','rr_company_ai_control_status',
+      'rr_lease_week_load_preview','rr_lease_week_work_index'].includes(name))return reply([]);
     if(!['GET','HEAD'].includes(req.method())&&!(req.method()==='POST'&&url.pathname.includes('/rpc/')&&reads.has(name))){
       writes.push(req.method()+' '+url.pathname);
       await route.abort();return true;

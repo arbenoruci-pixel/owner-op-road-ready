@@ -43,6 +43,13 @@ async function run(browser,width){
     const name=url.pathname.split('/').pop(),q=url.searchParams;
     async function reply(json,headers={}){await route.fulfill({json,headers});return true;}
     if(req.method()==='OPTIONS')return false;
+    if(name==='rr_lease_freight_payments'){
+      assert.equal(req.method(),'GET');
+      assert.ok(q.get('operator_id')&&!q.get('operator_id').includes(id(90)));
+      return reply([]);
+    }
+    if(['rr_company_broker_watch_status','rr_company_health_status','rr_company_ai_control_status',
+      'rr_lease_week_load_preview','rr_lease_week_work_index'].includes(name))return reply([]);
     if(name==='rr_company_week_delivery'||name==='rr-settlement-send'){
       assert.ok(opened);
       assert.equal(record.revision,1,'Only saved weekly records have a delivery status');
@@ -94,7 +101,7 @@ async function run(browser,width){
   const {page}=fixture;
   const panel=page.getByRole('region',{name:'Weekly settlement',exact:true});
   const button=name=>panel.getByRole('button',{name,exact:true});
-  const line=value=>panel.getByText(value,{exact:true});
+  const line=value=>panel.getByText(value,{exact:true}).first();
   const date=panel.getByLabel('Choose a day in the settlement week');
   const generate=button('Generate settlement');
   async function capture(step){
@@ -118,6 +125,9 @@ async function run(browser,width){
     await page.getByRole('button',{name:/Load #7041/}).waitFor();
     assert.deepEqual(requested,[]);
     await page.getByRole('button',{name:/^Settlements\b/i}).tap();
+    await line('No deliveries or fuel recorded for this week.').waitFor();
+    assert.equal(await date.inputValue(),'2026-11-30');
+    await button('Last week').tap();
     // $3,210.01 less $256.80, $220.53, $275.00 and $12.50.
     await line('$2,445.18').waitFor();
     assert.equal(await date.inputValue(),week);
@@ -136,7 +146,7 @@ async function run(browser,width){
     assert.ok(await button('Next week').isDisabled());
     await button('Last week').tap();
     await line('$2,445.18').waitFor();
-    assert.deepEqual(requested,[week,'2026-11-16',week,'2026-11-30',week]);
+    assert.deepEqual(requested,['2026-11-30',week,'2026-11-16',week,'2026-11-30',week]);
     const dialog=page.getByRole('dialog');
     async function generatePdf(firstSave=false){
       const reads=requested.length;
@@ -167,11 +177,11 @@ async function run(browser,width){
     assert.deepEqual(saves,[],'Generating an open week only previews it');
     await page.clock.setFixedTime(new Date('2026-11-30T06:00:00Z'));
     await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
-    await panel.getByText(/Closed Monday/).waitFor();
+    await panel.getByText(/Accounting closed Monday/).waitFor();
     assert.equal(await button('Last week').getAttribute('aria-pressed'),'true');
     await panel.getByText('View load and fuel details',{exact:true}).tap();
     for(const [name,cost,detail] of [['Carrier fee','−$256.80','Carrier fee · 8%'],['Fuel','−$220.53','Diesel receipt 01']]){
-      const row=panel.locator('summary').filter({hasText:name});
+      const row=panel.locator('summary').filter({hasText:new RegExp('^'+name)});
       assert.ok((await row.innerText()).includes(cost));
       await row.tap();
       await panel.getByText(detail,{exact:false}).first().waitFor();
@@ -180,7 +190,7 @@ async function run(browser,width){
     await panel.getByLabel('Item type').selectOption('drug_test');
     await panel.getByLabel('Reason',{exact:true}).fill(charge.description);
     await panel.getByLabel('Amount ($)',{exact:true}).fill('57.05');
-    await panel.getByLabel('Reference',{exact:true}).fill(charge.reference);
+    await panel.getByLabel('Invoice / transaction reference',{exact:true}).fill(charge.reference);
     await fits();
     await capture('add');
     await button('Add to draft').tap();

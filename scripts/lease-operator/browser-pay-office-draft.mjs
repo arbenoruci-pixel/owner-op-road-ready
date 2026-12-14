@@ -24,6 +24,12 @@ async function run(browser,width){
     if(req.method()==='OPTIONS')return false;
     const name=url.pathname.split('/').at(-1),q=url.searchParams;
     const reply=async json=>{await route.fulfill({json});return true;};
+    if(name==='rr_lease_freight_payments'){
+      assert.equal(req.method(),'GET');
+      assert.equal(q.get('operator_id'),'eq.'+operator);
+      return reply([]);
+    }
+    if(['rr_lease_week_load_preview','rr_lease_week_work_index','rr_pickup_mail_status','rr_broker_driver_requirements_for_load'].includes(name))return reply([]);
     if(name==='rr_lease_wallet_download_chunk'){
       assert.deepEqual(req.postDataJSON(),{p_document_id:doc.id,p_index:0});
       downloads.push(doc.id);return reply(bytes.toString('base64'));
@@ -40,7 +46,7 @@ async function run(browser,width){
     if(name==='rr_lease_settlement_totals'){
       assert.equal(q.get('operator_id'),'eq.'+operator);return reply([ledger]);
     }
-    if(['rr_lease_settlements','rr_lease_adjustments','rr_lease_driver_weekly_cost_rates'].includes(name))return reply([]);
+    if(['v_driver_ledger_entries','rr_lease_cost_reviews','rr_lease_settlements','rr_lease_adjustments','rr_lease_driver_weekly_cost_rates'].includes(name))return reply([]);
     return false;
   }});
   const {page}=fixture;
