@@ -54,16 +54,19 @@ const draft={draft_id:id(5),load_id:load.id,status:'ready',gross_cents:200000,br
 window.fixture={load,draft,files,documents,sends:[],reconciles:[],approvals:[],revokes:[],calls:[],mode:'reported',lumperReads:0};
 function autoState(){
  const active=['pending','preparing','ready','sending','submitted','review'].includes(fixture.autoStatus);
- return {owner:true,enabled:fixture.mode.startsWith('auto-'),future_only:true,recipient:'ffg@firstlinefundinggroup.com',loads:[{
+ const owner=!fixture.mode.startsWith('manager-');
+ return {owner,enabled:fixture.mode.startsWith('auto-'),future_only:true,recipient:'ffg@firstlinefundinggroup.com',loads:[{
   load_id:load.id,status:fixture.autoStatus,blocking_reasons:[],manual_allowed:!active,
-  can_review:!active&&fixture.mode.startsWith('auto-'),can_revoke:['pending','preparing','ready'].includes(fixture.autoStatus)}]};
+  can_review:owner&&!active&&fixture.mode.startsWith('auto-'),can_revoke:owner&&['pending','preparing','ready'].includes(fixture.autoStatus)}]};
 }
+Object.defineProperty(navigator,'canShare',{configurable:true,value:({files})=>files?.length>0});
+Object.defineProperty(navigator,'share',{configurable:true,value:async({files})=>{fixture.nativeShares.push(files.map(file=>file.name));}});
 const client={
  rpc:async(name,args)=>{
   fixture.calls.push(name);
   let data;
   switch(name){
-   case 'rr_company_packet_status':data={status:fixture.mode==='review'?(fixture.reconciles.length?'accepted':'review'):'none',owner:true,claim_id:id(9),total_cents:200000};break;
+   case 'rr_company_packet_status':data={status:fixture.mode==='review'?(fixture.reconciles.length?'accepted':'review'):'none',owner:!fixture.mode.startsWith('manager-'),claim_id:id(9),total_cents:200000};break;
    case 'rr_driver_delivery_lumpers':
     fixture.lumperReads++;
     if(fixture.mode==='read-failed'&&fixture.lumperReads===1)return {error:{message:'synthetic read failure'}};
@@ -100,7 +103,7 @@ fixture.client=client;
 const app=ReactDOM.createRoot(document.getElementById('root'));
 window.start=mode=>{
  fixture.mode=mode;fixture.sends=[];fixture.reconciles=[];fixture.approvals=[];fixture.revokes=[];fixture.calls=[];fixture.lumperReads=0;
- fixture.autoStatus=mode==='auto-queued'?'pending':'none';fixture.autoUnavailable=false;fixture.scanRevision=0;fixture.downloads=0;
+ fixture.autoStatus=['auto-queued','manager-queued'].includes(mode)?'pending':'none';fixture.autoUnavailable=false;fixture.scanRevision=0;fixture.downloads=0;fixture.nativeShares=[];
  ReactDOM.flushSync(()=>app.render(React.createElement(Wizard,{key:mode,client,draft,load,ratecon:documents[0],documents,
   onRefresh:()=>{},onView:()=>{throw Error('unexpected_preview');}})));
 };
@@ -240,6 +243,23 @@ try{
  assert.equal(await page.getByRole('button',{name:'Open Outlook with attachments',exact:true}).isDisabled(),true,
   'A stale known state cannot authorize a handoff when the fresh automation check fails.');
  assert.equal(await page.evaluate(()=>fixture.sends.length),0);
+ await openPacket('manager-ready');
+ await page.getByRole('button',{name:'Email it myself'}).click();
+ await page.getByText('Documents checked · Ready to open your email.',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('button',{name:'Send to FirstLine',exact:true}).count(),0);
+ assert.equal(await page.getByText('Use automatic sending',{exact:true}).count(),0);
+ assert.equal(await page.getByRole('button',{name:'Open Outlook with attachments',exact:true}).count(),0);
+ await page.getByRole('button',{name:'Share selected files',exact:true}).click();
+ await page.getByText('Finish in your email app',{exact:true}).waitFor();
+ assert.equal(await page.evaluate(()=>fixture.nativeShares.length),1);
+ assert.equal(await page.evaluate(()=>fixture.nativeShares[0].length),3);
+ assert.equal(await page.evaluate(()=>fixture.sends.length),0);
+ assert.equal(await page.evaluate(()=>fixture.approvals.length+fixture.revokes.length),0);
+ await openPacket('manager-queued');
+ await page.getByText('Queued for automatic submission',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('button',{name:'Email it myself'}).count(),0);
+ assert.equal(await page.getByRole('button',{name:'Cancel automatic approval'}).count(),0);
+ assert.equal(await page.getByRole('button',{name:'Preview invoice & documents'}).isEnabled(),true);
  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
  console.log('PASS actual invoice wizard: lumper reads/retry, full PDF, one mocked send, provider reconciliation, exact automatic approval, ambiguous result, revoke, queued reopen and unknown-state handoff guard.');
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

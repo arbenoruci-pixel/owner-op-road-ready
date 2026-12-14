@@ -10,6 +10,6 @@ The existing Broker Watch wake processes at most two approved invoices. Before s
 
 Recipient: `ffg@firstlinefundinggroup.com`. Sender: the already authorized `docs@nartaexpress.com`; office copy and reply address: `nartaexpress@hotmail.com`. No model inference, new Vercel schedule or new paid service is required.
 
-Install the packet receipt guard and automatic invoice migrations before deploying the updated `rr-broker-watch` and `rr-company-packet-send` functions and owner UI. Validate the SQL-to-PDF-to-claim integration, receipt recovery guards, mocked transport races, invoice wizard runtime, settings readback, chronological pagination and protected-source checks before enabling.
+Install the packet receipt guard, automatic invoice and office-status recovery migrations before deploying the updated `rr-broker-watch` and `rr-company-packet-send` functions and owner UI. Authorized office reviewers retain their existing manual sharing access. A verified non-submission can restore manual sending when the original attempt is retryable and no provider receipt or active attempt exists; the automatic job remains reserved against automatic retry. Validate the SQL-to-PDF-to-claim integration, receipt recovery guards, mocked transport races, invoice wizard runtime, settings readback, chronological pagination and protected-source checks before enabling.
 
 Existing logbook records, the protected DOT workflow, the driver wizard, settlements and payment records are outside this change.

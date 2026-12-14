@@ -120,6 +120,7 @@ try{
     await db.query('update rr_lease_private.company_scan_versions set original_sha256=$2 where document_id=$1',[id,sha(bytes)]);
   }
   await exec(await read('20261214015818_company_auto_invoice'));
+  await exec(await read('20261214020730_company_auto_invoice_office_status'));
   const sources=[{id:rate,sha256:hashes[rate],revision:0},{id:pod,sha256:hashes[pod],revision:2}];
   const charges={freightCents:420000,lumperDecision:'none',lumperIncluded:false,receipts:[]};
   const review=(src=sources,ch=charges,signed=true)=>rpc('review',[load,JSON.stringify(src),JSON.stringify(ch),signed]);
@@ -132,7 +133,22 @@ try{
   assert.deepEqual(await rpc('set',[true]),{owner:false,enabled:false,loads:[]});
   assert.equal((await review()).blocking_reasons[0],'owner_required');
   await user(admin);
-  assert.equal((await status()).owner,false,'Office admin cannot opt in or review owner sending.');
+  let office=await status();
+  assert.equal(office.owner,false,'Office admin cannot opt in or review owner sending.');
+  assert.equal(office.loads.length,1,'An authorized office reviewer sees only this accessible load.');
+  assert.equal(office.loads[0].manual_allowed,true,'Existing office manual sharing stays available without an automatic job.');
+  assert.equal(office.loads[0].can_review,false);assert.equal(office.loads[0].can_revoke,false);
+  assert.equal(office.loads[0].claim_id,null);assert.equal(office.enabled_at,null);
+  assert.deepEqual((await rpc('status',[null])).loads,[],'Office reviewer cannot browse the global automatic queue.');
+  assert.deepEqual((await rpc('set',[true])).loads,[]);
+  assert.equal((await review()).blocking_reasons[0],'owner_required');
+  assert.deepEqual((await rpc('revoke',[load])).loads,[]);
+  const foreignLoad=randomUUID(),foreignOperator=randomUUID();
+  await exec(`reset role; insert into public.rr_lease_operators(id,carrier_user_id,driver_name) values('${foreignOperator}','${other}','Other carrier');
+    insert into public.rr_lease_loads(id,operator_id,load_number) values('${foreignLoad}','${foreignOperator}','FOREIGN1')`);
+  await user(admin);assert.deepEqual((await rpc('status',[foreignLoad])).loads,[],'Company access cannot cross the fixed owner scope.');
+  await user(other);assert.deepEqual((await status()).loads,[],'Outsiders cannot inspect an owner load.');
+  await user(admin);
   await assert.rejects(()=>next(),/permission denied/);
   await user(owner);
   assert.equal((await status()).loads[0].manual_allowed,true);
@@ -161,6 +177,12 @@ try{
   assert.equal((await review()).status,'reviewed');
   let st=(await status()).loads[0];
   assert.equal(st.status,'pending');assert.equal(st.manual_allowed,false);assert.equal(st.can_revoke,true);
+  await user(admin);office=await status();
+  assert.equal(office.loads[0].status,'pending');assert.equal(office.loads[0].manual_allowed,false,'Known owner queue blocks an office handoff too.');
+  assert.equal(office.loads[0].can_review,false);assert.equal(office.loads[0].can_revoke,false);
+  assert.deepEqual((await rpc('revoke',[load])).loads,[]);
+  await user(owner);assert.equal((await status()).loads[0].status,'pending','Office revocation cannot alter the queue.');
+
   await service();
   assert.equal(await next(randomUUID()),null,'Forged lease has no jobs or document bytes.');
   let job=await next();
@@ -179,6 +201,8 @@ try{
   await user(owner);
   st=(await rpc('revoke',[load])).loads[0];
   assert.equal(st.manual_allowed,true);assert.equal(st.can_revoke,true);assert.equal(st.status,'held');
+  await user(admin);assert.equal((await status()).loads[0].manual_allowed,true,'Owner revocation restores existing office manual sharing.');
+
   await service();
   assert.equal((await send(job,built.packet)).status,'stale','Revocation destroys the old lease/artifact authorization.');
   await user(owner);
@@ -233,6 +257,10 @@ try{
   assert.equal(await rpc('finish',[lease,job.job_id,'held','sender_unavailable']),false,'Any claimed outcome stays reserved for reconciliation.');
   await user(owner);
   st=(await rpc('revoke',[load])).loads[0];assert.equal(st.status,'sending');assert.equal(st.can_revoke,false);assert.equal(st.manual_allowed,false);
+  await user(admin);office=await status();assert.equal(office.loads[0].manual_allowed,false);
+  assert.equal(office.loads[0].claim_id,null,'The owner reconciliation claim stays private.');
+  await user(owner);
+
   assert.equal((await review(feeSources,charged)).blocking_reasons[0],'existing_invoice_requires_review');
   await service();
   assert.equal(await value('public.rr_company_packet_store($1,$2,$3,$4)',[owner,load,claimed.claim_id,built.pdf]),true);
@@ -244,6 +272,31 @@ try{
   assert.equal(await value('count(*)::int from rr_lease_private.company_packet_attempts'),1);
   assert.equal(await value('count(*)::int from rr_lease_private.company_billing_events'),0,'Unknown submission is never invoiced or paid.');
   assert.ok(await value('count(*)::int from rr_lease_private.company_auto_invoice_reviews')>=4,'Every changed owner review retains its exact immutable evidence.');
+  // Reconciliation releases only manual sending. Keep automatic evidence and
+  // claim binding intact, and consult fresh reservations on every status read.
+  await exec('reset role; begin');
+  await db.query('insert into rr_lease_private.company_resend_invoice_receipts(claim_id,load_id,provider_message_id,provider_status) values($1,$2,gen_random_uuid()::text,$3)',[claimed.claim_id,load,'bounced']);
+  await user(owner);
+  assert.equal(await value('public.rr_company_packet_reconcile($1,$2,$3,$4)',[load,claimed.claim_id,false,'Owner checked original provider logs']),false,'Durable receipt blocks a false non-submission reconciliation.');
+  assert.equal((await status()).loads[0].manual_allowed,false);
+  await exec('reset role');await db.query('delete from rr_lease_private.company_resend_invoice_receipts where claim_id=$1',[claimed.claim_id]);
+  await user(owner);
+  assert.equal(await value('public.rr_company_packet_reconcile($1,$2,$3,$4)',[load,claimed.claim_id,false,'Owner verified no original submission']),true);
+  st=(await status()).loads[0];assert.equal(st.manual_allowed,true);assert.equal(st.can_review,false);assert.equal(st.can_revoke,false);
+  await user(admin);assert.equal((await status()).loads[0].manual_allowed,true,'Authorized office manual recovery follows the same authoritative retry state.');
+  await service();assert.equal(await next(),null,'Manual recovery never requeues the original automatic job.');
+  await exec('reset role');
+  assert.equal(await value('status from rr_lease_private.company_auto_invoice_jobs where id=$1',[job.job_id]),'review');
+  await db.query('insert into rr_lease_private.company_resend_invoice_receipts(claim_id,load_id,provider_message_id,provider_status) values($1,$2,gen_random_uuid()::text,$3)',[claimed.claim_id,load,'submitted']);
+  await user(owner);assert.equal((await status()).loads[0].manual_allowed,false,'Even legacy retry state with a durable receipt remains blocked.');
+  await exec('reset role');await db.query('delete from rr_lease_private.company_resend_invoice_receipts where claim_id=$1',[claimed.claim_id]);
+  await service();
+  const manual=await value('public.rr_company_packet_claim($1,$2,$3)',[owner,load,JSON.stringify(built.packet)]);
+  assert.equal(manual.status,'claimed','Existing owner manual path can reserve the reviewed invoice after safe reconciliation.');
+  await user(owner);assert.equal((await status()).loads[0].manual_allowed,false,'A new manual reservation blocks another handoff immediately.');
+  await user(admin);assert.equal((await status()).loads[0].manual_allowed,false);
+  await exec('reset role; rollback');
+  await user(owner);assert.equal((await status()).loads[0].manual_allowed,false,'Unknown original submission stays blocked.');
   await user(owner);
   assert.equal(await value('public.rr_company_packet_reconcile($1,$2,$3,$4)',[load,claimed.claim_id,true,'Owner verified exact packet in provider records']),true);
   assert.equal((await status()).loads[0].status,'submitted','Owner reconciliation is reflected from authoritative packet status.');

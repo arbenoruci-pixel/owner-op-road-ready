@@ -160,9 +160,13 @@ async function scenario(browser,{name,state='pending',saved=true,width=390,noDra
         assert.equal(await review.getByLabel('FirstLine email',{exact:true}).inputValue(),'ffg@firstlinefundinggroup.com');
         if(state==='received')await review.getByText('A FirstLine receipt was recorded earlier. Resending creates another copy of the same invoice.',{exact:true}).waitFor();
         if(stale){
+          const prepare=button(persisted?'Resend invoice':'Prepare resend in Hotmail');
+          await prepare.click({trial:true});
           if(stale==='paid')billing={...billing,status:'paid',firstlineDelivery:null,can_edit:false,canConfirmDelivery:false};
           if(stale==='owner')currentOwner=false;
-          await button(persisted?'Resend invoice':'Prepare resend in Hotmail').tap();
+          // Background verification may revoke access before the tap. An
+          // already-disabled control must stay disabled and create no draft.
+          await prepare.evaluate(el=>{if(!el.disabled)el.click();});
           await review.getByText('Invoice status or access changed. Refresh before resending.',{exact:true}).waitFor();
           assert.equal(await button('Share by email').isDisabled(),true);
           assert.equal(await review.getByRole('link',{name:'Open draft in Hotmail',exact:true}).count(),0);

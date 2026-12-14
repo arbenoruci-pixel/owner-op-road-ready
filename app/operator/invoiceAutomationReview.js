@@ -1,12 +1,13 @@
 const states=new Set(['none','pending','preparing','ready','held','sending','submitted','review']);
 export const automaticInvoiceHold='Check automatic submission before sending another copy.';
 export function automaticInvoiceState(value,loadId){
- if(value?.owner!==true||typeof value.enabled!=='boolean'||value.future_only!==true||
+ if(typeof value?.owner!=='boolean'||typeof value.enabled!=='boolean'||value.future_only!==true||
    value.recipient!=='ffg@firstlinefundinggroup.com'||!Array.isArray(value.loads)||value.loads.length!==1)return null;
  const row=value.loads[0];
  if(row?.load_id!==loadId||!states.has(row.status)||!Array.isArray(row.blocking_reasons)||
    row.blocking_reasons.some(x=>typeof x!=='string')||
-   ['manual_allowed','can_review','can_revoke'].some(k=>typeof row[k]!=='boolean'))return null;
+   ['manual_allowed','can_review','can_revoke'].some(k=>typeof row[k]!=='boolean')||
+   (!value.owner&&(row.can_review||row.can_revoke)))return null;
  return {...row,enabled:value.enabled};
 }
 export async function readAutomaticInvoice(client,loadId){
