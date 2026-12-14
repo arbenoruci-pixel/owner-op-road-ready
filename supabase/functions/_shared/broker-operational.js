@@ -18,7 +18,7 @@ const patterns=[
  ['detention',/\b(?:detention|layover|TONU)\b/i],
  ['scale',/\b(?:scale ticket|scale after|scale immediately|weigh station)\b/i],
  ['billing',/\b(?:invoice|factoring|payment terms)\b/i],
- ['dispatch',/\b(?:reply all|after hours|driver information|truck\/trailer)\b/i]
+ ['dispatch',/\b(?:reply all|after hours|driver information|driver info|driver(?:'s)? (?:full )?name|who is (?:the )?(?:assigned )?driver|truck\/trailer)\b/i]
 ];
 export const validCategories=new Set(['pickup_ref','appointment','tracking','driver_hours','truck_photos','pre_cool','temperature','count_check','securement','loaded_documents','scale','updates','delay','delivery','pod','lumper','detention','fee','billing','dispatch','other']);
 export function template(value){
@@ -57,7 +57,11 @@ export async function prepareOperationalRows(scope,body){
   return Promise.all(extractOperationalQuotes(body).map(async row=>({...row,key:await patternKey(scope,row.quote)})));
 }
 export function applyApprovedPatterns(rows,memory){
-  return rows.map(row=>!row.category&&validCategories.has(memory?.[row.key])?{...row,category:memory[row.key],origin:'learned'}:row);
+  // An office-reviewed correction outranks a heuristic or an earlier model
+  // suggestion. Keys already bind the normalized text to its broker scope;
+  // only the category/provenance changes, never the current quoted facts.
+  return rows.map(row=>memory&&Object.hasOwn(memory,row.key)&&validCategories.has(memory[row.key])
+    ?{...row,category:memory[row.key],origin:'learned'}:row);
 }
 export function applyAutoCategories(rows,suggestions){
   return rows.map((row,index)=>!row.category&&validCategories.has(suggestions?.[index])?{...row,category:suggestions[index],origin:'ai'}:row);

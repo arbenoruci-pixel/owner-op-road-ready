@@ -10,10 +10,17 @@ on:
       - 'supabase/migrations/*narta_ai_hard_budget.sql'
       - 'supabase/migrations/*narta_ai_setup_check.sql'
       - 'supabase/migrations/*narta_ai_credit_budget.sql'
-      - 'app/api/narta-ai/setup/route.js'
+      - 'supabase/migrations/*narta_advisor_cache.sql'
+      - 'app/api/narta-ai/**'
+      - 'app/operator/NartaCaseAdvisor.jsx'
       - 'supabase/migrations/*narta_pickup_finish_health.sql'
       - 'app/operator/NartaSystemHealth.jsx'
       - 'app/operator/NartaAIControl.jsx'
+      - 'app/operator/NartaAutonomousOperations.jsx'
+      - 'app/operator/NartaOfficeAlerts.jsx'
+      - 'supabase/migrations/*narta_office_alerts.sql'
+      - 'supabase/functions/_shared/operations-office-alert.js'
+      - 'supabase/migrations/*narta_autonomous_operations.sql'
       - 'app/operator/CompanyInbox.jsx'
       - 'app/operator/BrokerWatch.jsx'
       - 'app/operator/BrokerMemoInbox.jsx'
@@ -97,3 +104,61 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/memo-archive-fixture.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213220500_broker_memo_archive.sql
           psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/memo-archive-contract.sql
+
+  operations-shadow-database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic-test
+          POSTGRES_DB: operations_shadow_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d operations_shadow_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test
+      PGDATABASE: operations_shadow_test
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/operations-fixture.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261214001500_narta_autonomous_operations.sql
+          psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/operations-contract.sql
+          psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/office-alert-fixture.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261214003500_narta_office_alerts.sql
+          psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/office-alert-contract.sql
+
+  advisor-cache-database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic-test
+          POSTGRES_DB: advisor_cache_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d advisor_cache_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: synthetic-test
+      PGDATABASE: advisor_cache_test
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/sql-fixture.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213160000_narta_ai_control.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261214003050_narta_advisor_cache.sql
+          psql -v ON_ERROR_STOP=1 -f scripts/narta-ai/advisor-cache-contract.sql

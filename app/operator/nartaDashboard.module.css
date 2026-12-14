@@ -73,3 +73,6 @@
 .dashboard .memoSource{font-size:.76rem;color:var(--mail-muted,#a7b2c5)}
 .dashboard .memoNotice{font-size:.78rem;color:var(--mail-green,#5edbb4)}
 @media(max-width:360px){.dashboard>.collapsedHeader{padding-inline:8px;gap:6px}.dashboardBody{padding:9px}.dashboard .aiTitle small{font-size:.67rem}}
+
+.dashboard .solution{display:grid;gap:7px;padding:9px;border-radius:8px;border:1px solid var(--mail-line,#293244);background:var(--mail-bg,#0b0f17)}
+.dashboard .solution p{font-size:.82rem;line-height:1.45}

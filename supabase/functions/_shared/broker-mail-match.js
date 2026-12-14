@@ -2,6 +2,7 @@ import {brokerScope,senderMatches,validLoadNumber,subjectMatches} from './broker
 export {brokerScope,senderMatches,validLoadNumber,subjectMatches};
 import {threadFromMessage,threadKey} from './broker-thread.js';
 import {rateCandidate} from './rate-mail-intake.js';
+import {FIRSTLINE_RECEIPT_SENDER,firstlineMetadata,firstlineEvidence} from './intake-learning.js';
 export const officeMailbox='nartaexpress@hotmail.com';
 const clean=(value,max)=>String(value??'').slice(0,max);
 export function identifyBrokerMail(messages,loads){
@@ -119,5 +120,29 @@ export function createBrokerMailbox({token,request}){
     if(!candidate||await threadKey(candidate)!==expectedKey)throw Error('thread_changed');
     return candidate;
   }
-  return {recent,recentScan,operationalSource,requirements,threadOptions,thread};
+  async function firstlineWindow(from,to){
+    if(!Number.isFinite(Date.parse(from))||!Number.isFinite(Date.parse(to))||Date.parse(from)>Date.parse(to))throw Error('firstline_window');
+    const q=new URLSearchParams({'$filter':'receivedDateTime ge '+from+' and receivedDateTime le '+to+" and from/emailAddress/address eq '"+FIRSTLINE_RECEIPT_SENDER+"'",
+      '$orderby':'receivedDateTime asc','$select':fields+',sender,toRecipients','$top':'100'});
+    let url=base+'?'+q;const seen=new Set(),messages=new Map();
+    for(let n=0;n<5&&url;n++){
+      if(seen.has(url)||validUrl(url).pathname!=='/v1.0/me/messages')throw Error('firstline_pagination');
+      seen.add(url);const page=await get(url);
+      if(!Array.isArray(page.value)||page.value.length>100)throw Error('firstline_response');
+      for(const m of page.value){
+        const item=firstlineMetadata(m);
+        if(item&&Date.parse(item.receivedAt)>=Date.parse(from)&&Date.parse(item.receivedAt)<=Date.parse(to))messages.set(item.messageId,item);
+      }
+      url=page['@odata.nextLink']||'';
+    }
+    if(url)throw Error('firstline_window_incomplete');
+    return [...messages.values()];
+  }
+  async function firstlineSource(item){
+    if(typeof item?.messageId!=='string'||!item.messageId||item.messageId.length>2048||/[\s\x00-\x1f]/.test(item.messageId))throw Error('firstline_source_id');
+    const p=new URLSearchParams({'$select':fields+',sender,toRecipients,uniqueBody,internetMessageId,internetMessageHeaders,webLink'});
+    const m=await get(base+'/'+encodeURIComponent(item.messageId)+'?'+p,true);
+    return firstlineEvidence(m,item);
+  }
+  return {recent,recentScan,operationalSource,requirements,threadOptions,thread,firstlineWindow,firstlineSource};
 }

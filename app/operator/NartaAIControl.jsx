@@ -2,10 +2,12 @@
 import React,{useEffect,useState,useRef} from 'react';
 import d from './nartaDashboard.module.css';
 import NartaSystemHealth from './NartaSystemHealth.jsx';
+import NartaAutonomousOperations from './NartaAutonomousOperations.jsx';
+import {formatAiUsageMicros} from '../../lib/narta-ai/office-dashboard.js';
 
 const setupLabels={verified:'OpenAI model access and budget gate verified. No inference used.',owner_required:'Sign in as the company owner.',unprovisioned:'Company AI setup is not provisioned.',legacy_mode:'Legacy gateway is still selected. Direct OpenAI is not configured.',disabled:'Direct OpenAI configuration is disabled.',missing_configuration:'The server API key or direct AI configuration is missing.',openai_key_missing:'OPENAI_API_KEY is absent or empty in the live server.',openai_key_format:'OPENAI_API_KEY has an invalid format in the live server. Check the saved Value, not the variable name.',control_token_missing:'ROADREADY_AI_CONTROL_TOKEN is absent or empty in the live server. Contact the administrator; no new OpenAI key is needed.',control_token_format:'ROADREADY_AI_CONTROL_TOKEN has an invalid format. Contact the administrator; no new OpenAI key is needed.',model_config_mismatch:'ROADREADY_OPENAI_MODEL differs from the approved model. Contact the administrator.',budget_gate_unverified:'The server budget gate could not be verified.',model_access_denied:'The configured OpenAI key cannot access the required model.',model_unavailable:'OpenAI model access could not be confirmed.',verification_unavailable:'Setup verification is unavailable. Try again later.'};
 const dollars=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format((Number(n)||0)/1000000);
-export default function NartaAIControl({client,children}){
+export default function NartaAIControl({client,children,openOpsLoad}){
   const [status,setStatus]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[budget,setBudget]=useState('50'),[setup,setSetup]=useState(null);
   const lock=useRef(false);
   async function refresh(){
@@ -57,7 +59,7 @@ export default function NartaAIControl({client,children}){
   return <details className={d.dashboard} aria-label="Narta AI Control">
     <summary className={d.collapsedHeader}>
       <span className={d.aiIcon} aria-hidden="true">AI</span>
-      <span className={d.aiTitle}><strong>Narta AI</strong><small>Dispatch memo · System checks</small></span>
+      <span className={d.aiTitle}><strong>Narta AI</strong><small>Operations adviser · Dispatch memo</small></span>
       <span className={d.status} data-tone={error?'warn':status?.enabled?'good':status?'warn':'neutral'}>{error?'Check status':status?.enabled?'Enabled':status?'Paused':'Checking'}</span>
     </summary>
     <div className={d.dashboardBody}>
@@ -67,6 +69,7 @@ export default function NartaAIControl({client,children}){
       <div className={d.subhead}><h3>Dispatch Memo</h3><small>Review before action</small></div>
       {children}
     </section>
+    <NartaAutonomousOperations client={client} openLoad={openOpsLoad}/>
     <details className={d.fold}><summary><span>System health &amp; learning</span><small>Open checks</small></summary><NartaSystemHealth client={client}/></details>
     {status&&<details className={d.fold}>
       <summary><span>AI budget</span><small>{dollars(remaining)} estimated remaining</small></summary>
@@ -75,10 +78,10 @@ export default function NartaAIControl({client,children}){
         <div className={d.metrics}>
           <div><span>Confirmed free credits</span><strong className={d.good}>{dollars(grantCents*10000)}</strong></div>
           <div><span>Extra allowance</span><strong>{dollars(status.budgetCents*10000)}</strong></div>
-          <div><span>Usage estimate</span><strong>{dollars(status.estimatedUsedMicros)}</strong></div>
-          <div><span>Reserved / unresolved</span><strong>{dollars(status.heldMicros)}</strong></div>
+          <div><span>Usage estimate</span><strong>{formatAiUsageMicros(status.estimatedUsedMicros)}</strong></div>
+          <div><span>Reserved / unresolved</span><strong>{formatAiUsageMicros(status.heldMicros)}</strong></div>
         </div>
-        <div className={d.daily}><span>Today</span><strong>{dollars(status.dailyMicros)} / $5</strong></div>
+        <div className={d.daily}><span>Today</span><strong>{formatAiUsageMicros(status.dailyMicros)} / $5</strong></div>
         <progress className={d.progress} aria-label="Daily AI budget usage and reservations" max={5000000} value={Math.max(0,Math.min(5000000,Number(status.dailyMicros)||0))}/>
         {status.cycleEnd&&<small>Cycle ends {status.cycleEnd} · Chicago</small>}
         <button className={d.textButton} type="button" disabled={busy} onClick={refresh}>{busy?'Checking…':'Refresh verified status'}</button>
@@ -88,7 +91,7 @@ export default function NartaAIControl({client,children}){
       <details className={d.fold}>
         <summary><span>Company learning</span><small>{status.rateLayouts} rate layouts</small></summary>
         <div className={d.metrics}><div><span>Verified rate layouts</span><strong>{status.rateLayouts}</strong></div><div><span>Broker patterns</span><strong>{status.brokerPatterns}</strong></div><div><span>Completed rate page checks</span><strong>{status.completedRateChecks}</strong></div></div>
-        <p className={d.muted}>Counts reflect existing records. They do not establish completed work or email delivery.</p>
+        <p className={d.muted}>Counts reflect saved records. Approving or correcting unfamiliar clauses in the load’s broker requirements review and saving the review teaches a reusable category. AI suggestions alone do not count as verified learning. Current shipment values and completion always need current evidence.</p>
       </details>
       <details className={d.fold}>
         <summary><span>AI settings</span><small>{status.enabled?'Enabled':'Setup / enable'}</small></summary>

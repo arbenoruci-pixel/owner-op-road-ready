@@ -17,6 +17,9 @@ on:
       - 'supabase/functions/_shared/broker-thread-route.js'
       - 'supabase/functions/_shared/broker-watch-access.js'
       - 'supabase/functions/_shared/rate-mail-intake.js'
+      - 'supabase/functions/_shared/intake-learning.js'
+      - 'supabase/migrations/*narta_intake_learning.sql'
+      - 'app/operator/NartaIntakeLearning.jsx'
       - 'supabase/migrations/*rate_mail_inbox.sql'
       - 'app/operator/RateMailInbox.jsx'
       - 'app/operator/BrokerMailRouting.jsx'
@@ -24,9 +27,14 @@ on:
       - 'app/operator/DriverBrokerRequirements.jsx'
       - 'supabase/functions/_shared/broker-driver-auto.js'
       - 'supabase/migrations/*broker_driver_auto.sql'
+      - 'supabase/migrations/*narta_proactive_operations.sql'
+      - 'supabase/migrations/*broker_name_full_message.sql'
+      - 'supabase/functions/_shared/proactive-operations.js'
+      - 'app/operator/NartaOperationsWatch.jsx'
       - 'supabase/functions/_shared/broker-operational*.js'
       - 'supabase/migrations/*broker_operational_review.sql'
       - 'supabase/migrations/*broker_pattern_reuse.sql'
+      - 'supabase/migrations/*broker_reviewed_pattern_precedence.sql'
       - 'app/api/broker-watch-ai/**'
       - '.github/workflows/broker-requirements.yml'
   push:
@@ -87,3 +95,13 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/driver-auto-sql-contract.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213163000_broker_pattern_reuse.sql
           psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/pattern-reuse-sql-contract.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261214003119_broker_reviewed_pattern_precedence.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/reviewed-pattern-sql-contract.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/proactive-operations-fixture.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213235000_narta_proactive_operations.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/proactive-operations-sql-contract.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261214004000_broker_name_full_message.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/broker-name-source-sql-contract.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/intake-learning-fixture.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261214002500_narta_intake_learning.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/intake-learning-sql-contract.sql

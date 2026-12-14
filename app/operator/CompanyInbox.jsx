@@ -236,7 +236,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
       {today&&!rows.length&&<p className={s.note}>{!drivers.length?'No drivers assigned.':'No matching drivers.'}</p>}
       {snapshot.error&&operators.map(o=><button key={o.id} type="button" className={s.fallback} onClick={()=>open(o.id,{operatorId:o.id,focus:'driver'})}>{o.driver_name||o.company_name}<Icon name="arrow"/></button>)}
     </section>
-    {viewerId===ownerId&&<NartaAIControl client={client}><BrokerWatch client={client} openLoad={a=>open('broker-watch:'+a.loadId,{operatorId:a.operatorId,loadId:a.loadId,focus:'load',issue:'broker-email'})}/></NartaAIControl>}
+    {viewerId===ownerId&&<NartaAIControl client={client} openOpsLoad={a=>open('ops:'+a.loadId,{operatorId:a.operatorId,loadId:a.loadId,stopKey:a.stopKey||undefined,focus:a.stopKey?'stop':'load'})}><BrokerWatch client={client} openLoad={a=>open('broker-watch:'+a.loadId,{operatorId:a.operatorId,loadId:a.loadId,focus:'load',issue:'broker-email'})}/></NartaAIControl>}
     <div className={s.foot}>{today&&<p>Active and recent loads · Updated {inboxDate(snapshot.value.time,now)} CT</p>}
 
       <button type="button" className={s.tools} onClick={openOffice}><Icon name="tools"/>Office tools<Icon name="arrow" size={15}/></button>

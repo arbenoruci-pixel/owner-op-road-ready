@@ -12,7 +12,7 @@ export async function analyzeBrokerWatch({call,lease,matches,adapter,request,por
       const body=await adapter.operationalSource(item);
       const scope=brokerScope(item.brokerEmail);
       if(!scope)throw Error('operational_scope');
-      batch.push({item,rows:await prepareOperationalRows(scope,body)});
+      batch.push({item,body,rows:await prepareOperationalRows(scope,body)});
     }catch(error){
       await call('rr_broker_operational_record',{p_lease:lease,p_load_id:item.loadId,p_message_id:item.messageId,p_items:[],p_error:/^[a-z0-9_]{1,60}$/.test(error.message)?error.message:'operational_read'});
     }
@@ -24,7 +24,7 @@ export async function analyzeBrokerWatch({call,lease,matches,adapter,request,por
   const memoryOk=memory&&typeof memory==='object'&&!Array.isArray(memory);
   for(const b of batch)b.rows=applyApprovedPatterns(b.rows,memoryOk?memory:{});
   for(const b of batch){
-    const saved=await call('rr_broker_operational_record',{p_lease:lease,p_load_id:b.item.loadId,p_message_id:b.item.messageId,p_items:b.rows,p_error:null});
+    const saved=await call('rr_broker_operational_record',{p_lease:lease,p_load_id:b.item.loadId,p_message_id:b.item.messageId,p_items:b.rows,p_error:null,p_body:b.body});
     if(saved!==true)throw Error('operational_record');
   }
 }

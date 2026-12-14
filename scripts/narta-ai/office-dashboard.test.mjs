@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {groupBrokerMemo,memoGuidance,priorityLabel,brokerMemoBucket,partitionBrokerMemo,memoArchiveSelection} from '../../lib/narta-ai/office-dashboard.js';
+import {groupBrokerMemo,memoGuidance,priorityLabel,brokerMemoBucket,partitionBrokerMemo,memoArchiveSelection,formatAiUsageMicros} from '../../lib/narta-ai/office-dashboard.js';
 test('explicit RC/BOL reefer conflict requests confirmation and never chooses a setpoint',()=>{
   const g=memoGuidance({quote:'Let me know for temp please RC it’s 50F BOL it’s 55F Let me know temperature you want me to follow'});
   assert.equal(g.title,'Temperature conflict');
@@ -38,4 +38,25 @@ test('only active-load actionable evidence appears first; archive and review ret
   assert.equal(b.action.length+b.review.length+b.archive.length,items.length);
   assert.deepEqual(memoArchiveSelection([items[0]]),[{memoId:'a',loadId:'a',messageId:'ma'}]);
   assert.equal(brokerMemoBucket(make('i',{loadStatus:null})), 'review');
+});
+
+test('confirmed reference and factual reefer report stay in Review while requests, uncertainty and conflicts stay actionable',()=>{
+  const make=(category,quote)=>({memoId:'m',loadStatus:'assigned',category,quote});
+  assert.equal(brokerMemoBucket(make('pickup_ref','Pickup number 123456 for load #ABC123 is confirmed.')),'review');
+  assert.equal(brokerMemoBucket(make('pickup_ref','Pickup number 123456 for load #ABC123 is not confirmed.')),'action');
+  assert.equal(brokerMemoBucket(make('pickup_ref','Pickup number 123456 is confirmed; please verify at the gate.')),'action');
+  assert.equal(brokerMemoBucket(make('temperature','The setpoint is 55°F, the displayed box temperature is 54.7°F, and the unit is in continuous mode.')),'review');
+  assert.equal(brokerMemoBucket(make('temperature','The setpoint is 55°F, the displayed box temperature is 54.7°F, and the unit is in continuous mode. Please change it.')),'action');
+  assert.equal(brokerMemoBucket(make('temperature','RC 50F BOL 55F')),'action');
+});
+test('AI usage display distinguishes actual sub-cent estimates from zero and unknown',()=>{
+  assert.equal(formatAiUsageMicros(0),'$0.00');
+  assert.equal(formatAiUsageMicros(3967),'$0.003967');
+  assert.equal(formatAiUsageMicros(1),'$0.000001');
+  assert.equal(formatAiUsageMicros(10000),'$0.01');
+  assert.equal(formatAiUsageMicros(2500000),'$2.50');
+  assert.equal(formatAiUsageMicros(undefined),'Unavailable');
+  assert.equal(formatAiUsageMicros(null),'Unavailable');
+  assert.equal(formatAiUsageMicros(''),'Unavailable');
+  assert.equal(formatAiUsageMicros(-1),'Unavailable');
 });
