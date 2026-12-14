@@ -38,7 +38,7 @@
 .headline b {color:var(--tone);font-weight:700}
 .headline > span {font-size:.78rem;font-weight:600;color:var(--mail-muted);text-align:right;overflow-wrap:anywhere}
 .inbox .description,.preview,.meta,.appointment,.inbox .note,.inbox .warn,.inbox .foot p {font-size:.79rem;line-height:1.4;color:var(--mail-muted);overflow-wrap:anywhere}
-.inbox .description {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.inbox .description {display:block;white-space:normal}
 .inbox button.issue > svg,.name > svg,.tools > svg:last-child {color:var(--mail-muted);opacity:.84;flex-shrink:0}
 .inbox .note,.inbox .warn {padding:4px var(--pad) 8px;margin:0}
 .inbox .warn summary {color:var(--mail-gold);font-weight:600;padding-block:9px;cursor:pointer}
@@ -115,3 +115,6 @@
 .inbox .filters{flex-wrap:wrap}
 .inbox .driver .preview{align-items:flex-start}
 @media(max-width:360px){.inbox .name{flex-wrap:wrap}.inbox .name time{margin-left:0}.inbox .subject{flex-wrap:wrap}.inbox .subject strong{margin-left:auto}}
+.issueHelp {display:grid;gap:6px;min-width:0;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--surface);font-size:15px;line-height:1.4;overflow-wrap:anywhere;color:var(--fg);}
+.issueHelp strong {color:var(--gold-text);}
+.issueHelp span:first-of-type {color:var(--muted);}

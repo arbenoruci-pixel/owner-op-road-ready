@@ -257,7 +257,8 @@ function loadIssues(load,name,stops,draft,coverage,nextStop,completed,now,workfl
       'Pickup '+missingPickup.number+' · '+(missingPickup.place||missingPickup.address||'Check documents'),'warning','load',missingPickup);
   }
   if(billed&&active.includes(load.status)&&!load.actual_delivery_date&&load.pod_received_at){
-    add('delivery-reconcile','Confirm actual delivery','Invoice on file · verify delivery date and settlement allocation','warning','load');
+    add('delivery-reconcile','Delivery date missing',load.broker_name,'warning','load');
+    out.at(-1).action='Check the final POD and save the date';
   }
   return out;
 }

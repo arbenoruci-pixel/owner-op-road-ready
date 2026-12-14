@@ -163,7 +163,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
     try{
       // Another tab may have finished commands before this tab acquired the lease.
       await restore();
-      for(const row of view.entries.filter(item=>item.state==='confirmed'&&!item.cleanupDone)){
+      if(!options.verifyOnly)for(const row of view.entries.filter(item=>item.state==='confirmed'&&!item.cleanupDone)){
         try{await cleanup(row);}catch{/* Retain original bytes until cleanup can be saved. */}
       }
       const attempted=new Set();
@@ -186,6 +186,9 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
           }catch{/* No proof: leave the held command and original unchanged. */}
           continue;
         }
+        // A status check can verify existing server receipts. It must not
+        // start pending uploads, emails or stop actions, even for other loads.
+        if(options.verifyOnly)break;
         const candidates=view.entries.filter(row=>['pending','sending'].includes(row.state)&&!attempted.has(row.requestId));
         let command=null;
         for(const candidate of candidates){
@@ -223,7 +226,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
       clearInterval(heartbeat);
       await store.releaseLease(scope,epoch,owner).catch(()=>{});
       publish({busy:false});
-      if(active&&maintenance.size&&now()-lastMaintenance>3600000)await queue.maintain().catch(()=>{});
+      if(!options.verifyOnly&&active&&maintenance.size&&now()-lastMaintenance>3600000)await queue.maintain().catch(()=>{});
     }
   }
 
@@ -334,15 +337,15 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
       })().catch(()=>false).finally(()=>{recovering=null;if(active)void queue.retry({force:true});});
       return recovering;
     },
-    checkUpdates(){
+    checkUpdates({verifyOnly=false}={}){
       if(checking)return checking;
       checking=(async()=>{
         if(running)await running;
         // Use existing membership verification for blocked steps, without
         // resetting a review decision or changing the original file.
-        if(view.entries.some(row=>row.state==='blocked'))await queue.recoverVerified();
+        if(!verifyOnly&&view.entries.some(row=>row.state==='blocked'))await queue.recoverVerified();
         if(running)await running;
-        await queue.retry({force:true,checkReview:true});
+        await queue.retry({force:true,checkReview:true,verifyOnly});
         return view;
       })().finally(()=>{checking=null;});
       return checking;

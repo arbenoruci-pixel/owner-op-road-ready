@@ -362,3 +362,24 @@ test('the settlement week changes exactly at Chicago midnight on Monday',()=>{
   assert.equal(companyToday(data,Date.parse('2026-12-07T05:59:59Z')).issues.length,0);
   assert.equal(companyToday(data,Date.parse('2026-12-07T06:00:00Z')).issues.length,1);
 });
+
+test('an invoiced trip with a POD asks for its missing date once, never a new invoice',()=>{
+  const original={...load,pod_received_at:doneAt};
+  function alerts(row,billing=[billingRow()]){
+    return view([pickup,delivered(1)],{loads:[row],billing}).issues;
+  }
+  for(const status of ['assigned','picked_up']){
+    const [issue,...others]=alerts({...original,status});
+    assert.equal(issue.kind,'delivery-reconcile');
+    assert.equal(issue.title,'Delivery date missing');
+    assert.equal(issue.detail,load.broker_name);
+    assert.match(issue.action,/final POD and save the date/);
+    assert.equal(issue.loadId,load.id);
+    assert.equal(issue.operatorId,load.operator_id);
+    assert.deepEqual(others,[]);
+  }
+  for(const rows of [alerts({...original,actual_delivery_date:'2026-12-04'}),alerts({...original,cancelled_at:doneAt}),
+    alerts(original,[]),alerts(load)]){
+    assert.equal(rows.some(i=>i.kind==='delivery-reconcile'),false);
+  }
+});
