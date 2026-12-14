@@ -57,7 +57,11 @@ export async function prepareOperationalRows(scope,body){
   return Promise.all(extractOperationalQuotes(body).map(async row=>({...row,key:await patternKey(scope,row.quote)})));
 }
 export function applyApprovedPatterns(rows,memory){
-  return rows.map(row=>!row.category&&validCategories.has(memory?.[row.key])?{...row,category:memory[row.key],origin:'learned'}:row);
+  // An office-reviewed correction outranks a heuristic or an earlier model
+  // suggestion. Keys already bind the normalized text to its broker scope;
+  // only the category/provenance changes, never the current quoted facts.
+  return rows.map(row=>memory&&Object.hasOwn(memory,row.key)&&validCategories.has(memory[row.key])
+    ?{...row,category:memory[row.key],origin:'learned'}:row);
 }
 export function applyAutoCategories(rows,suggestions){
   return rows.map((row,index)=>!row.category&&validCategories.has(suggestions?.[index])?{...row,category:suggestions[index],origin:'ai'}:row);

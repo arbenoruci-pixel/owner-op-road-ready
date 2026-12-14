@@ -50,6 +50,53 @@ do $$declare lease uuid:='00000000-0000-4000-8000-000000000260'; e record;begin
  if rr_dispatch_private.firstline_promote('00000000-0000-4000-8000-000000000001','mail-1') then raise exception 'Old message promoted after enable';end if;
  if has_function_privilege('authenticated','public.rr_firstline_record(uuid,text,jsonb,text)','execute') then raise exception 'Client can forge receipt';end if;
 end $$;
+-- Prior receipt evidence stays in history when the current invoice changes,
+-- is disputed, or the invoice number is reused by a different load.
+set local role authenticated;
+do $$begin
+ if not exists(select 1 from jsonb_array_elements(public.rr_company_intake_learning_status()->'receipts') x
+   where x->>'invoiceNumber'='NEX-123456' and x->>'status'='confirmed_exact') then raise exception 'Current confirmed receipt missing';end if;
+end $$;
+reset role;
+insert into rr_dispatch_private.firstline_receipt_evidence(owner_id,message_id,invoice_number,subject,received_at)
+ values('00000000-0000-4000-8000-000000000001','mail-duplicate','NEX-123456','Automatic reply: Narta Express LLC | Invoice NEX-123456 | Load 123456',now()-interval '5 seconds');
+do $$declare e rr_dispatch_private.firstline_receipt_evidence;begin
+ select * into e from rr_dispatch_private.firstline_receipt_evidence where message_id='mail-duplicate';
+ if not public.rr_firstline_record('00000000-0000-4000-8000-000000000260',e.message_id,
+  jsonb_build_object('format','firstline_ack_v1','invoiceNumber',e.invoice_number,'subject',e.subject,'receivedAt',e.received_at,
+   'receiptId','<mail-duplicate@example.invalid>','parentId','<original@example.invalid>','loadHint','123456','authPass',true),null) then raise exception 'Duplicate source evidence not retained';end if;
+ if (select count(*) from public.rr_lease_audit_events where event_type='COMPANY_PACKET_RECEIVED')<>1 then raise exception 'Second receipt duplicated acknowledgment';end if;
+end $$;
+insert into rr_lease_private.company_billing_events(load_id,carrier_user_id,status,invoice_number,amount_cents,invoiced_at,source,revision,sent_reference)
+ values('00000000-0000-4000-8000-000000000030','00000000-0000-4000-8000-000000000001','invoiced','NEX-123456',210000,now(),'outlook',2,'<corrected@example.invalid>');
+set local role authenticated;
+do $$begin
+ if exists(select 1 from jsonb_array_elements(public.rr_company_intake_learning_status()->'receipts') x
+   where x->>'invoiceNumber'='NEX-123456' and x->>'status'='confirmed_exact') then raise exception 'Old receipt confirmed corrected invoice';end if;
+ if not exists(select 1 from jsonb_array_elements(public.rr_company_intake_learning_status()->'receipts') x
+   where x->>'invoiceNumber'='NEX-123456' and x->>'status'='historical_ack') then raise exception 'Historical acknowledgment lost';end if;
+end $$;
+reset role;
+delete from rr_lease_private.company_billing_events where load_id='00000000-0000-4000-8000-000000000030' and revision=2;
+insert into public.rr_lease_audit_events(operator_id,entity_type,entity_id,event_type,after_data)
+ values('00000000-0000-4000-8000-000000000020','load','00000000-0000-4000-8000-000000000030','COMPANY_PACKET_DELIVERY_DISPUTED',jsonb_build_object('invoice','NEX-123456','billingRevision','1'));
+set local role authenticated;
+do $$begin
+ if exists(select 1 from jsonb_array_elements(public.rr_company_intake_learning_status()->'receipts') x
+   where x->>'invoiceNumber'='NEX-123456' and x->>'status'='confirmed_exact') then raise exception 'Later dispute ignored by receipt status';end if;
+end $$;
+reset role;
+delete from public.rr_lease_audit_events where event_type='COMPANY_PACKET_DELIVERY_DISPUTED';
+-- Reused invoice numbers must remain ambiguous, preserving only prior history.
+insert into rr_lease_private.company_billing_events(load_id,carrier_user_id,status,invoice_number,amount_cents,invoiced_at,source,revision,sent_reference)
+ values('00000000-0000-4000-8000-000000000201','00000000-0000-4000-8000-000000000001','invoiced','NEX-123456',200000,now()-interval '3 hours','outlook',2,'<original@example.invalid>');
+set local role authenticated;
+do $$begin
+ if exists(select 1 from jsonb_array_elements(public.rr_company_intake_learning_status()->'receipts') x
+   where x->>'invoiceNumber'='NEX-123456' and x->>'status'='confirmed_exact') then raise exception 'Reused invoice number trusted';end if;
+end $$;
+reset role;
+delete from rr_lease_private.company_billing_events where load_id='00000000-0000-4000-8000-000000000201' and revision=2;
 insert into rr_dispatch_private.rate_mail_messages(owner_id,message_id,subject,sender,received_at,mode,scanned_at)
 values('00000000-0000-4000-8000-000000000001','rate-learn','Rate Confirmation','dispatch@broker.example',now(),'strong',now());
 insert into rr_dispatch_private.rate_mail_files(id,owner_id,message_id,attachment_id,name,byte_size) values

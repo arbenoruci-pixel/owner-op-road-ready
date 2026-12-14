@@ -88,6 +88,72 @@ do $$declare v jsonb;begin
  if (v->>'staleOpenCases')::int<1 then raise exception 'Stale open cases not disclosed';end if;
 end $$;
 reset role;
+-- Factor funding, including an exact verified deposit, never proves driver pay.
+insert into public.rr_lease_factoring_events(carrier_user_id,operator_id,load_id,event_type,review_status,invoice_reference,amount_cents,event_at) values
+ ('00000000-0000-4000-8000-000000000001','00000000-0000-4000-8000-000000000010','00000000-0000-4000-8000-000000000102','FUNDING','VERIFIED','NEX-INVOICED',400000,now());
+update public.rr_lease_loads set settlement_id='00000000-0000-4000-8000-000000000500' where load_number='INVOICED';
+insert into public.rr_lease_settlements values
+ ('00000000-0000-4000-8000-000000000500','00000000-0000-4000-8000-000000000020','paid',now()-interval '30 minutes','verified-bank-reference',369999);
+insert into public.rr_lease_settlement_snapshots values
+ ('00000000-0000-4000-8000-000000000500','00000000-0000-4000-8000-000000000020',now()-interval '1 hour',370000);
+do $$declare owner uuid:='00000000-0000-4000-8000-000000000001'; data jsonb;begin
+ data:=rr_ai_private.ops_snapshot_data(owner,clock_timestamp());
+ if not exists(select 1 from jsonb_array_elements(data->'loads') l where l->>'number'='INVOICED' and (l->'billing'->>'fundingVerified')::boolean and l->'payout'->>'paidAt' is null) then raise exception 'Factor funding or other operator payment treated as driver pay';end if;
+ if not exists(select 1 from rr_ai_private.ops_evaluate(data,clock_timestamp()) e where e.rule_code='payment_deadline' and e.state='issue' and e.amount_cents is null) then raise exception 'Driver payout review absent or freight gross misused';end if;
+ update public.rr_lease_settlements set operator_id='00000000-0000-4000-8000-000000000010' where id='00000000-0000-4000-8000-000000000500';
+ update public.rr_lease_settlement_snapshots set operator_id='00000000-0000-4000-8000-000000000010' where settlement_id='00000000-0000-4000-8000-000000000500';
+ data:=rr_ai_private.ops_snapshot_data(owner,clock_timestamp());
+ if exists(select 1 from rr_ai_private.ops_evaluate(data,clock_timestamp()) e where e.rule_code='payment_deadline' and e.state='clear') then raise exception 'Mismatched bank amount cleared payout';end if;
+ update public.rr_lease_settlements set payment_amount_cents=370000,payment_reference='' where id='00000000-0000-4000-8000-000000000500';
+ data:=rr_ai_private.ops_snapshot_data(owner,clock_timestamp());
+ if exists(select 1 from rr_ai_private.ops_evaluate(data,clock_timestamp()) e where e.rule_code='payment_deadline' and e.state='clear') then raise exception 'Unreferenced payment cleared payout';end if;
+ update public.rr_lease_settlements set payment_reference='verified-bank-reference' where id='00000000-0000-4000-8000-000000000500';
+ perform rr_ai_private.ops_scan(owner);
+ if not exists(select 1 from rr_ai_private.ops_cases where load_id='00000000-0000-4000-8000-000000000102' and rule_code='payment_deadline' and state='verified_recovered' and proof='verified_driver_settlement_payment') then raise exception 'Exact driver settlement payment not recovered';end if;
+end $$;
+-- Old unpaid driver deadlines remain in scope, independently of invoice funding.
+insert into public.rr_lease_loads(id,operator_id,load_number,load_type,status,updated_at,payment_deadline)
+ values('00000000-0000-4000-8000-000000000106','00000000-0000-4000-8000-000000000010','OLD-PAYOUT','FREIGHT','closed',now()-interval '100 days',current_date-95);
+do $$begin
+ if not exists(select 1 from rr_ai_private.ops_scope('00000000-0000-4000-8000-000000000001',now()) l where l.load_number='OLD-PAYOUT') then raise exception 'Old unpaid driver payout silently excluded';end if;
+end $$;
+
+-- Reassignment must not reuse the previous driver's stop evidence or let a
+-- later workflow generation falsely recover an earlier observation.
+insert into public.rr_lease_loads(id,operator_id,load_number,load_type,status,updated_at,steps)
+ values('00000000-0000-4000-8000-000000000105','00000000-0000-4000-8000-000000000010','EPOCH','FREIGHT','assigned',now(),
+ '[{"key":"epoch-pick","kind":"pickup","awaitBrokerOk":false},{"key":"epoch-drop","kind":"delivery","awaitBrokerOk":false}]');
+insert into rr_lease_private.terminal_stop_progress values
+ ('00000000-0000-4000-8000-000000000105','epoch-pick',now()-interval '50 minutes',now()-interval '40 minutes',now()-interval '35 minutes'),
+ ('00000000-0000-4000-8000-000000000105','epoch-drop',now()-interval '50 minutes',now()-interval '40 minutes',null);
+do $$declare owner uuid:='00000000-0000-4000-8000-000000000001'; data jsonb; stop jsonb; old_source text;begin
+ perform rr_ai_private.ops_scan(owner);
+ select source_key into strict old_source from rr_ai_private.ops_cases where load_id='00000000-0000-4000-8000-000000000105' and rule_code='stop_finish_pending' and stop_key='epoch-pick';
+ insert into rr_lease_private.driver_stop_completions values('00000000-0000-4000-8000-000000000105','epoch-pick',now()-interval '20 minutes');
+ insert into public.rr_lease_documents(id,load_id,kind) values
+  ('00000000-0000-4000-8000-000000000405','00000000-0000-4000-8000-000000000105','bol'),
+  ('00000000-0000-4000-8000-000000000406','00000000-0000-4000-8000-000000000105','pod');
+ insert into rr_lease_private.pickup_effective_filings values('00000000-0000-4000-8000-000000000405','epoch-pick','bol',now()-interval '20 minutes');
+ insert into rr_lease_private.driver_stop_pods values('00000000-0000-4000-8000-000000000406','00000000-0000-4000-8000-000000000105','epoch-drop',now()-interval '20 minutes');
+ update public.rr_lease_operators set arrival_driver_changed_at=now()-interval '10 minutes' where id='00000000-0000-4000-8000-000000000010';
+ data:=rr_ai_private.ops_snapshot_data(owner,clock_timestamp());
+ for stop in select s from jsonb_array_elements(data->'loads') l cross join lateral jsonb_array_elements(l->'stops') s where l->>'number'='EPOCH' loop
+  if stop->>'checkedInAt' is not null or stop->>'handledAt' is not null or stop->>'doneAt' is not null or stop->>'clearanceAt' is not null or (stop->>'bolLinked')::boolean or (stop->>'podLinked')::boolean then raise exception 'Old driver evidence reused: %',stop;end if;
+ end loop;
+ -- Current evidence can clear only cases of its own generation.
+ update rr_lease_private.terminal_stop_progress set checked_in_at=now()-interval '8 minutes',handled_at=now()-interval '7 minutes',broker_ok_at=now()-interval '6 minutes' where load_id='00000000-0000-4000-8000-000000000105';
+ update rr_lease_private.driver_stop_completions set done_at=now()-interval '5 minutes' where load_id='00000000-0000-4000-8000-000000000105';
+ update rr_lease_private.pickup_effective_filings set filed_at=now()-interval '5 minutes' where document_id='00000000-0000-4000-8000-000000000405';
+ update rr_lease_private.driver_stop_pods set attached_at=now()-interval '5 minutes' where document_id='00000000-0000-4000-8000-000000000406';
+ data:=rr_ai_private.ops_snapshot_data(owner,clock_timestamp());
+ if not exists(select 1 from rr_ai_private.ops_evaluate(data,clock_timestamp()) e where e.load_id='00000000-0000-4000-8000-000000000105' and e.rule_code='stop_finish_pending' and e.stop_key='epoch-pick' and e.state='clear' and e.source_key<>old_source) then raise exception 'Current generation proof missing';end if;
+ perform rr_ai_private.ops_scan(owner);
+ if not exists(select 1 from rr_ai_private.ops_cases where load_id='00000000-0000-4000-8000-000000000105' and rule_code='stop_finish_pending' and source_key=old_source and state='open') then raise exception 'New generation falsely recovered prior driver case';end if;
+ -- Route revision invalidates prior stop data even when the driver is unchanged.
+ update public.rr_lease_loads set workflow_route_changed_at=now()-interval '1 minute' where load_number='EPOCH';
+ data:=rr_ai_private.ops_snapshot_data(owner,clock_timestamp());
+ if exists(select 1 from jsonb_array_elements(data->'loads') l cross join lateral jsonb_array_elements(l->'stops') s where l->>'number'='EPOCH' and (s->>'doneAt' is not null or (s->>'bolLinked')::boolean or (s->>'podLinked')::boolean)) then raise exception 'Old route evidence reused';end if;
+end $$;
 select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000002',true);
 set local role authenticated;
 do $$declare v jsonb:=public.rr_company_ops_status();begin

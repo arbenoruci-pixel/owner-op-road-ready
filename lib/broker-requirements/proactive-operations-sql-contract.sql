@@ -56,6 +56,12 @@ begin
  update public.rr_lease_loads set broker_rules=broker_rules-'awaitBrokerOk' where load_number='123456';
  insert into rr_lease_private.driver_stop_completions values('00000000-0000-4000-8000-000000000030','pickup-1',now());
  if exists(select 1 from rr_dispatch_private.proactive_candidates(office,now()) where kind='pickup_progress') then raise exception 'Completed stop reminded';end if;
+ -- A completion from the former assignment cannot suppress a current stop reminder.
+ update rr_lease_private.driver_stop_completions set done_at=now()-interval '4 hours' where load_id='00000000-0000-4000-8000-000000000030' and stop_key='pickup-1';
+ if not exists(select 1 from rr_dispatch_private.proactive_candidates(office,now()) where kind='pickup_progress') then raise exception 'Prior assignment completion suppressed current reminder';end if;
+ -- A future completion also provides no current proof.
+ update rr_lease_private.driver_stop_completions set done_at=now()+interval '1 hour' where load_id='00000000-0000-4000-8000-000000000030' and stop_key='pickup-1';
+ if not exists(select 1 from rr_dispatch_private.proactive_candidates(office,now()) where kind='pickup_progress') then raise exception 'Future completion suppressed current reminder';end if;
  update public.rr_lease_operators set arrival_driver_changed_at=now() where id='00000000-0000-4000-8000-000000000020';
  if exists(select 1 from rr_dispatch_private.proactive_candidates(office,now())) then raise exception 'Stale assignment evidence reused';end if;
 end $$;

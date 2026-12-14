@@ -58,7 +58,7 @@ language sql immutable set search_path='' as $fn$
  ('lumper_unapproved','money',1,'Carrier-paid lumper needs revised-rate approval'),
  ('invoice_not_submitted','money',2,'Completed freight without recorded invoice submission'),
  ('factor_receipt_pending','invoice',2,'FirstLine acknowledgment not yet verified'),
- ('payment_deadline','money',2,'Recorded payment deadline passed')
+ ('payment_deadline','payable',2,'Driver payout deadline passed')
  ) v(code,area,priority,label)
 $fn$;
 
@@ -78,7 +78,13 @@ returns setof public.rr_lease_loads language sql stable set search_path='' as $f
  where l.load_type='FREIGHT' and l.cancelled_at is null
  and l.status in ('assigned','picked_up','delivered','closed')
  and (l.status in ('assigned','picked_up') or l.updated_at>=p_now-interval '90 days'
-      or exists(select 1 from rr_lease_private.current_company_billing b where b.load_id=l.id and b.carrier_user_id=p_owner and b.status='invoiced'))
+      or exists(select 1 from rr_lease_private.current_company_billing b where b.load_id=l.id and b.carrier_user_id=p_owner and b.status='invoiced')
+      or (o.workspace_kind='leased' and l.payment_deadline<(p_now at time zone 'America/Chicago')::date
+        and not exists(select 1 from public.rr_lease_settlements s join public.rr_lease_settlement_snapshots n
+          on n.settlement_id=s.id and n.operator_id=s.operator_id
+          where s.id=l.settlement_id and s.operator_id=l.operator_id and s.status='paid'
+            and s.paid_at between n.issued_at and p_now and nullif(btrim(s.payment_reference),'') is not null
+            and s.payment_amount_cents=n.net_cents)))
  and coalesce(l.broker_rules->>'testOnly','false')<>'true'
  and l.load_number !~* '^(TEST[-_]|QA[-_]|RR-POD-TEST[-_]|RR-POD-LIVE-QA[-_])'
  and not exists(select 1 from rr_lease_private.ratecon_test_loads t where t.load_id=l.id)
@@ -89,7 +95,7 @@ $fn$;
 -- transport acceptance, recipient acknowledgment and verified funding are
 -- separate proofs. No billing status is written by this engine.
 create function rr_ai_private.ops_billing(p_owner uuid,p_load public.rr_lease_loads,p_now timestamptz)
-returns jsonb language sql stable set search_path='' as $fn$
+returns jsonb language sql stable set search_path='' set jit='off' as $fn$
  with b as (
   select b0.* from rr_lease_private.current_company_billing b0 where b0.load_id=(p_load).id and b0.carrier_user_id=p_owner
  ), f as (
@@ -138,10 +144,24 @@ returns jsonb language sql stable set search_path='' as $fn$
       where a.owner_id=p_owner and a.load_id=(p_load).id and a.invoice_number=coalesce(proof.invoice_no,proof.invoice_number)
       and a.total_cents=coalesce(proof.f_amount,proof.amount_cents) and r.provider_status='delivered' and r.changed_at<=p_now
       and r.changed_at>=proof.submitted),
- 'paymentDeadline',(p_load).payment_deadline,
- 'state',case when funded is not null then 'funded_verified' when b_status='paid' and paid_at<=p_now then 'paid_recorded'
+  'state',case when funded is not null then 'funded_verified' when b_status='paid' and paid_at<=p_now then 'paid_recorded'
    when submitted is not null then 'submitted' when f_status is not null then 'claim_pending' else 'not_submitted' end)
  from proof
+$fn$;
+
+-- The statutory/lease receipt clock is the driver's payout deadline, not a
+-- broker or factor receivable due date. A factor deposit never settles driver pay.
+-- Weekly net is deliberately not allocated to an individual load for display.
+create function rr_ai_private.ops_driver_payout(p_owner uuid,p_load public.rr_lease_loads,p_now timestamptz)
+returns jsonb language sql stable set search_path='' as $fn$
+ select jsonb_build_object('applicable',o.workspace_kind='leased','deadline',(p_load).payment_deadline,
+   'settlementId',s.id,'paidAt',case when s.status='paid' and s.paid_at<=p_now
+      and s.paid_at>=n.issued_at and nullif(btrim(s.payment_reference),'') is not null
+      and s.payment_amount_cents=n.net_cents then s.paid_at end)
+ from public.rr_lease_operators o
+ left join public.rr_lease_settlements s on s.id=(p_load).settlement_id and s.operator_id=(p_load).operator_id
+ left join public.rr_lease_settlement_snapshots n on n.settlement_id=s.id and n.operator_id=s.operator_id
+ where o.id=(p_load).operator_id and o.carrier_user_id=p_owner
 $fn$;
 
 -- Explicit Fahrenheit conflict in the same source excerpt only. This is a
@@ -154,19 +174,21 @@ returns boolean language sql immutable set search_path='' as $fn$
 $fn$;
 
 create function rr_ai_private.ops_snapshot_data(p_owner uuid,p_now timestamptz)
-returns jsonb language sql stable set search_path='' as $fn$
+returns jsonb language sql stable set search_path='' set jit='off' as $fn$
  with scope as materialized (select * from rr_ai_private.ops_scope(p_owner,p_now)),
  mine as materialized (select id from scope order by (status in ('assigned','picked_up')) desc,updated_at desc nulls last,id limit 200),
  loads as (
   select l.id,l.operator_id,l.load_number,l.broker_name,o.driver_name,l.status,l.updated_at,l.gross_cents,
-    coalesce(o.arrival_driver_changed_at,'-infinity'::timestamptz) driver_since,
-    coalesce(l.workflow_route_changed_at,'-infinity'::timestamptz) route_since,
     d.docs,rt.stops,rt.truncated,
     rr_ai_private.ops_billing(p_owner,l,p_now) billing,
+    rr_ai_private.ops_driver_payout(p_owner,l,p_now) payout,
     rr_lease_private.lumper_rate_snapshot(l.id) lumper,
     rr_lease_private.lumper_current_approval(l.id) revised,
     detention.rows detention,req.rows requirements,mail.total mail_count,mail.conflicts
   from mine m0 join public.rr_lease_loads l on l.id=m0.id join public.rr_lease_operators o on o.id=l.operator_id and o.carrier_user_id=p_owner
+  cross join lateral (select greatest(coalesce(l.workflow_route_changed_at,'-infinity'::timestamptz),
+    coalesce(o.arrival_driver_changed_at,'-infinity'::timestamptz)) current_since,
+    md5(jsonb_build_array(extract(epoch from l.workflow_route_changed_at),extract(epoch from o.arrival_driver_changed_at))::text) workflow_version) epoch
   cross join lateral (
    select jsonb_build_object('ratecon',count(*) filter(where kind='ratecon' and is_ready and is_current),
      'invoice',count(*) filter(where kind='invoice' and is_ready and is_current),
@@ -178,19 +200,19 @@ returns jsonb language sql stable set search_path='' as $fn$
    select coalesce(jsonb_agg(t.fact order by t.ord) filter(where t.ord<=30),'[]'::jsonb) stops,
     coalesce(max(t.ord)>30,false) truncated
    from (
-    select s.ord,jsonb_build_object('key',s.stop->>'key','kind',s.stop->>'kind','site',left(coalesce(nullif(s.stop->>'place',''),s.stop->>'address',''),220),
+    select s.ord,jsonb_build_object('key',s.stop->>'key','workflowVersion',epoch.workflow_version,'kind',s.stop->>'kind','site',left(coalesce(nullif(s.stop->>'place',''),s.stop->>'address',''),220),
       'appointment',rr_ai_private.ops_time(s.stop->>'at'),
-      'checkedInAt',case when g.checked_in_at between coalesce(l.workflow_route_changed_at,'-infinity') and p_now then g.checked_in_at end,
-      'handledAt',case when g.handled_at between coalesce(l.workflow_route_changed_at,'-infinity') and p_now and g.handled_at>=g.checked_in_at then g.handled_at end,
-      'doneAt',case when c.done_at between coalesce(l.workflow_route_changed_at,'-infinity') and p_now then c.done_at end,
+      'checkedInAt',case when g.checked_in_at between epoch.current_since and p_now then g.checked_in_at end,
+      'handledAt',case when g.handled_at between epoch.current_since and p_now and g.checked_in_at>=epoch.current_since and g.handled_at>=g.checked_in_at then g.handled_at end,
+      'doneAt',case when c.done_at between epoch.current_since and p_now then c.done_at end,
       'clearanceRequired',coalesce(rr_lease_private.terminal_stop_rules(l,s.stop)->>'awaitBrokerOk','false')='true',
-      'clearanceAt',case when g.broker_ok_at between g.handled_at and p_now and g.handled_at>=coalesce(l.workflow_route_changed_at,'-infinity') then g.broker_ok_at end,
+      'clearanceAt',case when g.broker_ok_at between g.handled_at and p_now and g.handled_at>=epoch.current_since and g.checked_in_at>=epoch.current_since then g.broker_ok_at end,
       'bolLinked',exists(select 1 from rr_lease_private.pickup_effective_filings x join public.rr_lease_documents z on z.id=x.document_id and z.load_id=l.id
         where x.stop_key=s.stop->>'key' and x.attachment_kind='bol' and z.is_ready and z.is_current
-        and x.filed_at between coalesce(l.workflow_route_changed_at,'-infinity') and p_now),
+        and x.filed_at between epoch.current_since and p_now),
       'podLinked',exists(select 1 from rr_lease_private.driver_stop_pods x join public.rr_lease_documents z on z.id=x.document_id and z.load_id=l.id
-        where x.stop_key=s.stop->>'key' and z.is_ready and z.is_current
-        and x.attached_at between coalesce(l.workflow_route_changed_at,'-infinity') and p_now)
+        where x.load_id=l.id and x.stop_key=s.stop->>'key' and z.is_ready and z.is_current
+        and x.attached_at between epoch.current_since and p_now)
      ) fact
     from rr_lease_private.route_stops(l) with ordinality s(stop,ord)
     left join rr_lease_private.terminal_stop_progress g on g.load_id=l.id and g.stop_key=s.stop->>'key'
@@ -224,26 +246,28 @@ returns jsonb language sql stable set search_path='' as $fn$
  select jsonb_build_object('observedAt',p_now,'truncated',(select count(*)>200 from scope) or coalesce(bool_or(truncated),false),
  'loads',coalesce(jsonb_agg(jsonb_build_object('id',id,'operatorId',operator_id,'number',load_number,'broker',broker_name,'driver',driver_name,
  'status',status,'updatedAt',updated_at,'grossCents',gross_cents,'docs',docs,'stops',stops,'routeTruncated',truncated,
- 'billing',billing,'lumperCents',coalesce((lumper->>'paid_cents')::bigint,0),'lumperApproved',revised is not null,
+ 'billing',billing,'payout',payout,'lumperCents',coalesce((lumper->>'paid_cents')::bigint,0),'lumperApproved',revised is not null,
  'detention',detention,'requirements',requirements,'mailCount',mail_count,'temperatureReports',conflicts)
  order by (status in ('assigned','picked_up')) desc,updated_at desc nulls last,id),'[]'::jsonb)) from loads
 $fn$;
 
+-- Disable JIT only inside the bounded operations readers: deeply nested JSON
+-- plans otherwise spend seconds compiling a small operational snapshot.
 -- The evaluator accepts only the private, server-built snapshot. It never
 -- runs SQL from a document or acts on a model-generated command.
 create function rr_ai_private.ops_evaluate(p_data jsonb,p_now timestamptz)
 returns table(load_id uuid,operator_id uuid,rule_code text,source_key text,stop_key text,
  state text,proof text,deadline timestamptz,amount_cents bigint)
-language sql stable set search_path='' as $fn$
+language sql stable set search_path='' set jit='off' as $fn$
  with loads as materialized (
    select (l->>'id')::uuid lid,(l->>'operatorId')::uuid oid,l,
     l->>'status' in ('assigned','picked_up') active,
     l->>'status' in ('delivered','closed') completed,
-    l->'billing' b,
+    l->'billing' b,l->'payout' payout,
     coalesce((l->'docs'->>'ratecon')::int,0) rate_count
    from jsonb_array_elements(p_data->'loads') l
  ), stops as materialized (
-   select l.*,s.stop,s.ord,s.stop->>'key' sk,s.stop->>'kind' kind,
+   select l.*,s.stop,s.ord,s.stop->>'key' sk,(s.stop->>'key')||':'||coalesce(s.stop->>'workflowVersion','initial') stop_source,s.stop->>'kind' kind,
     (s.stop->>'appointment')::timestamptz appt,(s.stop->>'checkedInAt')::timestamptz checkin,
     (s.stop->>'handledAt')::timestamptz handled,(s.stop->>'doneAt')::timestamptz done,
     (s.stop->>'clearanceAt')::timestamptz cleared,
@@ -263,30 +287,30 @@ language sql stable set search_path='' as $fn$
      case when rate_count>0 then 'current_ready_ratecon' end proof,null::timestamptz deadline,null::bigint amount
    from loads
    union all
-   select lid,oid,'appointment_review',sk,sk,
+   select lid,oid,'appointment_review',stop_source,sk,
      case when checkin is not null or done is not null then 'clear'
       when active and appt is not null and appt<=p_now+interval '45 minutes'
        and exists(select 1 from next_stop n where n.lid=s.lid and n.sk=s.sk) then 'issue' else 'unknown' end,
      case when checkin is not null then 'exact_stop_checkin' when done is not null then 'exact_stop_completion' end,appt,null::bigint
    from stops s
    union all
-   select lid,oid,'stop_finish_pending',sk,sk,
+   select lid,oid,'stop_finish_pending',stop_source,sk,
      case when done is not null then 'clear' when active and handled<=p_now-interval '15 minutes'
        and (not clearance_required or cleared<=p_now-interval '15 minutes') then 'issue' else 'unknown' end,
      case when done is not null then 'exact_stop_completion' end,handled+interval '15 minutes',null::bigint
    from stops
    union all
-   select lid,oid,'clearance_pending',sk,sk,
+   select lid,oid,'clearance_pending',stop_source,sk,
      case when cleared is not null then 'clear' when active and clearance_required and handled<=p_now-interval '15 minutes' and done is null then 'issue' else 'unknown' end,
      case when cleared is not null then 'exact_stop_clearance' end,handled+interval '15 minutes',null::bigint
    from stops where clearance_required
    union all
-   select lid,oid,'bol_unlinked',sk,sk,
+   select lid,oid,'bol_unlinked',stop_source,sk,
      case when bol then 'clear' when done is not null or handled<=p_now-interval '15 minutes' then 'issue' else 'unknown' end,
      case when bol then 'current_stop_bol' end,null::timestamptz,null::bigint
    from stops where kind='pickup'
    union all
-   select lid,oid,'pod_unlinked',sk,sk,
+   select lid,oid,'pod_unlinked',stop_source,sk,
      case when pod then 'clear' when done is not null or handled<=p_now-interval '15 minutes' then 'issue' else 'unknown' end,
      case when pod then 'current_stop_pod' end,null::timestamptz,null::bigint
    from stops where kind='delivery'
@@ -331,14 +355,12 @@ language sql stable set search_path='' as $fn$
     (b->>'submittedAt')::timestamptz+interval '2 hours',null::bigint
    from loads where b->>'channel'='FIRSTLINE_FACTORED' and b->>'invoiceNumber' is not null
    union all
-   select lid,oid,'payment_deadline',coalesce(b->>'invoiceNumber','')||':'||coalesce(b->>'revision','0'),null::text,
-    case when coalesce((b->>'fundingVerified')::boolean,false) then 'clear'
-      when b->>'submittedAt' is not null and b->>'paidAt' is null and (b->>'paymentDeadline')::date<(p_now at time zone 'America/Chicago')::date
-      then 'issue' else 'unknown' end,
-    case when coalesce((b->>'fundingVerified')::boolean,false) then 'verified_funding' end,
-    (b->>'paymentDeadline')::date::timestamp at time zone 'America/Chicago',
-    case when (b->>'amountCents')::bigint>0 then (b->>'amountCents')::bigint end
-   from loads where b->>'channel'='FIRSTLINE_FACTORED' and b->>'invoiceNumber' is not null
+   select lid,oid,'payment_deadline','driver-payout:'||coalesce(payout->>'deadline',''),null::text,
+    case when payout->>'paidAt' is not null then 'clear'
+      when (payout->>'deadline')::date<(p_now at time zone 'America/Chicago')::date then 'issue' else 'unknown' end,
+    case when payout->>'paidAt' is not null then 'verified_driver_settlement_payment' end,
+    (payout->>'deadline')::date::timestamp at time zone 'America/Chicago',null::bigint
+   from loads where coalesce((payout->>'applicable')::boolean,false) and payout->>'deadline' is not null
    union all
    select l.lid,l.oid,'temperature_conflict',md5(coalesce(x->>'messageId','')||':'||coalesce(x->>'key','')),null::text,
     'issue',null::text,null::timestamptz,null::bigint
@@ -352,7 +374,7 @@ $fn$;
 -- Retrospective opportunities use actual recorded timestamps, not imaginary
 -- outcomes or claims that a reminder would have changed driver behavior.
 create function rr_ai_private.ops_insights(p_data jsonb)
-returns jsonb language sql stable set search_path='' as $fn$
+returns jsonb language sql stable set search_path='' set jit='off' as $fn$
  with loads as materialized (
    select l,l->>'broker' broker,l->'billing' b from jsonb_array_elements(p_data->'loads') l
  ), stops as materialized (
@@ -378,7 +400,7 @@ returns jsonb language sql stable set search_path='' as $fn$
 $fn$;
 
 create function rr_ai_private.ops_scan(p_owner uuid)
-returns boolean language plpgsql security definer set search_path='' as $fn$
+returns boolean language plpgsql security definer set search_path='' set jit='off' as $fn$
 declare stamp timestamptz:=clock_timestamp(); data jsonb; x record; old rr_ai_private.ops_cases; new_id uuid;
  observed integer:=0; clipped boolean:=false;
 begin
@@ -427,7 +449,7 @@ begin
  return true;
 end $fn$;
 create function rr_ai_private.ops_tick()
-returns integer language plpgsql security definer set search_path='' as $fn$
+returns integer language plpgsql security definer set search_path='' set jit='off' as $fn$
 declare who uuid;n integer:=0;
 begin
  for who in select owner_id from rr_ai_private.control union select owner_id from rr_ai_private.ops_scan_state loop
@@ -450,7 +472,7 @@ begin
  return true;
 end $fn$;
 create function rr_ai_private.ops_status()
-returns jsonb language plpgsql security definer set search_path='' as $fn$
+returns jsonb language plpgsql security definer set search_path='' set jit='off' as $fn$
 declare office uuid:=rr_dispatch_private.layout_owner(false); stamp timestamptz:=clock_timestamp(); data jsonb; found_cases jsonb; catalog jsonb; scan rr_ai_private.ops_scan_state;
  issue_count bigint; history jsonb; stale_count bigint;
 begin
@@ -501,7 +523,7 @@ create function public.rr_company_ops_status() returns jsonb language sql securi
 create function public.rr_company_ops_refresh() returns boolean language sql security invoker set search_path='' as $fn$ select rr_ai_private.ops_refresh() $fn$;
 create function public.rr_company_ops_review(p_code text,p_version text,p_decision text) returns boolean language sql security invoker set search_path='' as $fn$ select rr_ai_private.ops_review(p_code,p_version,p_decision) $fn$;
 revoke all on function rr_ai_private.ops_catalog(),rr_ai_private.ops_time(text),rr_ai_private.ops_scope(uuid,timestamptz),
- rr_ai_private.ops_billing(uuid,public.rr_lease_loads,timestamptz),rr_ai_private.ops_temperature_conflict(text),
+ rr_ai_private.ops_billing(uuid,public.rr_lease_loads,timestamptz),rr_ai_private.ops_driver_payout(uuid,public.rr_lease_loads,timestamptz),rr_ai_private.ops_temperature_conflict(text),
  rr_ai_private.ops_snapshot_data(uuid,timestamptz),rr_ai_private.ops_evaluate(jsonb,timestamptz),rr_ai_private.ops_insights(jsonb),
  rr_ai_private.ops_scan(uuid),rr_ai_private.ops_tick(),rr_ai_private.ops_review(text,text,text),rr_ai_private.ops_status(),rr_ai_private.ops_refresh(),
  public.rr_company_ops_status(),public.rr_company_ops_refresh(),public.rr_company_ops_review(text,text,text) from public,anon,authenticated,service_role;

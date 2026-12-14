@@ -85,9 +85,9 @@ export default function NartaAutonomousOperations({client,openLoad}){
     <details className={d.fold}><summary>Money &amp; invoice review</summary>
      <div className={d.metrics}><div><span>Unsubmitted freight · {money.invoice_not_submitted.count} loads</span><strong>{dollars(money.invoice_not_submitted.cents)}</strong></div>
       <div><span>Carrier-paid lumper · {money.lumper_unapproved.count} loads</span><strong>{dollars(money.lumper_unapproved.cents)}</strong></div>
-      <div><span>Past recorded deadline · {money.payment_deadline.count} loads</span><strong>{dollars(money.payment_deadline.cents)}</strong></div>
+      <div><span>Driver payout overdue · {money.payment_deadline.count} loads</span><strong>{money.payment_deadline.count?'Review settlement balance':'No overdue loads'}</strong></div>
      </div>
-     <small>Recorded amounts for displayed reviews, not verified losses. Categories can overlap and must not be added together. {Object.values(money).some(x=>x.unknown)?'Some amounts are unavailable.':''}</small>
+     <small>Driver payout reviews use the linked weekly settlement; a per-load payable amount is not inferred. Recorded freight and lumper amounts are for displayed reviews, not verified losses. Categories can overlap and must not be added together. {Object.values(money).some(x=>x.unknown)?'Some amounts are unavailable.':''}</small>
     </details>
     <details className={d.fold}><summary><span>Load digital twins</span><small>{data.loads.length}</small></summary>{data.loads.map(l=><Twin key={l.id} load={l} openLoad={openLoad}/>)}<small>First {data.loads.length} active/recent loads of {data.loadsChecked} checked.</small></details>
     <details className={d.fold}><summary><span>Evolution Engine</span><small>{learning.rateLayouts??'—'} layouts learned</small></summary>

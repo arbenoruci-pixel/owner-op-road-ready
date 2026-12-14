@@ -19,3 +19,12 @@ test('case identity and status distinguish receipt, manual paid, funding and sha
  assert.notEqual(billingStage('funded_verified'),billingStage('paid_recorded'));
  assert.equal(validOperationsStatus({mode:'automatic',issues:[],rules:[],loads:[],history:[],loadsChecked:1,issuesCount:0}),false);
 });
+
+test('driver payout deadline guidance requires settlement payment independently of factor funding',()=>{
+ const p=operationsPlaybook('payment_deadline');
+ assert.match(p.action,/driver settlement/);
+ assert.match(p.proof,/amount matching.*immutable issued balance/);
+ assert.match(p.alternative,/Factor funding remains separate/);
+ const m=operationsMoney([{load_id:'paid-to-factor',rule_code:'payment_deadline',amount_cents:null}]);
+ assert.deepEqual(m.payment_deadline,{count:1,cents:0,unknown:1});
+});

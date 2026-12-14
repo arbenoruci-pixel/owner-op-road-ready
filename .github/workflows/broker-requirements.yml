@@ -33,6 +33,7 @@ on:
       - 'supabase/functions/_shared/broker-operational*.js'
       - 'supabase/migrations/*broker_operational_review.sql'
       - 'supabase/migrations/*broker_pattern_reuse.sql'
+      - 'supabase/migrations/*broker_reviewed_pattern_precedence.sql'
       - 'app/api/broker-watch-ai/**'
       - '.github/workflows/broker-requirements.yml'
   push:
@@ -93,6 +94,8 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/driver-auto-sql-contract.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213163000_broker_pattern_reuse.sql
           psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/pattern-reuse-sql-contract.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261214003119_broker_reviewed_pattern_precedence.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/reviewed-pattern-sql-contract.sql
           psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/proactive-operations-fixture.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213235000_narta_proactive_operations.sql
           psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/proactive-operations-sql-contract.sql

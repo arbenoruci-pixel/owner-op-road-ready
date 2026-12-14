@@ -1,7 +1,7 @@
 'use client';
 import React,{useEffect,useRef,useState} from 'react';
 import d from './nartaDashboard.module.css';
-const labels={confirmed_exact:'Acknowledgment recorded · exact authenticated reply',already_recorded:'Acknowledgment already recorded',exact_review:'Exact reply · owner review',source_review:'Invoice matched · original reply needs review',no_unique_current_submission:'No unique current invoice match',queued:'Waiting for original email check',review_format:'Unverified format · review',read_failed:'Read failed · check Outlook'};
+const labels={confirmed_exact:'Current acknowledgment verified · exact authenticated reply',historical_ack:'Previous acknowledgment · retained as history',already_recorded:'Acknowledgment already recorded',exact_review:'Exact reply · owner review',source_review:'Invoice matched · original reply needs review',no_unique_current_submission:'No unique current invoice match',queued:'Waiting for original email check',review_format:'Unverified format · review',read_failed:'Read failed · check Outlook'};
 export default function NartaIntakeLearning({client,openLoad}){
  const [open,setOpen]=useState(false),[data,setData]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
  const lock=useRef(false),alive=useRef(false);

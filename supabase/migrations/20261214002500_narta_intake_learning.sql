@@ -19,6 +19,7 @@ create table rr_dispatch_private.firstline_receipt_evidence(
  attempts integer not null default 0,next_attempt timestamptz not null default clock_timestamp(),
  parent_id text,receipt_id text,load_hint text,auth_pass boolean not null default false,
  web_link text,recognized_at timestamptz,applied_at timestamptz,applied_load_id uuid references public.rr_lease_loads(id) on delete set null,
+ applied_source_revision integer,
  primary key(owner_id,message_id)
 );
 create index firstline_pending_evidence on rr_dispatch_private.firstline_receipt_evidence(owner_id,next_attempt) where status='queued';
@@ -149,7 +150,7 @@ begin
   jsonb_build_object('invoice',m.invoice_number,'billingRevision',m.source_revision,'source','firstline_mail_v1',
    'receiptMessageHash',encode(sha256(convert_to(e.receipt_id,'UTF8')),'hex'),
    'parentHash',encode(sha256(convert_to(e.parent_id,'UTF8')),'hex'),'receivedAt',e.received_at));
- update rr_dispatch_private.firstline_receipt_evidence set applied_at=clock_timestamp(),applied_load_id=m.load_id where owner_id=p_owner and message_id=p_message;
+ update rr_dispatch_private.firstline_receipt_evidence set applied_at=clock_timestamp(),applied_load_id=m.load_id,applied_source_revision=m.source_revision where owner_id=p_owner and message_id=p_message;
  return true;
 end $fn$;
 create function rr_dispatch_private.firstline_record(p_lease uuid,p_message text,p_evidence jsonb,p_error text)
@@ -260,7 +261,12 @@ begin
  select * into cfg from rr_dispatch_private.firstline_receipt_control where owner_id=office;
  select coalesce(jsonb_agg(to_jsonb(q) order by q."receivedAt" desc),'[]') into rows_ from (
  select e.invoice_number as "invoiceNumber",e.received_at as "receivedAt",e.web_link as "webLink",m.load_number as "loadNumber",m.load_id as "loadId",m.operator_id as "operatorId",
-  case when e.applied_at is not null then 'confirmed_exact' when e.status='queued' then 'queued' when e.status='rejected' then 'review_format' when e.status='read_failed' then 'read_failed'
+  -- A prior automatic acknowledgment is history unless the same current
+  -- submission still has undisputed proof. Never carry its green status into
+  -- a corrected invoice, reused number or later delivery dispute.
+  case when e.applied_at is not null and m.load_id=e.applied_load_id and m.source_revision=e.applied_source_revision
+    and m.exact_parent and m.exact_load and m.auth_pass and m.already_ack then 'confirmed_exact'
+   when e.applied_at is not null then 'historical_ack' when e.status='queued' then 'queued' when e.status='rejected' then 'review_format' when e.status='read_failed' then 'read_failed'
    when m.already_ack then 'already_recorded' when m.load_id is null then 'no_unique_current_submission'
    when m.exact_parent and m.exact_load and m.auth_pass then 'exact_review' else 'source_review' end status
  from rr_dispatch_private.firstline_receipt_evidence e left join lateral rr_dispatch_private.firstline_match(office,e.message_id) m on true

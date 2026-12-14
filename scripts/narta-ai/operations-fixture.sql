@@ -8,10 +8,12 @@ create function rr_dispatch_private.layout_owner(p_write boolean) returns uuid l
 create table cron.jobs(name text primary key,spec text,command text);
 create function cron.schedule(text,text,text) returns bigint language sql as $$insert into cron.jobs values($1,$2,$3);select 1::bigint$$;
 create table rr_ai_private.control(owner_id uuid primary key);
-create table public.rr_lease_operators(id uuid primary key,carrier_user_id uuid,driver_user_id uuid,company_archived_at timestamptz,driver_name text,arrival_driver_changed_at timestamptz);
+create table public.rr_lease_operators(id uuid primary key,carrier_user_id uuid,driver_user_id uuid,company_archived_at timestamptz,driver_name text,arrival_driver_changed_at timestamptz,workspace_kind text default 'leased');
 create table public.rr_lease_loads(id uuid primary key,operator_id uuid,load_number text,broker_name text,load_type text,status text,
  cancelled_at timestamptz,updated_at timestamptz,gross_cents bigint,broker_rules jsonb default '{}',billing_channel text default 'FIRSTLINE_FACTORED',
- workflow_route_changed_at timestamptz,payment_deadline date,steps jsonb default '[]');
+ workflow_route_changed_at timestamptz,payment_deadline date,settlement_id uuid,steps jsonb default '[]');
+create table public.rr_lease_settlements(id uuid primary key,operator_id uuid,status text,paid_at timestamptz,payment_reference text,payment_amount_cents bigint);
+create table public.rr_lease_settlement_snapshots(settlement_id uuid primary key,operator_id uuid,issued_at timestamptz,net_cents bigint);
 create table public.rr_lease_documents(id uuid primary key default gen_random_uuid(),load_id uuid,kind text,is_ready boolean default true,is_current boolean default true);
 create table rr_lease_private.ratecon_test_loads(load_id uuid);
 create table public.rr_lease_factoring(load_id uuid primary key,status text,invoice_no text,amount_cents bigint,sent_reference text,sent_at timestamptz,funded_at timestamptz,funding_reference text);

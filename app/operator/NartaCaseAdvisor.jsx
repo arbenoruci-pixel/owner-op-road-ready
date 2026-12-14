@@ -14,7 +14,7 @@ export function SolutionDetails({solution}){
   </div>;
 }
 export default function NartaCaseAdvisor({client,evidence,solution}){
-  const [advice,setAdvice]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const [advice,setAdvice]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[cached,setCached]=useState(false);
   const lock=useRef(false),alive=useRef(false);
   useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   async function analyze(){
@@ -26,7 +26,7 @@ export default function NartaCaseAdvisor({client,evidence,solution}){
       const response=await fetch('/api/narta-ai/advice',{method:'POST',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({loadId:evidence.loadId,memoId:evidence.memoId,messageId:evidence.messageId})});
       const data=await response.json();const next=validateAdvice(data?.advice);
       if(!response.ok||!next)throw Error(typeof data?.error==='string'?data.error:'AI advice unavailable. Use the local solution.');
-      if(alive.current)setAdvice(next);
+      if(alive.current){setAdvice(next);setCached(data.cached===true);}
     }catch(e){if(alive.current)setError(e.message||'Could not retrieve advice.');}
     finally{lock.current=false;if(alive.current)setBusy(false);}
   }
@@ -34,8 +34,8 @@ export default function NartaCaseAdvisor({client,evidence,solution}){
     <SolutionDetails solution={solution}/>
     <small>Local guidance uses no AI credits. Verify whether this request is still open before acting.</small>
     <button type="button" className={d.button} onClick={analyze} disabled={busy||Boolean(advice)}>{busy?'Analyzing current evidence…':advice?'AI analysis available':'Ask AI for case-specific advice'}</button>
-    <small>One metered AI review, subject to company and broker budget limits. Suggestions only; no external email.</small>
+    <small>Saved advice is reused for unchanged evidence. New analysis uses the company budget. Suggestions only; no external email.</small>
     {error&&<p role="alert" className={d.warning}>{error}</p>}
-    {advice&&<div className={d.solution}><strong>AI case analysis · verify before action</strong><SolutionDetails solution={advice}/></div>}
+    {advice&&<div className={d.solution}><strong>{cached?'Saved AI case analysis':'AI case analysis'} · verify before action</strong><SolutionDetails solution={advice}/></div>}
   </details>;
 }

@@ -64,7 +64,7 @@ with active as materialized (
  join rr_lease_private.terminal_stop_progress p on p.load_id=a.id and p.stop_key=s->>'key'
  where p.checked_in_at>=a.current_since and p.checked_in_at between p_now-interval '24 hours' and p_now
  and (s->>'kind'='pickup' or a.status='picked_up')
- and not exists(select 1 from rr_lease_private.driver_stop_completions c where c.load_id=a.id and c.stop_key=s->>'key')
+ and not exists(select 1 from rr_lease_private.driver_stop_completions c where c.load_id=a.id and c.stop_key=s->>'key' and c.done_at between a.current_since and p_now)
 ), candidates as (
  select 'requirement_reminder'::text kind,a.id load_id,a.operator_id,a.driver_user_id driver_id,
    encode(extensions.digest('requirement:'||r.id::text,'sha256'),'hex') source_key,a.sk stop_key,r.message_id,
