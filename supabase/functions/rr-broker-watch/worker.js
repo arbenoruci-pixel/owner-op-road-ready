@@ -8,6 +8,7 @@ import {analyzeBrokerWatch,revisitBrokerWatch} from '../_shared/broker-operation
 import {dispatchDriverRequirements} from '../_shared/broker-driver-auto.js';
 import {dispatchProactiveOperations} from '../_shared/proactive-operations.js';
 import {runIntakeLearning} from '../_shared/intake-learning.js';
+import {dispatchOpsOffice} from '../_shared/operations-office-alert.js';
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const cors={'Access-Control-Allow-Origin':portal,'Access-Control-Allow-Methods':'POST, OPTIONS',
   'Access-Control-Allow-Headers':'authorization, apikey, content-type, x-client-info','Cache-Control':'no-store'};
@@ -64,6 +65,8 @@ export async function handleBrokerWatch(req,deps){
       try{await dispatchDriverRequirements({call,lease,request:deps.request});}catch{/* Mail failures stay isolated from the mailbox cursor. */}
       // Proactive notices reuse the same verified owner mailbox lease. No paid inference.
       try{await dispatchProactiveOperations({call,lease,request:deps.request});}catch{/* Keep original evidence and durable mail state; never retry an uncertain send. */}
+      // The separate office-only opt-in is enforced by the durable claim RPC.
+      try{await dispatchOpsOffice({call,lease,request:deps.request});}catch{/* Do not block broker evidence or retry an uncertain send. */}
       // Reuse the verified mailbox lease after driver-critical work. The factor
       // cursor is separate; errors never discard current broker evidence.
       await runIntakeLearning({call,lease,adapter,intake});
