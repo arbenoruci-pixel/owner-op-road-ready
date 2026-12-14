@@ -11,6 +11,7 @@ import {canShareInvoiceFile,canShareInvoiceFiles,invoiceEmailCheckMs,invoiceEmai
 import CompanyDocumentViewer,{downloadOriginal} from './CompanyDocumentViewer.jsx';
 import CompanyBilling from './CompanyBilling.jsx';
 import FirstLineDelivery from './FirstLineDelivery.jsx';
+import {automaticInvoiceState,readAutomaticInvoice,automaticInvoiceReasons,automaticInvoiceHold} from './invoiceAutomationReview.js';
 import css from './invoicePacket.module.css';
 
 const fields=['id','status','gross_cents','broker_name','load_number','billing_channel','load_type',
@@ -23,8 +24,10 @@ const evidence=draft=>[draft.draft_id,draft.updated_at,draft.gross_cents,draft.b
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const changed='The invoice or a document changed. Refresh before sharing.';
 
-async function checkCurrent(client,load,draft,packet){
+async function checkCurrent(client,load,draft,packet,requireAutomatic=false){
   const id=load.id;
+  const automation=await readAutomaticInvoice(client,id);
+  if(automation?.manual_allowed===false||(requireAutomatic&&!automation))throw Error(automaticInvoiceHold);
   const [[billing],fresh,trip,available]=await Promise.all([
     readBillingIds(client,[id]),
     client.rpc('rr_lease_pod_invoice_drafts',{p_after_load_id:null,p_limit:1,p_load_id:id}),
@@ -66,6 +69,8 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
   const [mobile,setMobile]=useState(false);
   const [manual,setManual]=useState(false),[shareFailed,setShareFailed]=useState(false);
   const [invoiceResendReady,setInvoiceResendReady]=useState(false);
+  const [automation,setAutomation]=useState(null),[autoChecked,setAutoChecked]=useState(false),[autoTick,recheckAuto]=useState(0);
+  const [signedReview,setSignedReview]=useState(false),[autoUncertain,setAutoUncertain]=useState(false),[autoNotice,setAutoNotice]=useState('');
   const [selectedIds,setSelectedIds]=useState([]),[attachmentViewing,setAttachmentViewing]=useState(null);
   const [emailDraft,setEmailDraft]=useState(null),[draftBusy,setDraftBusy]=useState(false);
   const [manualCheck,setManualCheck]=useState('idle'),[checkError,setCheckError]=useState(''),[checkAttempt,recheck]=useState(0);
@@ -85,6 +90,15 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     }).catch(()=>{if(active)setInvoiceResendReady(false);});
     return ()=>{active=false;};
   },[client,owner]);
+  useEffect(()=>{
+    let active=true;setAutoChecked(false);
+    readAutomaticInvoice(client,load.id).then(value=>{
+      if(!active)return;
+      setAutomation(value);setAutoChecked(true);
+      if(value)setAutoUncertain(false);
+    });
+    return ()=>{active=false;};
+  },[client,load.id,autoTick]);
   const live=useRef(false),lock=useRef(false),checkedUntil=useRef(0),preview=useRef(null),decision=useRef(null),emailPanel=useRef(null),reviewBox=useRef(null);
   const repairs=packet?.correctedIds.length||0;
   const needsReview=repairs>0||Boolean(original);
@@ -120,7 +134,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     let active=true,revision=0,timer,cancelCheck;
     checkedUntil.current=0;
     setCheckError('');
-    if(!manual||!packet||shared||mobile||problem||needsReview&&!reviewed){
+    if(!manual||!packet||shared||mobile||problem||needsReview&&!reviewed||!autoChecked||!automation?.manual_allowed||autoUncertain){
       setManualCheck('idle');
       return;
     }
@@ -139,7 +153,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
           cancelWait=()=>{clearTimeout(timeout);reject(Error('check_cancelled'));};
         });
         cancelCheck=cancelWait;
-        await Promise.race([checkCurrent(client,load,draft,packet),deadline]);
+        await Promise.race([checkCurrent(client,load,draft,packet,true),deadline]);
         if(!active||current!==revision||document.hidden)return;
         checkedUntil.current=Date.now()+invoiceEmailCheckMs;
         setManualCheck('ready');
@@ -148,7 +162,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
       }catch(error){
         if(!active||current!==revision)return;
         setManualCheck('error');
-        setCheckError(error.message===changed?changed:error.message==='check_timeout'?
+        setCheckError([changed,automaticInvoiceHold].includes(error.message)?error.message:error.message==='check_timeout'?
           'The document check took too long. Check your connection, then recheck documents.':
           'Could not check the current documents. Check your connection and try again.');
       }finally{
@@ -164,7 +178,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     verify();
     document.addEventListener('visibilitychange',visibility);
     return ()=>{active=false;revision++;clearTimeout(timer);cancelCheck?.();checkedUntil.current=0;document.removeEventListener('visibilitychange',visibility);};
-  },[client,load,draft,packet,manual,shared,mobile,problem,needsReview,reviewed,checkAttempt]);
+  },[client,load,draft,packet,manual,shared,mobile,problem,needsReview,reviewed,checkAttempt,autoChecked,automation,autoUncertain]);
 
   const edit=<button type="button" disabled={busy} onClick={onBack}>Edit charges</button>;
   if(['accepted','review','sending','invoiced'].includes(outcome))return <section className={css.outcome} aria-live="polite">
@@ -177,7 +191,9 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
   if(problem)return <div className={css.packet}><p role="alert">{problem}</p>{edit}
     <button type="button" onClick={()=>onRefresh?.()}>Refresh invoice</button></div>;
   if(!packet)return <p role="status">Preparing invoice and documents…</p>;
-  const allowed=!busy&&!shared&&!mobile&&(!needsReview||reviewed);
+  const automaticBlocked=autoUncertain||automation?.manual_allowed===false;
+  const handoffKnown=autoChecked&&automation?.manual_allowed===true&&!autoUncertain;
+  const allowed=!busy&&!shared&&!mobile&&!automaticBlocked&&(!needsReview||reviewed);
   const manualReady=allowed&&manualCheck==='ready';
   const direct=owner&&packet.file.size<=mailLimit;
   const chosen=selectedInvoiceAttachments(packet,selectedIds.length?selectedIds:undefined);
@@ -186,7 +202,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
   const selectionLocked=busy||draftReady||['preparing','review'].includes(emailDraft?.status);
   function changePdf(file){
     setPacket(current=>({...current,file,shareable:canShareInvoiceFile(file)}));
-    setViewed(false);setReviewed(false);setDownloaded(false);setConfirm(false);
+    setViewed(false);setReviewed(false);setSignedReview(false);setDownloaded(false);setConfirm(false);
     setManual(false);setShareFailed(false);checkedUntil.current=0;setNotice('');
   }
   function closePreview(){
@@ -198,7 +214,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     else requestAnimationFrame(()=>preview.current?.focus());
   }
   async function reviewForSend(){
-    if(!owner||!invoiceResendReady||lock.current||shared||mobile||viewing||emailDraft)return;
+    if(!owner||!invoiceResendReady||automaticBlocked||lock.current||shared||mobile||viewing||emailDraft)return;
     setManual(false);setNotice('');
     if(direct){
       if(viewed||!needsReview)void submit(true);
@@ -219,7 +235,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     finally{optimization.current=null;lock.current=false;setBusy(false);compress(false);}
   }
   async function submit(reviewApproved=false){
-    if(!owner||!invoiceResendReady||!direct||busy||shared||mobile||emailDraft||lock.current||
+    if(!owner||!invoiceResendReady||automaticBlocked||!direct||busy||shared||mobile||emailDraft||lock.current||
       (needsReview&&!reviewed&&!reviewApproved))return;
     lock.current=true;setBusy(true);setNotice('');
     if(reviewApproved){setViewed(true);setReviewed(true);}
@@ -239,11 +255,14 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
           'Sending failed. Your Hotmail draft is ready with '+recovered.attachmentCount+' attachments. Open it and press Send.':
           'Sending failed. The draft still needs attention. Use the email options below to continue.');
       }
-      if(result==='unavailable')setNotice('Could not confirm submission. Check Hotmail Sent Items and your inbox for a FirstLine receipt or an Undeliverable notice before sending again.');
+      if(result==='unavailable')setNotice('Could not confirm submission. Check the email provider’s submission record and office replies for a FirstLine receipt or an undeliverable notice before sending again.');
       if(result==='stale')setNotice('The invoice or its documents changed. Refresh invoice before sending.');
       if(result==='denied')setNotice('Only the authorized billing owner can send this invoice. Refresh or check billing access.');
       if(result==='invalid')setNotice('The invoice file did not pass validation. Refresh invoice to rebuild it.');
-    }catch{if(live.current)setProblem(changed);}
+    }catch(error){if(live.current){
+      if(error.message===automaticInvoiceHold){setAutoUncertain(true);setAutoNotice(automaticInvoiceHold);recheckAuto(n=>n+1);}
+      else setProblem(changed);
+    }}
     finally{lock.current=false;setBusy(false);setDraftBusy(false);setConfirm(false);}
   }
   async function copy(value,message){
@@ -251,7 +270,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     catch{setNotice(value);}
   }
   function openEmailOptions(){
-    if(busy||lock.current||shared||mobile)return;
+    if(busy||lock.current||shared||mobile||!handoffKnown)return;
     setConfirm(false);setManual(true);setShareFailed(false);setNotice('');
     if(needsReview&&!viewed)setViewing('email');
   }
@@ -287,18 +306,21 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     }finally{lock.current=false;setBusy(false);setDraftBusy(false);}
   }
   async function saveForMobile(){
-    if(!allowed||lock.current)return;
+    if(!allowed||!handoffKnown||lock.current)return;
     lock.current=true;setBusy(true);setNotice('');
     try{
-      await checkCurrent(client,load,draft,packet);
+      await checkCurrent(client,load,draft,packet,true);
       if(!live.current||document.hidden)return;
       downloadOriginal(packet.file);
       setConfirm(false);setMobile(true);
-    }catch{if(live.current)setProblem(changed);}
+    }catch(error){if(live.current){
+      if(error.message===automaticInvoiceHold){setAutoUncertain(true);setAutoNotice(automaticInvoiceHold);recheckAuto(n=>n+1);}
+      else setProblem(changed);
+    }}
     finally{lock.current=false;setBusy(false);}
   }
   async function handoff(action){
-    if(!manualReady||lock.current)return;
+    if(!manualReady||!handoffKnown||lock.current)return;
     // A suspended tab can miss the renewal timer. Show an explicit expired
     // state instead of consuming the tap for a hidden asynchronous recheck.
     if(!invoiceEmailCheckValid(checkedUntil.current)||document.hidden){
@@ -325,6 +347,47 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
       setNotice(error.name==='AbortError'?'Sharing canceled. You can try again or download the PDF.':
         'Could not open the mail app with the PDF. Download it below, then attach it in your email.');
     }finally{lock.current=false;setBusy(false);}
+  }
+  async function approveAutomatic(){
+    if(lock.current||!owner||!automation?.enabled||!automation.can_review||automaticBlocked||
+      !signedReview||!viewed||shared||mobile||emailDraft)return;
+    lock.current=true;setBusy(true);setAutoNotice('');
+    let submitted=false;
+    try{
+      await checkCurrent(client,load,draft,packet);
+      if(!live.current||document.hidden)return;
+      submitted=true;setAutoUncertain(true);
+      const {data,error}=await client.rpc('rr_company_auto_invoice_review',{
+        p_load_id:load.id,p_sources:packet.sources.map(({doc,revision})=>({id:doc.id,sha256:doc.sha256,revision})),
+        p_charges:charges,p_signed:true,
+      });
+      if(error||!['reviewed','held'].includes(data?.status)||!Array.isArray(data.blocking_reasons))throw Error();
+      const fresh=await readAutomaticInvoice(client,load.id);
+      if(!live.current)return;
+      setAutomation(fresh);setAutoChecked(true);setAutoUncertain(!fresh);setSignedReview(false);
+      setAutoNotice(data.status==='reviewed'?'Approved for automatic submission. FirstLine receipt and payment remain separate.':
+        automaticInvoiceReasons(data.blocking_reasons));
+    }catch(error){
+      if(live.current){
+        setAutoUncertain(submitted||error.message===automaticInvoiceHold);
+        if(error.message===automaticInvoiceHold)recheckAuto(n=>n+1);
+        setAutoNotice(submitted?'Could not confirm automatic approval. Refresh its status before sending another copy.':
+          error.message===automaticInvoiceHold?automaticInvoiceHold:changed);
+      }
+    }finally{lock.current=false;setBusy(false);}
+  }
+  async function revokeAutomatic(){
+    if(lock.current||!owner||!automation?.can_revoke)return;
+    lock.current=true;setBusy(true);setAutoUncertain(true);setAutoNotice('');
+    try{
+      const {data,error}=await client.rpc('rr_company_auto_invoice_revoke',{p_load_id:load.id});
+      const fresh=!error&&automaticInvoiceState(data,load.id);
+      if(!fresh)throw Error();
+      if(!live.current)return;
+      setAutomation(fresh);setAutoChecked(true);setAutoUncertain(false);setSignedReview(false);
+      setAutoNotice(fresh.manual_allowed?'Automatic approval canceled for this invoice.':automaticInvoiceHold);
+    }catch{if(live.current)setAutoNotice('Could not confirm cancellation. Refresh automatic submission before sending another copy.');}
+    finally{lock.current=false;setBusy(false);}
   }
   const reviewControl=needsReview&&!shared&&<label className={css.review} ref={reviewBox}>
     <input type="checkbox" disabled={!viewed||busy} checked={reviewed} onChange={e=>setReviewed(e.target.checked)}/>
@@ -357,9 +420,27 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     <div className={css.line}><span>{packet.recipient}</span>
       <button type="button" aria-label="Copy FirstLine email address" onClick={()=>copy(packet.recipient,'Email address copied.')}>Copy</button>
     </div>
+    {automaticBlocked&&<div className={css.confirm} role="status">
+      <strong>{autoUncertain?'Checking automatic approval':({pending:'Queued for automatic submission',preparing:'Preparing automatic invoice',ready:'Ready for automatic submission',sending:'Automatic submission in progress',submitted:'Submitted automatically · awaiting FirstLine receipt'})[automation?.status]||'Automatic submission needs review'}</strong>
+      <small>{automaticInvoiceHold}</small>
+      {automation?.can_revoke&&<button type="button" disabled={busy} onClick={revokeAutomatic}>Cancel automatic approval</button>}
+      <button type="button" disabled={busy} onClick={()=>recheckAuto(n=>n+1)}>Refresh automatic status</button>
+    </div>}
+    {autoChecked&&!automation&&!autoUncertain&&<div className={css.confirm}>
+      <small>Check automatic submission before sharing or uploading another copy.</small>
+      <button type="button" disabled={busy} onClick={()=>recheckAuto(n=>n+1)}>Refresh automatic status</button>
+    </div>}
+    {autoNotice&&<small role="status">{autoNotice}</small>}
     {original&&<div className={css.line}><small>Optimized for email · All {packet.pageCount} pages</small>
       <button type="button" disabled={busy||shared} onClick={()=>{changePdf(original);setOriginal(null);}}>Use original size</button></div>}
     <button type="button" ref={preview} disabled={busy} onClick={()=>setViewing('preview')}>Preview invoice &amp; documents</button>
+    {owner&&automation?.enabled&&automation.can_review&&!automaticBlocked&&!shared&&!mobile&&!emailDraft&&<details>
+      <summary>Use automatic sending</summary>
+      <small>Preview the current packet, then approve automatic submission to FirstLine. The approved documents and charges will be checked again before sending.</small>
+      <label className={css.review}><input type="checkbox" checked={signedReview} disabled={!viewed||busy}
+        onChange={e=>setSignedReview(e.target.checked)}/>I reviewed the signed RateCon, signed PODs and all invoice charges.</label>
+      <button type="button" disabled={busy||!viewed||!signedReview} onClick={approveAutomatic}>Allow automatic sending to FirstLine</button>
+    </details>}
     {viewing&&<CompanyDocumentViewer previewOnly file={packet.file} onClose={closePreview}
       reviewAction={viewing==='email'?<button type="button" onClick={closePreview}>Continue to email</button>:
         viewing==='send'&&direct&&<button type="button" disabled={busy} onClick={()=>{setViewing(null);void submit(true);}}>Done · Send to FirstLine</button>}/>}
@@ -386,16 +467,16 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
       <small>Check for a receipt before marking the invoice. Use only one submission method.</small>
       <button type="button" onClick={()=>{setMobile(false);setNotice('Check FirstLine before submitting this invoice.');}}>I haven’t submitted it · Go back</button>
     </div>}
-    {!shared&&!mobile&&owner&&invoiceResendReady&&outcome!=='retry'&&!emailDraft&&!['stale','invalid','denied','unavailable'].includes(outcome)&&<>
+    {!shared&&!mobile&&!automaticBlocked&&owner&&invoiceResendReady&&outcome!=='retry'&&!emailDraft&&!['stale','invalid','denied','unavailable'].includes(outcome)&&<>
       {needsReview&&!viewed&&<small>Check the corrected pages in the preview before sending.</small>}
       {!direct&&<small>The PDF will be optimized for email and shown for review.</small>}
       {optimizing?<button type="button" onClick={()=>optimization.current?.abort()}>Optimizing… Cancel</button>:
         <button className={css.main} type="button" disabled={busy} onClick={reviewForSend}>{busy?'Sending…':'Send to FirstLine'}</button>}
     </>}
     {['stale','invalid','denied','unavailable'].includes(outcome)&&<button type="button" disabled={busy} onClick={()=>onRefresh?.()}>Refresh invoice</button>}
-    {!shared&&!mobile&&!manual&&!['unavailable','stale','invalid','denied'].includes(outcome)&&
+    {!shared&&!mobile&&!manual&&handoffKnown&&!['unavailable','stale','invalid','denied'].includes(outcome)&&
       <button type="button" disabled={busy} onClick={openEmailOptions}>Email it myself</button>}
-    {manual&&!shared&&!mobile&&<section className={css.confirm} ref={emailPanel} aria-label="Email invoice yourself">
+    {manual&&!shared&&!mobile&&handoffKnown&&<section className={css.confirm} ref={emailPanel} aria-label="Email invoice yourself">
       <b>Prepare your invoice email</b>
       <small>{chosen.length} selected attachments · You review and press Send in Outlook.</small>
       <div className={css.line}><span>To: {packet.recipient}</span>
@@ -441,7 +522,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     </div>}
     {notice&&<small role="status">{notice}</small>}
     {!shared&&!confirm&&!mobile&&<>
-      {owner&&<details>
+      {owner&&handoffKnown&&<details>
         <summary>Submit without email</summary>
         <small>Preview this PDF, save it to Files, then upload it in FirstLine Mobile. Skip email if you submit there.</small>
         <button type="button" disabled={!allowed||!viewed} onClick={saveForMobile}>Save PDF for FirstLine Mobile</button>
@@ -449,7 +530,7 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
       {edit}
       {!owner&&<small>Direct sending is available to the owner.</small>}
     </>}
-    {!confirm&&!busy&&packet.totalCents===load.gross_cents&&draft.officeBilling.can_edit&&<details open={shared||mobile||undefined}><summary>Already sent?</summary>
+    {!automaticBlocked&&!confirm&&!busy&&packet.totalCents===load.gross_cents&&draft.officeBilling.can_edit&&<details open={shared||mobile||undefined}><summary>Already sent?</summary>
       <CompanyBilling load={load} billing={draft.officeBilling} onSaved={()=>{setRecorded(true);onRefresh?.();}}/>
     </details>}
   </section>;

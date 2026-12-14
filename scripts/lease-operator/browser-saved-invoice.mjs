@@ -103,7 +103,7 @@ async function scenario(browser,{name,state='pending',saved=true,width=390,noDra
     return route.fallback();
   });
   const button=name=>page.getByRole('button',{name,exact:true});
-  const label=state==='paid'?'Paid':state==='received'?'Received by FirstLine':state==='failed'?'Delivery failed':'Waiting for FirstLine';
+  const label=state==='paid'?'Paid':state==='received'?'Received by FirstLine':state==='failed'?'Invoice email failed':'Waiting for FirstLine';
   try{
     await page.goto(origin+'/operator?company=1&invoiceLoad='+load.id,{waitUntil:'domcontentloaded'});
     await page.getByRole('region',{name:'Billing',exact:true}).getByText(label,{exact:true}).waitFor();

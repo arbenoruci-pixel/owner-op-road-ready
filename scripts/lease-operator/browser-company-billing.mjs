@@ -229,13 +229,13 @@ async function scenario(browser,width){
     assert.equal(await save.isDisabled(),true);
     await ref.fill('  '+ndr+'  ');await snapshot('pending');
     await save.evaluate(el=>{el.click();el.click();});
-    await chip('Delivery failed').waitFor();
-    assert.equal(await chip('Delivery failed').getAttribute('data-status'),'failed');
+    await chip('Invoice email failed').waitFor();
+    assert.equal(await chip('Invoice email failed').getAttribute('data-status'),'failed');
     assert.equal(deliveryWrites.length,width===320?2:1,'One failure record per double tap');
     assert.deepEqual(deliveryWrites.at(-1),{p_load_id:completed,p_revision:billing.revision,p_outcome:'failed',p_reference:ndr});
     assert.match(await panel.innerText(),/forward it once/);
     assert.equal(await panel.getByRole('link',{name:/FirstLine Mobile/}).getAttribute('href'),'https://www.bankeasy.com/firstlinefunding-group/about-us/mobile-app');
-    await back();await checkList('Delivery failed');await row.tap();
+    await back();await checkList('Invoice email failed');await row.tap();
     await evidence.tap();
     assert.equal(await result.locator('option[value="failed"]').count(),0,'Only a receipt can resolve an existing failure');
     await result.selectOption('received');await ref.fill(receipt);await save.tap();

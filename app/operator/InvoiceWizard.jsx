@@ -114,17 +114,17 @@ function SubmissionStatus({client,load,result,onRefresh,recheck}){
     <FirstLineDelivery state={result.status==='accepted'?'pending':result.status}/>
     {review&&<>
       <strong>NEX-{load.load_number} · {usd(result.total_cents)}</strong>
-      <small>Match the recipient, invoice number and amount in Sent Items. An Undeliverable notice after submission is a delivery failure. Record that separately in Billing.</small>
-      <select aria-label="Outlook result" value={decision} disabled={busy} onChange={e=>choose(e.target.value)}>
+      <small>Match the recipient, invoice number and amount against the email provider's submission evidence. A missing email in Hotmail Sent Items does not prove a Resend submission failed. Record a later undeliverable notice separately in Billing.</small>
+      <select aria-label="Invoice submission result" value={decision} disabled={busy} onChange={e=>choose(e.target.value)}>
         <option value="">On hold</option>
-        <option value="sent">Outlook accepted the email</option>
-        <option value="declined">Outlook declined before sending</option>
+        <option value="sent">Email provider accepted submission</option>
+        <option value="declined">Verified no submission occurred</option>
       </select>
       {decision&&<>
         <label>Evidence reference<input aria-label="Evidence reference" disabled={busy} maxLength={500} value={reference}
           placeholder="Message ID or time and subject" onChange={e=>note(e.target.value)}/></label>
         <small>Enter at least 8 characters. Never paste the email body. Saving sends no email.</small>
-        <button type="button" className={css.primary} disabled={!valid||busy} onClick={save}>Save Outlook result</button>
+        <button type="button" className={css.primary} disabled={!valid||busy} onClick={save}>Save submission result</button>
       </>}
       {problem&&<p role="alert">{problem}</p>}
     </>}
@@ -159,7 +159,7 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
       const pref=driverLumperPrefill(reports,eligible,draft.deliveries.total);
       const extra=eligible.filter(attachedReceipt).filter(doc=>doc.id!==rateState.approval?.document_id&&
         !/^Revised-RateCon-/i.test(doc.file_name||'')&&!pref.rows.some(row=>row.doc.id===doc.id));
-      setItems([...pref.rows,...extra.map(blank)]);
+      set([...pref.rows,...extra.map(blank)]);
       setLumperDecision(pref.decision==='none'&&extra.length?'':pref.decision);
       setRateStatus(rateState);
       setDriverLumper({state:'ready',reports,complete:pref.complete});
