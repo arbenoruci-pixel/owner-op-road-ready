@@ -211,7 +211,7 @@ try{
       from public.rr_lease_wallet_documents cross join lateral
         (select case when title='Fuel 6' then -48386 else -40000 end cost) c where operator_id='${leased}';
   `);
-  await run(await read('20261214043000_company_freight_payments'));
+  await run(await read('20261214042945_company_freight_payments'));
   const signature='public.rr_company_record_freight_payment(uuid,date,integer,text,bigint,boolean)';
   assert.equal(await value(`select has_function_privilege('anon','${signature}','execute')`),false);
   await as(owner);
