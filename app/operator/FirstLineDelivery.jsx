@@ -49,7 +49,7 @@ function DeliveryEvidence({billing,onRefresh}){
   </details>;
 }
 
-export default function FirstLineDelivery({billing,state=deliveryState(billing),onRefresh,showTitle=true}){
+export default function FirstLineDelivery({billing,state=deliveryState(billing),onRefresh,showTitle=true,resendOptions=false}){
   const title=state==='review'?'Check Outlook submission':state==='sending'?'Invoice submission in progress':
     state==='invoiced'?'Invoice on file':['pending','failed','received'].includes(state)?
       billingLabel({status:'invoiced',firstlineDelivery:state}):'Could not verify prior submissions';
@@ -59,7 +59,7 @@ export default function FirstLineDelivery({billing,state=deliveryState(billing),
     {showTitle&&<strong data-tone={deliveryTone(state)}>{title}</strong>}
     {state==='received'?<span>FirstLine confirmed receipt. Payment is tracked separately.</span>:<>
       {state==='failed'?<>
-        <span>Invoice email failed. Open Resend invoice below and use the verified sender when available. Keep the existing invoice number and amount.</span>
+        <span>Invoice email failed. {resendOptions?'Review the resend options for this saved invoice.':'Open the existing invoice to review resend options.'} Keep the existing invoice number and amount.</span>
         <span>Check for a later FirstLine receipt before sending another copy.</span>
         <a href={mobile} target="_blank" rel="noopener noreferrer">Open FirstLine Mobile instructions</a>
       </>:<>

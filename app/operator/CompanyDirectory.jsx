@@ -144,10 +144,10 @@ function DocumentButton({doc,caption,officePod=false,tile=false,invoiceAction=fa
     {error&&<p role="alert">{error}</p>}
     {file&&<CompanyDocumentViewer {...file} onClose={close}/>}</div>;
 }
-function FiledInvoice({files,onInvoice}){
+function FiledInvoice({files,onInvoice,failed=false}){
   if(onInvoice)return <div className={jump.request}>
-    <button className={jump.send} type="button" onClick={onInvoice}><InvoiceButtonLabel>Open invoice</InvoiceButtonLabel></button>
-    <small>View the saved invoice, documents and FirstLine status.</small>
+    <button className={jump.send} type="button" onClick={onInvoice}><InvoiceButtonLabel>{failed?'Resend invoice to FirstLine':'Open invoice'}</InvoiceButtonLabel></button>
+    <small>{failed?'Open the saved invoice and resend options.':'View the saved invoice, documents and FirstLine status.'}</small>
     {files.map(doc=><DocumentButton key={doc.id} doc={doc} caption={files.length===1?'View invoice PDF':'View '+doc.file_name}/>)}
   </div>;
   if(files.length===1)return <DocumentButton key={files[0].id} doc={files[0]} invoiceAction
@@ -214,7 +214,7 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
       </header>:<div className={css.title}><div><small>{operator.driver_name} · {stateName(load.status)}</small><h3>Load #{load.load_number}</h3><b>{load.broker_name}</b></div>{edit}</div>}
       {target&&<CompanyTripProgress load={load} route={progressRoute} trip={trip} draft={draft} onInvoice={target.onInvoice}
         billed={isBilled(billing)} tracking={Boolean(billing)} billing={billing}
-        filedInvoice={invoiceFiles.length>0&&<FiledInvoice files={invoiceFiles}
+        filedInvoice={invoiceFiles.length>0&&<FiledInvoice files={invoiceFiles} failed={deliveryState(billing)==='failed'}
           onInvoice={target.onInvoice&&(()=>target.onInvoice(load.id))}/>}/>}
       {trip?.completed&&load.billing_channel==='FIRSTLINE_FACTORED'&&
         <CompanyBilling load={load} billing={billing} invoiceFiled={invoiceFiles.length>0} onSaved={updateBilling}/>}

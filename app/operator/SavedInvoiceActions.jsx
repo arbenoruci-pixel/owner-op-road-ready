@@ -34,7 +34,7 @@ function SavedInvoicePanel({client,load,doc,billing,ratecon,onView,onRefresh,bus
   const [emailDraft,setEmailDraft]=useState(null),[reopened,setReopened]=useState(false);
   const [domain,setDomain]=useState({ready:null,state:'checking'}),[domainAttempt,setDomainAttempt]=useState(false);
   const [until,setUntil]=useState(0),[check,setCheck]=useState('idle'),[notice,setNotice]=useState(''),[attempt,recheck]=useState(0);
-  const lock=useRef(false),live=useRef(true),autoDraft=useRef(false),panel=useRef(null),draftGeneration=useRef(0);
+  const lock=useRef(false),live=useRef(true),autoOpen=useRef(false),autoDraft=useRef(false),panel=useRef(null),draftGeneration=useRef(0);
   const rateRequired=canReviewSavedRate(load,billing,doc,ratecon);
   const updatedRate=rateRequired&&rateMeta?.corrected===true;
   const canEmail=canEmailSavedInvoice(billing,load.id,owner===true)&&(!rateRequired||Boolean(rateMeta));
@@ -145,8 +145,14 @@ function SavedInvoicePanel({client,load,doc,billing,ratecon,onView,onRefresh,bus
     }catch(error){if(live.current){setCheck('error');setUntil(0);setEmailDraft(null);setProblem(error.message||'Could not prepare this saved invoice.');}}
     finally{lock.current=false;if(live.current)setWorking('');}
   }
-  // A verified failed delivery goes back to an unsent draft. Repeated page
-  // loads reuse the same server claim; this never sends or changes billing.
+  // Show the existing failed-invoice recovery controls automatically. This
+  // opening step only reads the saved invoice and verifies current access.
+  useEffect(()=>{
+    if(delivery!=='failed'||!canEmail||autoOpen.current||busy||working||lock.current)return;
+    autoOpen.current=true;void prepare('email');
+  },[delivery,canEmail,busy,working,domain.ready]);
+  // Preserve the existing unsent Hotmail-draft recovery when domain sending is
+  // unavailable. Repeated openings reuse its claim and never submit an email.
   useEffect(()=>{
     if(delivery!=='failed'||!canEmail||!outlook||updatedRate||domain.ready!==false||autoDraft.current||busy||working||lock.current)return;
     autoDraft.current=true;prepareDraft();
@@ -216,9 +222,9 @@ function SavedInvoicePanel({client,load,doc,billing,ratecon,onView,onRefresh,bus
       <button type="button" disabled={disabled} onClick={()=>prepare('download')}>{working==='download'?'Preparing PDF…':'Download invoice PDF'}</button>
     </div>
     {canEmail&&<div className={css.actions}>
-      <button className={css.primary} type="button" disabled={disabled} aria-expanded={open} onClick={()=>prepare('email')}>
+      {!(open&&domainPath)&&<button className={css.primary} type="button" disabled={disabled} aria-expanded={open} onClick={()=>prepare('email')}>
         {working==='email'?'Checking saved PDF…':recorded?'Resend invoice':'Email invoice'}
-      </button>
+      </button>}
       {outlook&&!reopened&&!domainAttempt&&domain.state!=='sending'&&domain.state!=='review'&&<button type="button" disabled={disabled} onClick={notReceived}>{working==='status'?'Updating…':'Not received'}</button>}
     </div>}
     {statusLabel&&<strong className={css.draftState} data-ready={draftReady?'true':undefined} role="status">{statusLabel}</strong>}
@@ -232,7 +238,7 @@ function SavedInvoicePanel({client,load,doc,billing,ratecon,onView,onRefresh,bus
       {domainPath&&<>
         <small>From: docs@nartaexpress.com · CC / Reply-To: nartaexpress@hotmail.com</small>
         {domainCanSend?<><small>Send the same invoice once, including the updated signed RateCon if needed. The server verifies the archived PDFs before submitting. Do not send the older Hotmail draft.</small>
-          <button className={css.primary} type="button" disabled={disabled} onClick={()=>void sendDomain()}>{working==='domain'?'Submitting…':'Send original invoice from new email'}</button></>:<><small>{domain.state==='submitted'?'Already submitted through the new email. Check for FirstLine receipt.':domain.state==='review'||domain.state==='sending'||domainAttempt?'Existing submission needs verification. Do not send another copy.':domain.ready!==true||domain.state==='unavailable'?'Checking verified sender and prior submission…':'Confirm a failed delivery before resending.'}</small>
+          <button className={css.primary} type="button" disabled={disabled} onClick={()=>void sendDomain()}>{working==='domain'?'Submitting…':'Send invoice to FirstLine'}</button></>:<><small>{domain.state==='submitted'?'Already submitted from docs@nartaexpress.com. Check for FirstLine receipt.':domain.state==='review'||domain.state==='sending'||domainAttempt?'Existing submission needs verification. Do not send another copy.':domain.ready!==true||domain.state==='unavailable'?'Checking verified sender and prior submission…':'Confirm a failed delivery before resending.'}</small>
           {domain.state!=='submitted'&&<button type="button" disabled={disabled} onClick={()=>void checkDomainAttempt()}>{working==='domain-check'?'Checking…':'Check resend status'}</button>}
         </>}
       </>}

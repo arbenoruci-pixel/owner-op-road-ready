@@ -1,6 +1,6 @@
 // Synthetic $3,600 regression: every account call is intercepted. No real
-// mailbox, document upload, or email submission is permitted. Only the explicit
-// "Not received" scenario may append its in-memory delivery dispute.
+// mailbox, document upload, or email submission is permitted. Explicit send and
+// "Not received" scenarios record only intercepted, in-memory requests.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {mkdir,readFile} from 'node:fs/promises';
@@ -40,12 +40,16 @@ const allowed=new Set(['rr_company_my_offices','rr_company_office_operators','rr
   'rr_company_broker_watch_status','rr_company_health_status','rr_company_ai_control_status','rr_company_broker_mail_routes',
   'rr_company_resend_invoice_ready','rr_company_saved_domain_resend_state']);
 
-async function scenario(browser,{name,state='pending',saved=true,width=390,noDraft=false,provider='ready',mode='draft',stale=null,owner=true,persisted=false,refreshSent=false}){
+async function scenario(browser,{name,state='pending',saved=true,width=390,noDraft=false,provider='ready',mode='draft',stale=null,owner=true,persisted=false,refreshSent=false,domainState=null}){
   let currentOwner=owner,readinessPresent=persisted;
+  const domainEnabled=domainState!==null;
+  let domainSendAllowed=false,providerRelease,providerSeen;
+  const providerWait=new Promise(resolve=>{providerRelease=resolve;});
+  const providerRequested=new Promise(resolve=>{providerSeen=resolve;});
   let billing={load_id:load.id,status:state==='paid'?'paid':'invoiced',revision:1,source:'outlook',invoice_number:'NEX-31436-17550',
     invoice_total_cents:360000,invoiced_at:stamp,paid_at:state==='paid'?stamp:null,can_edit:state!=='paid',
     firstlineDelivery:state==='paid'?null:state,canConfirmDelivery:!['received','paid'].includes(state)};
-  const docs=[pod,rate,...(saved?[invoice]:[])],unexpected=[],requests=[],disputes=[];
+  const docs=[pod,rate,...(saved?[invoice]:[])],unexpected=[],requests=[],disputes=[],providerSends=[];
   const webLink='https://outlook.live.com/mail/0/deeplink/compose/invoice-fixture',previousClaimId=id(71);
   const fixture=await visit(browser,{width,height:844},{profile:'carrier'});
   const {context,page,stops}=fixture;
@@ -61,6 +65,18 @@ async function scenario(browser,{name,state='pending',saved=true,width=390,noDra
     const req=route.request(),url=new URL(req.url()),name=url.pathname.split('/').pop(),params=url.searchParams;
     if(req.method()==='OPTIONS')return route.fallback();
     const reply=json=>route.fulfill({json});
+    if(name==='rr-company-packet-send'){
+      assert.equal(domainEnabled,true);
+      assert.equal(domainSendAllowed,true,'Opening a failed invoice must never submit it.');
+      assert.equal(currentOwner,true);
+      const body=req.postDataJSON();
+      assert.deepEqual(body,{mode:'resend_saved',approved:true,loadId:load.id,documentId:invoice.id,
+        revision:1,sha256:hash,rate:null});
+      providerSends.push(body);providerSeen();
+      await providerWait;
+      domainState='submitted';
+      return reply({status:'submitted'});
+    }
     if(name==='rr-company-invoice-draft'){
       const body=req.postDataJSON();requests.push(body);
       assert.equal(currentOwner,true);
@@ -83,11 +99,10 @@ async function scenario(browser,{name,state='pending',saved=true,width=390,noDra
     if(name==='rr_company_broker_watch_status'||name==='rr_company_ai_control_status')return reply({owner:false,enabled:false});
     if(name==='rr_company_health_status')return reply({issues:[],openCount:0,verifiedRecoveries:0,lastScan:null});
     if(name==='rr_company_broker_mail_routes')return reply({watchEnabled:false,brokerEmail:null,settings:{},stale:false});
-    // These cases verify the Hotmail/native-share fallback with domain sending disabled.
-    if(name==='rr_company_resend_invoice_ready')return reply(false);
+    if(name==='rr_company_resend_invoice_ready')return reply(domainEnabled);
     if(name==='rr_company_saved_domain_resend_state'){
       assert.deepEqual(req.postDataJSON(),{p_load_id:load.id});
-      return reply('none');
+      return reply(domainState||'none');
     }
     if(name==='rr_company_billing_status')return reply([billing]);
     if(name==='rr_company_packet_status')return reply({status:'accepted',owner:currentOwner});
@@ -130,10 +145,16 @@ async function scenario(browser,{name,state='pending',saved=true,width=390,noDra
       console.log('Passed saved $3,600 invoice',name);
       return;
     }
-    await button('Open invoice').tap();
+    await button(state==='failed'?'Resend invoice to FirstLine':'Open invoice').tap();
     const review=page.getByRole('region',{name:'Freight invoice drafts'});
     await review.getByText('$3,600.00',{exact:true}).waitFor();
     assert.equal(await button('Send to FirstLine').count(),0,'Existing submission never opens the new-invoice API send.');
+    if(state==='failed'&&saved&&owner){
+      await button('Close resend options').waitFor();
+      if(domainEnabled)assert.equal(await button('Resend invoice').count(),0,'Failed domain recovery opens without a second reveal action.');
+      assert.deepEqual(providerSends,[],'Opening recovery sends no invoice.');
+      if(domainEnabled)assert.deepEqual(requests,[],'Domain recovery creates no Hotmail draft.');
+    }
     if(!saved){
       await review.getByText('The invoice PDF is not saved on this load. Open the original email in Hotmail to retrieve its attachment.',{exact:true}).waitFor();
       assert.equal(await button('View existing invoice').count(),0);
@@ -154,8 +175,34 @@ async function scenario(browser,{name,state='pending',saved=true,width=390,noDra
         await review.getByText('Waiting for FirstLine',{exact:true}).waitFor();
         assert.equal(disputes.length,1,'Double tap records one owner dispute.');
         assert.deepEqual(requests,[],'A delivery dispute is separate from an email draft.');
+      }else if(domainEnabled){
+        if(state!=='failed')await button('Resend invoice').tap();
+        assert.equal(await review.getByLabel('FirstLine email',{exact:true}).inputValue(),'ffg@firstlinefundinggroup.com');
+        assert.deepEqual(providerSends,[],'Preview, download and opening recovery are read-only.');
+        assert.deepEqual(requests,[],'Domain recovery never prepares a Hotmail draft.');
+        const send=button('Send invoice to FirstLine');
+        if(state==='failed'&&domainState==='none'){
+          await send.click({trial:true});
+          assert.deepEqual(providerSends,[],'A visible, enabled final action has not sent anything.');
+          domainSendAllowed=true;
+          await send.evaluate(el=>{el.click();el.click();});
+          await providerRequested;
+          assert.equal(providerSends.length,1,'Double tap starts exactly one explicit submission.');
+          assert.equal(await button('Submitting…').isDisabled(),true);
+          providerRelease();
+          await review.getByText('Already submitted through the new email. Check for FirstLine receipt.',{exact:true}).waitFor();
+          assert.equal(await send.count(),0,'A submitted invoice cannot offer a second provider send.');
+          assert.equal(providerSends.length,1);
+        }else{
+          assert.equal(await send.count(),0,'Pending or already reserved/submitted invoices have no send action.');
+          const message=domainState==='submitted'?'Already submitted through the new email. Check for FirstLine receipt.':
+            domainState==='review'?'Existing submission needs verification. Do not send another copy.':'Confirm a failed delivery before resending.';
+          await review.getByText(message,{exact:true}).waitFor();
+          assert.deepEqual(providerSends,[]);
+        }
+        assert.equal(await review.getByText('Paid',{exact:true}).count(),0);
       }else{
-        await button('Resend invoice').tap();
+        if(state!=='failed')await button('Resend invoice').tap();
         await button('Share by email').waitFor();
         assert.equal(await review.getByLabel('FirstLine email',{exact:true}).inputValue(),'ffg@firstlinefundinggroup.com');
         if(state==='received')await review.getByText('A FirstLine receipt was recorded earlier. Resending creates another copy of the same invoice.',{exact:true}).waitFor();
@@ -209,7 +256,8 @@ async function scenario(browser,{name,state='pending',saved=true,width=390,noDra
         }
       }
     }
-    assert.deepEqual(unexpected,[],'Resending can only prepare an unsent draft or share the exact PDF.');
+    assert.deepEqual(unexpected,[],'Recovery can only use its explicitly intercepted send, draft or exact-PDF share path.');
+    assert.equal(providerSends.length,domainSendAllowed?1:0);
     assert.equal(billing.status,state==='paid'||stale==='paid'?'paid':'invoiced');assert.equal(billing.invoice_total_cents,360000);assert.equal(billing.revision,1);
     if(mode!=='dispute')assert.deepEqual(disputes,[]);
     const dims=await page.evaluate(()=>[document.documentElement.clientWidth,document.documentElement.scrollWidth]);
@@ -220,8 +268,8 @@ async function scenario(browser,{name,state='pending',saved=true,width=390,noDra
     }
     fixture.check();
     console.log('Passed saved $3,600 invoice',name);
-  }catch(error){console.error(await page.locator('body').innerText(),{unexpected,state,saved,width,name,requests,disputes});throw error;}
-  finally{await context.close();}
+  }catch(error){console.error(await page.locator('body').innerText(),{unexpected,state,saved,width,name,requests,disputes,providerSends});throw error;}
+  finally{providerRelease();await context.close();}
 }
 const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
 try{
@@ -232,6 +280,10 @@ try{
     {name:'paid',state:'paid'},{name:'staff',owner:false},{name:'persisted-ready',state:'failed',persisted:true},
     {name:'persisted-sent',state:'failed',persisted:true,refreshSent:true},
     {name:'persisted-paid',persisted:true,stale:'paid'},
-    {name:'legacy',noDraft:true}];
+    {name:'legacy',noDraft:true},
+    {name:'domain-failed',state:'failed',domainState:'none',width:320},
+    {name:'domain-pending',domainState:'none'},
+    {name:'domain-submitted',state:'failed',domainState:'submitted'},
+    {name:'domain-review',state:'failed',domainState:'review'}];
   for(const options of process.env.SAVED_INVOICE_CASE?cases.filter(item=>process.env.SAVED_INVOICE_CASE.split(',').includes(item.name)):cases)await scenario(browser,options);
 }finally{await browser.close();}
