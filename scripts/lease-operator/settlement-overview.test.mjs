@@ -35,6 +35,18 @@ test('actual monthly ELD is shown separately once, never charged again',()=>{
  assert.equal(x.rows.some(r=>r.id==='other'),false);
  assert.equal(x.netCents,66990);
 });
+test('personal fuel is itemized once with its original amount and zero check impact',()=>{
+ const m=sample();
+ m.driverFuelCount=2;m.driverFuelCents=15830;m.fuelCount+=2;
+ m.lines.push({kind:'fuel',label:'Fuel · driver paid',amountCents:0},{kind:'fuel',label:'Fuel · driver paid',amountCents:0});
+ const {rows,netCents}=settlementOverview(m);
+ assert.equal(rows.find(r=>r.id==='fuel').note,'4 receipts · 1 carried forward');
+ assert.deepEqual(rows.find(r=>r.id==='driverFuel'),{id:'driverFuel',label:'Fuel · driver paid',
+   note:'2 receipts · $158.30 · $0 deducted',cents:0});
+ assert.equal(netCents,78990);
+ assert.throws(()=>settlementOverview({...m,driverFuelCount:7}),/fuel receipts/);
+ assert.throws(()=>settlementOverview({...m,driverFuelCents:-500}),/fuel receipts/);
+});
 test('credits and independent deductions reconcile against audited net',()=>{
  const m=sample();m.creditsCents=4500;m.extrasCents=2500;m.netCents=80990;
  m.lines.push({kind:'deduction',label:'Road service',detail:'One time · R001',amountCents:-2500},

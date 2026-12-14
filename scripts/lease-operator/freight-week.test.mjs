@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {freightWeek} from '../../app/operator/freightWeek.js';
+import {driverFuelAmount,driverFuelNote,freightWeek} from '../../app/operator/freightWeek.js';
+import {settlementOverview} from '../../app/operator/settlementOverview.js';
 
 const week='2026-11-30';
 function base(override={}){
@@ -93,6 +94,47 @@ test('do not charge a driver-paid purchase. Include fuel refunds and keep purcha
   assert.deepEqual([m.fuelCount,m.fuelCents,m.driverFuelCents,m.fuelRefundCents,m.creditsCents,m.netCents],[2,4200,5000,100,100,-4100]);
   assert.deepEqual(m.blockers,[]);
   assert.match(m.warnings.join(' '),/No check/);
+  assert.equal(m.driverFuelCount,1);
+  assert.match(m.warnings.join(' '),/1 draft entry/);
+  const rows=settlementOverview(m).rows;
+  assert.deepEqual(rows.filter(r=>/fuel/i.test(r.id)).map(r=>[r.label,r.note,r.cents]),[
+    ['Fuel · company paid','1 receipt',-4200],['Fuel · driver paid','1 receipt · $50.00 · $0 deducted',0]]);
+});
+test('a personal purchase is documentation only even when the office reports no deductible fuel',()=>{
+  for(const status of ['DRAFT','POSTED']){
+    const e=fuel('own',12345,{status,paid_by:'operator',amount_cents:'12345',driver_effect_cents:'0'});
+    const row=base({receipts:[receipt('own')],ledger:[e],loads:[load('L','2026-12-02T13:00:00Z')],
+      reviews:[{kind:'fuel',outcome:'none'}]});
+    const m=freightWeek(row);
+    assert.deepEqual(m.blockers,[]);
+    assert.deepEqual(m.warnings,[]);
+    assert.deepEqual([m.fuelCents,m.driverFuelCount,m.driverFuelCents,m.creditsCents,m.netCents],[0,1,12345,0,9200]);
+    assert.equal(settlementOverview(m).netCents,9200);
+    const line=m.lines.find(x=>x.kind==='fuel');
+    assert.equal(line.amountCents,0);
+    assert.equal(line.label,'Fuel · driver paid');
+    assert.match(line.detail,/\$123\.45 · \$0 deducted/);
+    assert.equal(driverFuelNote(driverFuelAmount(e),'Driver paid'),'Driver paid · $123.45 · $0 deducted');
+    assert.equal(driverFuelNote(12345,'Diesel · $123.45'),'Diesel · $123.45 · $0 deducted');
+    assert.ok(freightWeek({...row,reviews:[{kind:'fuel',outcome:'deferred'}]}).blockers.length);
+    assert.ok(freightWeek({...row,ledger:[fuel('own',12345)]}).blockers.length);
+  }
+});
+test('conflicting payer evidence never subtracts a personal receipt while waiting for review',()=>{
+  const own=fuel('own',5000,{paid_by:'operator',amount_cents:5000,driver_effect_cents:0});
+  const company=fuel('company',5000,{source_wallet_document_id:'own'});
+  for(const ledger of [[company,own],[own,company]]){
+    const m=freightWeek(base({receipts:[receipt('own')],ledger}));
+    assert.match(m.blockers.join(' '),/duplicate fuel/);
+    assert.deepEqual([m.driverFuelCount,m.fuelCents,m.netCents],[1,0,0]);
+  }
+  for(const field of [{paid_by:null},{amount_cents:-5000},{amount_cents:0},{driver_effect_cents:-5000},{status:'HELD'}]){
+    const invalid={...own,...field};
+    assert.equal(driverFuelAmount(invalid),null);
+    const m=freightWeek(base({receipts:[receipt('own')],ledger:[invalid]}));
+    assert.ok(m.blockers.length);
+    assert.deepEqual([m.driverFuelCount,m.fuelCents,m.netCents],[0,0,0]);
+  }
 });
 test('same receipt, duplicate hash, duplicate entry, stale date and pending amount always block',()=>{
   for(const [receipts,ledger] of [
