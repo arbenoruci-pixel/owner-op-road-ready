@@ -180,17 +180,18 @@ test('a future trip and an invoiced past trip never fill an idle driver’s acti
   assert.deepEqual(issues,[]);
 });
 
-function mock({rows=[load],drafts=[],billing=[],fail=[],docs=[],settlements=[]}={}){
+function mock({rows=[load],drafts=[],billing=[],fail=[],docs=[],settlements=[],receipts=[]}={}){
   const calls=[];
   const batches=[];
   return {calls,batches,
     from(table){
-      assert.ok(['rr_lease_loads','rr_lease_documents','rr_lease_settlements'].includes(table));
+      assert.ok(['rr_lease_loads','rr_lease_documents','rr_lease_settlements','rr_lease_freight_payments'].includes(table));
       const filters=[];
       const query={
         select(columns){
           assert.doesNotMatch(columns,/storage_path|sha256|base64/);
           if(table==='rr_lease_settlements')assert.equal(columns,'id,operator_id,week_start,status');
+          if(table==='rr_lease_freight_payments')assert.equal(columns,'operator_id,week_start');
           return this;
         },
         in(key,values){filters.push([key,values]);return this;},
@@ -202,7 +203,8 @@ function mock({rows=[load],drafts=[],billing=[],fail=[],docs=[],settlements=[]}=
             assert.equal(count,100);
             assert.deepEqual(filters,[['operator_id',['one','two']],['status',['draft']]]);
           }
-          const source=table==='rr_lease_loads'?rows:table==='rr_lease_settlements'?settlements:docs;
+          const source=table==='rr_lease_loads'?rows:table==='rr_lease_settlements'?settlements:
+            table==='rr_lease_freight_payments'?receipts:docs;
           if(fail.includes(table))return {error:{message:'private detail'}};
           const data=source.filter(row=>filters.every(([k,v])=>v.includes(row[k]))).slice(0,count);
           return {data};
@@ -340,6 +342,10 @@ test('only prior Chicago weeks still in draft appear, exactly once, after invoic
     {...prior,id:'issued',status:'issued'},{...prior,id:'paid',status:'paid'},{...prior,id:'malformed',week_start:'invalid'},
     {...prior,id:'foreign',operator_id:'another'},{...prior,id:'sunday',week_start:'2026-11-22'}];
   const client=mock({rows:[],settlements:rows});
+  for(const [operator_id,expected] of [['one',1],['two',0]]){
+    const paid=mock({rows:[],settlements:rows,receipts:[{operator_id,week_start:'2026-11-23'}]});
+    assert.equal(companyToday(await readCompanyToday(paid,operators),now).issues.length,expected);
+  }
   const data=await readCompanyToday(client,operators);
   assert.deepEqual(client.calls.filter(x=>x==='rr_lease_settlements'),['rr_lease_settlements']);
   assert.ok(data.settlements.every(s=>s.operator_id==='two'&&s.status==='draft'));

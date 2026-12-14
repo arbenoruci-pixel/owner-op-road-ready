@@ -53,7 +53,7 @@ export function PayInboxRows({rows,seen,openWeek,children,showCount=false}) {
   function rowButton(row, featured = false) {
     const unread = seen[row.key] !== row.version;
     const amount = row.amount != null && money(row.amount);
-    const status = row.paidDate ? 'Paid ' + row.paidDate
+    const status = row.paidDate ? (row.markedPaid?'Marked paid ':'Paid ') + row.paidDate
       : row.source === 'Own truck' && row.status ? row.source + ' · ' + row.status
       : row.status || row.source;
     return <button type="button" key={row.key} className={featured ? css.currentDraft : css.inboxRow}

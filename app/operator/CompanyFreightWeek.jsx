@@ -5,6 +5,8 @@ import {chicagoDay,currentWeek,formatDay,moveDay,weekStart} from './financials.j
 import {usd} from './portalData.js';
 import {freightWeek} from './freightWeek.js';
 import {settlementOverview} from './settlementOverview.js';
+import CompanyFreightDocuments from './CompanyFreightDocuments.jsx';
+import CompanyFreightPayment,{readFreightPayment,RecordedFreightWeek} from './CompanyFreightPayment.jsx';
 import CompanyWeekDelivery from './CompanyWeekDelivery.jsx';
 import CompanyDocumentViewer from './CompanyDocumentViewer.jsx';
 import s from './freightWeek.module.css';
@@ -31,6 +33,10 @@ async function readWeek(client,id,week){
   ]);
   if(statement.error)throw Error('Could not check the settlement. Reopen it as the carrier owner.');
   const checked=validate(statement.data,id,week);
+  if(checked.eligible&&['paid','issued'].includes(checked.status)){
+    const recorded=await readFreightPayment(client.networkClient||client,checked);
+    return {...checked,recorded};
+  }
   // Pending assignments are display-only. The recorded source_hash, ledger,
   // billable loads and settlement amounts are never changed by this preview.
   return {...checked,pendingLoads:!work.error&&Array.isArray(work.data)?
@@ -39,6 +45,10 @@ async function readWeek(client,id,week){
 
 function WithHistory({children}){
   return children?<details className={s.history}><summary>Statement history &amp; ledger</summary>{children}</details>:null;
+}
+
+function WeekDocuments({raw}){
+  return raw.loads?.length||raw.receipts?.length?<CompanyFreightDocuments raw={raw}/>:null;
 }
 
 export default function CompanyFreightWeek({operator,viewerId,initialWeek,children}){
@@ -54,6 +64,7 @@ function Weekly({operator,initialWeek,children}){
   const [week,setWeek]=useState(()=>initialWeek||thisWeek);
   const [pending,setPending]=useState(true),[error,setError]=useState(''),[raw,setRaw]=useState(null);
   const [retry,reload]=useState(0),[changed,change]=useState(false),[busy,setBusy]=useState(false);
+  const [receipt,setReceipt]=useState(null),[historyVersion,refreshHistory]=useState(0);
   useEffect(()=>{
     // Align the display with the next minute, including Monday midnight CT.
     let timer;
@@ -75,8 +86,15 @@ function Weekly({operator,initialWeek,children}){
   },[client,id,week,retry]);
   function pick(next){
     if(busy||next>thisWeek||next<'2000-01-03'||changed&&!window.confirm('Discard your unsaved settlement edits?'))return;
-    change(false);setPending(true);setRaw(null);setWeek(next);reload(v=>v+1);
+    change(false);setReceipt(null);setPending(true);setRaw(null);setWeek(next);reload(v=>v+1);
   }
+  function onRefresh(result){
+    setReceipt(result);setPending(true);setRaw(null);reload(v=>v+1);refreshHistory(v=>v+1);
+  }
+  const draft=raw?.eligible&&raw.status==='draft';
+  // In a focused review the child controls belong only to the original draft.
+  const history=initialWeek&&(!draft||initialWeek!==week)?null:children;
+  const mismatch=receipt?.paidOn&&(raw?.recorded?.paidOn!==receipt.paidOn||raw.recorded.netCents!==receipt.netCents);
   // Newly invited owner-operators see this weekly screen before their first load.
   // No payable freight is inferred while their rate confirmation is missing.
   return <>
@@ -95,13 +113,17 @@ function Weekly({operator,initialWeek,children}){
       </div>
       <div className={s.presets}>{[[lastWeek,'Last week'],[thisWeek,'This week']].map(([k,name])=>
         <button type="button" key={k} disabled={busy||pending} aria-pressed={week===k} onClick={()=>week!==k&&pick(k)}>{name}</button>)}</div>
-      {pending?<p role="status">Matching deliveries and receipts…</p>:error?<p role="alert">{error}</p>:
-        raw?.eligible&&raw.status==='draft'?
-          <Review key={week+':'+retry} client={client} raw={raw} active={week===thisWeek} change={change} busy={busy} setBusy={setBusy}
-            onSave={fresh=>{change(false);setRaw(fresh);}}/>:
+      {receipt?.error&&raw?.status!=='paid'&&<p role="alert">{receipt.error}</p>}
+      {pending?<p role="status">Matching deliveries and receipts…</p>:
+        mismatch?<p role="alert">Payment recorded. Tap Refresh to verify the updated statement before continuing.</p>:
+        error?<p role="alert">{error}</p>:
+        draft?<Review key={week+':'+retry} client={client} raw={raw} active={week===thisWeek} change={change} busy={busy} setBusy={setBusy}
+            onRefresh={onRefresh} onSave={fresh=>{change(false);setRaw(fresh);}}/>:
+        raw?.recorded?<><RecordedFreightWeek raw={raw} client={client} busy={busy} setBusy={setBusy} onRefresh={onRefresh}/>
+          <WeekDocuments raw={raw}/></>:
           <p role="status">{raw?.eligible?'This statement is locked. See the recorded statement.':'No verified FirstLine freight assigned to this driver yet. Assign a rate confirmation to start the same weekly calculation. Insurance and fuel remain specific to each owner-operator.'}</p>}
     </section>
-    {raw?.eligible&&raw.status==='draft'?<WithHistory>{children}</WithHistory>:children}
+    <React.Fragment key={historyVersion}>{draft?<WithHistory>{history}</WithHistory>:history}</React.Fragment>
   </>;
 }
 
@@ -114,7 +136,7 @@ function Records({title,count,total,lines,positive=false,expanded=false}){
   </details>;
 }
 
-function SettlementCalculation({m,extras}){
+function SettlementCalculation({m,extras,active}){
   const {rows,netCents}=settlementOverview(m,extras);
   return <section className={s.calculation} aria-label="How the weekly check is calculated">
     <header><h4>How your check is calculated</h4>
@@ -128,12 +150,12 @@ function SettlementCalculation({m,extras}){
       </div>)}
     </div>
     <div className={s.finalRow}><div><b>Estimated driver check</b>
-      <small>Draft until the Monday accounting cutoff</small></div>
+      <small>{active?'Draft until the Monday accounting cutoff':'Draft · Payment not recorded'}</small></div>
       <strong>{usd(netCents)}</strong></div>
   </section>;
 }
 
-function Review({client,raw,active,change,setBusy,busy,onSave}){
+function Review({client,raw,active,change,setBusy,busy,onSave,onRefresh}){
   const [edits,edit]=useState({}),[modal,setModal]=useState(''),[error,fail]=useState(''),[note,notice]=useState('');
   const [pdf,show]=useState(null),locked=useRef(false);
   const dirty=Object.keys(edits).length>0,extras=edits.extras??raw.extras;
@@ -211,9 +233,13 @@ function Review({client,raw,active,change,setBusy,busy,onSave}){
       <p>{m.payee} · {date(m.statementDate)}</p>
       <p>{active?'Accounting closes':'Accounting closed'} Monday at 12:00 AM CT · Statement prepared by noon CT{m.netCents<=0?' · No check due':''}</p>
     </div>
-    <SettlementCalculation m={m} extras={extras}/>
+    {!active&&!dirty&&!modal&&!blocked&&m.loadCount>0&&m.netCents>0&&
+      <CompanyFreightPayment client={client} raw={raw} netCents={m.netCents}
+        busy={busy} setBusy={setBusy} onRefresh={onRefresh}/>}
+    <WeekDocuments raw={raw}/>
+    <SettlementCalculation m={m} extras={extras} active={active}/>
     {(blocked||m.warnings.length>0)&&<details className={s.alerts} open={blocked||undefined}>
-      <summary>{blocked?'Check on hold':'Review before paying'} · {m.blockers.length+m.warnings.length}</summary>
+      <summary>{blocked?'Check on hold':'Review details'} · {m.blockers.length+m.warnings.length}</summary>
       {[...m.blockers,...m.warnings].map((w,i)=><p key={i}>{w}</p>)}
     </details>}
     {!modal&&<>

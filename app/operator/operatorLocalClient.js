@@ -4,7 +4,7 @@ import {isAccessDenied,isReadConnectionFailure,readDeadline} from './operatorRea
 // Only the personal MyLoad tree receives this adapter. Auth, dispatch mutations,
 // accounting, DOT and logbook clients retain their existing network contracts.
 const TABLES=new Set(['rr_lease_loads','rr_lease_documents','rr_lease_wallet_documents',
-  'rr_lease_wallet_requirements','rr_lease_settlement_totals','rr_lease_settlements',
+  'rr_lease_wallet_requirements','rr_lease_settlement_totals','rr_lease_settlements','rr_lease_freight_payments',
   'rr_lease_adjustments','rr_lease_cost_reviews','rr_lease_owner_expenses','v_driver_ledger_entries']);
 const READS=new Set(['rr_lease_driver_route','rr_lease_step3_pod_status','rr_driver_open_terminal_loads',
   'rr_lease_pod_correction_loads','rr_pickup_attachments','rr_pickup_mail_status','rr_pickup_bol_list',

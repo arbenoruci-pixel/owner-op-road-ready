@@ -3,7 +3,7 @@ import {settlementDisplay} from '../../lib/rr-lease/intake-contract.js';
 import {payoutLabel} from './payPresentation.js';
 import {isSettlementDraft,settlementFileDetails} from './relayPayPeriod.js';
 
-export function settlementInbox(periods, statements, activity = [], payments = [], originals = []) {
+export function settlementInbox(periods, statements, activity = [], payments = [], originals = [], receipts = []) {
   const paymentById = new Map(payments.map(payment => [payment.id, payment]));
   const statementFiles = new Map(originals.map(doc => [doc.slot_key, doc]));
   const groups = new Map();
@@ -16,6 +16,18 @@ export function settlementInbox(periods, statements, activity = [], payments = [
     group(week || 'report-' + period.invoiceId).periods.push(period);
   }
   for (const statement of statements) group(statement.week_start).statements.push(statement);
+  for (const receipt of receipts) {
+    const week = receipt.week_start;
+    const stamp = Date.parse(receipt.paid_at);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(week) || !Number.isFinite(Date.parse(week)) || weekStart(week)!==week ||
+        !Number.isSafeInteger(receipt.payment_amount_cents) || receipt.payment_amount_cents<=0 ||
+        !Number.isFinite(stamp) || stamp>Date.now() || chicagoDay(new Date(stamp))<week) continue;
+    const row = group(week);
+    // Issued statements still need matching ledger evidence. The receipt
+    // distinguishes confirmation time from a bank settlement date.
+    if (row.statements.some(s=>s.status!=='draft')) row.ownerConfirmation=receipt;
+    else row.officePayment=receipt;
+  }
   const invoices = new Set(periods.map(period => period.invoiceId.toLowerCase()));
   const statementIds = new Set(statements.map(statement => statement.settlement_id));
   for (const doc of originals) {
@@ -93,16 +105,32 @@ export function settlementInbox(periods, statements, activity = [], payments = [
       row.status = 'Draft from office';
       row.openDocument = {walletId:walletPeriod.doc.id};
     }
-    const activityOnly = !relay && !statement && !files.length;
+    const activityOnly = !relay && !statement && !files.length && !row.officePayment;
     if (activityOnly) {
       row.source = 'Work & fuel';
       row.status = 'Awaiting settlement';
     }
+    if (row.officePayment && !periods.length) {
+      // The original office PDF remains available as historical evidence, but
+      // opening a paid week must show its receipt before any earlier draft.
+      row.officeDraft = false;
+      row.openDocument = null;
+      row.statements = [];
+      row.amount = row.officePayment.payment_amount_cents;
+      row.amountLabel = 'Paid amount';
+      row.status = 'Paid';
+      row.paidDate = formatDay(chicagoDay(new Date(row.officePayment.paid_at)));
+    } else delete row.officePayment;
+    const confirmation=row.ownerConfirmation||row.officePayment;
+    row.markedPaid=Boolean(row.paidDate&&confirmation&&confirmation.payment_amount_cents===row.amount&&
+      formatDay(chicagoDay(new Date(confirmation.paid_at)))===row.paidDate);
+    delete row.ownerConfirmation;
     row.version = JSON.stringify([
       ...(activityOnly ? row.activity.sort() : []),
       ...periods.map(p => [p.report.id,p.draft?.id]).sort(),
       ...statements.map(s => [s.settlement_id,s.status,s.estimated_net_cents,s.net_cents,s.verified_net_cents]).sort(),
       ...files.map(file => file.doc.id).sort(), ...(row.paidDate ? [row.paidDate] : []),
+      ...(row.officePayment ? [row.amount] : []),
       ...(single && statement && row.openDocument?.walletId ? [row.openDocument.walletId] : []),
     ]);
   }

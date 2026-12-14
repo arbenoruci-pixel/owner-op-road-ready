@@ -117,3 +117,24 @@ test('stale, unready and mismatched office files cannot take over another week',
     assert.deepEqual(settlementInbox([],[],[],[],[{...office,...change}]),[]);
   }
 });
+
+test('office payment takes precedence over prior draft PDF and provisional fuel, preserving the original',()=>{
+  const week='2024-12-02';
+  const doc={...office,slot_key:'settlement.'+week+'.freight-office',title:'Draft | Dec 2, 2024 – Dec 8, 2024 | $6,703.28 net'};
+  const receipt={week_start:week,paid_at:'2024-12-09T05:30:00Z',payment_amount_cents:670328};
+  for(const statements of [[],[{...provisional,week_start:week}]]){
+    const [paid,...more]=settlementInbox([],statements,[],[],[doc],[receipt]);
+    assert.equal(more.length,0);
+    assert.equal(paid.amount,670328);
+    assert.equal(paid.status,'Paid');
+    assert.equal(paid.paidDate,'Dec 8, 2024');
+    assert.equal(paid.markedPaid,true);
+    assert.equal(paid.openDocument,null);
+    assert.equal(paid.walletStatements[0].doc.id,doc.id);
+    assert.equal(paid.statements.length,0);
+  }
+  for(const invalid of [{payment_amount_cents:0},{paid_at:'2099-01-01T00:00Z'},{paid_at:'invalid'},{paid_at:'2024-12-02T04:00Z'}]){
+    const [draft]=settlementInbox([],[],[],[],[doc],[{...receipt,...invalid}]);
+    assert.equal(draft.status,'Draft from office');
+  }
+});

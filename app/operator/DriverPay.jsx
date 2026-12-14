@@ -97,7 +97,8 @@ function Settlement({operator, statement, refresh, driverPreview, reader}) {
   const pdfReady = Boolean(snapshotInputsReady && statementSnapshot);
   const pdfError = ledger.error || costReviews.error || payment.error || routes.error || receipts.error || snapshotError ||
     (ledger.value && !breakdown);
-  if (paidDate) pdfRows.push(['Paid on',paidDate]);
+  const markedPaid=paymentRow?.payment_reference?.startsWith('Owner confirmed in MyLoad · ');
+  if (paidDate) pdfRows.push([markedPaid?'Marked paid':'Paid on',paidDate]);
   if (expectedDate) pdfRows.push(['Expected payment',expectedDate]);
   return <>
     <section className={detailCss.detail} aria-label="RoadReady settlement">
@@ -105,7 +106,7 @@ function Settlement({operator, statement, refresh, driverPreview, reader}) {
       <div className={detailCss.hero}>
         <span>{label}</span><strong>{amount}</strong><small>{status}</small>
       </div>
-      {paidDate && <p>Paid {paidDate}</p>}
+      {paidDate && <p>{markedPaid?'Marked paid':'Paid'} {paidDate}</p>}
       {expectedDate && <p>Expected payment {expectedDate}</p>}
       <h3>Weekly breakdown</h3>
       <dl className={detailCss.breakdown}>{rows.map(([label,value]) => <AmountRow key={label} label={label} value={value}/>)}</dl>
@@ -161,6 +162,9 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
   const payments = useRead(() => allRows(() => client.from('rr_lease_settlements')
     .select('id,status,paid_at,payment_reference,payment_amount_cents').eq('operator_id', operator.id)
     .eq('status','paid').order('id')), [client, operator.id, refresh]);
+  const receipts = useRead(() => operator.workspace_kind!=='leased' ? Promise.resolve([]) :
+    allRows(() => client.from('rr_lease_freight_payments').select('operator_id,week_start,paid_at,payment_amount_cents')
+      .eq('operator_id',operator.id).order('week_start',{ascending:false})), [client,operator.id,operator.workspace_kind,refresh]);
   const [importRevision,bumpImport] = React.useReducer(n=>n+1,0);
   const [editReport,setEditReport] = React.useState(null);
   const [costReceipt,setCostReceipt] = React.useState(null);
@@ -189,14 +193,17 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
     return [...loads.map(row => ({id:row.id,date:row.actual_delivery_date})),
       ...receipts.map(row => ({id:row.id,date:row.issued_on}))];
   }, [client, operator.id, refresh, company]);
-  const rows = settlementInbox(relayReports.value?.periods || [],weeks.value || [],work.value || [],payments.value || [],relayReports.value?.originals || []);
+  const rows = settlementInbox(relayReports.value?.periods || [],weeks.value || [],work.value || [],payments.value || [],
+    relayReports.value?.originals || [],(receipts.value||[]).filter(r=>r.operator_id===operator.id));
   const active = rows.find(row => row.key === selectedWeek);
-  const loading = (!work.value && !work.error) || (!weeks.value && !weeks.error) || (!relayReports.value && !relayReports.error);
-  const savedPay=React.useMemo(()=>!company&&!loading&&!weeks.error&&!relayReports.error&&!work.error&&payments.value&&!payments.error
+  const loading = (!work.value && !work.error) || (!weeks.value && !weeks.error) || (!relayReports.value && !relayReports.error) ||
+    (!receipts.value && !receipts.error) || (!payments.value && !payments.error);
+  const savedPay=React.useMemo(()=>!company&&!loading&&!weeks.error&&!relayReports.error&&!work.error&&!receipts.error&&payments.value&&!payments.error
     ? {kind:'driver',weeks:weeks.value||[],payments:payments.value||[],rows,relayReports:relayReports.value}:null,
-    [company,loading,weeks.value,weeks.error,payments.value,payments.error,relayReports.value,relayReports.error,work.value,work.error]);
+    [company,loading,weeks.value,weeks.error,payments.value,payments.error,receipts.value,receipts.error,relayReports.value,relayReports.error,work.value,work.error]);
   useSaveOfflineSnapshot('pay',savedPay);
   const errors = <>{work.error && <p role="alert">Could not load all activity weeks. Tap Refresh to try again.</p>}
+    {(receipts.error||payments.error) && <p role="alert">Payment status may be out of date. Refresh before recording a payment.</p>}
     {weeks.error && <p role="alert">Could not load RoadReady settlements. Tap Refresh to try again.</p>}
     {relayReports.error && <p role="alert">Could not load Amazon settlements. Tap Refresh to try again.</p>}</>;
   const companyCosts=company && !!viewerId && operator.workspace_kind==='leased';
@@ -216,14 +223,23 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
     {costReceipt && active?.periods.some(period=>period.report.id===costReceipt.reportId) &&
       <p role="status">✓ Draft costs saved · Driver pay {money(costReceipt.netCents)} · Settlement PDF updated.</p>}
     {loading && <p role="status">Loading pay…</p>}
-    <WalletWeekFiles rows={active?.walletStatements} operatorId={operator.id}/>
+    {active?.officePayment ? <>
+      <div className={css.card} role="status">
+        <strong>✓ Marked paid {active.paidDate} · {money(active.amount)}</strong>
+        <p>Payment recorded by the carrier. Document review is separate.</p>
+      </div>
+      {!!active.walletStatements?.length && <details className={css.disclosure}>
+        <summary>Original statement before payment</summary>
+        <WalletWeekFiles rows={active.walletStatements} operatorId={operator.id}/>
+      </details>}
+    </> : <WalletWeekFiles rows={active?.walletStatements} operatorId={operator.id}/>}
     {active?.periods.map(period => <RelayWeekDetail key={period.report.id} period={period} operatorId={operator.id}
       companyCosts={companyCosts} driverName={operator.driver_name} editCosts={editReport===period.report.id} onCostsSaved={costsSaved}/>)}
     {active?.statements.map(statement => <Settlement key={statement.settlement_id} operator={operator} statement={statement}
       refresh={refresh} driverPreview={driverPreview} reader={document?.statementId === statement.settlement_id ? reader : null}/>)}
-    {!loading && active?.activity && !active.periods.length && !active.statements.length && !active.walletStatements?.length &&
+    {!loading && !active?.officePayment && active?.activity && !active.periods.length && !active.statements.length && !active.walletStatements?.length &&
       <><p>Awaiting settlement</p><WeeklyActivity operator={operator} week={selectedWeek} refresh={refresh} activityPdf/></>}
-    {!loading && (!active?.activity || active?.periods.length > 0) && !active?.statements.length && !selectedWeek.startsWith('report-') && <details open={selectedWeek===weekStart(chicagoDay())} className={css.disclosure}>
+    {!loading && (active?.officePayment || !active?.activity || active?.periods.length > 0) && !active?.statements.length && !selectedWeek.startsWith('report-') && <details open={selectedWeek===weekStart(chicagoDay())} className={css.disclosure}>
       <summary>Work &amp; fuel</summary><WeeklyActivity operator={operator} week={selectedWeek} refresh={refresh}/>
     </details>}
   </div>;

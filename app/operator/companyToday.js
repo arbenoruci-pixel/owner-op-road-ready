@@ -39,15 +39,20 @@ export async function readCompanyToday(client,operators){
   const loads=()=>client.from('rr_lease_loads').select(fields).in('operator_id',ids);
   const group=(statuses,n)=>read(()=>loads().in('status',statuses).order('updated_at',{ascending:false}).order('id').limit(n+1),
     'Some load details could not be checked.');
-  const [open,recent,inbox,settlements]=await Promise.all([
+  const [open,recent,inbox,settlements,receipts]=await Promise.all([
     group([...active,'staging'],60),group(history,24),
     read(()=>client.rpc('rr_lease_pod_invoice_drafts',{p_after_load_id:null,p_limit:100,p_load_id:null}),
       'POD and invoice review is unavailable.'),
     read(()=>client.from('rr_lease_settlements').select('id,operator_id,week_start,status')
       .in('operator_id',ids).eq('status','draft').order('week_start',{ascending:false}).limit(100),
       'Some settlements could not be checked.'),
+    read(()=>client.from('rr_lease_freight_payments').select('operator_id,week_start')
+      .in('operator_id',ids).order('week_start',{ascending:false}).limit(100),
+      'Some recorded payments could not be checked.'),
   ]);
-  result.settlements=array(settlements).filter(s=>s?.status==='draft'&&ids.includes(s.operator_id));
+  const paid=new Set(array(receipts).map(r=>r.operator_id+'/'+r.week_start));
+  result.settlements=array(settlements).filter(s=>s?.status==='draft'&&ids.includes(s.operator_id)
+    &&!paid.has(s.operator_id+'/'+s.week_start));
   if(settlements?.length===100)warn('More draft settlements may be available in Office tools.');
   result.activeUnavailable=open===null;
   if(open?.length>60)warn('Showing the 60 most recently updated open loads.');

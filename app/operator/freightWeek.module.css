@@ -69,6 +69,14 @@
 .delivery:has(h4),.delivery:has(.results) {padding:14px;border:1px solid var(--line);border-radius:15px;background:var(--surface);}
 .week .send {display:block;width:100%;min-height:49px;background:#2460d1;color:white;border:0;font-weight:750;}
 .week .outline {color:var(--accent);background:transparent;}
+.week .markPaid {width:100%;min-height:49px;color:white;background:#087458;border:0;font-weight:750;}
+.payment {
+  width:min(95vw,28rem);max-width:100%;max-height:calc(100dvh - 32px);
+  color:var(--fg);background:var(--surface);border:0;border-radius:15px;padding:0;
+  margin:auto;overflow:auto;overscroll-behavior:contain;font:inherit;
+}
+.payment::backdrop {background:rgb(0 0 0 / 68%);}
+.payment .actions .markPaid {flex:1.5;}
 .recap,.results {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;}
 .recap {border-block:1px solid var(--line);padding:11px 0;font-size:13px;}
 .recap strong {color:var(--green);font-size:18px;}

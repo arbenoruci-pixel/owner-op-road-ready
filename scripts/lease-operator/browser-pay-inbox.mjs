@@ -78,6 +78,12 @@ try {
         data=[owner,leasePreview];break;
       case 'rr_driver_tools_enabled':data=false;break;
       case 'rr_lease_owner_expenses':data=[];break;
+      case 'rr_lease_owner_week_detail':
+        assert.equal(req.postDataJSON().p_operator_id,owner.id);
+        assert.equal(req.postDataJSON().p_week,earnings.week_start);
+        data={...earnings,operator_id:owner.id,source:'carrier_own_truck',fee_bps:0,pending_loads:[],fuel_receipts:[],
+          verified_loads:[{id:identifier(83),load_number:'TEST-83',service_date:earnings.week_start,gross_cents:earnings.gross_cents}],
+          expenses:[{id:identifier(84),date:earnings.week_start,kind:'fuel',amount_cents:earnings.expense_cents}]};break;
       case 'rr_lease_own_pay_weeks':
         assert.equal(req.postDataJSON().p_operator_id,owner.id);
         data=[earnings];break;
@@ -94,8 +100,22 @@ try {
         const {p_document_id,p_index}=req.postDataJSON();assert.ok(docs.some(d=>d.id===p_document_id));assert.equal(p_index,0);
         downloaded.push(p_document_id);data=bytes.toString('base64');break;
       }
-      case 'rr_lease_loads':case 'rr_lease_step3_pod_status':case 'rr_lease_pod_correction_loads':
-      case 'rr_lease_adjustments':case 'rr_lease_settlements':case 'v_driver_ledger_entries':
+      case 'rr_lease_freight_payments':
+        assert.equal(req.method(),'GET');
+        assert.ok(url.searchParams.get('operator_id'));
+        data=[];break;
+      case 'rr_lease_week_work_index':case 'rr_lease_week_load_preview':
+      case 'rr_company_health_status':case 'rr_company_broker_watch_status':case 'rr_company_ai_control_status':
+        data=[];break;
+      case 'rr_lease_loads':
+        data=url.searchParams.get('settlement_id')==='eq.'+issued.settlement_id ?
+          [{id:identifier(71),load_number:'TEST-71',actual_delivery_date:'2026-11-03',broker_name:'Fixture broker'}]:[];break;
+      case 'v_driver_ledger_entries':
+        data=url.searchParams.get('settlement_id')==='eq.'+issued.settlement_id ?
+          [{id:identifier(72),operator_id:operator.id,settlement_id:issued.settlement_id,load_id:identifier(71),
+            entry_type:'FREIGHT',status:'POSTED',amount_cents:10000,driver_effect_cents:9200,fee_bps:800}]:[];break;
+      case 'rr_lease_step3_pod_status':case 'rr_lease_pod_correction_loads':
+      case 'rr_lease_adjustments':case 'rr_lease_settlements':
       case 'rr_lease_cost_reviews':case 'rr_lease_driver_weekly_cost_rates':data=[];break;
       default: denied.push(req.method()+' '+url.pathname); return route.abort();
     }
@@ -161,12 +181,16 @@ try {
     for (const path of ['/operator','/operator/carrier']) {
       await page.goto(origin+path,{waitUntil:'domcontentloaded'});
       if(path==='/operator/carrier')await page.getByRole('button',{name:'Other carrier tools'}).tap();
+      if(path==='/operator'){
+        await page.getByLabel('Profile',{exact:true}).tap();
+        await page.getByRole('combobox',{name:/Workspace/}).selectOption(owner.id);
+      }
       await page.getByRole('button',{name:/^Pay$/i}).tap();
       await page.getByRole('heading',{name:'Settlements',exact:true}).waitFor();
       const ownRow = page.locator('button[data-unread]').filter({hasText:'Own truck'});
       assert.match(await ownRow.innerText(),/\$3,050.00/);
       await ownRow.tap();
-      await page.getByText('Recorded margin',{exact:true}).waitFor();
+      await page.getByText('Recorded truck margin',{exact:true}).waitFor();
       await page.getByRole('button',{name:'View earnings PDF'}).tap();
       const ownPdf=page.getByRole('dialog',{name:'Weekly earnings PDF'});
       await ownPdf.getByRole('img',{name:/Page 1 of/}).waitFor();
