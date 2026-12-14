@@ -8,7 +8,7 @@ const copy=value=>structuredClone(value);
 function durableMemory(){
   const rows=new Map(),leases=new Map();let sequence=0;
   return {rows,failAppend:false,failAcknowledgement:false,
-    async list(scope,epoch){return [...rows.values()].filter(row=>row.userId===scope.userId&&row.operatorId===scope.operatorId&&row.epoch===epoch).map(copy).sort((a,b)=>a.sequence-b.sequence);},
+    async list(scope,epoch){return [...rows.values()].filter(row=>row.userId===scope.userId&&row.operatorId===scope.operatorId&&row.epoch===epoch&&row.state!=='archived').map(copy).sort((a,b)=>a.sequence-b.sequence);},
     async append(scope,epoch,input){
       if(this.failAppend)throw Error('Storage full');
       const current=await this.list(scope,epoch),existing=rows.get(input.requestId)||current.find(row=>row.dedupeKey===input.dedupeKey);
@@ -259,4 +259,72 @@ test('banner check verifies held evidence without replaying mail, pending steps 
   assert.equal(store.rows.get(send.requestId).state,'pending');
   assert.equal(store.rows.get(held.requestId).state,'review');
   assert.equal(store.rows.get(blocked.requestId).state,'blocked');
+});
+
+test('retirement accepts only retired practice IDs verified for this driver and grant and never starts replay',async t=>{
+  const {queue,state,scope,store}=fixture(t);
+  const loads=[
+    {id:'practice-a',load_number:'TEST-70299718-1212',status:'cancelled'},
+    {id:'practice-b',load_number:'TEST-70299718-1212-R2',status:'closed'},
+    {id:'practice-c',load_number:'1234',broker_rules:{testOnly:true},status:'delivered'},
+    {id:'active',load_number:'TEST-live',status:'assigned'},
+    {id:'real',load_number:'70299718',status:'cancelled'},
+    {id:'mixed',load_number:'TEST-100',status:'cancelled'},
+    {id:'other',load_number:'TEST-OTHER',status:'cancelled',operator_id:'another-operator'},
+  ].map(load=>({operator_id:scope.operatorId,...load}));
+  for(const load of loads){
+    const row=await queue.enqueue({kind:'workflow',loadId:load.id,stopKey:'delivery-1',action:'complete'});
+    store.rows.get(row.requestId).state='review';
+  }
+  loads.push({...loads[5],status:'assigned'});
+  let archives=0;
+  store.retireTestLoads=async(input,epoch,ids)=>{
+    assert.deepEqual(input,scope);assert.equal(epoch,state.epoch);
+    assert.deepEqual([...ids],['practice-a','practice-b','practice-c']);
+    archives++;
+    for(const row of store.rows.values())if(ids.has(row.loadId))row.state='archived';
+    return ids.size;
+  };
+  await replay(queue);state.online=true;
+  assert.equal(await queue.retireTestLoads(loads),3);
+  assert.equal(await queue.retireTestLoads(loads),0);
+  assert.equal(archives,1);assert.equal(state.calls.length,0);
+  assert.deepEqual(queue.entries().map(row=>row.loadId),['active','real','mixed','other']);
+  assert.equal(await queue.retireTestLoads([{...loads[0],id:'missing'}]),0);
+  state.epoch='next-login';
+  assert.equal(await queue.retireTestLoads([{...loads[0],id:'active'}]),0);
+  assert.equal(archives,1);
+});
+
+test('dismiss and restore change only a held reminder, persist on reopen, and never release dependent work',async t=>{
+  const {queue,state,store,create}=fixture(t);
+  const held=await queue.enqueue({kind:'document',loadId:'actual',stopKey:'delivery',payload:{id:'doc1'}});
+  const later=await queue.enqueue({kind:'send',loadId:'actual',stopKey:'delivery'});
+  const blocked=await queue.enqueue({kind:'workflow',loadId:'other',stopKey:'pickup',action:'arrive'});
+  Object.assign(store.rows.get(held.requestId),{state:'review',lastError:'No receipt'});
+  store.rows.get(blocked.requestId).state='blocked';
+  const before=copy(store.rows.get(held.requestId));
+  let sends=0;
+  queue.register('send',async()=>{sends++;});
+  await replay(queue);state.online=true;
+  assert.equal(await queue.dismissAlert('unknown'),false);
+  assert.equal(await queue.dismissAlert(later.requestId),false);
+  assert.equal(await queue.dismissAlert(held.requestId),true);
+  assert.equal(await queue.dismissAlert(held.requestId),false);
+  assert.equal(await queue.dismissAlert(blocked.requestId),true);
+  assert.equal(store.rows.get(blocked.requestId).state,'blocked');
+  assert.deepEqual(store.rows.get(held.requestId),{...before,alertDismissed:true});
+  assert.deepEqual(store.rows.get(later.requestId),later);
+  assert.equal(sends,0);assert.equal(state.calls.length,0);assert.equal(state.membershipReads,0);
+  queue.stop();
+  assert.equal(await queue.restoreAlert(held.requestId),false);
+  state.online=false;
+  const reopened=create();t.after(()=>reopened.stop());await replay(reopened);
+  assert.equal(reopened.list({requestId:held.requestId})[0].alertDismissed,true);
+  assert.equal(await reopened.restoreAlert(held.requestId),true);
+  assert.deepEqual(store.rows.get(held.requestId),{...before,alertDismissed:false});
+  state.allowed=false;
+  assert.equal(await reopened.dismissAlert(held.requestId),false);
+  assert.equal(store.rows.get(held.requestId).alertDismissed,false);
+  assert.equal(await reopened.restoreAlert(blocked.requestId),false);
 });

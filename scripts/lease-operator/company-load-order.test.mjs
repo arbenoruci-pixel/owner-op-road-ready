@@ -80,3 +80,15 @@ test('missing totals are harmless; a failed later page never presents incomplete
   await assert.rejects(readCompanyDriverLoads(clientFor(rows,200),'driver'),/History read failed/);
   await assert.rejects(readCompanyDriverLoads(clientFor([rows[0],rows[0]]),'driver'),/load list changed/);
 });
+
+test('legacy history applies the shared practice filters before pagination',async()=>{
+  const {realLoadHistory,isRetiredTestLoad}=await import('../../app/operator/loadIdentity.js');
+  const filters=[],query={
+    not(key,op,value){assert.equal(key,'load_number');assert.equal(op,'ilike');filters.push(value);return this;},
+    or(condition){assert.equal(condition,'broker_rules->>testOnly.is.null,broker_rules->>testOnly.neq.true');return this;},
+  };
+  assert.equal(realLoadHistory(query),query);
+  assert.deepEqual(filters,['TEST-%','QA-%','RR-POD-TEST-%','RR-POD-LIVE-QA-%']);
+  for(const value of filters)assert.equal(isRetiredTestLoad({load_number:value.replace('%','001').toLowerCase(),status:'cancelled'}),true);
+  assert.equal(isRetiredTestLoad({load_number:'70299718',status:'cancelled'}),false);
+});

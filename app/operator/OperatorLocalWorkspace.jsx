@@ -8,22 +8,58 @@ import {bindOperatorWorkflowQueue,createOperatorWorkflowQueue,unbindOperatorWork
 import {installOperatorWorkflowRetention} from './operatorWorkflowRetention.js';
 import {installOperatorDocumentExecutors,projectOperatorWorkflowDocuments} from './operatorWorkflowDocuments.js';
 import {bindOperatorOfflineScope,unbindOperatorOfflineScope,operatorOfflineStore} from './operatorOfflineData.js';
-import {checkStepLoads,savedStepIssue,scopedSteps} from './operatorWorkflowIssues.js';
+import {checkStepLoads,savedStepIssue,scopedSteps,stepAlerts} from './operatorWorkflowIssues.js';
 import styles from './operatorWorkflowIssues.module.css';
 
-export function WorkflowSaveStatus({queue,driver,onOpenLoad}){
+function StepAlert({row,info,driver,open,change,disabled}){
+  const [copied,setCopied]=useState('');
+  async function copy(){
+    const message=[driver,info.label,info.status,info.task,info.time,info.reason,info.progress].filter(Boolean).join(' · ');
+    try{await navigator.clipboard.writeText(message);setCopied('Details copied.');}
+    catch{setCopied('Select and copy the details above.');}
+  }
+  return <section className={styles.step} aria-label={info.label+' · '+info.task}>
+    <strong>{info.label}{info.status?' · '+info.status:''}</strong>
+    <div>{info.task}</div>
+    {info.time&&<time dateTime={row.occurredAt}>Saved here · {info.time}</time>}
+    <p>{info.reason} {info.progress}</p>
+    <p>{info.canOpen?info.next:'Copy the details for dispatch to check the assignment.'}</p>
+    {info.waiting>0&&<p>{info.waiting===1?'Another step is waiting for this one.':info.waiting+' steps are waiting for this one.'}</p>}
+    <div className={styles.buttons}>
+      {info.canOpen&&open&&<button type="button" onClick={open}>Open {info.label}</button>}
+      <button type="button" onClick={copy}>Copy details</button>
+      <button type="button" disabled={disabled} onClick={change}>Dismiss alert</button>
+    </div>
+    {copied&&<span role="status">{copied}</span>}
+  </section>;
+}
+
+export function WorkflowSaveStatus({queue,driver,onOpenLoad,showDismissed}){
   const client=usePortalClient();
   const status=useSyncExternalStore(queue.subscribe,queue.snapshot,queue.snapshot);
   const entries=scopedSteps(status.entries,queue.scope);
-  const pending=entries.filter(row=>row.state!=='confirmed');
-  const issues=pending.filter(row=>['review','blocked'].includes(row.state));
-  const loadIds=JSON.stringify([...new Set(issues.map(row=>row.loadId))]);
+  const loadIds=JSON.stringify([...new Set(entries.filter(row=>['review','blocked'].includes(row.state)).map(row=>row.loadId))]);
   const [expanded,setExpanded]=useState(false),[lookup,setLookup]=useState(null);
   const [checking,setChecking]=useState(false),[checked,setChecked]=useState('');
+  const [changing,setChanging]=useState(false),[error,setError]=useState('');
   const [revision,setRevision]=useState(0);
   const checkLock=useRef(false);
   const detailsId=React.useId();
+  const source=lookup?.loadIds===loadIds?lookup:null;
+  const {pending,held,issues,dismissed}=stepAlerts(entries,queue.scope,source?.loads||[]);
 
+  useEffect(()=>{
+    if(loadIds==='[]')return;
+    const refresh=()=>{if(!document.hidden)setRevision(n=>n+1);};
+    window.addEventListener('online',refresh);
+    window.addEventListener('pageshow',refresh);
+    document.addEventListener('visibilitychange',refresh);
+    return()=>{
+      window.removeEventListener('online',refresh);
+      window.removeEventListener('pageshow',refresh);
+      document.removeEventListener('visibilitychange',refresh);
+    };
+  },[loadIds]);
   useEffect(()=>{
     let active=true;
     const ids=JSON.parse(loadIds);
@@ -32,22 +68,30 @@ export function WorkflowSaveStatus({queue,driver,onOpenLoad}){
       if(!status.error){setExpanded(false);setChecked('');}
       return;
     }
-    // Expanding only reads load status. It never replays the saved action.
+    // The ordinary Loads snapshot already filters out retired tests. Check
+    // their identity on start even if the driver never expands this banner.
     async function read(){
-      const [saved,...routes]=await Promise.all(['loads',...ids.map(id=>'route:'+id)].map(key=>
-        operatorOfflineStore.readSnapshot(queue.scope,key).catch(()=>null)));
-      if(!active)return;
-      const cached=saved?.value?.loads||[];
-      const cachedRoutes=new Map(ids.map((id,i)=>[id,Array.isArray(routes[i]?.value)?routes[i].value:[]]));
-      setLookup(previous=>!expanded&&previous?.loadIds===loadIds&&previous.state==='current'?
-        previous:{loadIds,cachedRoutes,loads:cached,state:expanded?'checking':'cached'});
-      if(!expanded)return;
+      const cached=async key=>operatorOfflineStore.readSnapshot(queue.scope,key).catch(()=>null);
+      const routeCache=expanded?Promise.all(ids.map(id=>cached('route:'+id))):[];
+      let loads,state;
       try{
         if(navigator.onLine===false)throw Error('Offline');
-        const loads=await checkStepLoads(client.networkClient||client,queue.scope,ids);
-        if(active)setLookup({loadIds,cachedRoutes,loads,state:'current'});
+        loads=await checkStepLoads(client.networkClient||client,queue.scope,ids,{routes:expanded});
+        state='current';
       }catch{
-        if(active)setLookup({loadIds,cachedRoutes,loads:cached,state:'offline'});
+        loads=(await cached('loads'))?.value?.loads||[];
+        state='offline';
+      }
+      if(!active)return;
+      const routes=await routeCache;
+      if(!active)return;
+      const cachedRoutes=new Map(ids.map((id,i)=>[id,Array.isArray(routes[i]?.value)?routes[i].value:[]]));
+      setLookup({loadIds,cachedRoutes,loads,state});
+      if(state==='current'){
+        await queue.retireTestLoads(loads).catch(()=>{
+          // Do not delete anything on a storage failure. The verified test
+          // stays out of this view and will be archived on the next refresh.
+        });
       }
     }
     void read();
@@ -59,55 +103,67 @@ export function WorkflowSaveStatus({queue,driver,onOpenLoad}){
     checkLock.current=true;setChecking(true);setChecked('');
     try{
       const next=await queue.checkUpdates({verifyOnly:true});
-      const count=scopedSteps(next.entries,queue.scope).filter(row=>['review','blocked'].includes(row.state)).length;
+      const count=stepAlerts(next.entries,queue.scope,source?.loads||[]).issues.length;
       setChecked(next.error||(navigator.onLine===false?'Reconnect to check for updates.':
-        count===1?'One saved step still needs attention.':count?count+' saved steps still need attention.':'No steps need attention.'));
+        count===1?'One saved step still needs attention.':count?count+' saved steps still need attention.':'No open alerts.'));
       setRevision(value=>value+1);
     }catch{setChecked('Could not check updates. Try again when connected.');}
     finally{checkLock.current=false;setChecking(false);}
   }
+  async function change(row){
+    if(changing)return;
+    setChanging(true);setError('');setChecked('');
+    try{
+      const changed=await (row.alertDismissed?queue.restoreAlert(row.requestId):queue.dismissAlert(row.requestId));
+      if(!changed)throw Error();
+      if(!row.alertDismissed&&issues.length===1)setExpanded(false);
+      if(row.alertDismissed)setExpanded(true);
+    }catch{setError('Could not update this reminder. Try again on this phone.');}
+    finally{setChanging(false);}
+  }
 
   if(!pending.length&&!status.error)return null;
-  if(!issues.length&&!status.error)return <div role="status" aria-label="Saved steps" data-workflow-pending={pending.length}
-    style={{fontSize:14,lineHeight:1.45,margin:'4px 0 12px',color:'#a9c4b9'}}>
-    {status.busy?'Saved · updating…':'Saved on this phone · updates send automatically'}
-  </div>;
-  const source=lookup?.loadIds===loadIds?lookup:null;
-  const details=issues.map(row=>savedStepIssue(row,queue.scope,entries,source?.loads||[],source?.cachedRoutes));
-  return <aside aria-label="Saved steps" className={styles.panel} data-workflow-pending={pending.length||undefined}>
-    <button type="button" className={styles.summary} aria-expanded={expanded} aria-controls={detailsId}
-      onClick={()=>{setChecked('');setExpanded(!expanded);}}>
-      <span><strong>Saved steps need attention{issues.length?' · '+issues.length:''}</strong>
-        <span>{driver||'Your driver account'} · This phone</span>
-        {details.length>0&&<span>{details[0].label} · {details[0].task}</span>}</span>
-      <span>{expanded?'Hide':'Details'} <span aria-hidden="true">{expanded?'⌃':'⌄'}</span></span>
-    </button>
-    <div id={detailsId} hidden={!expanded}>
-      <p>These are driver updates from this phone. They do not change settlement payments.</p>
-      {status.error&&<p role="alert">{status.error} Reconnect and check updates from this account.</p>}
-      {source?.state==='offline'&&<p role="status">Current load status unavailable. Showing information saved on this phone.</p>}
-      {details.map((info,index)=>{
-        const row=issues[index];
-        return <section key={row.requestId} className={styles.step} aria-label={info.label+' · '+info.task}>
-          <strong>{info.label}{source?.state==='current'&&info.status?' · '+info.status:''}</strong>
-          <div>{info.task}</div>
-          {info.time&&<time dateTime={row.occurredAt}>Saved here · {info.time}</time>}
-          <p>{info.reason}</p>
-          {info.progress&&<p>{info.progress}</p>}
-          <p>{info.next}</p>
-          {info.waiting>0&&<p>{info.waiting===1?'Another saved step is waiting for this one.':info.waiting+' saved steps are waiting for this one.'}</p>}
-          {source?.state==='current'&&!info.canOpen&&<p>This load is unavailable in your workspace. Verify the load number with dispatch.</p>}
-          {info.canOpen&&onOpenLoad&&<button type="button" onClick={()=>{setExpanded(false);onOpenLoad(row);}}>Open {info.label}</button>}
-        </section>;
-      })}
-      <div className={styles.actions}>
-        <button type="button" onClick={check} disabled={checking||source?.state==='checking'}>
-          {checking||source?.state==='checking'?'Checking…':'Check updates'}
-        </button>
-        <span role="status">{checked}</span>
+  // Never flash all the raw, unclassified test commands during startup.
+  if(loadIds!=='[]'&&!source&&!status.error)return null;
+  const describe=row=>savedStepIssue(row,queue.scope,entries,source?.loads||[],source?.cachedRoutes);
+  const first=issues.length?describe(issues[0]):null;
+  return <>
+    {error&&<p role="alert">{error}</p>}
+    {first||status.error?<aside aria-label="Saved steps" className={styles.panel} data-workflow-pending={pending.length||undefined}>
+      <button type="button" className={styles.summary} aria-expanded={expanded} aria-controls={detailsId}
+        onClick={()=>{setChecked('');setExpanded(!expanded);}}>
+        <span><strong>Saved steps need attention{issues.length?' · '+issues.length:''}</strong>
+          {!expanded&&first&&<span>{first.label} · {first.task}</span>}
+          <span>{driver||'Your driver account'} · This phone</span></span>
+        <span>{expanded?'Hide':'Details'} <span aria-hidden="true">{expanded?'⌃':'⌄'}</span></span>
+      </button>
+      <div id={detailsId} hidden={!expanded}>
+        {status.error&&<p role="alert">{status.error} Reconnect and check updates from this account.</p>}
+        {source?.state==='offline'&&<p role="status">Offline · Showing information saved on this phone.</p>}
+        {expanded&&issues.map(row=><StepAlert key={row.requestId} row={row} info={describe(row)} driver={driver}
+          disabled={changing||checking} change={()=>change(row)}
+          open={onOpenLoad&&(()=>{setExpanded(false);onOpenLoad(row);})}/>)}
+        <div className={styles.actions}>
+          {first&&<small>Dismiss hides the reminder on this phone. Restore it under Load → Dismissed alerts. No step is sent or marked complete.</small>}
+          <button type="button" onClick={check} disabled={checking||changing}>{checking?'Checking…':'Check updates'}</button>
+          <span role="status">{checked}</span>
+        </div>
       </div>
-    </div>
-  </aside>;
+    </aside>:!held.length&&<div role="status" aria-label="Saved steps" data-workflow-pending={pending.length} className={styles.sync}>
+      {status.busy?'Saved · updating…':'Saved on this phone · updates send automatically'}
+    </div>}
+    {showDismissed&&dismissed.length>0&&<details className={styles.dismissed}>
+      <summary>Dismissed alerts · {dismissed.length}</summary>
+      {dismissed.map(row=>{
+        const info=describe(row);
+        return <div key={row.requestId}>
+          <strong>{info.label} · {info.task}</strong>
+          <span>{info.time}</span>
+          <button type="button" disabled={checking||changing} onClick={()=>change(row)}>Restore alert</button>
+        </div>;
+      })}
+    </details>}
+  </>;
 }
 
 export default function OperatorLocalWorkspace(props){
@@ -156,7 +212,7 @@ export default function OperatorLocalWorkspace(props){
     };
   },[runtime,scope,network]);
   return <PortalSession.Provider value={runtime.client}>
-    <Step3Workspace {...props} saveStatus={runtime.queue?openLoad=><WorkflowSaveStatus
+    <Step3Workspace {...props} saveStatus={runtime.queue?(openLoad,showDismissed)=><WorkflowSaveStatus showDismissed={showDismissed}
       key={'saved-steps:'+scope.userId+':'+scope.operatorId} queue={runtime.queue} driver={props.operator.driver_name||props.operator.company_name} onOpenLoad={openLoad}/>:null}/>
   </PortalSession.Provider>;
 }

@@ -1,5 +1,6 @@
 import {operatorOfflineStore,operatorOfflineScope} from './operatorOfflineData.js';
 import {operatorWorkflowStore,workflowJson,withWorkflowStorageLock} from './operatorWorkflowStore.js';
+import {isRetiredTestLoad} from './loadIdentity.js';
 
 const bindings=new WeakMap();
 const pendingStates=new Set(['pending','sending','review','blocked']);
@@ -110,6 +111,10 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
     return loading;
   }
   function replace(row){
+    if(row.state==='archived'){
+      publish({entries:view.entries.filter(item=>item.requestId!==row.requestId)});
+      return;
+    }
     const entries=view.entries.some(item=>item.requestId===row.requestId)
       ?view.entries.map(item=>item.requestId===row.requestId?row:item):[...view.entries,row];
     publish({entries:entries.sort((a,b)=>a.sequence-b.sequence),error:''});
@@ -119,13 +124,26 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
     if(grant?.epoch===command.epoch&&await valid())replace(next);
     return next;
   }
+  async function setAlertDismissed(requestId,dismissed){
+    const epoch=grant?.epoch;
+    if(!active||!epoch||!safeId(requestId))return false;
+    return withWorkflowStorageLock(scope,async()=>{
+      const command=view.entries.find(row=>row.requestId===requestId&&row.epoch===epoch&&
+        row.userId===scope.userId&&row.operatorId===scope.operatorId);
+      if(!command||!['review','blocked'].includes(command.state)||!!command.alertDismissed===dismissed||
+        !active||grant?.epoch!==epoch||!await valid())return false;
+      const next=await update(command,{alertDismissed:dismissed});
+      return active&&grant?.epoch===epoch&&['review','blocked'].includes(next.state)&&
+        next.alertDismissed===dismissed&&await valid();
+    });
+  }
   const context=command=>{
     const epoch=command?.epoch||grant?.epoch;
     return {client,scope,queue,isCurrent:async()=>active&&grant?.epoch===epoch&&await valid()};
   };
   async function cleanup(command){
     const confirmed=executors.get(command.kind)?.confirmed;
-    if(!confirmed||command.cleanupDone||!active||grant?.epoch!==command.epoch||!await valid())return;
+    if(!confirmed||command.state!=='confirmed'||command.cleanupDone||!active||grant?.epoch!==command.epoch||!await valid())return;
     await confirmed(command,command.result,context(command));
     if(active&&grant?.epoch===command.epoch&&await valid())await update(command,{cleanupDone:true});
   }
@@ -205,7 +223,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
         const {data:currentAuth,error:currentAuthError}=await withDeadline(()=>client.auth.getSession(),10000,'Sign-in is still being checked.');
         if(!active||currentAuthError||currentAuth?.session?.user?.id!==scope.userId||!await valid())break;
         const sending=await update(command,{state:'sending',attempts:(command.attempts||0)+1,startedAt:now(),lastError:''});
-        if(sending.state==='confirmed')continue;
+        if(sending.state!=='sending')continue;
         if(!active||!lease||!await valid())break;
         try{
           const result=await withDeadline(()=>executors.get(command.kind).execute(sending,context(sending)),operationTimeoutMs,'This step is saved while its server confirmation is checked.');
@@ -238,6 +256,34 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
     list(filter={}){return view.entries.filter(row=>Object.entries(filter).every(([key,value])=>row[key]===value));},
     forStop(loadId,stopKey){return view.entries.filter(row=>row.loadId===loadId&&row.stopKey===stopKey);},
     overlayRoute(loadId,route){return overlayOperatorWorkflowRoute(route,view.entries,loadId);},
+    dismissAlert(requestId){return setAlertDismissed(requestId,true);},
+    restoreAlert(requestId){return setAlertDismissed(requestId,false);},
+    async retireTestLoads(loads){
+      const epoch=grant?.epoch;
+      if(!active||!epoch||!Array.isArray(loads)||!store.retireTestLoads)return 0;
+      // Only match scoped load records, never a typed number or queued mail
+      // payload. Conflicting records for the same ID leave the work intact.
+      const retired=new Set(),excluded=new Set();
+      for(const load of loads){
+        if(!safeId(load?.id))continue;
+        if(load.operator_id===scope.operatorId&&isRetiredTestLoad(load))retired.add(load.id);
+        else excluded.add(load.id);
+      }
+      const ids=new Set(view.entries.filter(row=>row.epoch===epoch&&row.userId===scope.userId&&
+        row.operatorId===scope.operatorId&&retired.has(row.loadId)&&!excluded.has(row.loadId)&&
+        ['pending','blocked','review'].includes(row.state)).map(row=>row.loadId));
+      if(!ids.size)return 0;
+      return withWorkflowStorageLock(scope,async()=>{
+        if(!active||grant?.epoch!==epoch||!await valid())return 0;
+        const count=await store.retireTestLoads(scope,epoch,ids);
+        // A separate tab may already have archived the same steps. Always
+        // re-read the committed snapshot, without starting replay or recovery.
+        if(loading)await loading;
+        if(!active||grant?.epoch!==epoch||!await valid())return 0;
+        await restore();
+        return count;
+      });
+    },
     register(kind,execute,options={}){
       if(kind==='workflow')throw Error('Driver step replay uses the verified workflow endpoint.');
       const handler=typeof execute==='function'?{execute,...options}:execute;

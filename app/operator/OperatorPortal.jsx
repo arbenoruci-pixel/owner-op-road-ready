@@ -1,5 +1,6 @@
 'use client';
 
+import {realLoadHistory} from './loadIdentity.js';
 import {enableReadingZoom} from './readingZoom.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
@@ -622,7 +623,7 @@ function Workspace({ operator, userId }) {
     } else {
       query = client.from('rr_lease_loads').select(loadFields, { count: 'exact' });
       query = tab === 'history'
-        ? query.in('status', ['delivered', 'closed', 'cancelled'])
+        ? realLoadHistory(query.in('status', ['delivered', 'closed', 'cancelled']))
             .order('actual_delivery_date', { ascending: false, nullsFirst: false })
         : query.in('status', ['staging', 'assigned', 'picked_up']);
       query = query.order('updated_at', { ascending: false });

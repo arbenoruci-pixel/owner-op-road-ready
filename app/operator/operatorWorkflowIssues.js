@@ -14,22 +14,38 @@ export function scopedSteps(entries,scope){
 
 // Read only the signed-in driver's loads. The company inbox may be showing
 // another driver and their selected settlement has no bearing on this queue.
-export async function checkStepLoads(client,scope,ids){
+export async function checkStepLoads(client,scope,ids,{routes=true}={}){
   if(!ids.length)return [];
+  if(ids.length>60){
+    const batches=[];
+    for(let start=0;start<ids.length;start+=60)batches.push(checkStepLoads(client,scope,ids.slice(start,start+60),{routes}));
+    return (await Promise.all(batches)).flat();
+  }
   const {data,error}=await readDeadline(client.from('rr_lease_loads')
     .select('id,operator_id,load_number,status,cancelled_at,broker_rules')
     .eq('operator_id',scope.operatorId).in('id',ids));
   if(error||!Array.isArray(data))throw Error('Could not check current loads.');
   const loads=data.filter(load=>load.operator_id===scope.operatorId&&ids.includes(load.id));
+  if(!routes)return loads;
   // The regular load view can include locally projected progress. Only a
   // direct read can establish which stop timestamps are already on the server.
   return Promise.all(loads.map(async load=>{
+    if(isRetiredTestLoad(load))return load;
     try{
       const {data:route,error}=await readDeadline(client.rpc('rr_lease_driver_route',{p_load_id:load.id}));
       if(!error&&Array.isArray(route))return {...load,serverStops:route};
     }catch{/* A route may be unavailable even when the load is visible. */}
     return load;
   }));
+}
+
+// Match by scoped ID. A number typed on this phone is only a display hint.
+export function stepAlerts(entries,scope,loads){
+  const retired=loads.filter(load=>load.operator_id===scope.operatorId&&isRetiredTestLoad(load));
+  const excluded=new Set(retired.map(load=>load.id));
+  const pending=scopedSteps(entries,scope).filter(row=>row.state!=='confirmed'&&!excluded.has(row.loadId));
+  const held=pending.filter(row=>row.state==='review'||row.state==='blocked');
+  return {retired,pending,held,issues:held.filter(row=>!row.alertDismissed),dismissed:held.filter(row=>row.alertDismissed)};
 }
 
 function task(row,routeStop){
@@ -69,8 +85,8 @@ function guidance(row,load){
     'The app could not verify your sign-in.',
     'Reconnect and sign in to the same driver account to resume syncing.'];
   if(/no longer active/i.test(error))return [
-    'The load was no longer active when the server received this step.',
-    'Check the stop in the load history. If this step is missing, give dispatch the load number and time shown here.'];
+    'This load was no longer active.',
+    'Check the stop history or copy the details for dispatch.'];
   if(/route or driver|stop changed|paperwork changed|pickup is no longer available/i.test(error))return [
     error,'Ask dispatch to verify the assigned driver and stop before repeating this step.'];
   if(/assigned load unavailable/i.test(error))return [
@@ -97,9 +113,11 @@ export function savedStepIssue(row,scope,entries,loads,cachedRoutes){
   const related=scopedSteps(entries,scope).filter(item=>item.loadId===row.loadId);
   const number=load?.load_number||related.find(item=>item.payload?.loadNumber)?.payload.loadNumber;
   const [reason,next]=guidance(row,load);
+  const progress=serverProgress(row,load,liveStop);
   const waiting=related.filter(item=>item.state!=='confirmed'&&item.dependencies?.includes(row.requestId)).length;
   return {label:number?'Load #'+number:'Load reference …'+row.loadId.slice(-8),task:task(row,savedStop||liveStop),
-    progress:serverProgress(row,load,liveStop),
+    progress,
     time:Number.isFinite(Date.parse(row.occurredAt))?savedTime.format(new Date(row.occurredAt)):'',
-    status:statuses[load?.status]||'',canOpen:!!load&&!isRetiredTestLoad(load),reason,next,waiting};
+    status:statuses[load?.status]||'',canOpen:!!load&&!isRetiredTestLoad(load),reason,waiting,
+    next:progress.startsWith('Server time for this step')?'If the times match, dismiss this alert.':next};
 }

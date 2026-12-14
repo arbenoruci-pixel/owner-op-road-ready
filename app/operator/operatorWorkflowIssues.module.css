@@ -56,3 +56,12 @@
 }
 .actions { display: grid; gap: 6px; }
 .actions span:empty { display: none; }
+.sync {color:#a9c4b9;font-size:14px;line-height:1.45;margin:4px 0 12px;}
+.buttons {display:flex;flex-wrap:wrap;gap:8px;}
+.buttons button:first-child:not(:last-child) {flex:1 0 100%;color:var(--blue-text);}
+.buttons button {flex:1 1 auto;}
+.actions small {font-size:13px;line-height:1.45;color:#e0ccb1;}
+.dismissed {margin:0 0 8px;color:var(--muted);font-size:14px;overflow-wrap:anywhere;}
+.dismissed summary {min-height:44px;line-height:1.4;padding:12px 0;cursor:pointer;}
+.dismissed div {display:grid;gap:6px;padding:10px 0;border-top:1px solid var(--line);}
+.dismissed button {min-height:44px;color:var(--blue-text);}

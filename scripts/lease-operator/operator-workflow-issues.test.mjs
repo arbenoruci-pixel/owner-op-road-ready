@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {checkStepLoads,savedStepIssue,scopedSteps} from '../../app/operator/operatorWorkflowIssues.js';
+import {checkStepLoads,savedStepIssue,scopedSteps,stepAlerts} from '../../app/operator/operatorWorkflowIssues.js';
 
 const scope={operatorId:'own-workspace',userId:'signed-in-driver'};
 const issue={...scope,loadId:'load-12345678',requestId:'request-a',kind:'workflow',stopKey:'pickup-2',action:'check_in',
@@ -77,4 +77,36 @@ test('opaque stop IDs resolve within their own route and cached projections neve
   assert.match(savedStepIssue(row,scope,[row],live,cache).progress,/no server time/);
   stop.terminalProgress={checkedInAt:'2026-12-03T18:04:00Z'};
   assert.match(savedStepIssue(row,scope,[row],live,cache).progress,/12:04 PM/);
+});
+
+test('retired practice loads disappear before Details without inspecting the stops or hiding the real load',async()=>{
+  const loads=['TEST-70299718-1212','TEST-70299718-1212-R2','TEST-70299718-1212-R3','RR-POD-LIVE-QA-1126','70299718']
+    .map((load_number,i)=>({...closed,id:'trip-'+i,status:'cancelled',load_number}));
+  const rows=loads.map(({id},i)=>({...issue,loadId:id,requestId:'check-'+i,action:'complete'}));
+  const ids=loads.map(l=>l.id);
+  const routes=[];
+  const client={
+    from(){return this;},select(){return this;},eq(){return this;},
+    in(){return {data:loads};},rpc(name,p){routes.push(p.p_load_id);return {data:[]};}
+  };
+  const live=await checkStepLoads(client,scope,ids,{routes:false});
+  assert.deepEqual(routes,[]);
+  const {pending,issues,dismissed}=stepAlerts(rows,scope,live);
+  assert.deepEqual(pending,[rows[4]]);
+  assert.deepEqual(issues,pending);
+  assert.deepEqual(dismissed,[]);
+  await checkStepLoads(client,scope,ids);
+  assert.deepEqual(routes,[ids[4]]);
+  const hidden=stepAlerts(rows.map(row=>({...row,alertDismissed:true})),scope,live);
+  assert.equal(hidden.issues.length,0);
+  assert.deepEqual(hidden.dismissed.map(row=>row.loadId),[ids[4]]);
+  assert.equal(hidden.pending[0].state,'review');
+});
+
+test('a stale name, an active training session or a different operator cannot retire this step',()=>{
+  const local={...issue,payload:{loadNumber:'TEST-70299718-1212'}};
+  for(const loads of [[],[{...closed,load_number:'TEST-1',operator_id:'unrelated'}],
+    [{...closed,load_number:'TEST-1',status:'assigned'}],[{...closed,load_number:'70299718'}]]){
+    assert.deepEqual(stepAlerts([local],scope,loads).issues,[local]);
+  }
 });
