@@ -70,6 +70,13 @@ async function run(viewport){
     }
     if(name==='rr_lease_driver_route')return reply(routes.get(req.postDataJSON().p_load_id)||[]);
     if(name==='rr_lease_documents')return reply(docs.filter(doc=>['load_id','kind','id','is_current','is_ready'].every(key=>matches(q.get(key),doc[key]))));
+    if(name==='rr_lease_freight_payments'){
+      assert.equal(req.method(),'GET');
+      assert.equal(q.get('operator_id'),'in.('+operators.map(o=>o.id).join(',')+')');
+      assert.equal(q.get('select'),'operator_id,week_start,paid_at,payment_amount_cents');
+      assert.equal(q.get('limit'),'100');
+      return reply([]);
+    }
     if(name==='rr_lease_settlements')return reply([{id:id(301),operator_id:operators[0].id,driver_name:operators[0].driver_name,
       week_start:'2026-11-30',status:'draft'}]);
     if(name==='rr_lease_step3_worklist')return reply({settlements:[]});
@@ -92,7 +99,18 @@ async function run(viewport){
       await new Promise(resolve=>setTimeout(resolve,18));
     }
     await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
-    await page.waitForTimeout(180);
+    // A tap during Chromium's inertial fling cancels motion instead of
+    // activating the row. Measure and tap only after the viewport settles.
+    await page.evaluate(async()=>{
+      let y=scrollY,stableSince=performance.now();
+      const deadline=stableSince+2500;
+      while(performance.now()<deadline){
+        await new Promise(resolve=>requestAnimationFrame(resolve));
+        if(scrollY!==y){y=scrollY;stableSince=performance.now();}
+        if(performance.now()-stableSince>=140)return;
+      }
+      throw Error('Touch scroll did not settle.');
+    });
   }
   async function screenshot(label){
     if(!output)return;

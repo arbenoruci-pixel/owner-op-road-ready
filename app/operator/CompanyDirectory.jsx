@@ -206,6 +206,9 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
   };
   const invoiceFiles=(state.value?.docs||[]).filter(d=>d.load_id===id&&d.kind==='invoice'&&d.is_current&&d.is_ready);
   const trip=state.value&&companyTripStatus(state.value.load,state.value.route,{driver:summary,docs:state.value.docs,draft});
+  const showBilling=trip?.completed&&state.value.load.billing_channel==='FIRSTLINE_FACTORED';
+  const billingFocus=focus==='billing'&&showBilling;
+  const loadFocus=focus==='load'||(focus==='billing'&&!showBilling);
   const progressRoute=target&&state.value&&companyTripStops(state.value.load,state.value.route,{docs:state.value.docs,draft});
   const edit=<button type="button" onClick={()=>{setNotice('');setEditing(true);}}>Edit load</button>;
   if(reviewDate)return <ReadState state={state}>{({load,docs})=><div className={css.stack}>
@@ -220,18 +223,20 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
   return <ReadState state={state}>{({load,route,docs})=>editing?<EditLoad load={load} route={route} onSaved={()=>saved('Load details saved.')} onCancel={()=>setEditing(false)}/>:
     <div className={css.stack}>
       {target?<header className={jump.loadHeader}>
-        <div><h3 {...(focus==='load'?anchor:{})}>Load #{load.load_number} <span>·</span> <b>{load.broker_name}</b></h3>
+        <div><h3 {...(loadFocus?anchor:{})}>Load #{load.load_number} <span>·</span> <b>{load.broker_name}</b></h3>
           {load.gross_cents!=null&&<strong title="Gross USD">{amount(load.gross_cents)}</strong>}</div>
         <p>{lane(load)}</p>
         <div><Status status={trip.key} label={trip.label}/><small>{channelName(load.billing_channel)}</small>{edit}</div>
       </header>:<div className={css.title}><div><small>{operator.driver_name} · {stateName(load.status)}</small><h3>Load #{load.load_number}</h3><b>{load.broker_name}</b></div>{edit}</div>}
-      {focus==='load'&&!version&&<CompanyIssueHelp item={target?.attention}/>}
+      {loadFocus&&!version&&<CompanyIssueHelp item={target?.attention}/>}
       {target&&<CompanyTripProgress load={load} route={progressRoute} trip={trip} draft={draft} onInvoice={target.onInvoice}
         billed={isBilled(billing)} tracking={Boolean(billing)} billing={billing}
         filedInvoice={invoiceFiles.length>0&&<FiledInvoice files={invoiceFiles} failed={deliveryState(billing)==='failed'}
           onInvoice={target.onInvoice&&(()=>target.onInvoice(load.id))}/>}/>}
-      {trip?.completed&&load.billing_channel==='FIRSTLINE_FACTORED'&&
-        <CompanyBilling load={load} billing={billing} invoiceFiled={invoiceFiles.length>0} onSaved={updateBilling}/>}
+      {showBilling&&<div {...(billingFocus?anchor:{})}>
+        {billingFocus&&!version&&!savedBilling&&<CompanyIssueHelp item={target?.attention}/>}
+        <CompanyBilling load={load} billing={billing} invoiceFiled={invoiceFiles.length>0} onSaved={updateBilling}/>
+      </div>}
       {notice&&<p role="status">{notice}</p>}
       {viewerId===operator.carrier_user_id&&load.load_type==='FREIGHT'&&['assigned','picked_up'].includes(load.status)&&
         <details className={css.card} open={target?.issue==='broker-email'||undefined}>
@@ -329,8 +334,8 @@ function LoadInbox({loads,onOpen,refresh,summary}){
     </button>;
   })}</div>;
 }
-function DriverLoads({operator,refresh,onOpen,inbox=false,summary,viewerId}){
-  const [view,setView]=useState(null);
+function DriverLoads({operator,refresh,onOpen,inbox=false,summary,viewerId,payWeek}){
+  const [view,setView]=useState(payWeek?'settlements':null);
   const c=usePortalClient(),[page,setPage]=useState(0);
   const size=25;
   const state=useRead(()=>readCompanyDriverLoads(c,operator.id),[c,operator.id,refresh]);
@@ -349,7 +354,7 @@ function DriverLoads({operator,refresh,onOpen,inbox=false,summary,viewerId}){
     <button type="button" aria-pressed={!showPay} onClick={()=>setView('loads')}>Loads</button>
     <button type="button" aria-pressed={showPay} onClick={()=>setView('settlements')}>Settlements</button>
   </div>}
-  {showPay?<CompanyFreightWeek operator={operator} viewerId={viewerId}>
+  {showPay?<CompanyFreightWeek operator={operator} viewerId={viewerId} startingWeek={payWeek}>
     <DriverPay key={operator.id} operator={operator} viewerId={viewerId} refresh={refresh} driverPreview company/>
   </CompanyFreightWeek>:
   <ReadState state={state}>{()=> <>
@@ -380,7 +385,7 @@ function OverviewDetail({operator,viewerId,refresh,target,onExit,summary,onBilli
     {!operator?<p role="alert">This driver is no longer available in your company.</p>:
       loadId?<LoadDetail key={loadId+':'+(selection.issue||'')} viewerId={viewerId} operator={operator} id={loadId} refresh={refresh} summary={summary} onBillingChange={onBillingChange} target={{...selection,drafts:target.drafts,onInvoice:target.onInvoice,
         onOpenFullLoad:()=>setSelection({loadId,focus:'load'})}}/>:
-      <DriverLoads operator={operator} viewerId={viewerId} refresh={refresh} inbox summary={summary} onOpen={id=>setSelection({loadId:id,focus:'load'})}/>}
+      <DriverLoads operator={operator} viewerId={viewerId} refresh={refresh} inbox summary={summary} payWeek={target.payWeek} onOpen={id=>setSelection({loadId:id,focus:'load'})}/>}
   </section>;
 }
 export default function CompanyDirectory({operators,viewerId,refresh,target,onExit,summary,onBillingChange}){

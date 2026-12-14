@@ -109,7 +109,7 @@ function PageCheck({client,ownerId,file,pages,onWorking,onApply,disabled}){
   </div>;
 }
 
-export default function CompanyRateImport({client,operators,ownerId,done,rateMailEnabled=false}){
+export default function CompanyRateImport({client,operators,ownerId,done,rateMailEnabled=false,compact=false}){
   const [file,setFile]=useState(null),[data,setData]=useState(null),[preview,setPreview]=useState(false);
   const [sourceNames,setSourceNames]=useState([]);
   const [mailFileId,setMailFileId]=useState(null);
@@ -229,10 +229,11 @@ export default function CompanyRateImport({client,operators,ownerId,done,rateMai
       {confirmed.mailFiled===false&&' The email queue will reconcile the original checksum on reopening. Do not assign again.'}
     </div>}
     {!pending&&rateMailEnabled&&<RateMailInbox client={client} onOpen={(original,id)=>open([original],id)}/>}
-    {!pending&&<button type="button" className={s.launch} onClick={()=>chooser.current?.click()}>
+    {!pending&&<button type="button" className={s.launch} onClick={()=>chooser.current?.click()}
+      title={compact?'Smart Reader · 12 MB total · Select TQL rate + instructions together':undefined}>
       <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M4 16v4h16v-4M12 15V3m-5 5 5-5 5 5"/></svg>
-      <span>Import rate confirmation<small>Smart Reader · 12 MB total · Select TQL rate + instructions together</small></span>
+      <span>Import rate confirmation{!compact&&<small>Smart Reader · 12 MB total · Select TQL rate + instructions together</small>}</span>
     </button>}
     {pending&&<div className={s.panel}>
       <div className={s.row}><strong>Smart Reader</strong>

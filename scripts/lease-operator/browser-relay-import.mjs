@@ -1,6 +1,7 @@
 // Synthetic Company Control requests only. visit() blocks remote traffic and service workers.
 import assert from 'node:assert/strict';
 import {visit} from './browser-arrival-email.mjs';
+import {companyRead} from './company-read-fixture.mjs';
 
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE||'playwright');
 const origin=new URL(process.env.TEST_OPERATOR_ORIGIN||'http://127.0.0.1:3000').origin;
@@ -48,6 +49,8 @@ async function run(browser,width,{admin=false,recoveryCents=0}={}){
     const name=url.pathname.split('/').pop(),q=url.searchParams;
     const reply=async(json,headers={})=>{await route.fulfill({json,headers});return true;};
     if(req.method()==='OPTIONS')return false;
+    const read=companyRead(req,url,{operatorId:driverId,owner:!admin});
+    if(read)return reply(read);
     if(url.origin===origin&&url.pathname==='/api/operator/imports/relay-week'){
       assert.ok(!admin&&opened);
       assert.equal(req.method(),'POST');
@@ -86,8 +89,17 @@ async function run(browser,width,{admin=false,recoveryCents=0}={}){
     }
     if(['rr_company_pending_admin_invites','rr_lease_pod_invoice_drafts','rr_company_billing_status'].includes(name))return reply([]);
     if(name==='rr_lease_loads')return reply([],{'access-control-expose-headers':'Content-Range','content-range':'*/0'});
-    if(name==='rr_lease_settlements'&&q.get('status')==='eq.draft')return reply([]);
-    if(['rr_lease_settlements','rr_lease_settlement_totals','rr_lease_wallet_documents','rr_lease_adjustments'].includes(name)){
+    if(['rr_lease_settlements','rr_lease_freight_payments'].includes(name)&&q.get('operator_id')?.startsWith('in.')){
+      assert.equal(req.method(),'GET');
+      assert.equal(q.get('operator_id'),'in.('+operators.map(o=>o.id).join(',')+')');
+      assert.equal(q.get('select'),name==='rr_lease_settlements'?
+        'id,operator_id,week_start,status,paid_at,payment_reference,payment_amount_cents':'operator_id,week_start,paid_at,payment_amount_cents');
+      assert.equal(q.get('status'),null);
+      assert.equal(q.get('limit'),'100');
+      return reply([]);
+    }
+    if(['rr_lease_settlements','rr_lease_settlement_totals','rr_lease_wallet_documents','rr_lease_adjustments','rr_lease_freight_payments'].includes(name)){
+      assert.equal(req.method(),'GET');
       assert.equal(q.get('operator_id'),'eq.'+driverId);
       return reply(name==='rr_lease_wallet_documents'&&q.get('category')==='eq.other'?wallet:[]);
     }

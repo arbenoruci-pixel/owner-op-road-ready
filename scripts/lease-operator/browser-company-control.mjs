@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {PDFDocument} from 'pdf-lib';
 import {visit} from './browser-arrival-email.mjs';
+import {companyRead,driverReads} from './company-read-fixture.mjs';
 
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const browser=await chromium.launch({executablePath:process.env.TEST_CHROMIUM_PATH || undefined,headless:true});
@@ -13,7 +14,17 @@ pdf.addPage().drawText('Signed fixture');
 const bytes=Buffer.from(await pdf.save());
 const doc={id:'fixture-pod',kind:'pod',file_name:'signed-fixture.pdf',mime_type:'application/pdf',storage_backend:'database',chunk_count:1,is_ready:true,is_current:true,byte_size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
 try {
-  const office=await visit(browser,viewport,{profile:'carrier'});
+  const office=await visit(browser,viewport,{profile:'carrier',intercept:async({req,url,route})=>{
+    const read=companyRead(req,url,{loadId:load.id});
+    if(read){await route.fulfill({json:read});return true;}
+    if(req.method()==='GET'&&url.pathname==='/rest/v1/rr_lease_freight_payments'){
+      assert.equal(url.searchParams.get('operator_id'),'in.(00000000-0000-4000-8000-000000000012,'+operatorId+')');
+      assert.equal(url.searchParams.get('select'),'operator_id,week_start,paid_at,payment_amount_cents');
+      assert.equal(url.searchParams.get('limit'),'100');
+      await route.fulfill({json:[]});return true;
+    }
+    return false;
+  }});
   const page=office.page;
   const filed=[];
   await page.route('**/rest/v1/**',async route=>{
@@ -91,7 +102,8 @@ try {
   await page.getByText('Updated broker',{exact:true}).waitFor();
   office.check();
   await office.context.close();
-  const driver=await visit(browser,viewport,{ratecon:{doc:{...doc,id:"fixture-rate",kind:"ratecon",file_name:"ratecon.pdf",revision:1},encoded:bytes.toString("base64")},intercept:async ({url,route,stops})=>{
+  const driver=await visit(browser,viewport,{ratecon:{doc:{...doc,id:"fixture-rate",kind:"ratecon",file_name:"ratecon.pdf",revision:1},encoded:bytes.toString("base64")},intercept:async ({url,route,stops,req})=>{
+    if(await driverReads({req,url,route,stops}))return true;
     if(!url.pathname.endsWith('/rpc/rr_lease_driver_route'))return false;
     stops[0].note='Pickup reference 012345. Keep tracking active to avoid a $150 deduction.';
     await route.fulfill({json:stops});return true;

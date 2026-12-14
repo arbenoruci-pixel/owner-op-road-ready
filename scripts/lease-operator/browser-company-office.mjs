@@ -1,6 +1,7 @@
 // Local-only office regression. All identities, documents, loads and RPC results are synthetic.
 import assert from 'node:assert/strict';
 import {visit} from './browser-arrival-email.mjs';
+import {companyRead} from './company-read-fixture.mjs';
 
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE||'playwright');
 const origin=new URL(process.env.TEST_OPERATOR_ORIGIN||'http://127.0.0.1:3000').origin;
@@ -33,6 +34,8 @@ async function run(browser,admin,width){
     const name=url.pathname.split('/').pop(),q=url.searchParams;
     const reply=async(json,status=200)=>{await route.fulfill({json,status});return true;};
     if(req.method()==='OPTIONS')return false;
+    const read=companyRead(req,url,{operatorId:one,owner:!admin});
+    if(read)return reply(read);
     if(!['GET','HEAD'].includes(req.method())&&!(req.method()==='POST'&&url.pathname.includes('/rpc/')&&reads.has(name))){
       denied.push(req.method()+' '+url.pathname);await route.abort();return true;
     }
@@ -56,6 +59,13 @@ async function run(browser,admin,width){
       return reply({operator_id:p_operator_id,week_start:p_week,revision:0,source_hash:'a'.repeat(64),schedules:[],extras:[],eligible:false});
     }
     if(name==='rr_lease_step3_worklist')return reply({settlements});
+    if(name==='rr_lease_freight_payments'){
+      assert.equal(req.method(),'GET');
+      assert.equal(q.get('operator_id'),office?'eq.'+one:'in.('+operators.map(o=>o.id).join(',')+')');
+      assert.equal(q.get('select'),'operator_id,week_start,paid_at,payment_amount_cents');
+      if(!office)assert.equal(q.get('limit'),'100');
+      return reply([]);
+    }
     if(name==='rr_lease_step3_company_summary'){summary++;return reply({pendingFirstLineEvents:0});}
     if(name==='rr_lease_settlement_totals'){
       if(q.has('settlement_id'))totals.push(q.get('settlement_id'));
@@ -158,7 +168,9 @@ async function run(browser,admin,width){
     assert.deepEqual(sourceQueries,['eq.'+id(101)]);
     await group('Other actions').tap();
     await group('Invoices & PODs').tap();
-    await page.getByText('No POD invoice drafts.',{exact:true}).waitFor();
+    const invoices=page.getByRole('region',{name:'Freight invoice drafts'});
+    await invoices.getByText('No invoices need action.',{exact:true}).waitFor();
+    assert.deepEqual(await invoices.getByRole('button').locator('b').allTextContents(),['0','0','0']);
     assert.equal(drafts,1);
     await group('Reports & payments').tap();
     await page.getByText('Own truck verified revenue',{exact:true}).waitFor();

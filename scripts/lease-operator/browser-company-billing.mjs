@@ -90,6 +90,12 @@ async function scenario(browser,width){
     }
     if(name==='rr_lease_open_driver_workspace'||name==='rr_company_office_operators')return reply([office,driver]);
     if(name==='rr_company_pending_admin_invites'||name==='rr_lease_settlements')return reply([]);
+    if(name==='rr_lease_freight_payments'){
+      // Today checks driver payments separately from invoice billing on every deep link.
+      assert.equal(req.method(),'GET');
+      assert.ok(params.get('operator_id')?.includes(driver.id));
+      return reply([]);
+    }
     if(name==='rr_lease_loads'){
       const rows=loads.filter(row=>['operator_id','id','status'].every(k=>!params.has(k)||params.get(k).includes(row[k])));
       return route.fulfill({json:req.headers().accept?.includes('vnd.pgrst.object')?rows[0]:rows,

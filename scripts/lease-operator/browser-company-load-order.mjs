@@ -25,7 +25,7 @@ try{
   for(const width of [320,430]){
     let opened=false;
     const unexpected=[],historyPages=[];
-    const {page,context}=await visit(browser,{width,height:844},{profile:'carrier',intercept:async({req,url,route})=>{
+    const {page,context,check}=await visit(browser,{width,height:844},{profile:'carrier',intercept:async({req,url,route})=>{
       if(req.method()==='OPTIONS')return false;
       const name=url.pathname.split('/').pop(),params=url.searchParams;
       const reply=async json=>{await route.fulfill({json});return true;};
@@ -36,6 +36,13 @@ try{
       if(name==='rr_company_health_status')return reply({issues:[],openCount:0,verifiedRecoveries:0,lastScan:null});
       if(name==='rr_lease_open_driver_workspace'||name==='rr_company_office_operators')return reply([office,driver]);
       if(name==='rr_company_pending_admin_invites'||name==='rr_lease_settlements')return reply([]);
+      if(name==='rr_lease_freight_payments'){
+        assert.equal(req.method(),'GET');
+        assert.equal(params.get('operator_id'),'in.('+office.id+','+driver.id+')');
+        assert.equal(params.get('select'),'operator_id,week_start,paid_at,payment_amount_cents');
+        assert.equal(params.get('limit'),'100');
+        return reply([]);
+      }
       if(!opened)return false;
       if(name==='rr_lease_loads'){
         let selected=rows.filter(row=>['operator_id','id','status'].every(key=>matches(params.get(key),row[key])));
@@ -80,6 +87,7 @@ try{
       const overflow=await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth);
       assert.ok(overflow<=1,`No horizontal overflow at ${width}px`);
       assert.deepEqual(unexpected,[]);
+      check();
       console.log(`PASS company completed-load order ${width}px, 226 rows, no writes`);
     }finally{await context.close();}
   }

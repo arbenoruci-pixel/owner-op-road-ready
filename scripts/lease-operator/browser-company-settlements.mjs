@@ -73,12 +73,16 @@ async function run(browser,admin,width){
       const rows=scope.includes(freight)&&(!q.has('status')||q.get('status').includes('closed'))?[load]:[];
       return reply(rows,{'access-control-expose-headers':'Content-Range','content-range':rows.length?'0-0/1':'*/0'});
     }
-    if(name==='rr_lease_settlements'&&q.get('status')==='eq.draft'){
-      assert.ok(q.get('operator_id')&&!q.get('operator_id').includes(id(90)));
+    if(name==='rr_lease_settlements'&&q.get('operator_id')?.startsWith('in.')){
+      assert.equal(req.method(),'GET');
+      assert.equal(q.get('operator_id'),'in.('+operators.map(o=>o.id).join(',')+')');
+      assert.equal(q.get('select'),'id,operator_id,week_start,status,paid_at,payment_reference,payment_amount_cents');
+      assert.equal(q.get('status'),null);
+      assert.equal(q.get('limit'),'100');
       return reply([]); // No native statement or outstanding draft alert for these Relay weeks.
     }
     if(['rr_lease_settlements','rr_lease_settlement_totals','rr_lease_wallet_documents','rr_lease_adjustments'].includes(name)){
-      assert.ok(selected,'Only fetch pay history after choosing a driver');
+      assert.ok(selected,'Only fetch individual pay history after choosing a driver');
       assert.equal(q.get('operator_id'),'eq.'+selected,name+' must stay within the selected driver');
       if(name!=='rr_lease_wallet_documents'||q.get('category')!=='eq.other')return reply([]);
       assert.equal(q.get('is_current'),'eq.true');

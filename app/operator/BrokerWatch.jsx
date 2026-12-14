@@ -5,7 +5,7 @@ import BrokerMemoInbox from './BrokerMemoInbox.jsx';
 import NartaOperationsWatch from './NartaOperationsWatch.jsx';
 import {memoArchiveSelection} from '../../lib/narta-ai/office-dashboard.js';
 
-export default function BrokerWatch({client,openLoad}){
+export default function BrokerWatch({client,openLoad,onActions}){
   const [state,setState]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
   const [insights,setInsights]=useState([]),[insightError,setInsightError]=useState(false);
   const [proactive,setProactive]=useState(null);
@@ -17,9 +17,9 @@ export default function BrokerWatch({client,openLoad}){
     const current=()=>active.current&&version===refreshVersion.current;
     const {data,error:failure}=await client.rpc('rr_company_broker_watch_status');
     if(!current())return;
-    if(failure||!data){setError('Broker Watch status unavailable. Continue checking Outlook.');setInsightError(true);setMemoLoading(false);return;}
+    if(failure||!data){onActions?.(null);setError('Broker Watch status unavailable. Continue checking Outlook.');setInsightError(true);setMemoLoading(false);return;}
     setState(data);setError('');
-    if(!data.owner){setProactive(null);setAutoDriver(null);setInsights([]);setInsightError(false);setMemoLoading(false);return;}
+    if(!data.owner){onActions?.([]);setProactive(null);setAutoDriver(null);setInsights([]);setInsightError(false);setMemoLoading(false);return;}
     const [auto,operations]=await Promise.all([client.rpc('rr_company_broker_driver_auto_status'),client.rpc('rr_company_proactive_status')]);
     if(!current())return;
     setAutoDriver(!auto.error&&auto.data?auto.data:null);
@@ -28,6 +28,7 @@ export default function BrokerWatch({client,openLoad}){
     const review=await client.rpc('rr_company_broker_memo_inbox');
     if(!current())return;
     setInsightError(Boolean(review.error)||!Array.isArray(review.data));
+    onActions?.(!review.error&&Array.isArray(review.data)?review.data:null);
     if(!review.error&&Array.isArray(review.data))setInsights(review.data);
     setMemoLoading(false);
   }

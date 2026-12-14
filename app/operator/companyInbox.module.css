@@ -118,3 +118,36 @@
 .issueHelp {display:grid;gap:6px;min-width:0;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:var(--surface);font-size:15px;line-height:1.4;overflow-wrap:anywhere;color:var(--fg);}
 .issueHelp strong {color:var(--gold-text);}
 .issueHelp span:first-of-type {color:var(--muted);}
+
+/* Keep actionable text visible on a narrow phone. */
+.inbox .roster {margin:0 var(--pad) 12px}
+.inbox .roster .sectionHead {padding:0;gap:6px;flex-wrap:wrap;margin:0 0 6px}
+.inbox .roster .filters {margin-left:auto;border:0;padding:0;gap:5px}
+.inbox .roster .filters button {padding:7px 10px}
+.inbox .roster .sectionHead h3 {font-size:1.02rem}
+.inbox .driverRow {border:1px solid var(--mail-line);background:var(--mail-field);border-radius:14px;margin-bottom:7px}
+.inbox .driverRow button.driver {border:0;padding:12px 10px;gap:10px;position:relative;border-radius:14px}
+.inbox .driverRow .avatar {flex-basis:36px;height:36px;margin:0;background:var(--mail-blue-bg);color:var(--mail-blue);border-color:var(--mail-blue-edge)}
+.driverRow .dot {display:none}
+.driverRow [data-active] .dot {position:absolute;display:block;top:37px;left:36px;margin:0;width:12px;height:12px;border:2px solid var(--mail-field);box-shadow:none}
+.inbox .driverRow .lines {gap:4px}
+.inbox .driverRow .subject {font-size:.84rem}
+.inbox .driverRow .preview {font-size:.83rem}
+.inbox .driverRow button.issue {padding:10px;border-top:1px solid var(--mail-line)}
+.inbox .attention {border-radius:15px;padding:0;overflow:hidden;margin-top:10px}
+.inbox .attention .sectionHead {min-height:46px}
+.inbox .attention button.issue {padding:11px;align-items:flex-start;border-top:1px solid var(--mail-line)}
+.inbox .attention .note {padding:2px 12px 12px}
+.inbox .attention .count {background:color-mix(in srgb,var(--mail-gold) 13%,var(--mail-field));color:var(--mail-gold)}
+.inbox .issue .description {font-size:.82rem}
+.inbox .issueAction {color:var(--mail-blue);font-size:.82rem;font-weight:670;margin-top:1px}
+.inbox .issue .lines > small {color:var(--mail-muted)}
+.inbox .issue>svg {align-self:center}
+.inbox .issue:focus-visible {outline-offset:-3px}
+@media(max-width:369px){
+  .inbox .roster .filters button {padding-inline:7px;font-size:.735rem}
+  .inbox .roster .sectionHead h3 {font-size:.94rem}
+  .inbox .roster .sectionHead {gap:4px}
+  .inbox .driverRow .name time {margin-left:auto}
+  .inbox .issue .symbol {height:29px;flex-basis:29px}
+}
