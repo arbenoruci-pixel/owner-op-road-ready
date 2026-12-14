@@ -1,5 +1,5 @@
 import {CATEGORIES} from '../../lib/broker-requirements/core.js';
-import {groupBrokerMemo,partitionBrokerMemo} from '../../lib/narta-ai/office-dashboard.js';
+import {brokerMemoBucket,groupBrokerMemo,partitionBrokerMemo,memoGuidance} from '../../lib/narta-ai/office-dashboard.js';
 import {deliveryState} from './companyBilling.js';
 import {isTestLoad} from './loadIdentity.js';
 
@@ -46,7 +46,8 @@ export function companyDecisions(today,brokerActions=[],now=Date.now()){
       }
     }
   }
-  const {action}=partitionBrokerMemo(brokerActions);
+  const {action}=partitionBrokerMemo(Array.isArray(brokerActions)?brokerActions.filter(row=>
+    row&&active.get(row.loadId)?.operatorId===row.operatorId):[]);
   for(const {items} of groupBrokerMemo(action)){
     const {evidence,guidance}=items[0];
     const link=active.get(evidence.loadId);
@@ -54,9 +55,41 @@ export function companyDecisions(today,brokerActions=[],now=Date.now()){
     const id=link.loadId+':broker-email';
     const category=Object.hasOwn(CATEGORIES,evidence.category)?CATEGORIES[evidence.category]:'Check instructions';
     tasks.set(id,{...link,id,kind:'broker-email',tone:guidance.priority==='urgent'?'urgent':'warning',
-      title:guidance.title||category,detail:'Broker email · '+items.length+(items.length===1?' item':' items')+' to verify',
+      title:guidance.title||category,detail:'Broker email'+(items.length>1?' · 1 of '+items.length+' items':''),
+      // Retain only the selected identities. Never pass a mailbox quote into
+      // the load detail, local storage, or a mutation payload.
+      memoIds:items.map(i=>i.evidence.memoId),
+      receivedAt:evidence.receivedAt,
       action:guidance.title==='Temperature conflict'?guidance.action:'Review the latest broker instructions'});
   }
   // Stable sort preserves the existing due-time order within each priority.
   return [...tasks.values()].sort((a,b)=>priority[a.tone]-priority[b.tone]);
+}
+
+// The inbox shows one headline per load. Resolving that headline must never
+// resolve tracking, other setpoints or other requests in the same thread.
+export function brokerSelection(item,byId){
+  const notes=item.memoIds.map(id=>byId.get(id));
+  if(notes.some(n=>!n||n.archived||n.operatorId!==item.operatorId||n.loadId!==item.loadId||!n.messageId))
+    return {notes:[],current:[]};
+  // The server already deduplicates identical quotes. Two different messages
+  // can mention the very same temperatures while making different requests.
+  return {notes,current:notes.slice(0,1)};
+}
+
+export function resolvedBrokerNotes(today,items){
+  if(!today)return [];
+  const active=new Map();
+  for(const driver of today.drivers)for(const load of driver.loads){
+    if(load.operator_id===driver.operatorId&&!load.cancelled_at&&!isTestLoad(load)&&
+      ['assigned','picked_up'].includes(load.status)&&!driver.tripStates[load.id]?.completed)
+      active.set(load.id,{driver,load});
+  }
+  return partitionBrokerMemo(items).archive.flatMap(n=>{
+    const source=active.get(n.loadId);
+    if(!n.archived||!n.messageId||!source||source.driver.operatorId!==n.operatorId||
+       brokerMemoBucket({...n,archived:false})!=='action')return [];
+    return [{id:n.memoId,loadNumber:source.load.load_number,driverName:source.driver.name,
+      title:memoGuidance(n).title||CATEGORIES[n.category]||'Broker email',memo:n}];
+  });
 }

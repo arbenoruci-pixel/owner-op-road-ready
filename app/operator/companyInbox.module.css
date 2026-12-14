@@ -144,6 +144,24 @@
 .inbox .issue .lines > small {color:var(--mail-muted)}
 .inbox .issue>svg {align-self:center}
 .inbox .issue:focus-visible {outline-offset:-3px}
+.inbox .issueButtons {display:flex;align-items:flex-start;justify-content:flex-end;gap:5px;flex-wrap:wrap;padding:0 11px 8px;min-width:0}
+.inbox .issueButtons button,.inbox .resolved button,.inbox .brokerNotes summary,.inbox .resolved summary {min-height:44px;font-size:.81rem;font-weight:660;color:var(--mail-blue);padding:11px 9px;line-height:1.42}
+.inbox .issueButtons button,.inbox .resolved button {border-radius:11px;background:var(--mail-bg);border:1px solid var(--mail-line)}
+.inbox .issueButtons .resolveAction {color:var(--mail-green);background:var(--mail-green-bg);border-color:var(--mail-green-edge)}
+.inbox .issueButtons button:disabled,.inbox .resolved button:disabled {opacity:.55}
+.inbox .brokerNotes {margin-right:auto;min-width:0;max-width:100%}
+.inbox .brokerNotes[open] {flex-basis:100%}
+.inbox .brokerNotes summary,.inbox .resolved summary {cursor:pointer}
+.inbox .brokerNotes summary {padding-inline:4px}
+.inbox .resolved {border-top:1px solid var(--mail-line);padding-inline:11px}
+.inbox .resolved>summary {color:var(--mail-muted);padding-inline:1px}
+.inbox .historyItem {display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding-block:10px;border-top:1px solid var(--mail-line)}
+.inbox .historyItem>span {min-width:0;flex:1;overflow-wrap:anywhere;font-size:.86rem}
+.inbox .historyItem small,.inbox .noteList span {display:block;font-size:.77rem;color:var(--mail-muted);line-height:1.5}
+.inbox .historyItem summary {padding-inline:0}
+.inbox .noteList>div {border-top:1px solid var(--mail-line);padding:10px 2px}
+.inbox .noteList p,.inbox .historyItem p {font-size:.85rem;color:var(--mail-text);overflow-wrap:anywhere;margin:4px 0 8px;line-height:1.46}
+.inbox .noteList>button {margin-bottom:8px}
 @media(max-width:369px){
   .inbox .roster .filters button {padding-inline:7px;font-size:.735rem}
   .inbox .roster .sectionHead h3 {font-size:.94rem}
