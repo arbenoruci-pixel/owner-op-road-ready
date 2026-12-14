@@ -1,6 +1,7 @@
 // Local mobile regression. visit() blocks off-site traffic and service workers.
-// Only the payment RPC may write, and its entire response is simulated here.
+// Payment and review writes are separate and both are simulated in memory.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {visit} from './browser-arrival-email.mjs';
 
 const {chromium,webkit}=await import(process.env.PLAYWRIGHT_MODULE||'playwright');
@@ -13,6 +14,9 @@ const load={id:id(31),operator_id:driver.id,load_number:'AC-32',broker_name:'Exa
   gross_cents:321001,share_bps:9200,all_stops_done:true,date_source:'pod',pod_complete:true};
 const doc={id:id(74),operator_id:driver.id,slot_key:'settlement.2026-11-23.freight-office',is_current:true,is_ready:true,
   title:'Draft | Nov 23, 2026 – Nov 29, 2026 | $2,445.18 net',file_name:'Draft.pdf',revision:1};
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=','base64');
+const fuelDoc={id:id(51),operator_id:driver.id,title:'Diesel receipt 01',file_name:'fuel.png',mime_type:'image/png',
+  byte_size:png.length,sha256:createHash('sha256').update(png).digest('hex'),chunk_count:1,is_ready:true,is_current:true};
 const reads=new Set(['rr_lease_open_driver_workspace','rr_company_office_operators','rr_company_my_offices',
   'rr_company_pending_admin_invites','rr_lease_pod_invoice_drafts','rr_company_billing_status','rr_driver_notices',
   'rr_lease_step3_pod_status','rr_driver_open_terminal_loads','rr_lease_pod_correction_loads','rr_driver_detention_stops',
@@ -26,7 +30,7 @@ function snapshot(week,status){
     week_start:week,settlement_id:id(41),revision:1,source_hash:hash,saved_hash:hash,
     schedules:[{kind:'insurance',weekly_cents:27500,paid_by:'carrier'},{kind:'eld',weekly_cents:1250,paid_by:'carrier'}],
     extras:[],loads:[{...load,delivery_date:day,completed_at:day+'T18:00:00Z'}],
-    receipts:[{id:id(51),issued_on:day,is_ready:true,is_current:true,sha256:'b'.repeat(64)}],
+    receipts:[{...fuelDoc,issued_on:day}],
     ledger:[{id:id(61),settlement_id:id(41),entry_type:'FUEL',status:status==='draft'?'DRAFT':'POSTED',paid_by:'carrier',
       amount_cents:-22053,driver_effect_cents:-22053,source_wallet_document_id:id(51),source_reference:'mudflap:fixture-01',
       purchased_on:day,description:'Diesel receipt 01'}]};
@@ -34,6 +38,7 @@ function snapshot(week,status){
 
 async function run(browser,width,mode){
   const isDriver=mode==='driver',legacy=mode==='legacy',issued=mode==='issued'||legacy;
+  const skipReview=mode==='skip-review';
   const week=issued?thisWeek:lastWeek;
   // Draft total includes fuel, insurance and ELD. On issued weeks only the locked ledger is authoritative.
   const net=issued?215000:244518,amount=issued?'$2,150.00':'$2,445.18';
@@ -41,13 +46,45 @@ async function run(browser,width,mode){
   const receipt={operator_id:driver.id,week_start:week,status:'paid',payment_amount_cents:net,
     paid_at:'2026-12-02T03:50:00Z'}; // Dec 1 in Chicago
   let status=legacy?'paid':issued?'issued':'draft',paid=legacy?receipt:null;
-  const writes=[],unexpected=[],documents=[];
+  const writes=[],unexpected=[],documents=[],reviewWrites=[],reviewed=new Map();
+  const reviewIds={fuel:fuelDoc.id,ratecon:id(110),pod:id(111)};
+  let reviewReads=0,failReview=false,downloads=0;
   const fixture=await visit(browser,{width,height:width===320?650:844},{profile:isDriver?'driver':'carrier',emptyLoads:true,
     beforeNavigate:({page})=>page.clock.setFixedTime(new Date('2026-12-02T03:50:00Z')),
     intercept:async({req,url,route})=>{
       const name=url.pathname.split('/').at(-1),q=url.searchParams;
       const reply=async(json,code=200)=>{await route.fulfill({json,status:code});return true;};
       if(req.method()==='OPTIONS')return false;
+      if(url.pathname==='/rest/v1/rpc/rr_company_freight_document_reviews'){
+        assert.ok(!isDriver);
+        assert.equal(req.method(),'POST');
+        assert.match(req.headers().authorization||'',/^Bearer /);
+        const args=req.postDataJSON(),scope={p_operator_id:driver.id,p_week:week};
+        if(!Object.hasOwn(args,'p_kind')){
+          assert.deepEqual(args,scope);
+          reviewReads++;
+          if(mode==='issued'&&reviewReads===1)return reply({code:'42501',message:'Unavailable'},403);
+        }else{
+          const kind=args.p_kind;
+          assert.ok(Object.hasOwn(reviewIds,kind));
+          assert.equal(typeof args.p_reviewed,'boolean');
+          assert.deepEqual(args,{...scope,p_kind:kind,p_document_id:reviewIds[kind],p_reviewed:args.p_reviewed});
+          reviewWrites.push([kind,args.p_reviewed]);
+          if(failReview){
+            failReview=false;
+            return reply({code:'40001',message:'Review could not be saved.'},409);
+          }
+          if(args.p_reviewed)reviewed.set(kind,{kind,document_id:reviewIds[kind]});
+          else reviewed.delete(kind);
+        }
+        return reply([...reviewed.values()]);
+      }
+      if(url.pathname==='/rest/v1/rpc/rr_lease_wallet_download_chunk'){
+        assert.equal(req.method(),'POST');
+        assert.deepEqual(req.postDataJSON(),{p_document_id:fuelDoc.id,p_index:0});
+        downloads++;
+        return reply(png.toString('base64'));
+      }
       if(url.pathname==='/rest/v1/rpc/rr_company_record_freight_payment'){
         assert.ok(!isDriver);
         assert.equal(req.method(),'POST');
@@ -55,7 +92,7 @@ async function run(browser,width,mode){
         const args=req.postDataJSON();
         writes.push(args);
         assert.deepEqual(args,expected);
-        if(!issued&&writes.length===1)return reply({code:'40001',message:'Stale source'},409);
+        if(!issued&&!skipReview&&writes.length===1)return reply({code:'40001',message:'Stale source'},409);
         assert.equal(paid,null,'Only one transition may commit');
         if(issued)status='paid';
         paid=receipt;
@@ -90,6 +127,11 @@ async function run(browser,width,mode){
         documents.push(q.get('load_id'));
         return reply(['ratecon','pod'].map((kind,i)=>({id:id(110+i),load_id:load.id,kind,file_name:kind+'.pdf',
           is_ready:true,is_current:true,rr_lease_loads:{operator_id:driver.id}})));
+      }
+      if(name==='rr_lease_wallet_documents'&&q.get('id')==='eq.'+fuelDoc.id){
+        assert.equal(q.get('operator_id'),'eq.'+driver.id);
+        assert.equal(q.get('is_ready'),'eq.true');
+        return reply(fuelDoc);
       }
       if(name==='rr_lease_wallet_documents')return reply(!issued&&q.get('category')==='eq.other'?[doc]:[]);
       if(name==='rr_lease_freight_payments'){
@@ -139,12 +181,70 @@ async function run(browser,width,mode){
   }
   async function checkDocuments(){
     const summary=panel.getByText('View documents',{exact:true});
+    const sections=panel.locator('details').filter({has:page.getByText('View documents',{exact:true})});
+    const labels={fuel:/^Reviewed · .*Diesel receipt 01/,ratecon:/^Reviewed · .*ratecon\.pdf/,pod:/^Reviewed · .*pod\.pdf/};
+    const box=(kind,checked)=>sections.getByRole('checkbox',{name:labels[kind],checked});
+    const count=n=>sections.getByText(new RegExp(n+' of 1 receipts? reviewed')).waitFor();
+    async function toggle(kind,value){
+      await box(kind,!value).tap();
+      await box(kind,value).waitFor();
+      assert.deepEqual(reviewWrites.at(-1),[kind,value]);
+      assert.deepEqual(writes,[],'Reviewing documents must never record payment');
+    }
     await summary.waitFor();
     assert.deepEqual(documents,[],'Fetch load documents only when opened');
+    assert.equal(reviewReads,0,'Read reviews only when opened');
     await summary.tap();
     for(const name of ['Open POD','Open rate confirmation','Open fuel receipt'])await button(name).waitFor();
     assert.ok(documents.length>0);
+    if(mode==='issued'){
+      await sections.getByRole('alert').waitFor();
+      assert.ok(await box('fuel',false).isDisabled());
+      await button('Retry').tap();
+    }
+    await count(0);
+    for(const kind of Object.keys(labels))await box(kind,false).waitFor();
+    assert.equal(await sections.getByText('Mark reviewed',{exact:true}).count(),3);
+    assert.ok(reviewReads>0);
+    assert.equal(downloads,0);
     await fits();
+    if(mode==='draft'){
+      await button('Open fuel receipt').tap();
+      const image=sections.getByRole('img',{name:fuelDoc.file_name});
+      await image.waitFor();
+      await image.evaluate(img=>img.decode());
+      await button('Close').tap();
+      await image.waitFor({state:'hidden'});
+      assert.equal(downloads,1);
+      assert.deepEqual(reviewWrites,[],'Opening a file alone does not review it');
+      await toggle('fuel',true);
+      await count(1);
+      await sections.getByText('✓ Reviewed',{exact:true}).waitFor();
+      const before=reviewReads;
+      await summary.tap();
+      await sections.getByText('Open fuel receipt',{exact:true}).waitFor({state:'detached'});
+      await summary.tap();
+      await box('fuel',true).waitFor();
+      await count(1);
+      assert.ok(reviewReads>before,'The server remembers the review when reopened');
+      await toggle('ratecon',true);
+      await box('pod',false).waitFor();
+      await toggle('pod',true);
+      await toggle('fuel',false);
+      await count(0);
+      assert.equal(await sections.getByText('✓ Reviewed',{exact:true}).count(),2,'Only receipts contribute to the counter');
+      await toggle('pod',false);
+      await toggle('ratecon',false);
+      failReview=true;
+      await box('fuel',false).tap();
+      await sections.getByRole('alert').first().waitFor();
+      await box('fuel',false).waitFor();
+      await count(0);
+      assert.deepEqual(reviewWrites,[['fuel',true],['ratecon',true],['pod',true],['fuel',false],
+        ['pod',false],['ratecon',false],['fuel',true]]);
+      assert.equal(reviewed.size,0);
+      assert.deepEqual(writes,[]);
+    }
     await summary.tap();
   }
   async function verifyPaid(){
@@ -184,12 +284,12 @@ async function run(browser,width,mode){
           assert.equal(await mark.count(),0,'Held week cannot be marked paid');
           await button('Last week').tap();
         }
-        await checkDocuments();
+        if(!skipReview)await checkDocuments();
         await prepare();
         await dialog.getByRole('button',{name:'Cancel'}).tap();
         await dialog.waitFor({state:'hidden'});
         assert.deepEqual(writes,[]);
-        if(!issued){
+        if(!issued&&!skipReview){
           await prepare();
           await confirm.tap();
           await panel.getByRole('alert').filter({hasText:/This week changed/}).waitFor();
@@ -207,7 +307,11 @@ async function run(browser,width,mode){
           assert.equal(await page.getByRole('dialog').count(),0,'Old draft does not open automatically');
           await page.getByText('Original statement before payment',{exact:true}).waitFor();
         }
-        assert.deepEqual(writes,issued?[expected]:[expected,expected]);
+        assert.deepEqual(writes,issued||skipReview?[expected]:[expected,expected]);
+        if(skipReview){
+          assert.deepEqual({reviewReads,downloads,documents,reviewWrites},
+            {reviewReads:0,downloads:0,documents:[],reviewWrites:[]},'Paid works without opening or checking any document');
+        }
       }
     }
     assert.deepEqual(unexpected,[],'No email, transfer or unrelated write');
@@ -221,6 +325,7 @@ async function run(browser,width,mode){
 const browser=process.env.TEST_BROWSER==='webkit'?await webkit.launch():await chromium.launch({executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
 try{
   await run(browser,320,'draft');
+  await run(browser,375,'skip-review');
   await run(browser,390,'issued');
   await run(browser,375,'legacy');
   await run(browser,375,'driver');

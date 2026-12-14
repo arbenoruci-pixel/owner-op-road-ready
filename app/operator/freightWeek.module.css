@@ -59,6 +59,16 @@
 .week .caption {font-size:12px;text-align:center;line-height:1.5;}
 .history {padding:0 12px;margin-top:6px;}
 .history[open] {padding-bottom:12px;}
+.reviewSummary {display:grid;gap:3px;padding:12px 0;border-bottom:1px solid var(--line);}
+.reviewSummary b {font-size:14px;}
+.fileActions {display:flex;flex-wrap:wrap;gap:6px;margin:6px 0;align-items:center;}
+.fileActions>div {flex:1 1 128px;}
+.fileActions>div:has(a),.fileActions>[role="alert"] {flex-basis:100%;}
+.fileActions a {padding:10px 4px;color:var(--accent);}
+.week .fileActions button {padding:8px 5px;font-size:13px;}
+.week .reviewMark {flex:1 1 122px;color:var(--accent);background:var(--blue-bg);}
+.reviewMark[aria-checked="false"]::before {content:'';display:inline-block;width:13px;height:13px;box-sizing:border-box;border:1.5px solid currentColor;border-radius:3px;margin-right:6px;vertical-align:-2px;}
+.week .reviewMark[aria-checked="true"] {background:var(--green-bg);color:var(--green);border-color:currentColor;}
 @media(max-width:360px){
   .week .records summary,.week .row,.week .nav label strong {font-size:13px;}
   .week .nav label span {font-size:11px;}
