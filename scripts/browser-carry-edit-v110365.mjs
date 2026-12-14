@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { chromium, webkit } from 'playwright';
+import {createCertificationRecord as certifyCompletedDay} from '../source/src/modules/logbook/certificationV110.js';
 const origin=process.env.TEST_ORIGIN||'http://127.0.0.1:3000';
 const output='browser-test-results/carry-edit-v110365';fs.mkdirSync(output,{recursive:true});
 const schemas=Object.assign({},...[...fs.readFileSync('lib/local-db/dexie.js','utf8').matchAll(/\.stores\((\{[\s\S]*?\})\)/g)].map(m=>vm.runInNewContext('('+m[1]+')')));
@@ -15,6 +16,14 @@ const row=(id,status,startMin,endMin,extra={})=>({id,status,startMin,endMin,city
 async function stored(page){return page.evaluate(()=>new Promise((resolve,reject)=>{const r=indexedDB.open('owner-op-road-ready-offline-v1');r.onerror=()=>reject(r.error);r.onsuccess=()=>{const db=r.result,q=db.transaction('app_snapshots').objectStore('app_snapshots').get('owner-op-road-ready-state-v1');q.onsuccess=()=>{db.close();resolve(q.result?.state);};q.onerror=()=>reject(q.error);};}));}
 async function waitState(page,condition){for(let n=0;n<100;n++){const s=await stored(page);if(s&&condition(s))return s;await page.waitForTimeout(100);}throw Error('Override fixture persistence timeout');}
 async function openLog(page){await page.locator('.drive-mode-log-btn, .logbook-ui-v110 .log-graph-v110').first().waitFor({timeout:30000});if(await page.locator('.drive-mode-log-btn').isVisible())await page.locator('.drive-mode-log-btn').click();await page.locator('.logbook-ui-v110 .log-graph-v110').waitFor();}
+async function expectPartialHistoricalCorrection(page){
+ const rows=page.locator('.events.clean-events .clean-event-row');
+ assert.deepEqual(await rows.locator('.event-badge').allTextContents(),['OFF','SB']);
+ assert.deepEqual(await rows.locator('.event-title-line span').allTextContents(),['12:00:00 AM – 4:00:00 AM · 4h','4:00:00 AM – 10:00:00 AM · 6h']);
+ assert.equal(await rows.first().getByRole('button',{name:'Edit continued status',exact:true}).count(),1,'the midnight prefix remains a display-only continuation');
+ assert.match(await page.locator('.logcheck-summary').innerText(),/Unrecorded time: 10:00–24:00 · 840 min/);
+ assert.equal(await page.getByRole('button',{name:'Review missing time 10:00 AM – 12:00 AM',exact:true}).count(),1,'the unsaved tail remains an explicit gap');
+}
 async function setup(page,context,state,clock='2026-09-10T12:15:00Z'){
  await installLocalAccountSettings(context,user);
  await context.route('**/*',async route=>{const url=new URL(route.request().url());if(url.origin===origin){if(url.pathname.startsWith('/api/'))return route.fulfill({json:{},status:200});assert.equal(route.request().method(),'GET','browser override test cannot send app writes');return route.continue();}if(await fulfillLocalAccountSettings(route,origin,user))return;const headers=await fixtureCorsHeaders(route.request(),origin);if(route.request().method()==='OPTIONS')return route.fulfill({body:'',headers});if(url.pathname.endsWith('/rpc/owner_op_access_v1'))return route.fulfill({json:{approved:true},headers});if(url.pathname.endsWith('/rpc/owner_op_migration_status_v1'))return route.fulfill({body:'null',contentType:'application/json',headers});if(url.pathname==='/auth/v1/user')return route.fulfill({json:user,headers});return route.fulfill({status:403,json:{error:'Synthetic override test: external access blocked'},headers});});
@@ -82,10 +91,18 @@ for(const[name,type]of[['chromium',chromium],['webkit',webkit]]){
    for(const key of ['signatureByDay','routeLegsByDay','loadGuidesById','currentStatus'])assert.deepEqual(saved[key],before[key],'correction preserves '+key);
    const history=saved.logbookEditHistoryByDay[activeDay];assert.equal(history.length,(before.logbookEditHistoryByDay[activeDay]||[]).length+1);
    assert.deepEqual(history.at(-1).beforeEvents,before.eventsByDay[activeDay]||[]);
-   if(scenario==='full-day')assert.deepEqual(saved.eventsByDay[activeDay].map(e=>[e.status,e.startMin,e.endMin]),[['OFF',0,240],['SB',240,600],['OFF',600,1440]]);
+   if(scenario==='full-day'){
+    // The current historical-insert contract confirms only the selected interval.
+    // Derived midnight coverage stays visible; the remaining tail needs review.
+    assert.deepEqual(saved.eventsByDay[activeDay].map(e=>[e.status,e.startMin,e.endMin]),[['SB',240,600]]);
+    assert.deepEqual(history.at(-1).afterEvents,saved.eventsByDay[activeDay]);
+    assert.throws(()=>certifyCompletedDay(saved,activeDay,{now:Date.parse('2026-09-17T06:00:00Z')}),/unrecorded|coverage|gap|incomplete/i,'the unsaved tail cannot be certified');
+    await expectPartialHistoricalCorrection(page);
+   }
    else assert.deepEqual(saved.eventsByDay[activeDay].filter(e=>e.id!==correction.id),before.eventsByDay[activeDay],'recorded neighboring events remain intact');
    await page.reload();await openLog(page);
    const reopened=await stored(page);assert.deepEqual(reopened.eventsByDay,saved.eventsByDay);assert.deepEqual(reopened.logbookEditHistoryByDay,saved.logbookEditHistoryByDay);
+   if(scenario==='full-day')await expectPartialHistoricalCorrection(page);
    const savedRow=page.locator(`[data-log-event-id="${correction.id}"]`);await savedRow.waitFor();
    assert.equal(await savedRow.locator('.event-badge').innerText(),'SB');
    await savedRow.tap({position:{x:95,y:30}});await savedRow.getByRole('button',{name:'Edit selected event',exact:true}).tap();await page.locator('.editor-ui-v110').waitFor();

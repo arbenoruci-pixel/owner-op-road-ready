@@ -19,10 +19,19 @@ export function firstlineMetadata(m){
    !companyMail.has(address(m.toRecipients[0]))||!Number.isFinite(Date.parse(m.receivedDateTime)))return null;
  return {messageId:m.id,invoiceNumber:s.invoiceNumber,subject:m.subject,receivedAt:m.receivedDateTime};
 }
-// Match the complete learned acknowledgment, including only its verified
-// optional marketing footer. Unknown, quoted or contradictory suffixes stay
-// in review even when the opening sentence looks familiar.
-const receiptBody=/^\s*Your invoices have been received\.\s*Thank you!\s*(?:Please consider using our FirstLine Mobile App\.\s*)?$/i;
+// Match complete observed receipt wording in plain text. Normalize only spacing and
+// the observed en dash; never strip links, markup, signatures or extra clauses.
+// Unknown, quoted or contradictory content stays in review.
+const normalizeReceipt=text=>text.replace(/\u2013/g,'-').replace(/\s+/g,' ').trim().toLowerCase();
+const acknowledgment='Your invoices have been received. Thank you!';
+const fullFooter='Please consider using our FirstLine Mobile App or desktop login at www.firstlinefundinggroup.com for fast and easy invoice submission and credit checks. '+
+ 'For questions, please contact your personal Account Manager. '+
+ 'Our office hours are Monday - Friday 8:00 a.m. - 4:30 p.m. Central time. '+
+ 'FirstLine Funding Group A division of First Bank & Trust '+
+ '1108 S Washington Avenue | PO Box 328 | Madison, SD 57042 '+
+ '877.609.6717 (toll-free) | 605.427.4591 (local) www.firstlinefundinggroup.com';
+const receiptBodies=new Set([acknowledgment,acknowledgment+' Please consider using our FirstLine Mobile App.',
+ acknowledgment+' '+fullFooter].map(normalizeReceipt));
 const safeLink=x=>{try{const u=new URL(x);return u.protocol==='https:'&&!u.username&&!u.password&&['outlook.live.com','outlook.office.com','outlook.office365.com'].includes(u.hostname)?u.href:null;}catch{return null;}};
 export function firstlineEvidence(m,expected){
  const metadata=firstlineMetadata(m);
@@ -30,7 +39,7 @@ export function firstlineEvidence(m,expected){
    metadata.subject!==expected.subject||Date.parse(metadata.receivedAt)!==Date.parse(expected.receivedAt)||
    !internetId(m.internetMessageId)||m.uniqueBody?.contentType?.toLowerCase()!=='text'||
    typeof m.uniqueBody.content!=='string'||m.uniqueBody.content.length>24000||
-   !receiptBody.test(m.uniqueBody.content))return null;
+   !receiptBodies.has(normalizeReceipt(m.uniqueBody.content)))return null;
  const headers=Array.isArray(m.internetMessageHeaders)?m.internetMessageHeaders:[];
  const values=name=>headers.filter(h=>String(h?.name||'').toLowerCase()===name&&typeof h.value==='string'&&h.value.length<=12000).map(h=>h.value.trim());
  const parents=values('in-reply-to'),auth=values('authentication-results');
