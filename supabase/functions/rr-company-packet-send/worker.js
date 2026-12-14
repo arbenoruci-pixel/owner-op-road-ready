@@ -109,10 +109,17 @@ export async function handlePacketSend(req,deps){
     // Retired rehearsal clients must never fall through to real factoring.
     if(Object.hasOwn(v||{},'testOnly'))return result('invalid',400);
     if(v?.mode==='resend_saved')return await handleSavedInvoiceResend(v,{owner,call:(name,body)=>rpc(name,body,deps),request:deps.request,result});
-    if(!validManifest(v)||!await validatePdf(v))return result('invalid',400);
   }catch{return result('invalid',400);}
+  return submitPreparedCompanyInvoice(v,deps);
+}
 
-  const call=(name,body)=>rpc(name,body,deps);
+// Shared deterministic submission path. Automatic callers supply a database
+// gate that atomically rechecks the owner's current approval before the existing
+// packet claim. The same archive, sender and uncertain-outcome locks apply.
+export async function submitPreparedCompanyInvoice(v,deps,{claim}={}){
+  try{if(!validManifest(v)||!await validatePdf(v))return result('invalid',400);}
+  catch{return result('invalid',400);}
+  const call=deps.call||((name,body)=>rpc(name,body,deps));
   // Only service_role may read encrypted Resend credentials. A disabled or
   // unapproved sender never falls back to consumer Hotmail Graph sendMail.
   let transport;
@@ -123,8 +130,9 @@ export async function handlePacketSend(req,deps){
   const {loadId,pdf,approved,...packet}=v;
   let job;
   try{
-    job=await call('rr_company_packet_claim',{p_actor:owner,p_load_id:loadId,p_packet:packet});
+    job=claim?await claim(packet):await call('rr_company_packet_claim',{p_actor:owner,p_load_id:loadId,p_packet:packet});
   }catch{return result('review');}
+  if(claim&&['ready','held','disabled'].includes(job?.status))return result(job.status);
   // A prior acceptance is not evidence that *this* revision has been sent.
   if(job?.status==='accepted')return result('invoiced');
   if(job?.status!=='claimed')return result(['review','sending','stale','denied','retry','invoiced'].includes(job?.status)?job.status:'review');

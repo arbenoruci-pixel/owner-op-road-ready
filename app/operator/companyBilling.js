@@ -12,7 +12,7 @@ export function billingLabel(row){
   if(row?.status!=='invoiced')return '';
   const delivery=deliveryState(row);
   if(delivery==='received')return 'Received by FirstLine';
-  if(delivery==='failed')return 'Delivery failed';
+  if(delivery==='failed')return 'Invoice email failed';
   return delivery==='pending'?'Waiting for FirstLine':'Invoiced';
 }
 export async function readCompanyBilling(client,loads){

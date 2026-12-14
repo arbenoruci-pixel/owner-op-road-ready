@@ -209,7 +209,7 @@ function SavedInvoicePanel({client,load,doc,billing,ratecon,onView,onRefresh,bus
     finally{lock.current=false;if(live.current)setWorking('');}
   }
   const disabled=busy||Boolean(working);
-  const statusLabel=domainPath?(domain.state==='submitted'?'Domain resend submitted · awaiting receipt':domain.state==='sending'||domain.state==='review'?'Domain resend · review existing submission':delivery==='failed'?'Delivery failed · verified domain resend':null):updatedRate?'Updated RateCon · ready for resend':draftReady?'Draft · ready to resend':delivery==='failed'?'Delivery failed · prepare draft':null;
+  const statusLabel=domainPath?(domain.state==='submitted'?'Domain resend submitted · awaiting receipt':domain.state==='sending'||domain.state==='review'?'Domain resend · review existing submission':delivery==='failed'?'Invoice email failed · verified domain resend':null):updatedRate?'Updated RateCon · ready for resend':draftReady?'Draft · ready to resend':delivery==='failed'?'Invoice email failed · prepare draft':null;
   return <div className={css.savedInvoice} aria-label={'Saved invoice '+doc.file_name} data-operator-update-pending={open||working?'true':undefined}>
     <div className={css.actions}>
       <button type="button" disabled={disabled} onClick={onView}>{single?'View existing invoice':'View '+doc.file_name}</button>

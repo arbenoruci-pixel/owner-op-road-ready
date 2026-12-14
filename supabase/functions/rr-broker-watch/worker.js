@@ -9,6 +9,7 @@ import {dispatchDriverRequirements} from '../_shared/broker-driver-auto.js';
 import {dispatchProactiveOperations} from '../_shared/proactive-operations.js';
 import {runIntakeLearning} from '../_shared/intake-learning.js';
 import {dispatchOpsOffice} from '../_shared/operations-office-alert.js';
+import {runAutomaticInvoices} from '../_shared/automatic-invoice.js';
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const cors={'Access-Control-Allow-Origin':portal,'Access-Control-Allow-Methods':'POST, OPTIONS',
   'Access-Control-Allow-Headers':'authorization, apikey, content-type, x-client-info','Cache-Control':'no-store'};
@@ -70,6 +71,9 @@ export async function handleBrokerWatch(req,deps){
       // Reuse the verified mailbox lease after driver-critical work. The factor
       // cursor is separate; errors never discard current broker evidence.
       await runIntakeLearning({call,lease,adapter,intake});
+      // Future-only owner consent and exact reviewed billing evidence are
+      // rechecked by the queue. Unknown submissions are never repeated.
+      try{await runAutomaticInvoices({call,lease,request:deps.request});}catch{/* Invoice holds remain visible without blocking broker evidence. */}
       if(await call('rr_broker_watch_finish',{p_lease:lease,p_matches:matches,p_error:null})!==true)throw Error('finish_unverified');
       return new Response(null,{status:204});
     }

@@ -36,7 +36,9 @@ const allowed=new Set(['rr_company_my_offices','rr_company_office_operators','rr
   'rr_lease_open_driver_workspace','rr_lease_pod_invoice_drafts','rr_lease_driver_route','rr_company_invoice_request_status',
   'rr_company_billing_status','rr_driver_notices','rr_lease_step3_pod_status','rr_driver_open_terminal_loads',
   'rr_driver_stop_mail_receipts','rr_lease_pod_correction_loads','rr_driver_detention_stops','rr_lease_download_chunk','rr_company_scan_read',
-  'rr_pickup_attachments','rr_pickup_mail_status','rr_company_packet_status','rr_company_invoice_resend_ready']);
+  'rr_pickup_attachments','rr_pickup_mail_status','rr_company_packet_status','rr_company_invoice_resend_ready',
+  'rr_company_broker_watch_status','rr_company_health_status','rr_company_ai_control_status','rr_company_broker_mail_routes',
+  'rr_company_resend_invoice_ready','rr_company_saved_domain_resend_state']);
 
 async function scenario(browser,{name,state='pending',saved=true,width=390,noDraft=false,provider='ready',mode='draft',stale=null,owner=true,persisted=false,refreshSent=false}){
   let currentOwner=owner,readinessPresent=persisted;
@@ -78,6 +80,15 @@ async function scenario(browser,{name,state='pending',saved=true,width=390,noDra
     if(!['GET','HEAD'].includes(req.method())&&!allowed.has(name)){
       unexpected.push(req.method()+' '+url.pathname);return route.abort();
     }
+    if(name==='rr_company_broker_watch_status'||name==='rr_company_ai_control_status')return reply({owner:false,enabled:false});
+    if(name==='rr_company_health_status')return reply({issues:[],openCount:0,verifiedRecoveries:0,lastScan:null});
+    if(name==='rr_company_broker_mail_routes')return reply({watchEnabled:false,brokerEmail:null,settings:{},stale:false});
+    // These cases verify the Hotmail/native-share fallback with domain sending disabled.
+    if(name==='rr_company_resend_invoice_ready')return reply(false);
+    if(name==='rr_company_saved_domain_resend_state'){
+      assert.deepEqual(req.postDataJSON(),{p_load_id:load.id});
+      return reply('none');
+    }
     if(name==='rr_company_billing_status')return reply([billing]);
     if(name==='rr_company_packet_status')return reply({status:'accepted',owner:currentOwner});
     if(name==='rr_company_invoice_resend_ready')return reply(readinessPresent?[{load_id:load.id,status:'ready',webLink,attachmentCount:1,
@@ -103,7 +114,7 @@ async function scenario(browser,{name,state='pending',saved=true,width=390,noDra
     return route.fallback();
   });
   const button=name=>page.getByRole('button',{name,exact:true});
-  const label=state==='paid'?'Paid':state==='received'?'Received by FirstLine':state==='failed'?'Delivery failed':'Waiting for FirstLine';
+  const label=state==='paid'?'Paid':state==='received'?'Received by FirstLine':state==='failed'?'Invoice email failed':'Waiting for FirstLine';
   try{
     await page.goto(origin+'/operator?company=1&invoiceLoad='+load.id,{waitUntil:'domcontentloaded'});
     await page.getByRole('region',{name:'Billing',exact:true}).getByText(label,{exact:true}).waitFor();
@@ -149,9 +160,13 @@ async function scenario(browser,{name,state='pending',saved=true,width=390,noDra
         assert.equal(await review.getByLabel('FirstLine email',{exact:true}).inputValue(),'ffg@firstlinefundinggroup.com');
         if(state==='received')await review.getByText('A FirstLine receipt was recorded earlier. Resending creates another copy of the same invoice.',{exact:true}).waitFor();
         if(stale){
+          const prepare=button(persisted?'Resend invoice':'Prepare resend in Hotmail');
+          await prepare.click({trial:true});
           if(stale==='paid')billing={...billing,status:'paid',firstlineDelivery:null,can_edit:false,canConfirmDelivery:false};
           if(stale==='owner')currentOwner=false;
-          await button(persisted?'Resend invoice':'Prepare resend in Hotmail').tap();
+          // Background verification may revoke access before the tap. An
+          // already-disabled control must stay disabled and create no draft.
+          await prepare.evaluate(el=>{if(!el.disabled)el.click();});
           await review.getByText('Invoice status or access changed. Refresh before resending.',{exact:true}).waitFor();
           assert.equal(await button('Share by email').isDisabled(),true);
           assert.equal(await review.getByRole('link',{name:'Open draft in Hotmail',exact:true}).count(),0);

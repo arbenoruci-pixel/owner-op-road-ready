@@ -1,5 +1,5 @@
 'use client';
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {ArrivalContactGroup} from './ArrivalContactField.jsx';
 import {usePortalClient} from './PortalSession.jsx';
 import {allRows,appointment,loadFields,loadOriginal,usd} from './portalData.js';
@@ -21,6 +21,7 @@ import DriverPay from './DriverPay.jsx';
 import CompanyFreightWeek from './CompanyFreightWeek.jsx';
 import {billingLabel,deliveryState,isBilled,readCompanyBilling} from './companyBilling.js';
 import {companyTripStatus,companyTripStops} from './companyTripStatus.js';
+import {companyLoadDate,readCompanyDriverLoads,sortCompanyLoads} from './companyLoadOrder.js';
 import css from './companyDirectory.module.css';
 import jump from './companyTarget.module.css';
 
@@ -38,17 +39,19 @@ function city(address,fallback){
   return match?match[1]+', '+match[2].toUpperCase():text||fallback;
 }
 const lane=load=>city(load.pickup_address,'Pickup pending')+' → '+city(load.delivery_address,'Delivery pending');
-function PickupTime({load}){
-  const {pickup_at:at,pickup_timezone:zone}=load,full=appointment(at,zone);
-  if(!full)return null;
+function LoadTime({load,trip}){
+  const date=companyLoadDate(load,trip);
+  if(!date)return null;
+  const {at,zone,dayOnly,label:kind}=date;
+  const full=dayOnly?new Date(at+'T00:00:00Z').toLocaleDateString('en-US',{timeZone:'UTC',month:'short',day:'numeric',year:'numeric'}):appointment(at,zone);
   let label;
   try{
     const date=new Date(at),now=new Date(),timeZone=zone||'UTC';
     const day=new Intl.DateTimeFormat('en-US',{timeZone,month:'short',day:'numeric',year:'numeric'});
-    label=day.format(date)===day.format(now)?date.toLocaleTimeString('en-US',{timeZone,hour:'numeric',minute:'2-digit'}):
+    label=!dayOnly&&day.format(date)===day.format(now)?date.toLocaleTimeString('en-US',{timeZone,hour:'numeric',minute:'2-digit'}):
       date.toLocaleDateString('en-US',{timeZone,month:'short',day:'numeric'});
   }catch{label=full.split(',')[0];}
-  return <time dateTime={at} title={'Pickup · '+full} aria-label={'Pickup '+full}>{label}</time>;
+  return <time dateTime={at} title={kind+' · '+full} aria-label={kind+' '+full}>{label}</time>;
 }
 function Status({status,label}){
   return <span className={jump.status} data-status={status}>{label||stateName(status)||'Status pending'}</span>;
@@ -299,7 +302,7 @@ function LoadInbox({loads,onOpen,refresh,summary}){
     return <button className={jump.mail} key={l.id} type="button" onClick={()=>onOpen(l.id)}>
       <span className={jump.indicator} aria-hidden="true" data-status={trip.key}>{trip.completed?'✓':''}</span>
       <span className={jump.mailBody}>
-        <span className={jump.line}><strong>Load #{l.load_number} · {l.broker_name}</strong><PickupTime load={l}/><span aria-hidden="true" className={jump.chevron}>›</span></span>
+        <span className={jump.line}><strong>Load #{l.load_number} · {l.broker_name}</strong><LoadTime load={l} trip={trip}/><span aria-hidden="true" className={jump.chevron}>›</span></span>
         <span className={jump.line}><span className={jump.route}>{lane(l)}</span>{l.gross_cents!=null&&<b>{amount(l.gross_cents)}</b>}</span>
         <span className={jump.labels}><Status status={trip.key} label={trip.label}/>
           {billed&&<Status status={delivery||label.toLowerCase()} label={label}/>}
@@ -313,21 +316,14 @@ function DriverLoads({operator,refresh,onOpen,inbox=false,summary,viewerId}){
   const [view,setView]=useState(null);
   const c=usePortalClient(),[page,setPage]=useState(0);
   const size=25;
-  const state=useRead(async()=>{
-    const {data,error,count}=await c.from('rr_lease_loads').select('id,broker_name,load_number,status,pickup_address,delivery_address,pickup_at'+(inbox?',pickup_timezone,gross_cents,load_type,billing_channel,pod_received_at,final_pod_id':''),{count:'exact'})
-      .eq('operator_id',operator.id).order('pickup_at',{ascending:false,nullsFirst:false}).order('id').range(page*size,(page+1)*size-1);
-    if(error)throw error;
-    if(!Array.isArray(data))throw Error('The load list is unavailable.');
-    // Content-Range can be absent. Keep the returned rows and allow a full
-    // page to be followed by another one even when the total is unknown.
-    const total=Number.isInteger(count)&&count>=page*size+data.length?count:null;
-    return {data,count:total??data.length,partial:total===null&&(page>0||data.length===size),
-      next:total===null?data.length===size:(page+1)*size<total};
-  },[c,operator.id,refresh,page]);
+  const state=useRead(()=>readCompanyDriverLoads(c,operator.id),[c,operator.id,refresh]);
+  const ordered=useMemo(()=>sortCompanyLoads(state.value||[],summary?.tripStates),[state.value,summary?.tripStates]);
+  const data=useMemo(()=>ordered.slice(page*size,(page+1)*size),[ordered,page]);
+  const count=ordered.length,next=(page+1)*size<count;
   const name=driverName(operator);
   const leased=operator.workspace_kind==='leased'&&Boolean(viewerId);
   // An Amazon driver may have weekly statements without any dispatched loads.
-  const showPay=leased&&(view==='settlements'||(view===null&&page===0&&state.value?.count===0));
+  const showPay=leased&&(view==='settlements'||(view===null&&page===0&&state.value&&count===0));
   return <>{inbox?<header className={jump.driver}>
     <div><h3>{name}</h3><small>{operator.company_name}</small></div>
     <span aria-hidden="true">{name.trim().split(/\s+/).slice(0,2).map(n=>Array.from(n)[0]).join('').toUpperCase()}</span>
@@ -339,8 +335,8 @@ function DriverLoads({operator,refresh,onOpen,inbox=false,summary,viewerId}){
   {showPay?<CompanyFreightWeek operator={operator} viewerId={viewerId}>
     <DriverPay key={operator.id} operator={operator} viewerId={viewerId} refresh={refresh} driverPreview company/>
   </CompanyFreightWeek>:
-  <ReadState state={state}>{({data,count,partial,next})=><>
-    <small className={inbox?jump.count:undefined}>{count} {count===1?'load':'loads'}{partial?' on this page':''}</small>
+  <ReadState state={state}>{()=> <>
+    <small className={inbox?jump.count:undefined}>{count} {count===1?'load':'loads'}</small>
     {inbox?<LoadInbox loads={data} refresh={refresh} onOpen={onOpen} summary={summary}/>:data.map(l=><button key={l.id} className={css.row} onClick={()=>onOpen(l.id)}><strong>#{l.load_number} · {l.broker_name}</strong>
       <span>{l.pickup_address||'Pickup pending'} → {l.delivery_address||'Delivery pending'}</span><small>{stateName(l.status)}</small></button>)}
     {!data.length&&<p>{page?'No more loads.':'No loads assigned.'}</p>}

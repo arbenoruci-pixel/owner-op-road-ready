@@ -28,7 +28,7 @@ test('untrusted, stale or ambiguous responses cannot authorize a billing edit',a
 test('Outlook acceptance is pending until evidence is recorded, independent of funding',async()=>{
   const row={...item,source:'outlook'};
   assert.equal(billingLabel(row),'Waiting for FirstLine');
-  for(const [firstlineDelivery,label] of [['pending','Waiting for FirstLine'],['failed','Delivery failed'],['received','Received by FirstLine']]){
+  for(const [firstlineDelivery,label] of [['pending','Waiting for FirstLine'],['failed','Invoice email failed'],['received','Received by FirstLine']]){
     assert.equal(billingLabel({...row,firstlineDelivery}),label);
     assert.equal(isBilled({...row,firstlineDelivery}),true);
     assert.equal(billingLabel({...row,firstlineDelivery,status:'paid'}),'Paid');

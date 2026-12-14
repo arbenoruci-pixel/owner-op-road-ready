@@ -30,7 +30,8 @@ const empty=load_id=>({load_id,status:'none',revision:0,invoice_number:null,invo
 const readOnly=new Set(['rr_company_my_offices','rr_company_office_operators','rr_company_pending_admin_invites','rr_lease_open_driver_workspace',
   'rr_lease_pod_invoice_drafts','rr_lease_driver_route','rr_company_invoice_request_status','rr_company_billing_status',
   'rr_driver_notices','rr_lease_step3_pod_status','rr_driver_open_terminal_loads','rr_driver_stop_mail_receipts',
-  'rr_lease_pod_correction_loads','rr_driver_detention_stops']);
+  'rr_lease_pod_correction_loads','rr_driver_detention_stops','rr_company_broker_watch_status','rr_company_health_status','rr_company_ai_control_status',
+  'rr_company_broker_mail_routes','rr_pickup_mail_status','rr_pickup_attachments']);
 
 async function scenario(browser,width){
   let billing=empty(completed),rejectOnce=false,hold=null,reads=0;
@@ -76,6 +77,11 @@ async function scenario(browser,width){
       unexpected.push(req.method()+' '+url.pathname);
       return route.abort();
     }
+    if(name==='rr_company_broker_watch_status'||name==='rr_company_ai_control_status')return reply({owner:false,enabled:false});
+    if(name==='rr_company_health_status')return reply({issues:[],openCount:0,verifiedRecoveries:0,lastScan:null});
+    if(name==='rr_company_broker_mail_routes')return reply({watchEnabled:false,brokerEmail:null,settings:{},stale:false});
+    if(name==='rr_pickup_mail_status')return reply({status:'none'});
+    if(name==='rr_pickup_attachments')return reply([]);
     if(name==='rr_company_billing_status'){
       const {p_load_ids:ids}=req.postDataJSON();
       assert.ok(ids.length&&ids.every(key=>[active,completed].includes(key)));
@@ -211,7 +217,7 @@ async function scenario(browser,width){
     await openBilling('Waiting for FirstLine');
     assert.equal(await chip('Waiting for FirstLine').getAttribute('data-status'),'pending');
     assert.equal(await evidence.count(),0,'Read-only accounts have no evidence controls');
-    assert.equal(await panel.getByRole('link',{name:'Open Hotmail'}).getAttribute('href'),'https://outlook.live.com/mail/0/inbox');
+    assert.equal(await panel.getByRole('link',{name:'Check office email replies',exact:true}).getAttribute('href'),'https://outlook.live.com/mail/0/inbox');
     assert.deepEqual(deliveryWrites,[]);
     billing={...billing,canConfirmDelivery:true};
     await openBilling('Waiting for FirstLine');
@@ -229,13 +235,14 @@ async function scenario(browser,width){
     assert.equal(await save.isDisabled(),true);
     await ref.fill('  '+ndr+'  ');await snapshot('pending');
     await save.evaluate(el=>{el.click();el.click();});
-    await chip('Delivery failed').waitFor();
-    assert.equal(await chip('Delivery failed').getAttribute('data-status'),'failed');
+    await chip('Invoice email failed').waitFor();
+    assert.equal(await chip('Invoice email failed').getAttribute('data-status'),'failed');
     assert.equal(deliveryWrites.length,width===320?2:1,'One failure record per double tap');
     assert.deepEqual(deliveryWrites.at(-1),{p_load_id:completed,p_revision:billing.revision,p_outcome:'failed',p_reference:ndr});
-    assert.match(await panel.innerText(),/forward it once/);
+    assert.equal(await panel.getByText('Invoice email failed. Open Resend invoice below and use the verified sender when available. Keep the existing invoice number and amount.',{exact:true}).count(),1);
+    assert.equal(await panel.getByText('Check for a later FirstLine receipt before sending another copy.',{exact:true}).count(),1);
     assert.equal(await panel.getByRole('link',{name:/FirstLine Mobile/}).getAttribute('href'),'https://www.bankeasy.com/firstlinefunding-group/about-us/mobile-app');
-    await back();await checkList('Delivery failed');await row.tap();
+    await back();await checkList('Invoice email failed');await row.tap();
     await evidence.tap();
     assert.equal(await result.locator('option[value="failed"]').count(),0,'Only a receipt can resolve an existing failure');
     await result.selectOption('received');await ref.fill(receipt);await save.tap();

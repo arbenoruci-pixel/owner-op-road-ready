@@ -30,7 +30,8 @@ test('one invoice queue per load: received, paid, failed, draft or unknown',()=>
  const known={...billing,status:'invoiced',invoice_number:'NEX-205',source:'outlook'};
  assert.equal(invoiceQueueState(model({...known,firstlineDelivery:'received'})).queue,'invoiced');
  assert.equal(invoiceQueueState(model({...known,firstlineDelivery:'pending'})).queue,'invoiced');
- assert.equal(invoiceQueueState(model({...known,firstlineDelivery:'failed'})).state,'failed');
+ assert.deepEqual(invoiceQueueState(model({...known,firstlineDelivery:'failed'})),
+   {queue:'action',state:'failed',label:'Invoice email failed · existing invoice',rank:0});
  assert.equal(invoiceQueueState(model({...known,status:'paid'})).queue,'paid');
  assert.equal(invoiceQueueState(model(billing)).state,'ready');
  assert.equal(invoiceQueueState(model(null)).state,'check');

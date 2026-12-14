@@ -59,7 +59,7 @@ export default function FirstLineDelivery({billing,state=deliveryState(billing),
     {showTitle&&<strong data-tone={deliveryTone(state)}>{title}</strong>}
     {state==='received'?<span>FirstLine confirmed receipt. Payment is tracked separately.</span>:<>
       {state==='failed'?<>
-        <span>Delivery failed. Open Resend invoice below and use the verified sender when available. Keep the existing invoice number and amount.</span>
+        <span>Invoice email failed. Open Resend invoice below and use the verified sender when available. Keep the existing invoice number and amount.</span>
         <span>Check for a later FirstLine receipt before sending another copy.</span>
         <a href={mobile} target="_blank" rel="noopener noreferrer">Open FirstLine Mobile instructions</a>
       </>:<>

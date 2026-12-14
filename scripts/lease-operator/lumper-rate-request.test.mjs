@@ -22,7 +22,7 @@ test('untrusted origin cannot trigger any broker email',async()=>{
 test('persist report before request, hold invoice pending approval, attach revised PDF',()=>{
  const d=readFileSync(new URL('../../app/operator/DeliveryLumper.jsx',import.meta.url),'utf8');
  const w=readFileSync(new URL('../../app/operator/InvoiceWizard.jsx',import.meta.url),'utf8');
- const p=readFileSync(new URL('../../app/operator/companyInvoicePacket.js',import.meta.url),'utf8');
+ const p=readFileSync(new URL('../../supabase/functions/_shared/invoice-packet-core.js',import.meta.url),'utf8');
  assert.ok(d.indexOf('const report=await saveDeliveryLumper')<d.indexOf('await sendRateRequest(report)'));
  assert.ok(w.includes('approvalDoc&&reportedRowsValid'));
  assert.ok(w.includes('freightCents+extra===rateApproval.total_cents'));

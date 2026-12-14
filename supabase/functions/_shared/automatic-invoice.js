@@ -1,0 +1,119 @@
+import {buildCompanyInvoicePacketCore} from './invoice-packet-core.js';
+import {submitPreparedCompanyInvoice} from '../rr-company-packet-send/worker.js';
+
+const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const hash=/^[a-f0-9]{64}$/;
+const packetLimit=2883584,sourceLimit=12*1024*1024;
+const digest=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
+const encoded=bytes=>{
+  const parts=[];
+  for(let i=0;i<bytes.length;i+=16384)parts.push(String.fromCharCode(...bytes.subarray(i,i+16384)));
+  return btoa(parts.join(''));
+};
+function decoded(text,size){
+  if(typeof text!=='string'||text.length!==4*Math.ceil(size/3)||!text.startsWith('JVBERi0'))throw Error('source_changed');
+  let raw;
+  try{raw=atob(text);}catch{throw Error('source_changed');}
+  if(raw.length!==size||btoa(raw)!==text||!raw.trimEnd().endsWith('%%EOF'))throw Error('source_changed');
+  const bytes=new Uint8Array(raw.length);
+  for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+  return bytes;
+}
+
+// Only exact, already reviewed PDFs enter this path. Signature placement,
+// receipt interpretation and image repair remain explicit office decisions.
+export async function buildAutomaticInvoice(job){
+  const input=job?.input;
+  if(job?.status!=='claimed'||!uuid.test(job.job_id||'')||!uuid.test(input?.load?.id||'')||
+    !input.charges||input.charges.freightCents!==input.load.gross_cents||
+    !['none','broker','carrier'].includes(input.charges.lumperDecision)||typeof input.charges.lumperIncluded!=='boolean'||
+    !Array.isArray(input.charges.receipts)||input.charges.revisedRateId||Object.hasOwn(input,'testOnly')||
+    input.draft?.packet_status!=null&&input.draft.packet_status!=='none'||
+    !Array.isArray(job.files)||job.files.length<2||job.files.length>20)throw Error('invalid_packet');
+  const files=new Map(),used=new Set(),sources=[];
+  let total=0;
+  for(const file of job.files){
+    if(!uuid.test(file?.id||'')||files.has(file.id)||!Number.isSafeInteger(file.revision)||file.revision<0||
+      typeof file.corrected!=='boolean'||file.corrected&&file.revision===0||!hash.test(file.sha256||'')||
+      !Number.isSafeInteger(file.size)||file.size<1||file.backend!=='inline')throw Error('source_changed');
+    if(file.mime!=='application/pdf')throw Error('unsupported_document');
+    total+=file.size;
+    if(total>sourceLimit)throw Error('packet_too_large');
+    files.set(file.id,file);
+  }
+  if(input.charges.lumperDecision==='none'&&input.charges.receipts.length||
+    input.charges.lumperDecision==='carrier'&&!input.charges.receipts.length)throw Error('invalid_packet');
+  for(const receipt of input.charges.receipts)if(!uuid.test(receipt?.docId||'')||
+    receipt.payer!==input.charges.lumperDecision)throw Error('invalid_packet');
+  let built;
+  try{
+    built=await buildCompanyInvoicePacketCore({...input,readFile:async doc=>{
+      const current=files.get(doc.id);
+      if(!current||used.has(doc.id)||(!current.corrected&&
+        (current.sha256!==doc.sha256||current.size!==doc.byte_size||current.mime!==doc.mime_type)))throw Error('source_changed');
+      const bytes=decoded(current.bytes,current.size);
+      if(await digest(bytes)!==current.sha256)throw Error('source_changed');
+      used.add(doc.id);
+      sources.push({id:doc.id,sha256:doc.sha256,revision:current.revision});
+      return {file:new File([bytes],'Reviewed-'+doc.id+'.pdf',{type:current.mime}),
+        corrected:current.corrected,revision:current.revision};
+    }});
+  }catch(error){
+    if(['source_changed','unsupported_document','packet_too_large'].includes(error?.message))throw error;
+    throw Error('invalid_packet');
+  }
+  if(used.size!==files.size)throw Error('source_changed');
+  if(built.file.size>packetLimit)throw Error('packet_too_large');
+  const bytes=new Uint8Array(await built.file.arrayBuffer());
+  return {loadId:input.load.id,approved:true,number:built.number,date:input.date,
+    revision:input.billing.revision,grossCents:input.load.gross_cents,
+    freightCents:input.charges.freightCents,totalCents:built.totalCents,
+    receipts:input.charges.receipts.map(row=>({...row,reference:row.reference||null})),
+    sources,sha256:await digest(bytes),pdf:encoded(bytes)};
+}
+
+const knownReasons=new Set(['document_unavailable','source_changed','unsupported_document','packet_too_large',
+  'invalid_packet','stale','sender_unavailable','submission_uncertain']);
+
+// The SQL queue owns eligibility, future-only opt-in, immutable approval and
+// concurrency. Two deterministic packets per existing mailbox wake; no model.
+export async function runAutomaticInvoices({call,lease,request}){
+  if(!uuid.test(lease||''))return;
+  const seen=new Set();
+  for(let n=0;n<2;n++){
+    let job;
+    try{job=await call('rr_company_auto_invoice_next',{p_lease:lease});}catch{return;}
+    if(!job||!uuid.test(job.job_id||'')||seen.has(job.job_id))return;
+    seen.add(job.job_id);
+    if(job.status==='held')continue;
+    if(job.status!=='claimed')return;
+    const finish=async(status,reason=null)=>{
+      try{return await call('rr_company_auto_invoice_finish',{p_lease:lease,p_job_id:job.job_id,p_status:status,p_reason:reason});}
+      catch{return false;}
+    };
+    let invoice;
+    try{invoice=await buildAutomaticInvoice(job);}
+    catch(error){await finish('held',knownReasons.has(error?.message)?error.message:'invalid_packet');continue;}
+    const {loadId,approved,pdf,...packet}=invoice;
+    let saved;
+    try{saved=await call('rr_company_auto_invoice_ready',{p_lease:lease,p_job_id:job.job_id,p_packet:packet,p_pdf:pdf});}
+    catch{await finish('held','document_unavailable');continue;}
+    if(saved!=='ready'){await finish('held','stale');continue;}
+    // This is the same validated archive-before-send path as an owner tap.
+    // Its custom claim cannot bypass the SQL automation approval recheck.
+    let outcome,claimed=false;
+    try{
+      const response=await submitPreparedCompanyInvoice(invoice,{call,request},{claim:async p_packet=>{
+        const result=await call('rr_company_auto_invoice_send_claim',{p_lease:lease,p_job_id:job.job_id,p_packet});
+        claimed=result?.status==='claimed';
+        return result;
+      }});
+      outcome=await response.json();
+    }catch{await finish('review','submission_uncertain');continue;}
+    if(outcome.status==='accepted')await finish('submitted');
+    else if(['ready','held','disabled'].includes(outcome.status))await finish('ready');
+    else if(outcome.status==='retry')await finish(claimed?'review':'held',claimed?'document_unavailable':'sender_unavailable');
+    else if(['invalid','stale','denied'].includes(outcome.status))await finish('held','stale');
+    else await finish('review','submission_uncertain');
+  }
+}

@@ -25,7 +25,9 @@ const archive=(claimId,actor=owner,bytes=original)=>value('public.rr_company_pac
 try{
   await exec(`
     create role anon; create role authenticated; create role service_role;
-    create schema auth; create schema rr_lease_private;
+    create schema auth; create schema rr_lease_private; create schema vault;
+    create table vault.secrets(name text);
+    create table vault.decrypted_secrets(name text,decrypted_secret text);
     create function auth.uid() returns uuid language sql stable as $$select nullif(current_setting('app.uid',true),'')::uuid$$;
     create function rr_lease_private.company_access(uuid,uuid) returns boolean language sql stable
       as $$ select $1=$2 or $2='${admin}'::uuid $$;
@@ -97,6 +99,8 @@ try{
   await exec(await read('20261208151743_company_delivery_status'));
   await exec(await read('20261210191417_company_invoice_archive'));
   await exec(await read('20261210215923_company_invoice_resend'));
+  await exec(await read('20261212085000_company_resend_invoice_transport'));
+  await exec(await read('20261214015813_company_packet_receipt_guard'));
   const report=(outcome,rev=1,ref='Hotmail delivery report 10:17')=>
     value('public.rr_company_confirm_delivery($1,$2,$3,$4)',[load,rev,outcome,ref]);
   const reopen=(rev=1,ref='Owner reports this invoice was not received')=>
@@ -145,6 +149,7 @@ try{
   assert.equal(await value('operator_visible from public.rr_lease_documents where id=$1',[savedId]),false);
   assert.equal(await value("encode(sha256(string_agg(bytes,''::bytea order by chunk_index)),'hex') from rr_lease_private.document_chunks where document_id=$1",[savedId]),originalHash);
   assert.equal(await value("count(*)::int from public.rr_lease_documents where load_id=$1 and kind='invoice'",[load]),1);
+  await exec(await readFile(new URL('./company-packet-receipt-guard-contract.sql',import.meta.url),'utf8'));
   await user(owner);
   await assert.rejects(()=>archive(first.claim_id),/permission denied/);
   await exec('reset role; set role anon');

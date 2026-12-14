@@ -20,7 +20,7 @@ test('carrier reimbursement requires verified receipt',()=>{
 });
 test('wizard starts without a default; broker-paid record-only note is carried into packet',()=>{
   const w=readFileSync(new URL('../../app/operator/InvoiceWizard.jsx',import.meta.url),'utf8');
-  const p=readFileSync(new URL('../../app/operator/companyInvoicePacket.js',import.meta.url),'utf8');
+  const p=readFileSync(new URL('../../supabase/functions/_shared/invoice-packet-core.js',import.meta.url),'utf8');
   assert.ok(w.includes("[lumperDecision,setLumperDecision]=useState('')"));
   assert.ok(w.includes('lumperChoiceReady(lumperDecision,items.length,items.every(reviewed))'));
   assert.ok(w.includes("['broker','Broker paid']"));
