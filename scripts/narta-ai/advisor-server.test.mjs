@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createNartaAdvisorHandler,adviceEvidenceKey} from '../../lib/narta-ai/advisor-server.js';
 import {OPENAI_ENDPOINT} from '../../lib/narta-ai/control.js';
+import {adviceContextIdentity,relatedAdviceEvidence} from '../../lib/narta-ai/advisor-context.js';
 const owner='00000000-0000-4000-8000-000000000001',loadId='00000000-0000-4000-8000-000000000002';
 const memoId='a'.repeat(64),messageId='current-message';
 const env=()=>({ROADREADY_AI_PROVIDER:'openai',READER_AI_ENABLED:'true',OPENAI_API_KEY:'sk-synthetic-test-12345678',ROADREADY_AI_CONTROL_TOKEN:'a'.repeat(64)});
@@ -60,9 +61,11 @@ test('model output cannot grant additional actions; usage is still settled',asyn
 });
 test('unchanged evidence reuses persisted advice before both quotas; changed source gets its own claim',async()=>{
  const rows=[{...row},{...row,memoId:'b'.repeat(64),messageId:'related',quote:'Current related fact'}];
- const f=fixture({rows});assert.equal((await f.handler(req())).status,200);
+ const f=fixture({rows});const first=await f.handler(req());assert.equal(first.status,200);
+ const contextKey=adviceContextIdentity(rows[0],relatedAdviceEvidence(rows[0],rows));
+ assert.equal((await first.json()).contextKey,contextKey);
  rows.reverse();
- const repeated=await f.handler(req());assert.equal(repeated.status,200);assert.equal((await repeated.json()).cached,true);
+ const repeated=await f.handler(req());assert.equal(repeated.status,200);const saved=await repeated.json();assert.equal(saved.cached,true);assert.equal(saved.contextKey,contextKey);
  assert.equal(f.calls.filter(x=>x.url===OPENAI_ENDPOINT).length,1);
  assert.equal(f.calls.filter(x=>x.url.endsWith('rr_company_broker_requirement_reserve_ai')).length,1);
  assert.equal(f.calls.filter(x=>x.url.endsWith('rr_ai_budget_reserve')).length,1);
