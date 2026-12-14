@@ -19,10 +19,33 @@ export function firstlineMetadata(m){
    !companyMail.has(address(m.toRecipients[0]))||!Number.isFinite(Date.parse(m.receivedDateTime)))return null;
  return {messageId:m.id,invoiceNumber:s.invoiceNumber,subject:m.subject,receivedAt:m.receivedDateTime};
 }
-// Match complete observed receipt wording in plain text. Normalize only spacing and
-// the observed en dash; never strip links, markup, signatures or extra clauses.
-// Unknown, quoted or contradictory content stays in review.
-const normalizeReceipt=text=>text.replace(/\u2013/g,'-').replace(/\s+/g,' ').trim().toLowerCase();
+// Only these label/target pairs appeared in the verified standard footer.
+// SafeLinks tracking parameters may vary; their decoded destination cannot.
+const footerTargets=new Map([
+ ['mobile app','https://www.bankeasy.com/firstlinefunding-group/about-us/mobile-app'],
+ ['www.firstlinefundinggroup.com','http://www.firstlinefundinggroup.com/']
+]);
+function knownFooterTarget(raw,target){
+ if(raw===target)return true;
+ try{
+  const u=new URL(raw),keys=[...u.searchParams.keys()];
+  return u.origin==='https://na01.safelinks.protection.outlook.com'&&u.pathname==='/'&&!u.username&&!u.password&&!u.hash&&
+   keys.length===4&&['url','data','sdata','reserved'].every(k=>u.searchParams.getAll(k).length===1)&&
+   u.searchParams.get('url')===target&&u.searchParams.get('reserved')==='0'&&
+   /^[A-Za-z0-9|+/=.%-]{1,2048}$/.test(u.searchParams.get('data'))&&
+   /^[A-Za-z0-9+/]{43}=$/.test(u.searchParams.get('sdata'));
+ }catch{return false;}
+}
+// A single replacement pass handles known plain-text link renderings only.
+// It cannot recursively erase nested markup or discard unknown URL targets.
+const footerLink=/\[(_?)(Mobile App|www\.firstlinefundinggroup\.com)\1\]\((https?:\/\/[^\s<>\[\]()]+)\)|\b(Mobile App|www\.firstlinefundinggroup\.com)\s*(?:<(https?:\/\/[^\s<>]+)>|\[(https?:\/\/[^\s\[\]]+)\])/gi;
+const normalizeReceipt=text=>text.replace(/\u2013/g,'-').replace(/\s+/g,' ').trim()
+ .replace(footerLink,(whole,_emphasis,markdownLabel,markdownUrl,plainLabel,angleUrl,bracketUrl)=>{
+  const label=markdownLabel||plainLabel,target=footerTargets.get(label.toLowerCase());
+  return knownFooterTarget(markdownUrl||angleUrl||bracketUrl,target)?label:whole;
+ }).toLowerCase();
+// Whole-body equality still rejects unknown, quoted or contradictory content;
+// no general markup, signature, link or clause stripping is allowed.
 const acknowledgment='Your invoices have been received. Thank you!';
 const fullFooter='Please consider using our FirstLine Mobile App or desktop login at www.firstlinefundinggroup.com for fast and easy invoice submission and credit checks. '+
  'For questions, please contact your personal Account Manager. '+
