@@ -190,8 +190,8 @@ function mock({rows=[load],drafts=[],billing=[],fail=[],docs=[],settlements=[],r
       const query={
         select(columns){
           assert.doesNotMatch(columns,/storage_path|sha256|base64/);
-          if(table==='rr_lease_settlements')assert.equal(columns,'id,operator_id,week_start,status');
-          if(table==='rr_lease_freight_payments')assert.equal(columns,'operator_id,week_start');
+          if(table==='rr_lease_settlements')assert.equal(columns,'id,operator_id,week_start,status,paid_at,payment_reference,payment_amount_cents');
+          if(table==='rr_lease_freight_payments')assert.equal(columns,'operator_id,week_start,paid_at,payment_amount_cents');
           return this;
         },
         in(key,values){filters.push([key,values]);return this;},
@@ -199,9 +199,9 @@ function mock({rows=[load],drafts=[],billing=[],fail=[],docs=[],settlements=[],r
         limit(count){
           calls.push(table);
           assert.ok(count<=301);
-          if(table==='rr_lease_settlements'){
+          if(table==='rr_lease_settlements'||table==='rr_lease_freight_payments'){
             assert.equal(count,100);
-            assert.deepEqual(filters,[['operator_id',['one','two']],['status',['draft']]]);
+            assert.deepEqual(filters,[['operator_id',['one','two']]]);
           }
           const source=table==='rr_lease_loads'?rows:table==='rr_lease_settlements'?settlements:
             table==='rr_lease_freight_payments'?receipts:docs;
@@ -243,7 +243,7 @@ test('scoped, bounded reads with no driver or financial writes and no cross-comp
 });
 
 test('read failures are isolated, surface safe warnings and keep driver links available',async()=>{
-  for(const failure of ['rr_lease_loads','rr_lease_documents','rr_lease_pod_invoice_drafts','rr_lease_driver_route','rr_lease_settlements','rr_company_billing_status']){
+  for(const failure of ['rr_lease_loads','rr_lease_documents','rr_lease_pod_invoice_drafts','rr_lease_driver_route','rr_lease_settlements','rr_lease_freight_payments','rr_company_billing_status']){
     const data=await readCompanyToday(mock({fail:[failure]}),operators);
     const {warnings,drivers}=companyToday(data,now);
     assert.ok(warnings.length>0);
@@ -355,6 +355,40 @@ test('only prior Chicago weeks still in draft appear, exactly once, after invoic
     detail:'Week of Nov 23, 2026 · Draft'}]);
   const all=view([pickup,delivered(1)],{drafts:[{load_id:load.id,status:'ready'}],settlements:rows});
   assert.deepEqual(all.issues.map(i=>i.kind),['invoice','settlement']);
+});
+
+test('payment history is scoped to the company and an unreadable receipt list cannot turn a paid week into an unpaid task',async()=>{
+  const draft={id:'statement',operator_id:'two',week_start:'2026-11-23',status:'draft'};
+  const payment={operator_id:'two',week_start:draft.week_start,paid_at:'2026-12-01T18:00:00Z',payment_amount_cents:143025};
+  const older={...payment,id:'earlier',status:'paid',week_start:'2026-11-16'};
+  const records={
+    rows:[],
+    settlements:[draft,older,{...older,id:'outside',operator_id:'foreign'}],
+    receipts:[payment,{...payment,operator_id:'foreign'}],
+  };
+  const client=mock(records);
+  const read=await readCompanyToday(client,operators);
+  assert.deepEqual(read.payStatements,[draft,older]);
+  assert.deepEqual(read.receipts,[payment]);
+  assert.deepEqual(companyToday(read,now).issues,[]);
+  assert.equal(client.calls.filter(x=>x==='rr_lease_freight_payments').length,1);
+  const unknown=await readCompanyToday(mock({...records,fail:['rr_lease_freight_payments']}),operators);
+  assert.deepEqual(unknown.payStatements,[draft,older]);
+  assert.equal(unknown.receipts,null);
+  assert.ok(unknown.warnings.some(text=>/payments/i.test(text)));
+  assert.deepEqual(companyToday(unknown,now).issues,[]);
+  // The matching payment is just outside the bounded window.
+  const receipts=Array.from({length:100},(_,index)=>({...payment,operator_id:'one',
+    week_start:new Date(Date.parse('2026-11-30')-index*7*86400000).toISOString().slice(0,10)}));
+  const week='2024-12-23';
+  const limited=await readCompanyToday(mock({rows:[],settlements:[{...draft,week_start:week}],
+    receipts:[...receipts,{...payment,week_start:week}]}),operators);
+  assert.equal(limited.receipts.length,100);
+  assert.ok(limited.warnings.some(text=>/history is limited/i.test(text)));
+  assert.deepEqual(companyToday(limited,now).issues,[]);
+  const recent=await readCompanyToday(mock({rows:[],receipts,
+    settlements:[draft,{...draft,id:'boundary',week_start:receipts.at(-1).week_start}]}),operators);
+  assert.deepEqual(recent.settlements,[draft]);
 });
 
 test('the settlement week changes exactly at Chicago midnight on Monday',()=>{

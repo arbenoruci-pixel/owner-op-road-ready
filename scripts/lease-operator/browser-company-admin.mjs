@@ -1,6 +1,7 @@
 // Run only against the local operator app. Every identity, invitation and RPC response is synthetic.
 import assert from 'node:assert/strict';
 import {visit} from './browser-arrival-email.mjs';
+import {driverReads} from './company-read-fixture.mjs';
 
 const {chromium}=await import(process.env.PLAYWRIGHT_MODULE||'playwright');
 const browser=await chromium.launch({headless:true,executablePath:process.env.TEST_CHROMIUM_PATH||undefined});
@@ -11,14 +12,25 @@ const operator={id:'00000000-0000-4000-8000-000000000083',workspace_kind:'carrie
 const foreign={...operator,id:'00000000-0000-4000-8000-000000000084',driver_name:'Foreign driver',carrier_user_id:'00000000-0000-4000-8000-000000000085'};
 let state='wrong-account',accepted=0;
 try{
-  const fixture=await visit(browser,{width:390,height:844});
+  const fixture=await visit(browser,{width:390,height:844},{intercept:driverReads});
   const {page}=fixture;
   await page.route('**/rest/v1/rr_lease_settlements?*',async route=>{
     const request=route.request(),query=new URL(request.url()).searchParams;
     assert.equal(state,'active');
     assert.equal(request.method(),'GET');
     assert.equal(query.get('operator_id'),'in.('+operator.id+')');
-    assert.equal(query.get('status'),'eq.draft');
+    assert.equal(query.get('select'),'id,operator_id,week_start,status,paid_at,payment_reference,payment_amount_cents');
+    assert.equal(query.get('status'),null);
+    assert.equal(query.get('limit'),'100');
+    return route.fulfill({json:[]});
+  });
+  await page.route('**/rest/v1/rr_lease_freight_payments?*',async route=>{
+    const request=route.request(),query=new URL(request.url()).searchParams;
+    assert.equal(state,'active');
+    assert.equal(request.method(),'GET');
+    assert.equal(query.get('operator_id'),'in.('+operator.id+')');
+    assert.equal(query.get('select'),'operator_id,week_start,paid_at,payment_amount_cents');
+    assert.equal(query.get('limit'),'100');
     return route.fulfill({json:[]});
   });
   await page.route('**/rest/v1/rpc/**',async route=>{

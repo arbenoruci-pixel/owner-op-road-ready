@@ -1,6 +1,7 @@
 import {driverItinerary,stopActivity} from './driverItinerary.js';
 import {currentWeek,formatDay} from './financials.js';
 import {companyTripStatus,companyTripStops} from './companyTripStatus.js';
+import {receiptsCoverWeek} from './companyPayOverview.js';
 import {deliveryState,isBilled,readCompanyBilling} from './companyBilling.js';
 import {isTestLoad} from './loadIdentity.js';
 import {stopStillOpen} from './stopGuide.js';
@@ -43,18 +44,25 @@ export async function readCompanyToday(client,operators){
     group([...active,'staging'],60),group(history,24),
     read(()=>client.rpc('rr_lease_pod_invoice_drafts',{p_after_load_id:null,p_limit:100,p_load_id:null}),
       'POD and invoice review is unavailable.'),
-    read(()=>client.from('rr_lease_settlements').select('id,operator_id,week_start,status')
-      .in('operator_id',ids).eq('status','draft').order('week_start',{ascending:false}).limit(100),
+    read(()=>client.from('rr_lease_settlements').select('id,operator_id,week_start,status,paid_at,payment_reference,payment_amount_cents')
+      .in('operator_id',ids).order('week_start',{ascending:false}).limit(100),
       'Some settlements could not be checked.'),
-    read(()=>client.from('rr_lease_freight_payments').select('operator_id,week_start')
+    read(()=>client.from('rr_lease_freight_payments').select('operator_id,week_start,paid_at,payment_amount_cents')
       .in('operator_id',ids).order('week_start',{ascending:false}).limit(100),
       'Some recorded payments could not be checked.'),
   ]);
-  const paid=new Set(array(receipts).map(r=>r.operator_id+'/'+r.week_start));
-  result.settlements=array(settlements).filter(s=>s?.status==='draft'&&ids.includes(s.operator_id)
+  // A paid freight week can still have an accounting draft. Keep the two
+  // sources in one snapshot and don't suggest reviewing drafts on a failed check.
+  result.receipts=receipts?.filter(r=>ids.includes(r.operator_id))??null;
+  result.payStatements=settlements?.filter(s=>ids.includes(s.operator_id))??null;
+  const paid=new Set(array(result.receipts).map(r=>r.operator_id+'/'+r.week_start));
+  result.settlements=array(result.payStatements).filter(s=>s.status==='draft'&&receiptsCoverWeek(receipts,s.week_start)
     &&!paid.has(s.operator_id+'/'+s.week_start));
-  if(settlements?.length===100)warn('More draft settlements may be available in Office tools.');
+  if(settlements?.length===100||receipts?.length===100)warn('Payment history is limited. Check older weeks in Driver pay.');
   result.activeUnavailable=open===null;
+  result.activeLimited=open?.length>60;
+  result.recentUnavailable=recent===null;
+  result.recentLimited=recent?.length>24;
   if(open?.length>60)warn('Showing the 60 most recently updated open loads.');
   if(inbox?.length===100)warn('More invoice drafts may be available in Office tools.');
   const catalog=new Map();
@@ -226,7 +234,7 @@ function loadIssues(load,name,stops,draft,coverage,nextStop,completed,now,workfl
   const firstGap=corrections[0]||missing[0];
   const drop=stops.find(s=>s.kind==='delivery'&&s.number===firstGap);
   if(billed&&deliveryState(load.billing)==='failed'){
-    add('invoice-delivery','Invoice delivery failed','Resend the existing invoice · '+load.broker_name,'urgent','invoice');
+    add('invoice-delivery','Invoice delivery failed','Email not delivered · '+load.broker_name,'urgent','invoice');
   }else if(draft?.status==='correction_review'){
     add('review-pod','Review POD correction','Check the existing invoice and packet','warning','invoice');
   }else if(draft?.status==='ready'&&!billed){

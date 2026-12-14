@@ -154,12 +154,18 @@ async function run(browser,width,mode){
       return reply(empty||failure?[]:drafts.filter(d=>!key||d.load_id===key));
     }
     if(name==='rr_lease_settlements'){
-      assert.ok(params.get('operator_id')&&!params.get('operator_id').includes(id(890)));
-      assert.equal(params.get('status'),'eq.draft');
+      assert.equal(req.method(),'GET');
+      assert.equal(params.get('operator_id'),'in.('+officeOperators.map(o=>o.id).join(',')+')');
+      assert.equal(params.get('select'),'id,operator_id,week_start,status,paid_at,payment_reference,payment_amount_cents');
+      assert.equal(params.get('status'),null);
+      assert.equal(params.get('limit'),'100');
       return reply(empty||failure?[]:[settlement]);
     }
     if(name==='rr_lease_freight_payments'){
-      assert.ok(params.get('operator_id')&&!params.get('operator_id').includes(id(890)));
+      assert.equal(req.method(),'GET');
+      assert.equal(params.get('operator_id'),'in.('+officeOperators.map(o=>o.id).join(',')+')');
+      assert.equal(params.get('select'),'operator_id,week_start,paid_at,payment_amount_cents');
+      assert.equal(params.get('limit'),'100');
       return reply([]);
     }
     if(name==='rr_lease_settlement_totals'){
@@ -281,6 +287,7 @@ async function run(browser,width,mode){
       await drivers.first().waitFor();
       assert.equal(await button(/^All drivers\b/i).getAttribute('aria-pressed'),'true');
       await search.fill('INV-6897');
+      await drivers.nth(1).waitFor({state:'detached'});
       assert.equal(await drivers.count(),1);
       assert.match(await idle.innerText(),/6897/);
       assert.doesNotMatch(await idle.innerText(),/Invoiced|Paid|INV-6897/i);

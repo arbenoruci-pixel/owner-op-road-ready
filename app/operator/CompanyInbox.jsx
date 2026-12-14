@@ -2,11 +2,17 @@
 import {isRetiredTestLoad} from './loadIdentity.js';
 import CompanyIssueHelp from './CompanyIssueHelp.jsx';
 import CompanyRateImport from './CompanyRateImport.jsx';
-import React,{useEffect,useMemo,useRef,useState} from 'react';
+import React,{useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
 import {money,useRead} from './Step3Workspace.jsx';
 import {appointment} from './portalData.js';
 import {readCompanyToday,companyToday} from './companyToday.js';
+import {companyDecisions} from './companyDecisions.js';
+import CompanyInvoiceOverview from './CompanyInvoiceOverview.jsx';
+import CompanyPayOverview,{driverPaySummary,useCompanyPayOverview} from './CompanyPayOverview.jsx';
+import {deliveredGrossCents} from './companyPayOverview.js';
+import {payWeek} from './payPresentation.js';
+import control from './companyControl.module.css';
 import {billingLabel} from './companyBilling.js';
 import CompanyDirectory from './CompanyDirectory.jsx';
 import CompanyEmails from './CompanyEmails.jsx';
@@ -15,6 +21,10 @@ import BrokerWatch from './BrokerWatch.jsx';
 import s from './companyInbox.module.css';
 
 const paths={
+  today:<><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4m8-4v4M3 10h18M7 15h4"/></>,
+  drivers:<><path d="M3 17V5h11v12H9m5-9h4l3.5 5v4H20m-4 0h-2"/><circle cx="6" cy="17" r="2.4"/><circle cx="18" cy="17" r="2.4"/></>,
+  invoices:<path d="M5 2h10l4 4v16l-3.5-2-3.5 2-3.5-2L5 22zM9 8h4m-4 4h6m-6 4h4"/>,
+  pay:<><path d="M20 8V4H5a2 2 0 0 0 0 4h16v12H5a2 2 0 0 1-2-2V6"/><path d="M21 12h-5a2 2 0 0 0 0 4h5"/></>,
   search:<><circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 4.5 4.5"/></>,
   arrow:<path d="m9 5 7 7-7 7"/>,
   refresh:<><path d="M20 11a8 8 0 1 0-2.3 6.6M20 5v6h-6"/></>,
@@ -35,6 +45,8 @@ const matches=(query,...values)=>values.some(v=>compact(v).includes(query));
 const matchLoad=(l,q)=>matches(q,l.load_number,'#'+l.load_number,l.broker_name,l.pickup_address,l.delivery_address,
   l.billing?.invoice_number,l.invoice_number,billingLabel(l.billing));
 const timeZone='America/Chicago';
+const dateLabel=new Intl.DateTimeFormat('en-US',{timeZone,weekday:'short',month:'short',day:'numeric'});
+const pages={today:'Today',drivers:'Drivers',invoices:'Invoices',pay:'Driver pay'};
 function inboxDate(value,now){
   const date=new Date(value);
   if(!value||!Number.isFinite(date.getTime()))return '';
@@ -42,7 +54,7 @@ function inboxDate(value,now){
   return new Intl.DateTimeFormat('en-US',day(date)===day(now)?
     {timeZone,hour:'numeric',minute:'2-digit'}:{timeZone,month:'short',day:'numeric'}).format(date);
 }
-function Driver({d,load,now,onOpen}){
+function Driver({d,load,now,onOpen,expanded,pay,grossDelivered}){
   const active=Boolean(load&&load.id===d.active?.id);
   const initials=d.name.trim().split(/\s+/).slice(0,2).map(w=>Array.from(w)[0]).join('').toUpperCase();
   const stop=active&&d.nextStop;
@@ -53,6 +65,8 @@ function Driver({d,load,now,onOpen}){
   const location=stop?.place||stop?.address||load?.delivery_address;
   const gross=load?.gross_cents!=null?money(load.gross_cents):null;
   const stamp=inboxDate(load?.updated_at,now);
+  const officeTime=stop?.zone&&stop.zone!==timeZone&&/(Z|[+-]\d\d:?\d\d)$/i.test(stop.at)?appointment(stop.at,timeZone):'';
+  const next=expanded&&d.next&&(!load||active)&&d.next.id!==load?.id?d.next:null;
   const detail=[miles?.miles&&(miles.cityEstimate?'Est. ':'')+miles.miles.toLocaleString('en-US')+(miles.basis==='loaded'?' loaded mi':' mi'),
     miles?.rate&&miles.rate+'/mi',coverage?.bol===true?'BOL ✓':null,coverage?.total&&coverage.files?'POD '+coverage.verified+'/'+coverage.total+' verified':null].filter(Boolean);
   return <button type="button" data-testid="today-driver" className={s.driver} data-active={active||undefined} onClick={onOpen}>
@@ -64,12 +78,18 @@ function Driver({d,load,now,onOpen}){
         {active&&<span className={s.active}>Active</span>}
       </span>
       {upcoming&&<span className={s.appointment}>{stop.kind==='pickup'?'Pickup':'Delivery'} {stop.number} · {upcoming}</span>}
+      {officeTime&&<span className={s.meta}>Chicago · {officeTime}</span>}
       {detail.length>0&&<span className={s.meta}>{detail.join(' · ')}</span>}
+      {next&&<span className={s.appointment}>Next pickup · #{next.load_number} · {appointment(next.pickup_at,next.pickup_timezone)||next.pickup_address||'Time pending'}</span>}
+      {expanded&&grossDelivered!=null&&<span className={s.meta}>Delivered this week · {money(grossDelivered)} gross</span>}
+      {expanded&&grossDelivered==null&&pay?.grossCents!=null&&<span className={s.meta}>This week’s settlement · {money(pay.grossCents)} fee-eligible gross</span>}
+      {expanded&&pay?.latest&&<span className={s.meta}>Last paid · {money(pay.latest.amountCents)} · {payWeek(pay.latest.weekStart)}</span>}
     </span>
   </button>;
 }
 function Issue({item,open}){
-  const icon=item.kind==='appointment'?'clock':item.tone==='urgent'?'warning':'file';
+  const icon=item.kind==='appointment'?'clock':item.kind==='settlement'?'pay':
+    ['broker-email','firstline-receipt'].includes(item.kind)?'mail':item.tone==='urgent'?'warning':'file';
   return <button type="button" className={s.issue} data-testid="today-issue" data-tone={item.tone} onClick={open}>
     <span className={s.symbol}><Icon name={icon}/></span>
     <span className={s.lines}><span className={s.headline}><b>{item.title}</b><span>{item.loadNumber?'#'+item.loadNumber:item.driverName}</span></span>
@@ -85,6 +105,8 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
   const [clock,setClock]=useState(()=>Date.now()),[retry,setRetry]=useState(0);
   const [query,setQuery]=useState(''),[filter,setFilter]=useState('all'),[expanded,setExpanded]=useState(false);
   const [target,setTarget]=useState(null),[emailsOpen,setEmailsOpen]=useState(false);
+  const [page,setPage]=useState('today'),[invoiceFilter,setInvoiceFilter]=useState('all');
+  const [brokerActions,setBrokerActions]=useState([]);
   const anchor=useRef(null),returnTo=useRef(null),lastTime=useRef(Date.now());
   const scope=JSON.stringify(operators.map(o=>[o.id,o.driver_name,o.company_name]));
   const snapshot=useRead(async()=>{
@@ -104,11 +126,14 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
       return {base,rows:[...rows.filter(r=>r.load_id!==row.load_id),row]};
     });
   }
-  const today=useMemo(()=>{
+  const data=useMemo(()=>{
     const data=snapshot.value?.value;
     if(!data)return null;
-    return companyToday(edits?.base===snapshot.value?{...data,billing:edits.rows}:data,now);
-  },[snapshot.value,edits,now]);
+    return edits?.base===snapshot.value?{...data,billing:edits.rows}:data;
+  },[snapshot.value,edits]);
+  const today=useMemo(()=>data&&companyToday(data,now),[data,now]);
+  const pay=useCompanyPayOverview(client,operators,refresh,now,snapshot.value?.value);
+  const decisions=useMemo(()=>companyDecisions(today,viewerId===ownerId?brokerActions:[],now),[today,viewerId,ownerId,brokerActions,now]);
   // Re-check outstanding paperwork while this inbox is on screen. Leave
   // driver details and in-progress office reviews alone.
   const watchPaperwork=today?.issues.some(item=>['missing-bol','missing-pod'].includes(item.kind)||item.kind.startsWith('stop-workflow:'));
@@ -154,7 +179,9 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     locate();
     return ()=>{live=false;};
   },[client,scope,today,waiting,target]);
-  useEffect(()=>{
+  // Restore the originating row before the first paint, so it cannot steal
+  // focus back after a tap in Search on a slow return from a driver.
+  useLayoutEffect(()=>{
     if(['invoice','settlement'].includes(target?.focus)){
       anchor.current?.focus({preventScroll:true});
       anchor.current?.scrollIntoView({block:'start'});
@@ -197,28 +224,27 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     return [{d,load:match||d.active,match:hits.length===1?match:null}];
   }).sort((a,b)=>Number(Boolean(b.d.active))-Number(Boolean(a.d.active))||
     (Date.parse(b.load?.updated_at)||0)-(Date.parse(a.load?.updated_at)||0));
-  const issues=(today?.issues||[]).filter(i=>{
+  const issues=decisions.filter(i=>{
     if(!q||matches(q,i.driverName,i.title,i.detail,i.loadNumber,'#'+i.loadNumber))return true;
     return drivers.find(d=>d.operatorId===i.operatorId)?.loads.some(l=>l.id===i.loadId&&matchLoad(l,q));
   });
   function openItem(item){
     if(item.kind==='settlement')return open(item.id,{...item,focus:'settlement',attention:item});
-    const focus=item.stopKey?'stop':item.target==='invoice'?'invoice':item.kind==='review-pod'?'documents':'load';
+    const focus=item.stopKey?'stop':item.target==='invoice'?'invoice':item.kind==='review-pod'?'documents':
+      item.kind==='firstline-receipt'?'billing':'load';
     const draft=snapshot.value.value.drafts.find(d=>d.load_id===item.loadId);
     open(item.id,{operatorId:item.operatorId,loadId:item.loadId,stopKey:item.stopKey,focus,
       issue:item.kind,attention:item,onCoverage:item.kind==='missing-pod'&&draft?.status==='pending_review'?
         ()=>setTarget({operatorId:item.operatorId,loadId:item.loadId,focus:'invoice'}):null});
   }
-  return <section className={s.inbox} aria-label="Company inbox" ref={anchor}>
-    {linkNotice&&<p role="alert" className={s.note}>{linkNotice}</p>}
-    {!embedded&&<div className={s.brand}><h1>MyLoad · Inbox</h1><InboxRefresh onRefresh={done}/></div>}
-    <CompanyRateImport key={ownerId} client={client} operators={operators} ownerId={ownerId} done={done}/>
-    {viewerId===ownerId&&<div className={s.filters} role="group" aria-label="Company email tools">
-      <button type="button" onClick={()=>setEmailsOpen(true)}><Icon name="mail" size={16}/>Emails · Sent &amp; Replies <Icon name="arrow" size={14}/></button>
-    </div>}
-    <div className={s.search}><Icon name="search"/><input type="search" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck="false"
-      aria-label="Search driver, load number, broker or city" placeholder="Search driver, load #, broker or city…" value={query} onChange={e=>setQuery(e.target.value)}/></div>
-    <section className={s.attention} aria-label="Needs Attention" aria-busy={waiting}>
+  const overview=page==='today';
+  function navigate(next,group='all',keepSearch=false){
+    setPage(next);setInvoiceFilter(group);
+    if(!keepSearch)setQuery('');
+    setFilter('all');setExpanded(false);
+    window.scrollTo(0,0);
+  }
+  const attention=<section className={s.attention} aria-label="Needs Attention" aria-busy={waiting}>
       <div className={s.sectionHead}><h3>Needs Attention</h3>{today&&<span className={s.count}>{issues.length}</span>}
         {issues.length>2&&<button type="button" aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>{expanded?'Show less':'See all '+issues.length}</button>}
       </div>
@@ -226,21 +252,63 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
         <p role="alert" className={s.note}>Couldn’t check the inbox. <button type="button" onClick={done}>Retry</button></p>:
         !issues.length?<p className={s.note}>{q?'No matching items.':today.warnings.length?'No items found in the available records.':'No open alerts for the loads checked.'}</p>:
         (expanded?issues:issues.slice(0,2)).map(item=><div key={item.id} data-return={item.id}><Issue item={item} open={()=>openItem(item)}/></div>)}
-      {!!today?.warnings.length&&<details className={s.warn}><summary>Some checks are incomplete</summary>{today.warnings.map(w=><p key={w}>{w}</p>)}<button type="button" onClick={done}>Check again</button></details>}
-    </section>
-    <section aria-label="My Drivers" aria-busy={waiting}>
-      <div className={s.sectionHead}><h3>My Drivers</h3>{today&&<span className={s.count}>{rows.length}</span>}</div>
-      <div role="group" aria-label="Filter drivers" className={s.filters}>
-        {Object.entries({all:'All Drivers',active:'Active'}).map(([id,label])=>
-          <button type="button" key={id} aria-pressed={filter===id} onClick={()=>setFilter(id)}>{label}</button>)}
+      {brokerActions===null&&<p className={s.note}>Broker requests unavailable. Check office email.</p>}
+    </section>;
+  const roster=<section className={s.roster} aria-label="My Drivers" aria-busy={waiting}>
+      <div className={s.sectionHead}>
+        <h3>My Drivers</h3>{today&&<span className={s.count}>{rows.length}</span>}
+        <div role="group" aria-label="Filter drivers" className={s.filters}>
+          {Object.entries({all:'All Drivers',active:'Active'}).map(([id,label])=>
+            <button type="button" key={id} aria-pressed={filter===id} onClick={()=>setFilter(id)}>{label}</button>)}
+        </div>
       </div>
-      {rows.map(({d,load,match})=><div key={d.operatorId} data-return={d.operatorId}><Driver d={d} load={load} now={now}
-        onOpen={()=>open(d.operatorId,match?{operatorId:d.operatorId,loadId:match.id,focus:'load'}:{operatorId:d.operatorId,focus:'driver'})}/></div>)}
+      {rows.map(({d,load,match})=>{
+        const own=overview?[]:decisions.filter(i=>i.operatorId===d.operatorId);
+        return <div key={d.operatorId} className={s.driverRow} data-return={d.operatorId}>
+          <Driver d={d} load={load} now={now} expanded={!overview} pay={driverPaySummary(pay,d.operatorId)}
+            grossDelivered={!overview?deliveredGrossCents(d,data,now):null}
+            onOpen={()=>open(d.operatorId,match?{operatorId:d.operatorId,loadId:match.id,focus:'load'}:{operatorId:d.operatorId,focus:'driver'})}/>
+          {own.map(issue=><div key={issue.id} data-return={issue.id}><Issue item={issue} open={()=>openItem(issue)}/></div>)}
+        </div>;
+      })}
       {today&&!rows.length&&<p className={s.note}>{!drivers.length?'No drivers assigned.':'No matching drivers.'}</p>}
       {snapshot.error&&operators.map(o=><button key={o.id} type="button" className={s.fallback} onClick={()=>open(o.id,{operatorId:o.id,focus:'driver'})}>{o.driver_name||o.company_name}<Icon name="arrow"/></button>)}
-    </section>
+    </section>;
+  const invoices=today&&<CompanyInvoiceOverview today={today} data={data} query={query}
+    compact={overview} filter={invoiceFilter} onFilter={setInvoiceFilter}
+    onOpen={(operatorId,loadId)=>open('billing:'+loadId,{operatorId,loadId,focus:'billing'})}
+    onReview={(operatorId,loadId)=>open('billing:'+loadId,{operatorId,loadId,focus:'invoice'})}
+    onSeeAll={key=>navigate('invoices',key,true)}/>;
+  const payments=today&&<CompanyPayOverview state={pay} drivers={drivers} now={now} compact={overview}
+    onOpen={(operatorId,payWeek)=>open('week:'+operatorId+':'+payWeek,{operatorId,focus:'driver',payWeek})}
+    onSeeAll={()=>navigate('pay')}/>;
+  return <section className={s.inbox} aria-label="Company inbox" ref={anchor}>
+    {linkNotice&&<p role="alert" className={s.note}>{linkNotice}</p>}
+    {!embedded&&<div className={s.brand}><h1>MyLoad · Inbox</h1><InboxRefresh onRefresh={done}/></div>}
+    <div className={control.caption}><strong>Company Control</strong><span>{dateLabel.format(now)} · CT</span></div>
+    <nav className={control.tabs} aria-label="Company Control">
+      {Object.entries(pages).map(([id,label])=><button type="button" key={id} aria-pressed={id===page} onClick={()=>navigate(id)}>
+        <Icon name={id} size={20}/>{label}
+      </button>)}
+    </nav>
+    <div className={control.actions}>
+      <CompanyRateImport key={ownerId} compact client={client} operators={operators} ownerId={ownerId} done={done}/>
+      {viewerId===ownerId&&<button type="button" aria-label="Emails · Sent & Replies" className={control.mail}
+        onClick={()=>{setEmailsOpen(true);window.scrollTo(0,0);}}><Icon name="mail" size={17}/>Emails</button>}
+    </div>
+    {page!=='pay'&&<div className={s.search}><Icon name="search"/><input type="search" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck="false"
+      aria-label="Search driver, load number, broker or city" placeholder={page==='invoices'?'Search invoice, load #, broker or driver…':'Search driver, load #, broker or city…'} value={query} onChange={e=>setQuery(e.target.value)}/></div>}
+    {!overview&&(waiting?<p role="status" className={s.note}>Checking records…</p>:snapshot.error&&
+      <p role="alert" className={s.note}>Couldn’t refresh. <button type="button" onClick={done}>Retry</button></p>)}
+    {!!today?.warnings.length&&<details className={s.warn}><summary>Some checks are incomplete</summary>{today.warnings.map(w=><p key={w}>{w}</p>)}<button type="button" onClick={done}>Check again</button></details>}
+    {overview?<div className={control.columns}>
+      <div>{attention}{roster}</div>
+      {!q&&<div>{invoices}{payments}</div>}
+    </div>:page==='drivers'?roster:page==='invoices'?invoices:payments}
     {viewerId===ownerId&&<NartaAIControl client={client} openOpsLoad={a=>open('ops:'+a.loadId,{operatorId:a.operatorId,loadId:a.loadId,stopKey:a.stopKey||undefined,focus:a.stopKey?'stop':'load'})}
-      openInvoice={loadId=>open('auto-invoice:'+loadId,{loadId,focus:'invoice',operatorId:snapshot.value?.value.loads.find(l=>l.id===loadId)?.operator_id})}><BrokerWatch client={client} openLoad={a=>open('broker-watch:'+a.loadId,{operatorId:a.operatorId,loadId:a.loadId,focus:'load',issue:'broker-email'})}/></NartaAIControl>}
+      openInvoice={loadId=>open('auto-invoice:'+loadId,{loadId,focus:'invoice',operatorId:data?.loads.find(l=>l.id===loadId)?.operator_id})}>
+      <BrokerWatch client={client} onActions={setBrokerActions} openLoad={a=>open('broker-watch:'+a.loadId,{operatorId:a.operatorId,loadId:a.loadId,focus:'load',issue:'broker-email'})}/>
+    </NartaAIControl>}
     <div className={s.foot}>{today&&<p>Active and recent loads · Updated {inboxDate(snapshot.value.time,now)} CT</p>}
 
       <button type="button" className={s.tools} onClick={openOffice}><Icon name="tools"/>Office tools<Icon name="arrow" size={15}/></button>

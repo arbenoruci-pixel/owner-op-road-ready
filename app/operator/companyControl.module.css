@@ -1,0 +1,56 @@
+/* Company-only navigation. The driver's dock and office detail routes stay intact. */
+.caption,.tabs,.actions,.section {margin-inline:var(--pad);min-width:0}
+.caption,.heading {display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:5px 12px}
+.caption {padding:3px 0 9px}
+.caption strong {color:var(--mail-text);font-size:1.08rem;letter-spacing:-.035em;font-weight:780}
+.caption span {color:var(--mail-muted);font-size:.76rem;font-weight:570}
+.tabs {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;padding:4px;border-radius:16px;background:var(--mail-field);border:1px solid var(--mail-line)}
+.tabs.tabs button {display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;color:var(--mail-muted);min-height:59px;padding:6px 2px;font-size:.76rem;font-weight:700;border:1px solid transparent;border-radius:12px;line-height:1.2;letter-spacing:-.01em}
+.tabs.tabs button[aria-pressed=true] {color:var(--mail-gold);background:color-mix(in srgb,var(--mail-gold) 10%,var(--mail-bg));border-color:color-mix(in srgb,var(--mail-gold) 31%,var(--mail-bg))}
+.actions {display:flex;gap:8px;align-items:flex-start;margin-block:10px 8px}
+.actions.actions > section {flex:1;min-width:0;margin:0}
+.actions.actions > section > button,.actions.actions button.mail {font-size:.855rem;letter-spacing:-.015em;min-height:44px;display:flex;align-items:center;justify-content:center;gap:7px;line-height:1.18;padding:7px 6px;border-radius:12px;font-weight:680}
+.actions > section > button svg {width:18px;height:18px}
+.actions.actions button.mail {background:var(--mail-field);border:1px solid var(--mail-line);color:var(--mail-blue);padding-inline:14px}
+.actions > section[data-operator-update-pending=true] + .mail {display:none}
+.columns {display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
+.columns>div {min-width:0}
+.section {display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin-bottom:14px;overflow-wrap:anywhere}
+.section .section {margin:7px 0 4px}
+.heading {min-height:36px}
+.section .heading h3 {color:var(--mail-text);font-weight:760;letter-spacing:-.025em;font-size:1.04rem}
+.section .panel,.hero {min-width:0;border-radius:15px;background:var(--mail-field);border:1px solid var(--mail-line)}
+.section .row {display:flex;gap:9px;min-width:0;align-items:center;justify-content:space-between;text-align:left;width:100%;padding:12px;min-height:49px;font-size:.88rem;line-height:1.35;color:var(--mail-text);border-radius:0;letter-spacing:-.012em}
+.panel > * + *, .panel details button.row {border-top:1px solid var(--mail-line)}
+.panel > :first-child, .panel > :first-child > .row {border-top-left-radius:14px;border-top-right-radius:14px}
+.panel > :last-child, .panel > :last-child > .row {border-bottom-left-radius:14px;border-bottom-right-radius:14px}
+.section button.row[aria-pressed=true] {background:var(--mail-blue-bg);color:var(--mail-blue);border-color:var(--mail-blue-edge)}
+.lines {min-width:0;flex:1;display:grid;gap:3px}
+.lines + .lines {text-align:right;flex:0 1 42%}
+.section .money {font-variant-numeric:tabular-nums;font-weight:730;letter-spacing:-.025em;font-size:.97rem;color:var(--mail-text)}
+.title {font-size:.92rem;letter-spacing:-.018em;font-weight:680;line-height:1.28}
+.sub,.muted,.positive,.warn,.danger,.link,.shortcut {font-size:.81rem;line-height:1.4;font-weight:520;color:var(--mail-muted)}
+.positive {color:var(--mail-green);font-weight:670}
+.warn {color:var(--mail-gold);font-weight:630}
+.danger {color:var(--mail-red);font-weight:650}
+.section .link,.section .shortcut {color:var(--mail-blue);font-weight:680;font-size:.85rem}
+.section button.link {min-height:44px}
+.section .shortcut {padding:13px;cursor:pointer;min-height:44px}
+.section .row > .muted {font-size:1.32rem;line-height:1}
+.hero {display:grid;gap:5px;background:linear-gradient(120deg,var(--mail-blue-bg),var(--mail-field));border-color:var(--mail-blue-edge);padding:15px;font-size:.91rem;font-weight:620}
+.amount {font-size:clamp(1.6rem,7vw,2.15rem);font-weight:770;font-variant-numeric:tabular-nums;letter-spacing:-.045em;line-height:1.15}
+.section button.row:active {background:var(--mail-hover)}
+@media (hover:hover){.section button.row:hover,.tabs button:hover {background:var(--mail-hover)}}
+@media(max-width:369px){
+  .tabs.tabs button {font-size:.71rem}
+  .caption strong {font-size:1rem}
+  .actions.actions > section > button,.actions.actions button.mail {font-size:.78rem;gap:5px}
+  .actions.actions button.mail {padding-inline:9px}
+  .section .row {gap:7px;padding:11px 9px}
+}
+@media(min-width:720px){
+  .columns:has(>div:nth-child(2)) {grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);gap:16px;padding:0 var(--pad)}
+  .columns>div {--pad:0px}
+  .tabs.tabs button {flex-direction:row;font-size:.91rem;min-height:46px;gap:8px}
+  .actions.actions button.mail {flex:0 1 32%}
+}

@@ -136,19 +136,38 @@ async function run(browser,width,mode){
       if(name==='rr_lease_wallet_documents')return reply(!issued&&q.get('category')==='eq.other'?[doc]:[]);
       if(name==='rr_lease_freight_payments'){
         assert.equal(req.method(),'GET');
-        if(q.get('select')==='operator_id,week_start')return reply(paid&&!legacy?[{operator_id:driver.id,week_start:week}]:[]);
         assert.equal(q.get('select'),'operator_id,week_start,paid_at,payment_amount_cents');
-        assert.equal(q.get('operator_id'),'eq.'+driver.id);
+        if(q.get('operator_id')?.startsWith('in.')){
+          assert.equal(isDriver,false);
+          assert.equal(q.get('operator_id'),'in.('+office.id+','+driver.id+')');
+          assert.equal(q.get('limit'),'100');
+        }else assert.equal(q.get('operator_id'),'eq.'+driver.id);
         if(!paid||legacy)return reply([]);
         const {operator_id,week_start,paid_at,payment_amount_cents}=paid;
         return reply([{operator_id,week_start,paid_at,payment_amount_cents}]);
       }
       if(name==='rr_lease_settlements'){
+        if(q.get('operator_id')?.startsWith('in.')){
+          assert.equal(isDriver,false);
+          assert.equal(req.method(),'GET');
+          assert.equal(q.get('operator_id'),'in.('+office.id+','+driver.id+')');
+          assert.equal(q.get('select'),'id,operator_id,week_start,status,paid_at,payment_reference,payment_amount_cents');
+          assert.equal(q.get('limit'),'100');
+          assert.equal(q.get('status'),null);
+        }
         if(q.has('id'))assert.equal(q.get('id'),'eq.'+id(41));
         return reply(q.get('status')==='eq.paid'&&status!=='paid'?[]:[{id:id(41),operator_id:driver.id,week_start:week,status,
           ...(issued&&paid?{...paid,payment_reference:legacy?'CHECK-72':'Owner confirmed in MyLoad · week of '+week+' · no bank reference'}:{})}]);
       }
       if(name==='rr_lease_settlement_totals'){
+        if(q.get('operator_id')?.startsWith('in.')){
+          assert.equal(isDriver,false);
+          assert.equal(req.method(),'GET');
+          assert.equal(q.get('operator_id'),'in.('+driver.id+')');
+          assert.equal(q.get('select'),'settlement_id,operator_id,week_start,status,load_count,invoice_gross_cents,fee_eligible_gross_cents,lumper_reimbursement_cents,credit_cents,estimated_net_cents,verified_net_cents,net_cents,negative_balance_cents');
+          assert.equal(q.get('order'),'week_start.desc,operator_id.asc');
+          assert.equal(q.get('limit'),'100');
+        }
         if(q.has('settlement_id')){
           assert.equal(q.get('settlement_id'),'eq.'+id(41));
           assert.equal(q.get('week_start'),'eq.'+week);

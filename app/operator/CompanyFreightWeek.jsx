@@ -51,17 +51,18 @@ function WeekDocuments({raw}){
   return raw.loads?.length||raw.receipts?.length?<CompanyFreightDocuments raw={raw}/>:null;
 }
 
-export default function CompanyFreightWeek({operator,viewerId,initialWeek,children}){
+export default function CompanyFreightWeek({operator,viewerId,initialWeek,startingWeek,children}){
   if(!operator||!viewerId||viewerId!==operator.carrier_user_id||operator.workspace_kind!=='leased')return children??null;
-  return <Weekly key={operator.id+':'+(initialWeek||'')} operator={operator} initialWeek={initialWeek}>{children}</Weekly>;
+  return <Weekly key={operator.id+':'+(initialWeek||startingWeek||'')} operator={operator} initialWeek={initialWeek} startingWeek={startingWeek}>{children}</Weekly>;
 }
 
-function Weekly({operator,initialWeek,children}){
+function Weekly({operator,initialWeek,startingWeek,children}){
   const client=usePortalClient(),id=operator.id;
   const [now,tick]=useState(()=>new Date()),thisWeek=currentWeek(now),lastWeek=moveDay(thisWeek,-7);
   // Default to the current open Monday–Sunday Chicago week on every day,
   // including Saturday. The previous week remains accessible explicitly.
-  const [week,setWeek]=useState(()=>initialWeek||thisWeek);
+  // A dashboard shortcut chooses a week without pinning the ledger to a draft.
+  const [week,setWeek]=useState(()=>initialWeek||startingWeek||thisWeek);
   const [pending,setPending]=useState(true),[error,setError]=useState(''),[raw,setRaw]=useState(null);
   const [retry,reload]=useState(0),[changed,change]=useState(false),[busy,setBusy]=useState(false);
   const [receipt,setReceipt]=useState(null),[historyVersion,refreshHistory]=useState(0);
