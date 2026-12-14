@@ -36,7 +36,9 @@ const allowed=new Set(['rr_company_my_offices','rr_company_office_operators','rr
   'rr_lease_open_driver_workspace','rr_lease_pod_invoice_drafts','rr_lease_driver_route','rr_company_invoice_request_status',
   'rr_company_billing_status','rr_driver_notices','rr_lease_step3_pod_status','rr_driver_open_terminal_loads',
   'rr_driver_stop_mail_receipts','rr_lease_pod_correction_loads','rr_driver_detention_stops','rr_lease_download_chunk','rr_company_scan_read',
-  'rr_pickup_attachments','rr_pickup_mail_status','rr_company_packet_status','rr_company_invoice_resend_ready']);
+  'rr_pickup_attachments','rr_pickup_mail_status','rr_company_packet_status','rr_company_invoice_resend_ready',
+  'rr_company_broker_watch_status','rr_company_health_status','rr_company_ai_control_status','rr_company_broker_mail_routes',
+  'rr_company_resend_invoice_ready','rr_company_saved_domain_resend_state']);
 
 async function scenario(browser,{name,state='pending',saved=true,width=390,noDraft=false,provider='ready',mode='draft',stale=null,owner=true,persisted=false,refreshSent=false}){
   let currentOwner=owner,readinessPresent=persisted;
@@ -77,6 +79,15 @@ async function scenario(browser,{name,state='pending',saved=true,width=390,noDra
     }
     if(!['GET','HEAD'].includes(req.method())&&!allowed.has(name)){
       unexpected.push(req.method()+' '+url.pathname);return route.abort();
+    }
+    if(name==='rr_company_broker_watch_status'||name==='rr_company_ai_control_status')return reply({owner:false,enabled:false});
+    if(name==='rr_company_health_status')return reply({issues:[],openCount:0,verifiedRecoveries:0,lastScan:null});
+    if(name==='rr_company_broker_mail_routes')return reply({watchEnabled:false,brokerEmail:null,settings:{},stale:false});
+    // These cases verify the Hotmail/native-share fallback with domain sending disabled.
+    if(name==='rr_company_resend_invoice_ready')return reply(false);
+    if(name==='rr_company_saved_domain_resend_state'){
+      assert.deepEqual(req.postDataJSON(),{p_load_id:load.id});
+      return reply('none');
     }
     if(name==='rr_company_billing_status')return reply([billing]);
     if(name==='rr_company_packet_status')return reply({status:'accepted',owner:currentOwner});

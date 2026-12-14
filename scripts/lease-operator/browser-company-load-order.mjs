@@ -18,7 +18,7 @@ rows.push({...rows[0],id:id(20000),load_number:'TEST-cancelled',status:'cancelle
 const readOnly=new Set(['rr_company_my_offices','rr_company_office_operators','rr_company_pending_admin_invites','rr_lease_open_driver_workspace',
   'rr_lease_pod_invoice_drafts','rr_lease_driver_route','rr_company_invoice_request_status','rr_company_billing_status',
   'rr_driver_notices','rr_lease_step3_pod_status','rr_driver_open_terminal_loads','rr_driver_stop_mail_receipts',
-  'rr_lease_pod_correction_loads','rr_driver_detention_stops']);
+  'rr_lease_pod_correction_loads','rr_driver_detention_stops','rr_company_broker_watch_status','rr_company_health_status','rr_company_ai_control_status']);
 const matches=(filter,value)=>!filter||(filter.startsWith('in.')?filter.slice(4,-1).split(',').includes(String(value)):filter===`eq.${value}`);
 const browser=await chromium.launch({headless:true});
 try{
@@ -32,6 +32,8 @@ try{
       if(!['GET','HEAD'].includes(req.method())&&!readOnly.has(name)){
         unexpected.push(req.method()+' '+url.pathname);await route.abort();return true;
       }
+      if(name==='rr_company_broker_watch_status'||name==='rr_company_ai_control_status')return reply({owner:false,enabled:false});
+      if(name==='rr_company_health_status')return reply({issues:[],openCount:0,verifiedRecoveries:0,lastScan:null});
       if(name==='rr_lease_open_driver_workspace'||name==='rr_company_office_operators')return reply([office,driver]);
       if(name==='rr_company_pending_admin_invites'||name==='rr_lease_settlements')return reply([]);
       if(!opened)return false;
