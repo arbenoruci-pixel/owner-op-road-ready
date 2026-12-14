@@ -1,6 +1,7 @@
 'use client';
 import React,{useEffect,useRef,useState} from 'react';
 import d from './nartaDashboard.module.css';
+import NartaIntakeLearning from './NartaIntakeLearning.jsx';
 import {operationsPlaybook,operationsMoney,operationsCaseKey,validOperationsStatus,billingStage,usableCents} from '../../lib/narta-ai/operations-playbooks.js';
 const dollars=c=>usableCents(c)===null?'Unknown':new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(c/100);
 const stamp=v=>v&&Number.isFinite(Date.parse(v))?new Date(v).toLocaleString('en-US',{timeZone:'America/Chicago',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})+' CT':'Unavailable';
@@ -99,6 +100,7 @@ export default function NartaAutonomousOperations({client,openLoad}){
       {rule.decision!=='rejected'&&<button type="button" className={d.textButton} disabled={busy} onClick={()=>decide(rule,'rejected')}>Reject promotion</button>}
      </article>)}
     </details>
+    <NartaIntakeLearning client={client} openLoad={openLoad}/>
     <details className={d.fold}><summary>Operations replay &amp; performance</summary>
      <div className={d.metrics}><div><span>Completed stop samples</span><strong>{insights.completedStopSamples??'—'}</strong></div><div><span>Historical finish-reminder opportunities</span><strong>{insights.finishReminderOpportunities??'—'}</strong></div><div><span>Check-in after scheduled time</span><strong>{insights.appointmentAfterScheduledSamples??'—'}</strong></div></div>
      <small>Observed timestamps, not proof that a reminder would have prevented a loss. No HOS-based ETA is calculated here.</small>

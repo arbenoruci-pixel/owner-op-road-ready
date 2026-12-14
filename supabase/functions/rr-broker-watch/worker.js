@@ -7,6 +7,7 @@ import {createRateMailIntake} from '../_shared/rate-mail-intake.js';
 import {analyzeBrokerWatch,revisitBrokerWatch} from '../_shared/broker-operational-worker.js';
 import {dispatchDriverRequirements} from '../_shared/broker-driver-auto.js';
 import {dispatchProactiveOperations} from '../_shared/proactive-operations.js';
+import {runIntakeLearning} from '../_shared/intake-learning.js';
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const cors={'Access-Control-Allow-Origin':portal,'Access-Control-Allow-Methods':'POST, OPTIONS',
   'Access-Control-Allow-Headers':'authorization, apikey, content-type, x-client-info','Cache-Control':'no-store'};
@@ -44,8 +45,8 @@ export async function handleBrokerWatch(req,deps){
           p_changed_load_ids:[...new Set(matches.filter(m=>m.senderMatched).map(m=>m.loadId))]});
         if(Array.isArray(targets))for(const target of targets.slice(0,4))await refreshBrokerThread(call,adapter,target);
       }catch{/* Keep normal email discovery available if the routing cache cannot be refreshed. */}
-      // Four bounded metadata lookups maximum per scheduled run. No PDF download or
-      // OCR runs while the app is closed; failures remain queued for a future scan.
+      // Four bounded attachment-metadata lookups. The separate learned intake
+      // may hash at most two small PDFs; no OCR or paid inference for preflight.
       const intake=createRateMailIntake({token,request:deps.request});
       const pending=await call('rr_rate_mail_pending',{p_lease:lease});
       if(!Array.isArray(pending))throw Error('rate_intake_queue');
@@ -63,6 +64,9 @@ export async function handleBrokerWatch(req,deps){
       try{await dispatchDriverRequirements({call,lease,request:deps.request});}catch{/* Mail failures stay isolated from the mailbox cursor. */}
       // Proactive notices reuse the same verified owner mailbox lease. No paid inference.
       try{await dispatchProactiveOperations({call,lease,request:deps.request});}catch{/* Keep original evidence and durable mail state; never retry an uncertain send. */}
+      // Reuse the verified mailbox lease after driver-critical work. The factor
+      // cursor is separate; errors never discard current broker evidence.
+      await runIntakeLearning({call,lease,adapter,intake});
       if(await call('rr_broker_watch_finish',{p_lease:lease,p_matches:matches,p_error:null})!==true)throw Error('finish_unverified');
       return new Response(null,{status:204});
     }
@@ -82,6 +86,7 @@ export async function handleBrokerWatch(req,deps){
       const {bytes,hash}=await createRateMailIntake({token,request:deps.request}).read(file);
       const result=await call('rr_rate_mail_digest',{p_actor:user.id,p_id:input.fileId,p_sha:hash});
       if(result?.status==='filed')return reply({alreadyFiled:true,loadNumber:result.loadNumber});
+      if(result?.status==='ambiguous')return reply({error:'This PDF matches more than one record or a non-current load. Review its original load association.'},409);
       if(result?.status!=='pending')return reply({error:'Original changed. Review it in Outlook.'},409);
       return new Response(bytes,{status:200,headers:{...cors,'Content-Type':'application/octet-stream'}});
     }

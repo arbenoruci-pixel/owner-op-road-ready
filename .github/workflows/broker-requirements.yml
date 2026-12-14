@@ -17,6 +17,9 @@ on:
       - 'supabase/functions/_shared/broker-thread-route.js'
       - 'supabase/functions/_shared/broker-watch-access.js'
       - 'supabase/functions/_shared/rate-mail-intake.js'
+      - 'supabase/functions/_shared/intake-learning.js'
+      - 'supabase/migrations/*narta_intake_learning.sql'
+      - 'app/operator/NartaIntakeLearning.jsx'
       - 'supabase/migrations/*rate_mail_inbox.sql'
       - 'app/operator/RateMailInbox.jsx'
       - 'app/operator/BrokerMailRouting.jsx'
@@ -93,3 +96,6 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/proactive-operations-fixture.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261213235000_narta_proactive_operations.sql
           psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/proactive-operations-sql-contract.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/intake-learning-fixture.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261214002500_narta_intake_learning.sql
+          psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/intake-learning-sql-contract.sql
