@@ -15,7 +15,7 @@ import {deliveredGrossCents} from './companyPayOverview.js';
 import {payWeek} from './payPresentation.js';
 import control from './companyControl.module.css';
 import {billingLabel} from './companyBilling.js';
-import CompanyDirectory from './CompanyDirectory.jsx';
+import CompanyDirectory,{LoadDates} from './CompanyDirectory.jsx';
 import CompanyEmails from './CompanyEmails.jsx';
 import NartaAIControl from './NartaAIControl.jsx';
 import BrokerWatch from './BrokerWatch.jsx';
@@ -55,7 +55,7 @@ function inboxDate(value,now){
   return new Intl.DateTimeFormat('en-US',day(date)===day(now)?
     {timeZone,hour:'numeric',minute:'2-digit'}:{timeZone,month:'short',day:'numeric'}).format(date);
 }
-function Driver({d,load,now,onOpen,expanded,pay,grossDelivered}){
+function Driver({d,load,onOpen,expanded,pay,grossDelivered}){
   const active=Boolean(load&&load.id===d.active?.id);
   const initials=d.name.trim().split(/\s+/).slice(0,2).map(w=>Array.from(w)[0]).join('').toUpperCase();
   const stop=active&&d.nextStop;
@@ -65,7 +65,6 @@ function Driver({d,load,now,onOpen,expanded,pay,grossDelivered}){
   const description=load&&!active?d.tripStates[load.id]?.label:d.status;
   const location=stop?.place||stop?.address||load?.delivery_address;
   const gross=load?.gross_cents!=null?money(load.gross_cents):null;
-  const stamp=inboxDate(load?.updated_at,now);
   const officeTime=stop?.zone&&stop.zone!==timeZone&&/(Z|[+-]\d\d:?\d\d)$/i.test(stop.at)?appointment(stop.at,timeZone):'';
   const next=expanded&&d.next&&(!load||active)&&d.next.id!==load?.id?d.next:null;
   const detail=[miles?.miles&&(miles.cityEstimate?'Est. ':'')+miles.miles.toLocaleString('en-US')+(miles.basis==='loaded'?' loaded mi':' mi'),
@@ -73,11 +72,12 @@ function Driver({d,load,now,onOpen,expanded,pay,grossDelivered}){
   return <button type="button" data-testid="today-driver" className={s.driver} data-active={active||undefined} onClick={onOpen}>
     <span className={s.dot} aria-hidden="true"/><span className={s.avatar} aria-hidden="true">{initials}</span>
     <span className={s.lines}>
-      <span className={s.name}><b>{d.name}</b>{stamp&&<time dateTime={load.updated_at} title="Last load update · Chicago time">{stamp}</time>}<Icon name="arrow" size={14}/></span>
+      <span className={s.name}><b>{d.name}</b><Icon name="arrow" size={14}/></span>
       {load?<span className={s.subject}><span>Load #{load.load_number} · {load.broker_name}</span>{gross&&<strong>{gross}</strong>}</span>:<span className={s.subject}>{d.operator.company_name}</span>}
       <span className={s.preview}><span>{[description,location].filter(Boolean).join(' · ')}</span>
         {active&&<span className={s.active}>Active</span>}
       </span>
+      {!upcoming&&load&&<LoadDates load={load} trip={d.tripStates[load.id]} route={d.routeEndpoints[load.id]}/>}
       {upcoming&&<span className={s.appointment}>{stop.kind==='pickup'?'Pickup':'Delivery'} {stop.number} · {upcoming}</span>}
       {officeTime&&<span className={s.meta}>Chicago · {officeTime}</span>}
       {detail.length>0&&<span className={s.meta}>{detail.join(' · ')}</span>}
@@ -271,7 +271,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
       {rows.map(({d,load,match})=>{
         const own=overview?[]:controlState.visible.filter(i=>i.operatorId===d.operatorId);
         return <div key={d.operatorId} className={s.driverRow} data-return={d.operatorId}>
-          <Driver d={d} load={load} now={now} expanded={!overview} pay={driverPaySummary(pay,d.operatorId)}
+          <Driver d={d} load={load} expanded={!overview} pay={driverPaySummary(pay,d.operatorId)}
             grossDelivered={!overview?deliveredGrossCents(d,data,now):null}
             onOpen={()=>open(d.operatorId,match?{operatorId:d.operatorId,loadId:match.id,focus:'load'}:{operatorId:d.operatorId,focus:'driver'})}/>
           {own.map(issue=><Issue key={issue.id} item={issue} open={()=>openItem(issue)} control={controlState}/>)}

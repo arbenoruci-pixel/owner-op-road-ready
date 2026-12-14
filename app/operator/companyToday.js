@@ -314,12 +314,17 @@ export function companyToday(data,nowMs=Date.now()){
       return {...l,invoice_number:invoice.invoice_number,invoice_status:invoice.status};
     });
     const driver={active:current,next,invoicedLoads};
+    const routeEndpoints={};
     const tripStates=Object.fromEntries(own.map(load=>{
       const {stops,docs,draft}=trips.get(load.id);
+      // Reuse the same route as the driver card, including window-only stops.
+      if(stops.length)routeEndpoints[load.id]={
+        pickup:stops.find(s=>s.kind==='pickup'),delivery:stops.findLast(s=>s.kind==='delivery'),
+      };
       return [load.id,companyTripStatus(load,stops,{driver,docs,draft})];
     }));
     const status=current?tripStates[current.id].stage:(data.activeUnavailable?'Check loads':'No active load');
-    drivers.push({operator,operatorId:operator.id,name,active:current,next,nextStop,status,mileage,coverage,tripStates,updatedAt:shown?.updated_at||null,
+    drivers.push({operator,operatorId:operator.id,name,active:current,next,nextStop,status,mileage,coverage,tripStates,routeEndpoints,updatedAt:shown?.updated_at||null,
       loads:sorted,last,activeCount:Number(Boolean(current))+upcoming.length,
       invoiced:invoicedLoads.length>0,invoicedCount:invoicedLoads.length,invoicedLoads});
   }

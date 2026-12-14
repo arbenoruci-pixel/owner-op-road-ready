@@ -158,15 +158,23 @@
   font-weight: 690;
   letter-spacing: -.01em;
 }
-.line time, .chevron, .files { color: var(--muted); }
-.line time { font-size: 12px; font-variant-numeric: tabular-nums; }
+.chevron, .files { color: var(--muted); }
+.routeDates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.routeDates b { color: var(--fg); font-weight: 620; white-space: nowrap; }
 .chevron { font-size: 22px; line-height: .85; }
 .route { color: var(--neutral-text); font-size: 13px; }
 .line b { margin-left: auto; font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .labels { flex-wrap: wrap; row-gap: 5px; }
 .files { font-size: 12px; gap: 4px; }
 .invoice { color: var(--green); font-size: 12px; font-weight: 600; }
-.files svg, .attachment svg, .line b, .line time { flex: none; }
+.files svg, .attachment svg, .line b { flex: none; }
 .detail .status {
   display: inline-block;
   border-radius: 20px;
