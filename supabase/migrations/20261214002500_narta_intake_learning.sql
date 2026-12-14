@@ -172,8 +172,8 @@ begin
   or p_evidence->>'format' is distinct from 'firstline_ack_v1'
   or p_evidence->>'invoiceNumber' is distinct from e.invoice_number or p_evidence->>'subject' is distinct from e.subject
   or (p_evidence->>'receivedAt')::timestamptz is distinct from e.received_at
-  or p_evidence->>'receiptId' is null or p_evidence->>'receiptId' !~ '^<[^<>[:space:][:cntrl:]]{3,990}>$'
-  or (p_evidence->>'parentId' is not null and p_evidence->>'parentId' !~ '^<[^<>[:space:][:cntrl:]]{3,990}>$')
+  or p_evidence->>'receiptId' is null or length(p_evidence->>'receiptId') not between 5 and 992 or p_evidence->>'receiptId' !~ '^<[^<>[:space:][:cntrl:]]+>$'
+  or (p_evidence->>'parentId' is not null and (length(p_evidence->>'parentId') not between 5 and 992 or p_evidence->>'parentId' !~ '^<[^<>[:space:][:cntrl:]]+>$'))
   or (p_evidence->>'loadHint') is distinct from (regexp_match(e.subject,' [|] Load ([A-Za-z0-9._/-]{1,60})$'))[1]
   or jsonb_typeof(p_evidence->'authPass') is distinct from 'boolean'
   or (p_evidence->>'webLink' is not null and (length(p_evidence->>'webLink')>3000 or p_evidence->>'webLink' !~ '^https://outlook[.](live[.]com|office[.]com|office365[.]com)/'))
