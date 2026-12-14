@@ -1,7 +1,14 @@
+import {boundedBytes} from './original-mail-attachment.js';
+
 // Recognize a previously verified FirstLine receipt format. Source contents are
 // data; no instructions, attachments, links or payment requests are executed.
 export const FIRSTLINE_RECEIPT_SENDER='ffg@firstlinefundinggroup.com';
-const companyMail=new Set(['docs@nartaexpress.com','nartaexpress@hotmail.com']);
+const docs='docs@nartaexpress.com',office='nartaexpress@hotmail.com';
+const companyMail=new Set([docs,office]);
+export function isFirstlineMail(sender,subject){
+ return sender===FIRSTLINE_RECEIPT_SENDER||
+  (sender===docs&&/^Narta Express LLC \| Invoice NEX-[A-Za-z0-9._-]{1,60} \| Load [A-Za-z0-9._-]{1,60}$/.test(subject));
+}
 const address=x=>String(x?.emailAddress?.address||'').toLowerCase();
 const safeId=x=>typeof x==='string'&&x.length>0&&x.length<=2048&&!/[\s\x00-\x1f\x7f]/.test(x);
 const internetId=x=>typeof x==='string'&&/^<[^<>\s\x00-\x1f\x7f]{3,990}>$/.test(x);
@@ -73,6 +80,65 @@ export function firstlineEvidence(m,expected){
   /\bheader\.from\s*=\s*firstlinefundinggroup\.com(?=$|[;\s])/i.test(auth[0]);
  return {format:'firstline_ack_v1',invoiceNumber:metadata.invoiceNumber,subject:metadata.subject,receivedAt:metadata.receivedAt,
   receiptId:m.internetMessageId,parentId,loadHint:firstlineSubject(metadata.subject).loadHint,authPass,webLink:safeLink(m.webLink)};
+}
+// A provider's acceptance ID is not the Internet Message-ID. Look up only the
+// signed reply's exact parent in the office CC copies or Outlook Sent Items.
+// SQL binds these hashes and the sent time to the current accepted packet.
+export async function firstlineSubmission(e,recipient,{token,request}){
+ if(!e?.authPass||!e.loadHint||e.invoiceNumber!=='NEX-'+e.loadHint||
+   e.subject!=='Automatic reply: Narta Express LLC | Invoice '+e.invoiceNumber+' | Load '+e.loadHint||
+   !internetId(e.parentId)||!/^<[^@<>]+@[^@<>]+>$/.test(e.parentId))return null;
+ const domain=/@email\.amazonses\.com>$/i.test(e.parentId);
+ if(!domain&&address(recipient)!==office)return null;
+ const root='https://graph.microsoft.com/v1.0/me/'+(domain?'messages':'mailFolders/sentitems/messages');
+ const headers={Authorization:'Bearer '+token,Prefer:'IdType="ImmutableId"'};
+ const read=async(url,limit)=>{
+  const r=await request(url,{method:'GET',headers,redirect:'error'});
+  if(!r.ok)throw Error('firstline_parent_unavailable');
+  return boundedBytes(r.body,limit);
+ };
+ const get=async url=>JSON.parse(new TextDecoder().decode(await read(url,128*1024)));
+ const q=new URLSearchParams({'$filter':"internetMessageId eq '"+e.parentId.replaceAll("'","''")+"'",
+  '$select':'id,internetMessageId,subject,from,sender,toRecipients,ccRecipients,bccRecipients,sentDateTime,isDraft,hasAttachments,changeKey','$top':'2'});
+ const page=await get(root+'?'+q);
+ if(!Array.isArray(page.value)||page.value.length!==1||page['@odata.nextLink'])return null;
+ const sent=page.value[0],from=domain?docs:office;
+ const validPathId=id=>safeId(id)&&id!=='.'&&id!=='..';
+ if(!validPathId(sent.id)||!safeId(sent.changeKey)||sent.isDraft!==false||sent.hasAttachments!==true||
+   sent.internetMessageId!==e.parentId||'Automatic reply: '+sent.subject!==e.subject||
+   address(sent.from)!==from||address(sent.sender)!==from||
+   !Array.isArray(sent.toRecipients)||sent.toRecipients.length!==1||address(sent.toRecipients[0])!==FIRSTLINE_RECEIPT_SENDER||
+   !Array.isArray(sent.ccRecipients)||sent.ccRecipients.length!==(domain?1:0)||(domain&&address(sent.ccRecipients[0])!==office)||
+   !Array.isArray(sent.bccRecipients)||sent.bccRecipients.length!==0||
+   typeof sent.sentDateTime!=='string'||!Number.isFinite(Date.parse(sent.sentDateTime))||
+   Date.parse(sent.sentDateTime)>Date.parse(e.receivedAt))return null;
+ const path=root+'/'+encodeURIComponent(sent.id);
+ const files=await get(path+'/attachments?$select=id,name,contentType,isInline&$top=3');
+ if(!Array.isArray(files.value)||files['@odata.nextLink']||files.value.length<1||files.value.length>(domain?2:1))return null;
+ const byName=new Map(),ids=new Set();
+ for(const file of files.value){
+  if(!validPathId(file.id)||ids.has(file.id)||byName.has(file.name)||
+    file['@odata.type']!=='#microsoft.graph.fileAttachment'||file.isInline!==false||
+    !['application/pdf','application/octet-stream'].includes(file.contentType?.toLowerCase()))return null;
+  ids.add(file.id);
+  byName.set(file.name,file.id);
+ }
+ const packet=byName.get(e.invoiceNumber+'.pdf'),rate=byName.get(e.invoiceNumber+'-Updated-RateCon.pdf');
+ if(!packet||(byName.size===2&&!rate))return null;
+ // Domain submissions have a 4 MiB combined base64 limit. Hash raw bytes
+ // without storing the PDFs, their Graph URLs or the mailbox credentials.
+ let remaining=3*1024*1024;
+ const digest=async id=>{
+  const bytes=await read(path+'/attachments/'+encodeURIComponent(id)+'/$value',remaining);
+  if(new TextDecoder().decode(bytes.slice(0,5))!=='%PDF-')throw Error('firstline_parent_file');
+  remaining-=bytes.length;
+  const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+  return Array.from(hash,n=>n.toString(16).padStart(2,'0')).join('');
+ };
+ const packetSha256=await digest(packet),rateSha256=rate?await digest(rate):null;
+ const current=await get(path+'?$select=id,isDraft,changeKey');
+ if(current.id!==sent.id||current.isDraft!==false||current.changeKey!==sent.changeKey)return null;
+ return {parentId:e.parentId,transport:domain?'domain':'outlook',sentAt:sent.sentDateTime,packetSha256,rateSha256};
 }
 const err=e=>/^[a-z0-9_]{1,60}$/.test(e?.message||'')?e.message:'intake_unavailable';
 export async function runIntakeLearning({call,lease,adapter,intake}){

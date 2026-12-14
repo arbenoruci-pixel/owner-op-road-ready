@@ -2,7 +2,7 @@ import {brokerScope,senderMatches,validLoadNumber,subjectMatches} from './broker
 export {brokerScope,senderMatches,validLoadNumber,subjectMatches};
 import {threadFromMessage,threadKey} from './broker-thread.js';
 import {rateCandidate} from './rate-mail-intake.js';
-import {FIRSTLINE_RECEIPT_SENDER,firstlineMetadata,firstlineEvidence} from './intake-learning.js';
+import {FIRSTLINE_RECEIPT_SENDER,firstlineMetadata,firstlineEvidence,firstlineSubmission,isFirstlineMail} from './intake-learning.js';
 export const officeMailbox='nartaexpress@hotmail.com';
 const clean=(value,max)=>String(value??'').slice(0,max);
 export function identifyBrokerMail(messages,loads){
@@ -10,6 +10,8 @@ export function identifyBrokerMail(messages,loads){
   for(const m of messages||[]){
     const sender=clean(m.from?.emailAddress?.address,320).toLowerCase();
     if(!m.id||m.id.length>2048||m.isDraft||!sender||sender===officeMailbox||!Number.isFinite(Date.parse(m.receivedDateTime)))continue;
+    // Factor replies and our own invoice CCs belong only in deterministic intake.
+    if(isFirstlineMail(sender,m.subject))continue;
     const trustedTracking=sender==='noreply@truckertools.com'&&/\bload track\b/i.test(m.subject||'');
     const trackingNumbers=trustedTracking?[...String(m.bodyPreview||'').matchAll(/\bload\s*(?:number\s*[:#]?|#)?\s*([a-z0-9-]{3,30})\b/gi)].map(x=>x[1].toLowerCase()).filter(x=>/\d/.test(x)):[];
     const possible=loads.filter(l=>subjectMatches(m.subject,l.number)||trackingNumbers.includes(String(l.number).toLowerCase()));
@@ -78,7 +80,8 @@ export function createBrokerMailbox({token,request}){
     const page=await get(base+'?'+q);
     if(!Array.isArray(page.value))throw Error('graph_response');
     let incomplete=Boolean(page['@odata.nextLink'])||page.value.length>=40;
-    const exact=page.value.filter(m=>!m.isDraft&&subjectMatches(m.subject,loadNumber)&&m.from?.emailAddress?.address?.toLowerCase()!==officeMailbox);
+    const exact=page.value.filter(m=>!m.isDraft&&subjectMatches(m.subject,loadNumber)&&m.from?.emailAddress?.address?.toLowerCase()!==officeMailbox&&
+      !isFirstlineMail(clean(m.from?.emailAddress?.address,320).toLowerCase(),m.subject));
     const matched=exact.filter(m=>senderMatches(m.from?.emailAddress?.address,brokerEmail));
     const sources=[];
     if(matched.length>12)incomplete=true;
@@ -142,7 +145,11 @@ export function createBrokerMailbox({token,request}){
     if(typeof item?.messageId!=='string'||!item.messageId||item.messageId.length>2048||/[\s\x00-\x1f]/.test(item.messageId))throw Error('firstline_source_id');
     const p=new URLSearchParams({'$select':fields+',sender,toRecipients,uniqueBody,internetMessageId,internetMessageHeaders,webLink'});
     const m=await get(base+'/'+encodeURIComponent(item.messageId)+'?'+p,true);
-    return firstlineEvidence(m,item);
+    const evidence=firstlineEvidence(m,item);
+    if(!evidence||item.verifySubmission!==true)return evidence;
+    // A missing or temporarily unavailable CC copy must not erase the receipt.
+    const submission=await firstlineSubmission(evidence,m.toRecipients[0],{token,request}).catch(()=>null);
+    return {...evidence,submission};
   }
   return {recent,recentScan,operationalSource,requirements,threadOptions,thread,firstlineWindow,firstlineSource};
 }
