@@ -239,7 +239,7 @@ async function scenario(browser,width){
     assert.equal(await chip('Invoice email failed').getAttribute('data-status'),'failed');
     assert.equal(deliveryWrites.length,width===320?2:1,'One failure record per double tap');
     assert.deepEqual(deliveryWrites.at(-1),{p_load_id:completed,p_revision:billing.revision,p_outcome:'failed',p_reference:ndr});
-    assert.equal(await panel.getByText('Invoice email failed. Open Resend invoice below and use the verified sender when available. Keep the existing invoice number and amount.',{exact:true}).count(),1);
+    assert.equal(await panel.getByText('Invoice email failed. Open the existing invoice to review resend options. Keep the existing invoice number and amount.',{exact:true}).count(),1);
     assert.equal(await panel.getByText('Check for a later FirstLine receipt before sending another copy.',{exact:true}).count(),1);
     assert.equal(await panel.getByRole('link',{name:/FirstLine Mobile/}).getAttribute('href'),'https://www.bankeasy.com/firstlinefunding-group/about-us/mobile-app');
     await back();await checkList('Invoice email failed');await row.tap();

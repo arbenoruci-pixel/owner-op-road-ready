@@ -4,6 +4,7 @@ import {usePortalClient} from './PortalSession.jsx';
 import {stopStillOpen} from './stopGuide.js';
 import {DraftDocument} from './PodInvoiceDrafts.jsx';
 import {canPrepareDraft} from './officeInvoices.js';
+import {deliveryState} from './companyBilling.js';
 import css from './companyTarget.module.css';
 
 const messages={
@@ -59,7 +60,7 @@ function InvoiceRequest({load,trip,draft,onInvoice,tracking,billing}){
   const canCheck=['sending','unavailable','uncertain','review'].includes(status);
   return <div className={css.request} data-operator-update-pending={status==='submitting'||undefined}>
     {mainAction&&<button className={css.send} type="button" onClick={()=>onInvoice(load.id)}>
-      <InvoiceButtonLabel>{status==='invoiced'?'Open invoice':'Generate invoice'}</InvoiceButtonLabel>
+      <InvoiceButtonLabel>{billing?.load_id===load.id&&deliveryState(billing)==='failed'?'Resend invoice to FirstLine':status==='invoiced'?'Open invoice':'Generate invoice'}</InvoiceButtonLabel>
     </button>}
     {showDraft&&<small>{draft.deliveries.total}/{draft.deliveries.total} deliveries verified · Ready to review</small>}
     <details className={css.moreInvoice} open={(!mainAction||!['eligible','retry'].includes(status))||undefined}>
@@ -101,7 +102,7 @@ export default function CompanyTripProgress({load,route,trip,draft,onInvoice,bil
     </li>)}</ol>:<p>Stop details unavailable.</p>}
     {filedInvoice||(load.billing_channel==='FIRSTLINE_FACTORED'&&trip.completed&&
       (billed&&onInvoice?<div className={css.request}>
-        <button className={css.send} type="button" onClick={()=>onInvoice(load.id)}><InvoiceButtonLabel>Open invoice</InvoiceButtonLabel></button>
+        <button className={css.send} type="button" onClick={()=>onInvoice(load.id)}><InvoiceButtonLabel>{billing?.load_id===load.id&&deliveryState(billing)==='failed'?'Resend invoice to FirstLine':'Open invoice'}</InvoiceButtonLabel></button>
       </div>:<InvoiceRequest load={load} tracking={tracking} trip={trip} draft={draft} onInvoice={onInvoice} billing={billing}/>))}
   </section>;
 }

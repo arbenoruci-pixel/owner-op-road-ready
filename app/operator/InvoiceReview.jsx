@@ -264,7 +264,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
       <span data-tone={delivery&&phase==='recorded'?deliveryTone(delivery):recorded?'blue':'amber'}>{recorded?label:filed?'PDF on file':blocked?'Check billing':'In review'}</span>
     </div>
     <p className={css.driver}>{draft.driver_name}{number&&' · '+number}</p>
-    {delivery&&<FirstLineDelivery billing={draft.officeBilling} showTitle={phase==='correction'} onRefresh={preview?undefined:onRefresh}/>}
+    {delivery&&<FirstLineDelivery billing={draft.officeBilling} showTitle={phase==='correction'} resendOptions={filed} onRefresh={preview?undefined:onRefresh}/>}
     {recorded&&(!delivery||phase==='correction')&&<p className={css.note}>Invoice already recorded.{phase==='correction'?' Review the new file separately.':''}</p>}
     </>}
     {signatureNotice&&<p role="status" data-tone="green">{signatureNotice}</p>}
