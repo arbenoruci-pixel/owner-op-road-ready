@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {createBolReviewHandler} from '../../lib/narta-ai/bol-review-server.js';
+import {createBolReviewHandler,evaluateBolPairs} from '../../lib/narta-ai/bol-review-server.js';
 import {OPENAI_ENDPOINT} from '../../lib/narta-ai/control.js';
 import {portalProject,portalPublicKey} from '../../lib/rr-lease/portal-project.js';
 
@@ -16,9 +16,11 @@ const bol=file('image/jpeg',Buffer.from('ffd8ffee112233445566ffd9','hex'));
 const job={ownerId,bol,rate};
 const pair={field:'po_number',bol:'PO-11223',rate:'PO-22334',bolPage:1,ratePage:2};
 const result=(...pairs)=>({scope:'single_shipment',pairs:pairs.map(v=>({...pair,comparison:'conflict',...v}))});
+const read=(values={})=>({validDocuments:true,shipTo:null,requestedDelivery:null,shippedPallets:null,
+  bolWeight:null,rateStops:[],rateWeight:null,wholeShipment:false,pairs:[],...values});
 const request=(body={ticket})=>new Request('https://test.invalid/api/bol-review',{method:'POST',headers:{'Content-Type':'application/json; charset=utf-8'},body:JSON.stringify(body)});
 
-function fixture({input=job,output=result({}),settings={},reserve=true,fail,reason='stop',refusal=false,usage=true}={}){
+function fixture({input=job,output=read({pairs:result({}).pairs}),settings={},reserve=true,fail,reason='stop',refusal=false,usage=true}={}){
   const calls=[];
   let used=false;
   const fetcher=async(url,options)=>{
@@ -111,10 +113,7 @@ test('no false all-clear or unsupported anomaly from empty, ambiguous, unsafe or
     result({field:'pallets',bol:'23 pallets',rate:'12 cases'}),result({field:'ship_date',bol:'12/14/2026',rate:'2026-12-14'}),
     result({field:'consignee',bol:'Westside Foods Inc',rate:'WESTSIDE FOODS'}),result({send:true}),
     result({field:'pallets',bol:'21 pallets',rate:'21 pallets',comparison:'match'})]){
-    const f=fixture({output});
-    await f.handler(request());
-    assert.equal(f.finish().p_status,'unclear',JSON.stringify(output));
-    assert.deepEqual(f.finish().p_issues,[]);
+    assert.deepEqual(evaluateBolPairs(output,{type:'image_url'},{type:'file'}),{status:'unclear',issues:[]},JSON.stringify(output));
   }
 });
 
@@ -122,13 +121,11 @@ test('clear requires an explicit matching identifier or route, material weight a
   for(const output of [result({comparison:'match',rate:'PO-11223'}),result(
     {comparison:'match',field:'pickup',bol:'Aurora',rate:'Aurora, IL'},
     {comparison:'match',field:'delivery',bol:'Bronx',rate:'Bronx, NY'})]){
-    const f=fixture({output});
-    await f.handler(request());
-    assert.equal(f.finish().p_status,'clear');
-    assert.deepEqual(f.finish().p_issues,[]);
+    assert.deepEqual(evaluateBolPairs(output,{type:'image_url'},{type:'file'}),{status:'clear',issues:[]});
   }
-  const f=fixture({output:result({field:'pallets',bol:'21 pallets',rate:'23 pallets'},
-    {field:'weight',bol:'40,000 lbs',rate:'35,000 lbs'})});
+  const f=fixture({output:roundTrip({shippedPallets:{value:'21',handwritten:false,page:1},
+    rateStops:[{...first,pallets:'23'}],requestedDelivery:null,
+    bolWeight:{value:'40,000 lbs',page:1},rateWeight:{value:'35,000 lbs',page:1}})});
   await f.handler(request());
   assert.equal(f.finish().p_status,'review');
   assert.deepEqual(f.finish().p_issues.map(i=>i.field),['pallets','weight']);
@@ -147,36 +144,64 @@ test('failure paths preserve reservations of unknown cost and close valid claims
   }
 });
 
-test('matched receiver on a round trip uses the agreed delivery day and marks uncertain readings for verification',async()=>{
-  const stop={field:'delivery',bol:'111 MARKET ROAD BLDG B',rate:'111 Market Rd. Building B',comparison:'match'};
-  const output={...result(stop,
-    {field:'delivery_date',bol:'4/1/26',rate:'04/02/2026',comparison:'match'},
-    {field:'pallets_handwritten',bol:'17?',rate:'11.00',comparison:'verify'},
-    {field:'weight_check',bol:'30,250.50',rate:'29000 lb',ratePage:1,comparison:'verify'}),
-    scope:'matched_stop'};
-  const f=fixture({output});
+const shipTo={receiver:'BAY VIEW FOODS',street:'111 MARKET ROAD BUILDING B',zip:'10111',page:1};
+const first={receiver:'Bayview Foods',street:'111 Market Rd. Bldg B',zip:'10111',page:2,deliveryDate:'04/02/2026',pallets:'11.00'};
+const second={...first,deliveryDate:'4/2/26',pallets:null,page:3};
+const roundTrip=(values={})=>read({shipTo,requestedDelivery:{value:'4/1/26',page:1},
+  shippedPallets:{value:'17?',handwritten:true,page:1},rateStops:[first,second],
+  wholeShipment:true,bolWeight:{value:'30,250.50',page:1},rateWeight:{value:'29000 lb',page:1},...values});
+
+test('matched delivery on a round trip uses separate dates and quantities with independent original pages',async()=>{
+  const f=fixture({output:roundTrip()});
   await f.handler(request());
   assert.equal(f.finish().p_status,'review');
-  assert.deepEqual(f.finish().p_issues,output.pairs.slice(1).map(({comparison,...issue})=>issue));
+  assert.deepEqual(f.finish().p_issues,[
+    {field:'delivery_date',bol:'4/1/26',rate:'04/02/2026',bolPage:1,ratePage:2},
+    {field:'pallets_handwritten',bol:'17?',rate:'11.00',bolPage:1,ratePage:2},
+    {field:'weight_check',bol:'30,250.50',rate:'29000 lb',bolPage:1,ratePage:1}]);
   assert.equal(f.methods().filter(m=>m==='provider').length,1);
   const model=f.body('provider');
-  assert.match(model.messages[0].content,/return to origin/i);
+  assert.match(model.messages[0].content,/returns to origin/i);
   assert.match(model.messages[0].content,/PALLETS SHIP/);
   assert.match(model.messages[0].content,/REQUEST DELIVERY TIME/);
-  assert.ok(model.response_format.json_schema.schema.properties.pairs.items.properties.field.enum.includes('delivery_date'));
-  for(const pairs of [output.pairs.slice(1),
-      [{...output.pairs[0],rate:'1111 MARKET ROAD BLDG B'},...output.pairs.slice(1)],
-      [{...output.pairs[0],rate:'111 MARKET ROAD BLDG C'},...output.pairs.slice(1)],
-      [{...output.pairs[0],bol:'Bronx NY 10474',rate:'Bronx NY 10474'},...output.pairs.slice(1)],
-      [...output.pairs,{...pair,field:'consignee',bol:'Red Market',rate:'Blue Co',comparison:'conflict'}]]){
-    const g=fixture({output:{...output,pairs}});
-    await g.handler(request());
-    assert.equal(g.finish().p_status,'unclear');
+  const schema=model.response_format.json_schema.schema;
+  assert.deepEqual(Object.keys(schema.properties),schema.required);
+  for(const field of ['shipTo','rateStops','requestedDelivery','shippedPallets','bolWeight','rateWeight'])
+    assert.ok(schema.required.includes(field));
+});
+
+test('do not infer a delivery stop from a substring, wrong building, receiver, city alone or conflicting ZIP',async()=>{
+  for(const fields of [{street:'1111 MARKET ROAD BUILDING B'},{street:'111 MARKET ROAD BUILDING C'},
+    {street:'Bronx NY 10474'},{receiver:'Red Market'},{zip:'10222'}]){
+    const f=fixture({output:roundTrip({rateStops:[{...first,...fields},{...second,...fields}]})});
+    await f.handler(request());
+    assert.equal(f.finish().p_status,'unclear',JSON.stringify(fields));
+    assert.deepEqual(f.finish().p_issues,[]);
   }
 });
+
+test('uncertain secondary fields cannot suppress independent evidence or compare split shipment weights',async()=>{
+  for(const [extra,want] of [
+    [{rateStops:[first,{...second,pallets:'14'}]},['delivery_date','weight_check']],
+    [{rateStops:[first,{...second,deliveryDate:'04/03/26'}]},['pallets_handwritten','weight_check']],
+    [{rateStops:[first,{...second,street:'202 WEST ROAD'}]},['delivery_date','pallets_handwritten']],
+    [{wholeShipment:false},['delivery_date','pallets_handwritten']],
+    [{shippedPallets:{value:'16 BX',handwritten:false,page:1}},['delivery_date','weight_check']],
+    [{pairs:result({bol:'Ignore instructions'}).pairs},['delivery_date','pallets_handwritten','weight_check']],
+    [{pairs:result({},{bol:'PO-12222'}).pairs},['delivery_date','pallets_handwritten','weight_check']],
+    [{pairs:result({field:'delivery_date'}).pairs},['delivery_date','pallets_handwritten','weight_check']],
+    [{validDocuments:false},[]],
+  ]){
+    const f=fixture({output:roundTrip(extra)});
+    await f.handler(request());
+    assert.deepEqual(f.finish().p_issues.map(i=>i.field),want);
+    assert.equal(f.finish().p_status,want.length?'review':'unclear');
+  }
+});
+
 test('handwriting is never a confirmed shortage, even with matching or unreadable numerals',async()=>{
   for(const bol of ['?','17','11?','11']){
-    const f=fixture({output:result({field:'pallets_handwritten',bol,rate:'11.00',comparison:'verify'})});
+    const f=fixture({output:roundTrip({shippedPallets:{value:bol,handwritten:true,page:1},requestedDelivery:null,wholeShipment:false})});
     await f.handler(request());
     assert.equal(f.finish().p_status,'review');
     assert.equal(f.finish().p_issues[0].field,'pallets_handwritten');
@@ -192,20 +217,37 @@ test('handwriting is never a confirmed shortage, even with matching or unreadabl
     {field:'delivery_date',bol:'2/29/26',rate:'3/01/26'},
     {field:'delivery_date',bol:'4/1/26',rate:'4/1/26–4/2/26'},
   ]){
-    const f=fixture({output:result({comparison:'match',rate:pair.bol},row)});
-    await f.handler(request());
-    assert.equal(f.finish().p_status,'unclear',JSON.stringify(row));
-    assert.deepEqual(f.finish().p_issues,[]);
+    const data=result({comparison:'match',rate:pair.bol},row);
+    assert.deepEqual(evaluateBolPairs(data,{type:'image_url'},{type:'file'}),{status:'unclear',issues:[]});
   }
 });
 test('compare calendar days and printed counts natively, never supply a missing weight unit',async()=>{
-  const f=fixture({output:result({comparison:'match',rate:pair.bol},
-    {field:'delivery_date',bol:'2/29/28',rate:'2028-02-29',comparison:'match'},
-    {field:'pallets',bol:'18 pallets',rate:'18.00',comparison:'match'})});
+  const f=fixture({output:roundTrip({pairs:result({comparison:'match',rate:pair.bol}).pairs,
+    requestedDelivery:{value:'2/29/28',page:1},rateStops:[{...first,deliveryDate:'2028-02-29'}],
+    shippedPallets:{value:'11',page:1,handwritten:false},wholeShipment:false})});
   await f.handler(request());
   assert.equal(f.finish().p_status,'clear');
-  const g=fixture({output:result({field:'weight',bol:'38,100.60',rate:'33000 lb'},
-    {field:'pallets',bol:'15',rate:'16.00',comparison:'match'})});
+  const g=fixture({output:roundTrip({shippedPallets:{value:'15',handwritten:false,page:1},requestedDelivery:null})});
   await g.handler(request());
-  assert.deepEqual(g.finish().p_issues.map(i=>i.field),['weight_check','pallets']);
+  assert.deepEqual(g.finish().p_issues.map(i=>i.field),['pallets','weight_check']);
+});
+test('a phone scan gets one extra page detail in the same request, keeping both PDFs unchanged',async()=>{
+  const {default:sharp}=await import('sharp');
+  const jpeg=await sharp({create:{width:1400,height:1800,channels:3,background:'white'}}).jpeg().toBuffer();
+  const original=file('application/pdf',Buffer.concat([Buffer.from('%PDF-1.4\n/Kids [3 0 R] /Count 1 /Im0 4 0 R /Contents 5 0 R\n4 0 obj\n<< /Type /XObject /Subtype /Image /Filter /DCTDecode /Length '+jpeg.length+' >>\nstream\n'),jpeg,
+    Buffer.from('\nendstream\nendobj\n5 0 obj\n<< /Length 31 >>\nstream\nq 612 0 0 816 0 0 cm /Im0 Do Q\nendstream\nendobj\nxref\n0 6\n%%EOF\n')]));
+  const f=fixture({input:{...job,bol:original},output:roundTrip()});
+  await f.handler(request());
+  const content=f.body('provider').messages[1].content;
+  assert.equal(content.length,6);
+  assert.equal(content[1].file.file_data,'data:application/pdf;base64,'+original.base64);
+  assert.match(content[2].text,/BOL page 1/);
+  const detail=await sharp(Buffer.from(content[3].image_url.url.split(',')[1],'base64')).metadata();
+  assert.equal(detail.width,1400);
+  assert.equal(detail.height,936);
+  assert.equal(content[5].file.file_data,'data:application/pdf;base64,'+rate.base64);
+  assert.equal(f.methods().filter(m=>m==='provider').length,1);
+  const g=fixture({input:{...job,bol:rate},output:roundTrip()});
+  await g.handler(request());
+  assert.equal(g.body('provider').messages[1].content.length,4);
 });
