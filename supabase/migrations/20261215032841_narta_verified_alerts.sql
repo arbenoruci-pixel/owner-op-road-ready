@@ -10,7 +10,7 @@ do $guard$
 begin
   if not exists(select 1 from pg_catalog.pg_proc
      where oid='rr_ai_private.ops_snapshot_data(uuid,timestamptz)'::regprocedure
-       and md5(prosrc) in ('05f28452e4a1ba545b689e159cdd96d1','d21b64f08ecb0c3d66b446ba5b5acfc5')) then
+       and md5(prosrc) in ('05f28452e4a1ba545b689e159cdd96d1','1be3498dbb34b6c71e7a76f05f73358a')) then
     raise exception 'Review changed function before applying: rr_ai_private.ops_snapshot_data(uuid,timestamptz)';
   end if;
   if not exists(select 1 from pg_catalog.pg_proc
@@ -20,7 +20,7 @@ begin
   end if;
   if not exists(select 1 from pg_catalog.pg_proc
      where oid='rr_ai_private.health_observations(uuid,timestamptz)'::regprocedure
-       and md5(prosrc) in ('663dccb391e75587782ad017d49b9cca','7310e4b7d940a3deb4bfb8ebfeaf9976')) then
+       and md5(prosrc) in ('663dccb391e75587782ad017d49b9cca','63001f5315f5a7e0e6de177aa2a2c9e7')) then
     raise exception 'Review changed function before applying: rr_ai_private.health_observations(uuid,timestamptz)';
   end if;
 end
@@ -42,7 +42,7 @@ returns jsonb language sql stable set search_path='' set jit='off' as $fn$
        and exists(select 1 from rr_lease_private.current_company_billing b
          where b.load_id=l.id and b.carrier_user_id=p_owner and b.status in ('invoiced','paid')
            and b.amount_cents>0 and nullif(btrim(b.invoice_number),'') is not null
-           and b.invoiced_at between greatest(l.pod_received_at,epoch.current_since) and p_now
+           and b.invoiced_at between greatest(l.pod_received_at,epoch.current_since,rt.all_drops_proven_at) and p_now
            and (b.invoiced_at at time zone 'America/Chicago')::date>=l.actual_delivery_date)
       then l.actual_delivery_date end as proven_delivery_date,
     rr_ai_private.ops_billing(p_owner,l,p_now) billing,
@@ -64,10 +64,13 @@ returns jsonb language sql stable set search_path='' set jit='off' as $fn$
   cross join lateral (
    select coalesce(jsonb_agg(t.fact order by t.ord) filter(where t.ord<=30),'[]'::jsonb) stops,
     coalesce(max(t.ord)>30,false) truncated,
-    coalesce(bool_and((t.fact->>'podLinked')::boolean)
-      filter(where t.fact->>'kind'='delivery'),false) every_drop_proven
+    coalesce(bool_and(t.first_pod_at is not null)
+      filter(where t.fact->>'kind'='delivery'),false) every_drop_proven,
+    -- The first valid attachment at the last drop to supply evidence
+    -- sets the earliest qualifying invoice time. Later pages do not move it.
+    max(t.first_pod_at) filter(where t.fact->>'kind'='delivery') all_drops_proven_at
    from (
-    select s.ord,jsonb_build_object('key',s.stop->>'key','workflowVersion',epoch.workflow_version,'kind',s.stop->>'kind','site',left(coalesce(nullif(s.stop->>'place',''),s.stop->>'address',''),220),
+    select s.ord,pod.first_pod_at,jsonb_build_object('key',s.stop->>'key','workflowVersion',epoch.workflow_version,'kind',s.stop->>'kind','site',left(coalesce(nullif(s.stop->>'place',''),s.stop->>'address',''),220),
       'appointment',rr_ai_private.ops_time(s.stop->>'at'),
       'checkedInAt',case when g.checked_in_at between epoch.current_since and p_now then g.checked_in_at end,
       'handledAt',case when g.handled_at between epoch.current_since and p_now and g.checked_in_at>=epoch.current_since and g.handled_at>=g.checked_in_at then g.handled_at end,
@@ -82,13 +85,17 @@ returns jsonb language sql stable set search_path='' set jit='off' as $fn$
           and not exists(select 1 from public.rr_lease_mail_events m
             where m.load_id=l.id and m.document_id=z.id and m.rejected_at is not null)
         and x.filed_at between epoch.current_since and p_now),
-      'podLinked',exists(select 1 from rr_lease_private.driver_stop_pods x join public.rr_lease_documents z on z.id=x.document_id and z.load_id=l.id
-        where x.load_id=l.id and x.stop_key=s.stop->>'key' and z.is_ready and z.is_current
-        and z.kind='pod' and x.attached_at between epoch.current_since and p_now
-        and not exists(select 1 from public.rr_lease_mail_events m
-          where m.load_id=l.id and m.document_id=z.id and m.rejected_at is not null))
+      'podLinked',pod.first_pod_at is not null
      ) fact
     from rr_lease_private.route_stops(l) with ordinality s(stop,ord)
+    cross join lateral (
+      select min(x.attached_at) first_pod_at
+      from rr_lease_private.driver_stop_pods x join public.rr_lease_documents z on z.id=x.document_id and z.load_id=l.id
+      where x.load_id=l.id and x.stop_key=s.stop->>'key' and z.is_ready and z.is_current
+        and z.kind='pod' and x.attached_at between epoch.current_since and p_now
+        and not exists(select 1 from public.rr_lease_mail_events m
+          where m.load_id=l.id and m.document_id=z.id and m.rejected_at is not null)
+    ) pod
     left join rr_lease_private.terminal_stop_progress g on g.load_id=l.id and g.stop_key=s.stop->>'key'
     left join rr_lease_private.driver_stop_completions c on c.load_id=l.id and c.stop_key=s.stop->>'key'
     order by s.ord limit 31
@@ -303,7 +310,12 @@ with mine as materialized (
            where a.owner_id=p_owner and a.claim_id=r.claim_id and a.load_id=r.load_id and a.status='accepted'
              and e.auth_pass and e.status='recognized' and e.submission_transport='domain'
              and e.applied_at between e.received_at and p_now
-             and e.received_at>greatest(r.bounced_at,r.changed_at,r.submitted_at)
+             -- An asynchronous delivery confirmation does not supersede
+             -- a verified reply. A new submission, bounce or dispute does.
+             and r.changed_at between r.submitted_at and p_now
+             and e.received_at>r.submitted_at
+             and (r.bounced_at is null or r.bounced_at<r.submitted_at)
+             and (r.provider_status='delivered' or e.received_at>r.changed_at)
              and rr_dispatch_private.firstline_submission_matches(p_owner,e.message_id,a.load_id,e.applied_source_revision)
              and not exists(select 1 from public.rr_lease_audit_events x
                where x.entity_type='load' and x.entity_id=a.load_id

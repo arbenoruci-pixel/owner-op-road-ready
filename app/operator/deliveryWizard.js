@@ -108,6 +108,43 @@ export function deliveryMailForRecipient(mail,recipient){
   return mail;
 }
 
+// A saved submission can cover only the exact originals it references.
+// Other selected pages need their own stop-scoped receipt or manual record.
+export function deliveryMailForSelection(mail,recipient,selection){
+  const current=deliveryMailForRecipient(mail,recipient);
+  if(!current || !['accepted','queued'].includes(current.status))return current;
+  const hold={status:'review',reason:'The saved email does not match all selected POD files. Ask dispatch to check the original submission before finishing.'};
+  const {documentIds:ids,serverDocumentIds:aliases,status,parts,sentParts}=current;
+  if(!Array.isArray(ids)||!ids.length||!ids.every(presentId)||
+     (aliases!=null&&(!Array.isArray(aliases)||aliases.length!==ids.length||!aliases.every(presentId))))return hold;
+  if(status==='queued'&&!presentId(current.requestId))return hold;
+  if(status==='accepted'&&(parts!=null||sentParts!=null||ids.length>deliveryMailMaxFiles)&&
+      (!Number.isSafeInteger(parts)||parts<Math.ceil(ids.length/deliveryMailMaxFiles)||sentParts!==parts))return hold;
+  const slots=new Map(),matched=new Set();
+  for(const [i,id] of ids.entries()){
+    for(const key of new Set([id,aliases?.[i]].filter(presentId))){
+      if(slots.has(key))return hold;
+      slots.set(key,i);
+    }
+  }
+  const pending=new Set(selection.pending);
+  let bytes=0;
+  for(const doc of selection.chosen){
+    const local=slots.get(doc.id),server=slots.get(doc.serverId);
+    const i=local??server;
+    if(i===undefined){
+      if(pending.has(doc))return {...hold,checkPrior:true};
+      continue;
+    }
+    if(matched.has(i)||(server!==undefined&&server!==i)||
+       (presentId(doc.serverId)&&aliases&&aliases[i]!==doc.serverId))return hold;
+    bytes+=Number(doc.byte_size||0);
+    matched.add(i);
+  }
+  if(status==='accepted' && bytes>(parts??1)*deliveryMailMaxBytes)return hold;
+  return matched.size===ids.length ? current : hold;
+}
+
 export function deliveryFileStatus(doc,accepted,manuallySent){
   const ids=[doc.id,doc.serverId].filter(presentId);
   if(ids.some(id=>accepted.has(id)))return 'accepted';

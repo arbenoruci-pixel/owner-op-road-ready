@@ -30,9 +30,35 @@ export function pickupParts(files,maxBytes=pickupMailMaxBytes) {
   return groups;
 }
 
+const validId=id=>typeof id==='string' && !!id.trim();
+// Keep logical IDs on the phone (including upload dependencies). Only an
+// acknowledged upload can identify its original in a server-side manifest.
+function originalId(doc) {
+  if (doc.pendingSync || doc.localOnly || doc.is_ready===false) return null;
+  if (doc.serverId!=null) {
+    if (!validId(doc.serverId) || (doc.documentRequestId && doc.serverId!==doc.id)) return null;
+    return doc.serverId;
+  }
+  return doc.localId || doc.workflowRequestId ? null : doc.id;
+}
+
+function indexPickupIds(files) {
+  const index=new Map();
+  for (const doc of files) {
+    for (const id of new Set([doc.id,originalId(doc)])) {
+      if (validId(id)) index.set(id,index.has(id)?null:doc);
+    }
+  }
+  return index;
+}
+
 export function selectedPacket(docs,excluded,lockedIds=null) {
-  const byId=lockedIds && new Map(docs.map(d=>[d.id,d]));
-  const selected=lockedIds ? lockedIds.map(id=>byId.get(id)).filter(Boolean) : docs.filter(d=>!excluded.has(d.id));
+  const byId=lockedIds && indexPickupIds(docs);
+  const selected=lockedIds ? (Array.isArray(lockedIds)?lockedIds:[]).map(id=>byId.get(id)).filter(doc=>{
+    if (!doc || byId.get(doc.id)!==doc) return false;
+    const server=originalId(doc);
+    return !server || byId.get(server)===doc;
+  }) : docs.filter(d=>!excluded.has(d.id));
   const seen=new Set();
   const ordered=lockedIds ? selected : ['bol','cargo','seal'].flatMap(kind=>
     selected.filter(d=>(d.attachment_kind || d.kind)===kind));
@@ -44,7 +70,7 @@ export function selectedPacket(docs,excluded,lockedIds=null) {
   });
   const bytes=files.reduce((n,d)=>n+Number(d.byte_size||0),0);
   const hasBol=files.some(d=>d.kind==='bol');
-  const issue=lockedIds && files.length!==lockedIds.length ? 'Original pickup files changed. Check with dispatch.' :
+  const issue=lockedIds && (!Array.isArray(lockedIds) || files.length!==lockedIds.length) ? 'Original pickup files changed. Check with dispatch.' :
     !hasBol ? 'Select a BOL to email the broker.' : '';
   return {files,hasBol,bytes,issue,parts:pickupParts(files).length,duplicates:selected.length-files.length};
 }
@@ -88,14 +114,36 @@ function sameSelection(ids,reviewed) {
 export function pickupReceiptCoverage(files,mail) {
   if (!['accepted','queued'].includes(mail?.status)) return {complete:false,uncovered:[]};
   const ids=Array.isArray(mail.documentIds)?mail.documentIds:[];
-  const aliases=Array.isArray(mail.serverDocumentIds)?mail.serverDocumentIds:null;
-  const incomplete=mail.status==='accepted' && (mail.parts!=null || mail.sentParts!=null) &&
-    !(Number.isInteger(mail.parts) && mail.parts>0 && mail.sentParts===mail.parts);
-  // A count, filename or an external message without an attachment manifest
-  // cannot prove that a particular page was sent.
-  if (incomplete || !ids.length || (aliases && aliases.length!==ids.length)) return {complete:false,uncovered:files};
-  const covered=new Set([...ids,...(aliases||[])].filter(Boolean));
-  const uncovered=files.filter(doc=>!covered.has(doc.id) && !covered.has(doc.serverId));
+  const aliases=mail.serverDocumentIds;
+  const invalid={complete:false,uncovered:files};
+  if (!ids.length || !ids.every(validId) || (aliases!=null &&
+      (!Array.isArray(aliases) || aliases.length!==ids.length || !aliases.every(validId)))) return invalid;
+  // Only a single manual or legacy document can be acknowledged without
+  // counters. A current server receipt must account for every email part.
+  const external=['manual','legacy'].includes(mail.source);
+  if (mail.status==='accepted') {
+    if (external && ids.length!==1) return invalid;
+    const bare=external && mail.parts==null && mail.sentParts==null;
+    if (!bare && (!Number.isSafeInteger(mail.parts) || mail.parts<Math.ceil(ids.length/pickupMailMaxFiles) ||
+        mail.sentParts!==mail.parts)) return invalid;
+    if (mail.count!=null && mail.count!==ids.length) return invalid;
+  }
+  const slots=indexPickupIds(ids.map((id,i)=>({id,serverId:aliases?.[i]})));
+  if ([...slots.values()].includes(null)) return invalid;
+  const seen=new Set(),uncovered=[];
+  let bytes=0;
+  for (const doc of files) {
+    const server=originalId(doc);
+    const slot=slots.get(doc.id) || slots.get(server);
+    if (!slot) {uncovered.push(doc);continue;}
+    // One receipt row cannot certify two originals or a different server
+    // version of the same phone file.
+    if (seen.has(slot) || (server && doc.serverId && slot.serverId && slot.serverId!==server) ||
+        (server && slots.has(server) && slots.get(server)!==slot)) return invalid;
+    seen.add(slot);
+    bytes+=Number(doc.byte_size||0);
+  }
+  if (mail.status==='accepted' && !external && bytes>mail.parts*pickupMailMaxBytes) return invalid;
   return {complete:files.length>0 && !uncovered.length,uncovered};
 }
 
@@ -185,7 +233,7 @@ export async function submitUploadedBols(client,context,batch,progress) {
   const {files}=selectedPacket(batch,new Set());
   const result=await submitPickup(client,load.id,stop.key,mail,files,progress);
   if (result.status==='accepted' && (result.recipient!==mail.recipient || result.cc!==mail.cc ||
-      !sameSelection(result.documentIds,files.map(d=>d.id)))) return {status:'review'};
+      !sameSelection(result.documentIds,files.map(originalId)))) return {status:'review'};
   return result;
 }
 
@@ -203,7 +251,11 @@ export async function submitPickup(client,loadId,stopKey,review,files,progress,{
       const current=await pickupMailStatus(client,loadId,stopKey);
       if (!['accepted','ready','retry'].includes(current.status)) return current;
       if (!samePickupRoute(review,current)) return changedReceipt();
-      if (current.status==='accepted') return pickupReceiptCoverage(files,current).complete ? current : changedReceipt();
+      if (current.status==='accepted') {
+        if (review.sentParts>0 && (current.parts!==review.parts || !sameSelection(current.documentIds,review.documentIds||[])))
+          return changedReceipt();
+        return pickupReceiptCoverage(files,current).complete ? current : changedReceipt();
+      }
       if ((current.sentParts||0)!==(review.sentParts||0) ||
           (current.sentParts>0 && (current.parts!==review.parts || !sameSelection(current.documentIds,review.documentIds||[])))) {
         return changedReceipt();
@@ -211,8 +263,14 @@ export async function submitPickup(client,loadId,stopKey,review,files,progress,{
       review=current;
     }
     const result=await sendPickupParts(client,loadId,stopKey,review,files,progress);
-    if (result.status==='accepted' && (!samePickupRoute(review,result) ||
-        ((refresh || result.documentIds!=null) && !pickupReceiptCoverage(files,result).complete))) return changedReceipt();
+    if (result.status==='accepted') {
+      // Older single-email scanner clients return a bare acknowledgement.
+      // The queue and wizard still require independent receipt coverage.
+      const legacy=!refresh && !review.sentParts && result.source==null &&
+        result.parts==null && result.sentParts==null && pickupParts(files).length===1 &&
+        (result.documentIds==null || sameSelection(result.documentIds,files.map(originalId)));
+      if (!samePickupRoute(review,result) || (!legacy && !pickupReceiptCoverage(files,result).complete)) return changedReceipt();
+    }
     return result;
   } finally {
     active.delete(key);
@@ -220,7 +278,8 @@ export async function submitPickup(client,loadId,stopKey,review,files,progress,{
 }
 
 async function sendPickupParts(client,loadId,stopKey,review,files,progress=()=>{}) {
-  const documentIds=files.map(d=>d.id);
+  const documentIds=files.map(originalId);
+  if (!documentIds.every(validId) || [...indexPickupIds(files).values()].includes(null)) return changedReceipt();
   const newParts=pickupParts(files).length,legacyParts=pickupParts(files,2_900_000).length;
   const validParts=new Set([newParts,legacyParts]);
   const sent=review?.sentParts||0;
@@ -254,5 +313,7 @@ async function sendPickupParts(client,loadId,stopKey,review,files,progress=()=>{
     } catch {break;}
   }
   const current=await pickupMailStatus(client,loadId,stopKey);
+  if (current.status==='accepted' && parts>1 && (current.sentParts!==parts || current.parts!==parts ||
+      !sameSelection(current.documentIds,documentIds))) return changedReceipt();
   return current.status==='ready' ? {status:'unknown'} : current;
 }

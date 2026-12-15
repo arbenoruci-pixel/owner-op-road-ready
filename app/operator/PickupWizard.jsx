@@ -99,10 +99,10 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   const frozen=partial || queued ? (mail.documentIds || []) : null;
   const packet=selectedPacket(docs,excluded,frozen);
   const {complete:covered,uncovered:unsentExtras}=pickupReceiptCoverage(packet.files,mail);
-  const receiptComplete=covered && packet.hasBol;
+  const receiptComplete=covered && packet.hasBol && !packet.issue;
   const receiptSelection=sent && !receiptComplete ? pickupReceiptSelection(docs,mail) : null;
   const manualSelection=manualId && packet.files.some(doc=>doc.id===manualId && doc.kind==='bol')
-    ? pickupReceiptSelection(docs,{status:'accepted',documentIds:[manualId]}) : null;
+    ? pickupReceiptSelection(docs,{status:'accepted',source:'manual',documentIds:[manualId]}) : null;
   const required=!!stop.terminalRules?.sendDocument;
   const approval=!!(stop.terminalRules?.awaitBrokerOk || mail.awaitBrokerOk) && !cleared && !done;
   const canFinish=!office || reopened;
@@ -282,7 +282,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     return data;
   }
   async function finish(receipt) {
-    if (['accepted','queued'].includes(receipt?.status) && (!packet.hasBol || !pickupReceiptCoverage(packet.files,receipt).complete)) {
+    if (['accepted','queued'].includes(receipt?.status) && (packet.issue || !packet.hasBol || !pickupReceiptCoverage(packet.files,receipt).complete)) {
       throw Error('Ask dispatch to check the selected files outside the pickup email receipt.');
     }
     if(!recoveryChecked||recoveryError||pendingFiles)throw Error('Recover or review the unfinished documents before finishing this pickup.');

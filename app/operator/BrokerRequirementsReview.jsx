@@ -20,7 +20,7 @@ async function mailRequest(client,action,payload,signal){
 const labels={local:'Recognized on device',learned:'Learned by company',ai:'AI suggestion — verify',manual:'Reviewed manually',unclassified:'Needs review'};
 const actorLabel={dispatch:'Dispatch',driver:'Driver',both:'Driver + dispatch'};
 
-export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,onReview,onSave}){
+export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,onReview,onSave,onSaved}){
   const scope=brokerScope(brokerEmail);
   const [scan,setScan]=useState(null),[refresh,setRefresh]=useState(0),[checking,setChecking]=useState(false);
   const [manual,setManual]=useState(''),[pasted,setPasted]=useState('');
@@ -137,20 +137,22 @@ export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,
       steps.push({title:'Broker email review',detail:'Dispatch reviewed broker email instructions and compared them with the current rate confirmation.',
         brokerRequirementReview:{version:1,reviewedAt:new Date().toISOString(),matchedEmails:scan?.sources?.length||0,messageIds:[...new Set([...(scan?.sources||[]).map(s=>s.messageId),...inspected])].filter(id=>typeof id==='string'&&id.length<=2048),manualCheck:uncertain||Boolean(pasted)}});
       const patterns=approvedMemory(rows,{confirmed:checked,brokerEmail,loadNumber});
+      // A rejected or stale edit must not teach rules to other loads.
+      if(onSave)await onSave(steps);
+      controller.signal.throwIfAborted();
       let learned=0,notSaved=false;
       if(Object.keys(patterns).length){
         if(!memoryOk)notSaved=true;
-        else{
+        else try{
           const {data,error}=await client.rpc('rr_company_broker_requirement_learn',{p_patterns:patterns}).abortSignal(controller.signal);
           if(error||data!==true)notSaved=true;
           else learned=Object.keys(patterns).length;
-        }
+        }catch{notSaved=true;}
       }
-      controller.signal.throwIfAborted();
-      if(onSave)await onSave(steps);
       if(!mounted.current||controller.signal.aborted)return;
+      onSaved?.({learned,notSaved});
       reviewRef.current?.({number:loadNumber,email:brokerEmail,steps});
-      setConfirmed(true);setNotice(notSaved?'Review ready. Company memory could not be saved; the current requirements are preserved.':learned?'Review complete. '+learned+' approved pattern(s) saved for future loads.':'Review complete. No new patterns saved.');
+      setConfirmed(true);setNotice(notSaved?'Review ready. The current instructions are preserved. Company memory could not be saved.':learned?'Review complete. '+learned+' approved pattern(s) saved for future loads.':'Review complete. No new patterns saved.');
     }catch(e){if(mounted.current&&!controller.signal.aborted)setNotice(e.message||'Could not save the review.');}
     finally{lock.current=false;if(mounted.current)setWorking('');}
   }

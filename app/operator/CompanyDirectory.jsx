@@ -244,8 +244,10 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
             onSave={async steps=>{
               const merged=mergeRequirementSteps(load.steps,steps);
               if(JSON.stringify(merged)!==JSON.stringify(load.steps))await rpc(c,'rr_company_edit_load',{p_operator_id:load.operator_id,p_load_id:load.id,p_version:load.updated_at,p_changes:{steps:merged}});
-              saved('Broker email requirements reviewed and saved. Check any changed appointment, pickup reference or temperature before dispatch.');
-            }}/>
+            }}
+            onSaved={({notSaved})=>saved('Broker email requirements reviewed and saved. '+
+              (notSaved?'Company memory could not be updated. ':'')+
+              'Check any changed appointment, pickup reference or temperature before dispatch.')}/>
         </details>}
       {viewerId===operator.carrier_user_id&&load.load_type==='FREIGHT'&&['assigned','picked_up','delivered'].includes(load.status)&&
         <details className={css.card}><summary>Email routing · Broker only / Reply All</summary>

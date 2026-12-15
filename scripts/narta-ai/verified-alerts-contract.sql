@@ -114,6 +114,29 @@ select pg_temp.require(exists(select from checks where rule_code='bol_unlinked' 
 update public.rr_lease_mail_events set rejected_at=null;
 update public.rr_lease_loads set steps=steps||'[{"kind":"delivery","key":"drop2"}]'::jsonb;
 select pg_temp.require(exists(select from checks where rule_code='appointment_review' and state='issue'),'partial POD coverage');
+-- The load's earlier POD timestamp is insufficient for a later delivery.
+-- Only a qualifying original per stop at invoice time can retire the alert.
+savepoint second_drop;
+with second_pod as (
+ insert into public.rr_lease_documents(load_id,kind,is_ready,is_current)
+ select id,'pod',true,true from public.rr_lease_loads returning id,load_id
+)
+insert into rr_lease_private.driver_stop_pods select id,load_id,'drop2',now()-interval '3 hours' from second_pod;
+select pg_temp.require(exists(select from checks where rule_code='appointment_review' and state='issue')
+ and exists(select from checks where rule_code='pod_unlinked' and stop_key='drop2' and state='clear'),
+ 'late POD remains linked without proving billing followed all drops');
+with early_pod as (
+ insert into public.rr_lease_documents(load_id,kind,is_ready,is_current)
+ select id,'pod',true,true from public.rr_lease_loads returning id,load_id
+)
+insert into rr_lease_private.driver_stop_pods select id,load_id,'drop2',now()-interval '36 hours' from early_pod;
+select pg_temp.require(exists(select from checks where rule_code='appointment_review' and stop_key='drop'
+ and proof='delivered_invoiced_with_stop_pods'),'additional late page does not invalidate earlier proof');
+insert into public.rr_lease_mail_events select load_id,document_id,now() from rr_lease_private.driver_stop_pods
+ where stop_key='drop2' and attached_at<now()-interval '1 day';
+select pg_temp.require(exists(select from checks where rule_code='appointment_review' and state='issue'),
+ 'rejected early POD cannot substitute for an eligible original');
+rollback to second_drop;
 update public.rr_lease_loads set steps=steps-2,actual_delivery_date=(now() at time zone 'America/Chicago')::date;
 select pg_temp.require(exists(select from checks where rule_code='appointment_review' and state='issue'),'same-day appointment evidence');
 update public.rr_lease_loads set actual_delivery_date=(now() at time zone 'America/Chicago')::date-2;
@@ -133,6 +156,35 @@ update rr_dispatch_private.firstline_receipt_evidence set message_id='verified-o
 select pg_temp.require((select reason='bounce_recorded' from receipt_checks),'recognized but unapplied');
 update rr_dispatch_private.firstline_receipt_evidence set applied_at=now()-interval '3 hours';
 select pg_temp.require((select proof='verified_firstline_packet_receipt' from receipt_checks),'restored exact proof');
+-- A provider may report successful delivery after FirstLine has replied.
+update rr_lease_private.company_resend_invoice_receipts set provider_status='delivered',changed_at=now()-interval '2 hours';
+select rr_ai_private.refresh_health(owner_id) from rr_ai_private.control;
+select pg_temp.require((select proof='verified_firstline_packet_receipt' from receipt_checks)
+ and exists(select from rr_ai_private.health_cases where module='invoice_delivery' and state='recovered' and episode=1),
+ 'later positive provider update does not reopen the old bounce');
+savepoint positive_delivery;
+update rr_lease_private.company_invoice_bounce_evidence set received_at=now()-interval '1 hour';
+select pg_temp.require((select reason='bounce_recorded' from receipt_checks),'newer bounce defeats a prior receipt');
+rollback to positive_delivery;
+update rr_lease_private.company_invoice_bounce_evidence set received_at=now()-interval '5 hours';
+select pg_temp.require((select reason='bounce_recorded' from receipt_checks),'bounce after submission and before reply');
+rollback to positive_delivery;
+update rr_lease_private.company_resend_invoice_receipts set submitted_at=null;
+select pg_temp.require((select reason='bounce_recorded' from receipt_checks),'missing submission time');
+rollback to positive_delivery;
+update rr_lease_private.company_resend_invoice_receipts set provider_status='bounced';
+select pg_temp.require((select reason='bounce_recorded' from receipt_checks),'provider failure');
+rollback to positive_delivery;
+update rr_lease_private.company_packet_attempts set status='review';
+select pg_temp.require((select reason='bounce_recorded' from receipt_checks),'unaccepted packet');
+rollback to positive_delivery;
+update rr_lease_private.company_billing_events set revision=revision+1;
+select pg_temp.require((select reason='bounce_recorded' from receipt_checks),'changed billing revision');
+rollback to positive_delivery;
+update rr_lease_private.company_resend_invoice_receipts set provider_status='submitted';
+select pg_temp.require((select reason='bounce_recorded' from receipt_checks),'later submission update is not delivery proof');
+rollback to positive_delivery;
+update rr_lease_private.company_resend_invoice_receipts set provider_status='submitted',changed_at=submitted_at;
 insert into public.rr_lease_audit_events(operator_id,entity_type,entity_id,event_type,after_data,created_at)
  select operator_id,'load',id,'COMPANY_PACKET_DELIVERY_DISPUTED','{"invoice":"NEX-876543","billingRevision":1}',now()-interval '1 hour'
  from public.rr_lease_loads;
