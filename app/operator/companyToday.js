@@ -33,6 +33,7 @@ export async function readBolRateAlerts(client,ownerId,viewerId){
 const bolFields={
   pickup:'Pickup location',delivery:'Delivery location',shipper:'Shipper',consignee:'Receiver',
   load_number:'Load number',po_number:'PO number',bol_number:'BOL number',commodity:'Commodity',
+  delivery_date:'Delivery date',pallets_handwritten:'Verify handwritten pallet count',weight_check:'Verify weight units',
   weight:'Weight',pallets:'Pallet count',ship_date:'Ship date',equipment:'Equipment',document_type:'Document type',
 };
 const bolReasons={
@@ -43,6 +44,7 @@ const bolReasons={
 };
 const bolText=value=>typeof value==='string'?value.replace(/\s+/g,' ').trim().slice(0,180):'';
 const bolPage=n=>Number.isInteger(n)&&n>0?' p. '+n:'';
+const needsVerification=item=>item?.field==='pallets_handwritten'||item?.field==='weight_check';
 function bolRateIssues(load,name,stops,rows){
   if(load.status==='staging')return [];
   const result=[],seen=new Set();
@@ -57,14 +59,19 @@ function bolRateIssues(load,name,stops,rows){
     const differences=unique(array(row.issues).map(item=>{
       if(!item||!Object.hasOwn(bolFields,item.field))return null;
       const bol=bolText(item.bol),rate=bolText(item.rate);
-      if(!bol||!rate||bol===rate)return null;
+      const manual=needsVerification(item);
+      if(!bol||!rate||(!manual&&bol===rate))return null;
+      if(item.field==='delivery_date')
+        return bolFields[item.field]+' · BOL'+bolPage(item.bolPage)+' requested “'+bol+'” vs. rate con'+bolPage(item.ratePage)+' scheduled “'+rate+'”';
+      if(manual)
+        return bolFields[item.field]+' · BOL'+bolPage(item.bolPage)+(bol==='?'?' unclear':' “'+bol+'”')+' · rate con'+bolPage(item.ratePage)+' “'+rate+'”';
       return bolFields[item.field]+' · BOL'+bolPage(item.bolPage)+' “'+bol+'” vs. rate con'+bolPage(item.ratePage)+' “'+rate+'”';
     }));
     const detail=review?(differences.join(' · ')||'Check the BOL against the rate confirmation.'):bolReasons[row.status];
     result.push({
       id:load.id+':bol-rate:'+row.id,kind:'bol-rate',target:'documents',tone:review?'urgent':'warning',
       operatorId:load.operator_id,driverName:name,loadId:load.id,loadNumber:load.load_number,stopKey:row.stopKey,
-      title:review?'Possible BOL mismatch':'BOL check incomplete',
+      title:!review?'BOL check incomplete':differences.length&&row.issues.every(needsVerification)?'Verify BOL details':'Possible BOL mismatch',
       detail:heading+detail,receivedAt:Number.isFinite(Date.parse(row.createdAt))?row.createdAt:null,
       summary:review&&differences.length>1?heading+differences[0]+' · '+(differences.length-1)+' more':null,
       action:row.status==='missing_rate'?'Locate the rate confirmation and check the BOL':'Open both originals and verify the shipment',

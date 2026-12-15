@@ -5,6 +5,7 @@ import ui from './pickupWizard.module.css';
 
 const labels={pickup:'pickup address',delivery:'delivery address',shipper:'shipper',consignee:'receiver',
   load_number:'load number',po_number:'PO number',bol_number:'BOL number',commodity:'commodity',
+  delivery_date:'delivery date',pallets_handwritten:'handwritten pallet count',weight_check:'weight units',
   weight:'weight',pallets:'pallet count',ship_date:'ship date',equipment:'equipment',document_type:'document type'};
 
 export function bolNotice(items,rows) {
@@ -19,13 +20,18 @@ export function bolNotice(items,rows) {
     }
     if(result.status==='review'){
       flag=true;
-      for(const name of result.fields||[])if(Object.hasOwn(labels,name))fields.add(labels[name]);
+      for(const name of result.fields||[])if(Object.hasOwn(labels,name))fields.add(name);
     }else if(result.status==='pending'||result.status==='reading')reviewing=true;
     else if(result.status==='clear')matched++;
     else unverified.add(({missing_rate:'Rate confirmation missing',budget:'AI budget unavailable',unclear:'Unclear evidence'})[result.status]||'Check unavailable');
   }
   const lines=[];
-  if(flag)lines.push('Possible BOL mismatch'+(fields.size?' · '+[...fields].join(', '):'')+'. Check with dispatch before leaving.');
+  if(flag){
+    const names=[...fields];
+    const verify=names.length&&names.every(name=>name==='pallets_handwritten'||name==='weight_check');
+    const title=verify?'Verify BOL details':'Possible BOL mismatch';
+    lines.push(title+(names.length?' · '+names.map(name=>labels[name]).join(', '):'')+'. Check with dispatch before leaving.');
+  }
   if(unverified.size)lines.push([...unverified].join(' · ')+'. Verify the originals manually.');
   if(waiting)lines.push('BOL check waits for sync.');
   if(reviewing)lines.push('Checking BOL against rate confirmation…');

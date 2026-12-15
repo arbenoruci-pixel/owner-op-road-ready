@@ -30,6 +30,7 @@ create view rr_lease_private.pickup_effective_filings as
   select f.document_id,f.stop_key,coalesce(c.attachment_kind,f.attachment_kind) attachment_kind
   from rr_lease_private.pickup_bol_filings f left join rr_lease_private.pickup_attachment_classifications c using(document_id);
 \ir ../../supabase/migrations/20261215105500_narta_bol_rate_review.sql
+\ir ../../supabase/migrations/20261215121500_narta_bol_delivery_review.sql
 
 begin;
 insert into rr_ai_private.control(owner_id,enabled,token_hash)
@@ -78,7 +79,9 @@ set local role anon;
 do $$
 declare token text:=repeat('a',64); bogus text:=repeat('c',64); ticket text:=current_setting('test.ticket');
   claim_ uuid:=gen_random_uuid(); payload jsonb;
-  issues jsonb:='[{"field":"pallets","bol":"22","rate":"21","bolPage":1,"ratePage":2}]';
+  issues jsonb:='[{"field":"pallets","bol":"22","rate":"21","bolPage":1,"ratePage":2},
+    {"field":"delivery_date","bol":"04/01/26","rate":"04/02/26","bolPage":1,"ratePage":2},
+    {"field":"weight_check","bol":"12000","rate":"13000 lb","bolPage":1,"ratePage":1}]';
 begin
   if public.rr_bol_rate_claim(bogus,token,claim_) is not null or public.rr_bol_rate_claim(ticket,bogus,claim_) is not null
     then raise exception 'Invalid ticket or token worked';end if;
@@ -110,7 +113,7 @@ begin
     or result#>>'{0,issues,0,bol}' is distinct from '22' then raise exception 'Owner missing conflicting values';end if;
   perform set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000002',true);
   result:=public.rr_bol_rate_status(lid,'pickup-1');
-  if result#>>'{0,status}' is distinct from 'review' or result#>'{0,fields}' is distinct from '["pallets"]'::jsonb
+  if result#>>'{0,status}' is distinct from 'review' or result#>'{0,fields}' is distinct from '["pallets","delivery_date","weight_check"]'::jsonb
     or (result->0)-array['documentId','sha256','status','fields']<>'{}'::jsonb
     or public.rr_bol_rate_status(lid,'pickup-2')<>'[]' or public.rr_bol_rate_alerts()<>'[]'
     then raise exception 'Driver status missing or overshared';end if;
@@ -146,6 +149,15 @@ begin
   select body->>'ticket' into ticket from net.requests order by id desc limit 1;
   claim_:=gen_random_uuid();
   if public.rr_bol_rate_claim(ticket,token,claim_) is null then raise exception 'Ready BOL with current rate was not scheduled';end if;
+  if not public.rr_bol_rate_finish(claim_,token,'review','[{"field":"pallets_handwritten","bol":"?","rate":"19","bolPage":1,"ratePage":2}]') then
+    raise exception 'Handwriting verification unavailable';end if;
+  if public.rr_bol_rate_status(lid,'pickup-2')#>'{0,fields}' is distinct from '["pallets_handwritten"]'::jsonb
+    then raise exception 'Handwriting verification missing';end if;
+  perform pg_temp.file('00000000-0000-4000-8000-000000000015','bol','final BOL');
+  insert into rr_lease_private.pickup_bol_filings values('00000000-0000-4000-8000-000000000015','pickup-2','bol');
+  select body->>'ticket' into ticket from net.requests order by id desc limit 1;
+  claim_:=gen_random_uuid();
+  if public.rr_bol_rate_claim(ticket,token,claim_) is null then raise exception 'Test claim missing';end if;
   update public.rr_lease_loads set cancelled_at=now() where id=lid;
   if public.rr_bol_rate_finish(claim_,token,'clear','[]') or public.rr_bol_rate_alerts()<>'[]'
     or public.rr_bol_rate_status(lid,'pickup-1')<>'[]' then raise exception 'Cancelled load remained active';end if;

@@ -146,3 +146,66 @@ test('failure paths preserve reservations of unknown cost and close valid claims
     }
   }
 });
+
+test('matched receiver on a round trip uses the agreed delivery day and marks uncertain readings for verification',async()=>{
+  const stop={field:'delivery',bol:'111 MARKET ROAD BLDG B',rate:'111 Market Rd. Building B',comparison:'match'};
+  const output={...result(stop,
+    {field:'delivery_date',bol:'4/1/26',rate:'04/02/2026',comparison:'match'},
+    {field:'pallets_handwritten',bol:'17?',rate:'11.00',comparison:'verify'},
+    {field:'weight_check',bol:'30,250.50',rate:'29000 lb',ratePage:1,comparison:'verify'}),
+    scope:'matched_stop'};
+  const f=fixture({output});
+  await f.handler(request());
+  assert.equal(f.finish().p_status,'review');
+  assert.deepEqual(f.finish().p_issues,output.pairs.slice(1).map(({comparison,...issue})=>issue));
+  assert.equal(f.methods().filter(m=>m==='provider').length,1);
+  const model=f.body('provider');
+  assert.match(model.messages[0].content,/return to origin/i);
+  assert.match(model.messages[0].content,/PALLETS SHIP/);
+  assert.match(model.messages[0].content,/REQUEST DELIVERY TIME/);
+  assert.ok(model.response_format.json_schema.schema.properties.pairs.items.properties.field.enum.includes('delivery_date'));
+  for(const pairs of [output.pairs.slice(1),
+      [{...output.pairs[0],rate:'1111 MARKET ROAD BLDG B'},...output.pairs.slice(1)],
+      [{...output.pairs[0],rate:'111 MARKET ROAD BLDG C'},...output.pairs.slice(1)],
+      [{...output.pairs[0],bol:'Bronx NY 10474',rate:'Bronx NY 10474'},...output.pairs.slice(1)],
+      [...output.pairs,{...pair,field:'consignee',bol:'Red Market',rate:'Blue Co',comparison:'conflict'}]]){
+    const g=fixture({output:{...output,pairs}});
+    await g.handler(request());
+    assert.equal(g.finish().p_status,'unclear');
+  }
+});
+test('handwriting is never a confirmed shortage, even with matching or unreadable numerals',async()=>{
+  for(const bol of ['?','17','11?','11']){
+    const f=fixture({output:result({field:'pallets_handwritten',bol,rate:'11.00',comparison:'verify'})});
+    await f.handler(request());
+    assert.equal(f.finish().p_status,'review');
+    assert.equal(f.finish().p_issues[0].field,'pallets_handwritten');
+    assert.equal(f.finish().p_issues[0].bol,bol);
+  }
+  for(const row of [
+    {field:'pallets_handwritten',bol:'500 BX',rate:'11'},
+    {field:'pallets_handwritten',bol:'?',rate:'16 cases'},
+    {field:'pallets_handwritten',bol:'11 or 17',rate:'11'},
+    {field:'pallets',bol:'11.5',rate:'11'},
+    {field:'pallets',bol:'?',rate:'11'},
+    {field:'weight_check',bol:'55 cases',rate:'320 lb'},
+    {field:'delivery_date',bol:'2/29/26',rate:'3/01/26'},
+    {field:'delivery_date',bol:'4/1/26',rate:'4/1/26–4/2/26'},
+  ]){
+    const f=fixture({output:result({comparison:'match',rate:pair.bol},row)});
+    await f.handler(request());
+    assert.equal(f.finish().p_status,'unclear',JSON.stringify(row));
+    assert.deepEqual(f.finish().p_issues,[]);
+  }
+});
+test('compare calendar days and printed counts natively, never supply a missing weight unit',async()=>{
+  const f=fixture({output:result({comparison:'match',rate:pair.bol},
+    {field:'delivery_date',bol:'2/29/28',rate:'2028-02-29',comparison:'match'},
+    {field:'pallets',bol:'18 pallets',rate:'18.00',comparison:'match'})});
+  await f.handler(request());
+  assert.equal(f.finish().p_status,'clear');
+  const g=fixture({output:result({field:'weight',bol:'38,100.60',rate:'33000 lb'},
+    {field:'pallets',bol:'15',rate:'16.00',comparison:'match'})});
+  await g.handler(request());
+  assert.deepEqual(g.finish().p_issues.map(i=>i.field),['weight_check','pallets']);
+});

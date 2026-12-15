@@ -54,6 +54,21 @@ test('only the owner reads BOL alerts, sees each result once, and sees a resolve
   assert.deepEqual(calls,Array(3).fill(['rr_bol_rate_alerts',{}]));
   await assert.rejects(readBolRateAlerts({rpc:async()=>({data:[],error:true})},'owner','owner'),/could not be refreshed/);
 });
+test('delivery dates and uncertain BOL readings retain their labels and original page references',()=>{
+  const review=issues=>companyDecisions(companyToday(ownerData,now,{ownerId:'owner',rows:[{...mismatch,issues}]}),[],now)[0];
+  const date={field:'delivery_date',bol:'12/14/26',rate:'12/15/26',bolPage:1,ratePage:2};
+  const pallets={field:'pallets_handwritten',bol:'27?',rate:'21.00',bolPage:1,ratePage:2};
+  const weight={field:'weight_check',bol:'38,790.60',rate:'33000 lb',bolPage:1,ratePage:1};
+  const item=review([date,pallets,weight]);
+  assert.match(item.summary,/Delivery date.*BOL p\. 1 requested “12\/14\/26”.*rate con p\. 2 scheduled “12\/15\/26”.*2 more/);
+  assert.match(item.detail,/Verify handwritten pallet count.*BOL p\. 1 “27\?”.*rate con p\. 2 “21\.00”/);
+  assert.match(item.detail,/Verify weight units.*BOL p\. 1 “38,790\.60”.*rate con p\. 1 “33000 lb”/);
+  assert.doesNotMatch(item.detail,/overage|late delivery|38,790\.60 lb/i);
+  const manual=review([{...pallets,bol:'?'}]);
+  assert.equal(manual.title,'Verify BOL details');
+  assert.match(manual.detail,/BOL p\. 1 unclear.*rate con p\. 2 “21\.00”/);
+  assert.match(review([{...pallets,bol:'21',rate:'21'}]).detail,/Verify handwritten pallet count/);
+});
 test('BOL checks respect the current company, freight load and pickup stop, including after a scope change',()=>{
   const alerts=(row,ownerId='owner',changes={})=>companyToday({...ownerData,...changes},now,{ownerId,rows:[row]}).issues.filter(i=>i.kind==='bol-rate');
   assert.deepEqual(alerts(mismatch,'other'),[]);
