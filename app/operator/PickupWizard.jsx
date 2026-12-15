@@ -8,6 +8,7 @@ import {stopArrivalTime} from './stopGuide.js';
 import {loadOriginal} from './portalData.js';
 import {FiledOriginalPreview} from './PickupBol.jsx';
 import PickupWizardFiles from './PickupWizardFiles.jsx';
+import PickupBolNotice from './PickupBolNotice.jsx';
 import {pendingStopFinish} from './stopFinish.js';
 import StopFinishStatus,{useStopFinish} from './StopFinishStatus.jsx';
 import StopWizardSteps from './StopWizardSteps.jsx';
@@ -370,7 +371,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     <div className={ui.reviewRows}>{(partial?packet.files:docs).map(doc=><div key={doc.id}>
       <input type="checkbox" checked={partial || !excluded.has(doc.id)} disabled={blocked || stale || partial || sent || queued || step===4}
         aria-label={'Include '+doc.file_name} onChange={()=>toggle(doc.id)}/>
-      <button type="button" disabled={blocked} onClick={()=>previewFile(doc)}><b>{pickupKinds[doc.attachment_kind]}</b>{doc.file_name}</button>
+      <button type="button" disabled={blocked} onClick={()=>previewFile(doc)}><b>{compact&&doc.kind==='supporting'?'Photo':pickupKinds[doc.attachment_kind]}</b>{doc.file_name}</button>
     </div>)}</div>
     {packet.duplicates>0 && <small>Identical copies are sent once.</small>}
     {packet.issue && <small className={ui.hint}>{packet.issue}</small>}
@@ -380,6 +381,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   return <section id={'rr-pickup-bol-'+load.id+'-'+stop.key} data-pickup-wizard={step} data-simple-stop={compact||undefined}
     onClickCapture={()=>{interacting.current=true;}} onChangeCapture={()=>{interacting.current=true;}}
     data-operator-update-pending={blocked || !!confirm || undefined} className={ui.wizard} ref={root} tabIndex={-1} aria-label={label+' paperwork'}>
+    {compact&&!demo&&fileState==='ready'&&<PickupBolNotice client={client} loadId={load.id} stopKey={stop.key} docs={docs} excluded={excluded} done={done}/>}
     {!recoveryChecked&&<small role="status">Checking this phone for unfinished documents…</small>}
     {recoveryError&&<div className={ui.warn} role="alert">{recoveryError}<button type="button" onClick={()=>setRecoveryRevision(n=>n+1)}>Retry document recovery</button></div>}
     {summary ? <>
@@ -453,7 +455,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       </>}
       {step===3 && <>
         <h4>Review pickup</h4>
-        <p>Check the BOL, cargo and seal files and the broker address. This step does not send email.</p>
+        <p>Check the BOL, photos and broker address. This step does not send email.</p>
         {canSend ? <Routing mail={mail} parts={packet.parts} demo={demo} testMail={testMail}/> : sent ? <Receipt mail={mail} zone={stop.zone}/> : queued ? <small role="status">Reviewed email saved. Submission will update automatically.</small> : checking ? <small role="status">Checking broker details…</small> : warning}
         {fileState==='ready' ? reviewFiles : <small role="status">Checking saved files…</small>}
         {!demo&&fileState==='ready'&&<StopDocumentCheck client={client} load={load} stop={stop} docs={packet.files} kind="bol"

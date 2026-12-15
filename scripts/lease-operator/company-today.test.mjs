@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readCompanyToday,companyToday} from '../../app/operator/companyToday.js';
+import {readCompanyToday,companyToday,readBolRateAlerts} from '../../app/operator/companyToday.js';
+import {companyDecisions} from '../../app/operator/companyDecisions.js';
+import {reminderKey} from '../../app/operator/companyReminderState.js';
 
 const now=Date.parse('2026-12-04T15:00:00Z'),doneAt='2026-12-04T13:00:00Z';
 const operators=[{id:'one',driver_name:'A Driver'},{id:'two',driver_name:'B Driver'}];
@@ -19,6 +21,54 @@ function view(stops,changes={}){
   assert.deepEqual(data,before);
   return out;
 }
+
+const ownerData={operators:[{...operators[0],carrier_user_id:'owner'}],loads:[load],routes:{[load.id]:[pickup,drop(1)]}};
+const mismatch={id:'check-1',loadId:load.id,stopKey:pickup.key,status:'review',createdAt:doneAt,issues:[
+  {field:'po_number',bol:'00044',rate:'00045',bolPage:1,ratePage:2},
+  {field:'pallets',bol:'20 pallets',rate:'21 pallets',bolPage:3,ratePage:2}
+]};
+test('only the owner reads BOL alerts, sees each result once, and sees a resolved result disappear on refresh',async()=>{
+  const calls=[];
+  let rows=[mismatch,mismatch];
+  const client={rpc:async(...args)=>{calls.push(args);return {data:rows};}};
+  assert.equal(await readBolRateAlerts(client,'owner','manager'),null);
+  assert.equal(await readBolRateAlerts(client,null,null),null);
+  assert.equal(calls.length,0);
+  const refresh=async()=>companyToday(ownerData,now,await readBolRateAlerts(client,'owner','owner'));
+  const today=await refresh();
+  const tasks=companyDecisions(today,[],now);
+  assert.equal(tasks.length,1);
+  const [item]=tasks;
+  assert.equal(item.kind,'bol-rate');
+  assert.equal(item.target,'documents');
+  assert.equal(item.stopKey,pickup.key);
+  assert.equal(item.loadNumber,load.load_number);
+  assert.equal(item.driverName,'A Driver');
+  assert.equal(item.tone,'urgent');
+  assert.match(item.summary,/PO number.*BOL p. 1.*00044.*rate con p. 2.*00045.*1 more/);
+  assert.match(item.detail,/Pallet count.*20 pallets.*21 pallets/);
+  rows=[{...mismatch,id:'check-2'}];
+  assert.notEqual(reminderKey(item,today.drivers[0]),reminderKey((await refresh()).issues[0],today.drivers[0]));
+  rows=[];
+  assert.deepEqual((await refresh()).issues,[]);
+  assert.deepEqual(calls,Array(3).fill(['rr_bol_rate_alerts',{}]));
+  await assert.rejects(readBolRateAlerts({rpc:async()=>({data:[],error:true})},'owner','owner'),/could not be refreshed/);
+});
+test('BOL checks respect the current company, freight load and pickup stop, including after a scope change',()=>{
+  const alerts=(row,ownerId='owner',changes={})=>companyToday({...ownerData,...changes},now,{ownerId,rows:[row]}).issues.filter(i=>i.kind==='bol-rate');
+  assert.deepEqual(alerts(mismatch,'other'),[]);
+  for(const changes of [{loadId:'other'},{stopKey:'d1'},{stopKey:'old'},{status:'clear'},{status:'pending'}])
+    assert.deepEqual(alerts({...mismatch,...changes}),[]);
+  for(const changes of [{cancelled_at:doneAt},{load_number:'TEST-1'},{status:'staging'}])
+    assert.deepEqual(alerts(mismatch,'owner',{loads:[{...load,...changes}]}),[]);
+  for(const status of ['unavailable','missing_rate','budget','unclear']){
+    const [item]=alerts({...mismatch,status,issues:[]});
+    assert.equal(item.title,'BOL check incomplete');
+    assert.equal(item.tone,'warning');
+    assert.ok(item.detail&&item.action);
+    assert.doesNotMatch(item.detail,/mismatch|00044/i);
+  }
+});
 
 test('three originals covering only two drops point at the exact missing stop even with a pending draft',()=>{
   const first=delivered(1);

@@ -3,7 +3,7 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {flushSync} from 'react-dom';
 import {FiledOriginalPreview} from './PickupBol.jsx';
-import {fileLabels as names, DocumentCard, FileSources, FileGallery} from './WizardDocuments.jsx';
+import {fileLabels as names, DocumentCard, PickupActions, FileSources, FileGallery} from './WizardDocuments.jsx';
 import {usePortalClient} from './PortalSession.jsx';
 import {loadOriginal} from './portalData.js';
 import {filePickupAttachment, prepareWizardFiles} from './pickupBol.js';
@@ -11,6 +11,8 @@ import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocume
 import {workflowFor,queueStopDocument,localStopDocuments} from './operatorWorkflowDocuments.js';
 import {scannerLaunchVisible} from './scannerLaunchVisibility.js';
 import ui from './pickupWizardFiles.module.css';
+
+const scannerUnavailable='Scanner unavailable. Try again or import your BOL.';
 
 export default function PickupWizardFiles({client:providedClient,load, stop, kind, docs, onSaved, onBusy, excluded, onToggle,
   onCategoryChange,transportFile, onFilePicked, disabled=false, readOnly=false, demoSamples, launchScan=false,onPendingChange,compact=false}) {
@@ -39,6 +41,9 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
   const relevant = (docs || []).filter(doc=>kind==='all' || (kind==='bol' ? doc.kind==='bol' : ['cargo','seal'].includes(doc.attachment_kind)));
   const savedFiles = relevant.filter(doc=>doc.id && doc.load_id===load.id && doc.is_ready===true && !excluded?.has(doc.id));
   const grouped=compact&&kind==='all';
+  const fileLabel=category=>grouped && ['cargo','seal'].includes(category)?'Photo':names[category];
+  const paperFiles=grouped?relevant.filter(doc=>doc.kind==='bol'):[];
+  const photos=grouped?relevant.filter(doc=>['cargo','seal'].includes(doc.attachment_kind)):[];
   const hasSavedBol = savedFiles.some(doc=>doc.kind==='bol' && (!doc.attachment_kind || doc.attachment_kind==='bol'));
   useEffect(()=>{
     mounted.current = true;
@@ -152,7 +157,7 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
             queue.current.unshift(...prepared);
             continue;
           }
-          setProgress({category:row.category,label:(workflowFor(client)?'Saving ':'Uploading ')+names[row.category]+' · '+count+'…'});
+          setProgress({category:row.category,label:(workflowFor(client)?'Saving ':'Uploading ')+fileLabel(row.category)+' · '+count+'…'});
           await upload(row,version);
         } catch (cause) {
           if (active(version)) setFailed(previous=>[...previous.filter(item=>item.id!==row.id),{...row,error:cause.message || 'Check your connection and retry.'}]);
@@ -241,7 +246,7 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
       const {default:component} = await import('roadready-pod-scanner');
       if (!component) throw Error();
       if (active(version) && scannerLaunchVisible(root.current)) setScanner(()=>component);
-    } catch { if (active(version)) setError('Scanner unavailable. Take a photo or choose a file.'); }
+    } catch { if (active(version)) setError(grouped?scannerUnavailable:'Scanner unavailable. Take a photo or choose a file.'); }
     finally { if (active(version)) setOpening(false); }
   }
 
@@ -284,8 +289,7 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
     finally { if (mounted.current) setOpening(false); }
   }
 
-  const sectionGallery=category=><FileGallery kind={category} client={client}
-    docs={relevant.filter(doc=>(doc.attachment_kind||doc.kind)===category)}
+  const sectionGallery=(category,files)=><FileGallery kind={category} client={client} docs={files}
     recent={recent.current} excluded={excluded} onToggle={onToggle} onCategoryChange={onCategoryChange}
     disabled={previewBlocked} uploading={!!progress} onPreview={openSaved} compact/>;
   return <div ref={root} className={ui.files} data-operator-update-pending={pending}>
@@ -306,19 +310,15 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
       </>}
     </div>}
     {grouped ? <>
-      <DocumentCard category="bol" required>
-        <FileSources category="bol" choose={choose} disabled={blocked} picker={bol} scan={openScanner} uploading={!!progress} compact/>
-        {transportFile && <button type="button" disabled={blocked} onClick={()=>choose([transportFile],'bol')}>Use scanned BOL</button>}
-        {sectionGallery('bol')}
-      </DocumentCard>
-      <DocumentCard category="cargo">
-        <FileSources category="cargo" choose={choose} disabled={blocked} picker={cargo} compact/>
-        {sectionGallery('cargo')}
-      </DocumentCard>
-      <DocumentCard category="seal">
-        <FileSources category="seal" choose={choose} disabled={blocked} picker={seal} compact/>
-        {sectionGallery('seal')}
-      </DocumentCard>
+      <PickupActions choose={choose} disabled={blocked} picker={bol} scan={openScanner} uploading={!!progress}/>
+      {error===scannerUnavailable && <button type="button" disabled={blocked} onClick={()=>bol.current.click()}>Import BOL</button>}
+      {transportFile && <button type="button" disabled={blocked} onClick={()=>choose([transportFile],'bol')}>Use scanned BOL</button>}
+      {paperFiles.length>0 && <DocumentCard category="bol" required>
+        {sectionGallery('bol',paperFiles)}
+      </DocumentCard>}
+      {photos.length>0 && <DocumentCard category="photo">
+        {sectionGallery('photo',photos)}
+      </DocumentCard>}
       {client?.demoPickup && demoSamples && <button className={ui.sample} type="button" disabled={blocked||!!progress} onClick={useSample}>Use sample files</button>}
     </> : <>
     {['bol','all'].includes(kind) && <>
@@ -343,7 +343,7 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
       <button type="button" disabled={blocked || !!progress || !!persisting || !hasSavedBol} onClick={continueWithSavedFiles}>Continue with saved files</button>
     </div>}
     {failed.map(row=><div className={ui.failed} key={row.id} data-pickup-queued={row.category}>
-      <small role="alert">{names[row.category]} · {row.file.name} · {row.error}</small>
+      <small role="alert">{fileLabel(row.category)} · {row.file.name} · {row.error}</small>
       <small>{row.durable?'Saved on this phone. The office will see it after upload.':'Recovery copy not saved. Keep this screen open and retry.'}</small>
       <button type="button" disabled={blocked || !!persisting || !!stop.doneAt} aria-label={'Retry '+row.file.name} onClick={()=>resolveFailure(row,true)}>Retry</button>
       <button type="button" disabled={blocked || !!persisting} aria-label={'Remove '+row.file.name} onClick={()=>resolveFailure(row,false)}>Remove</button>

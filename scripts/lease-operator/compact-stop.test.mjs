@@ -11,6 +11,8 @@ globalThis.React=React;
 register(new URL('../test-jsx-loader.mjs',import.meta.url));
 register(new URL('./step3.css-loader.mjs',import.meta.url));
 const {default:StopWizardSteps}=await import('../../app/operator/StopWizardSteps.jsx');
+const {PickupActions,FileGallery}=await import('../../app/operator/WizardDocuments.jsx');
+const {bolNotice}=await import('../../app/operator/PickupBolNotice.jsx');
 const source=name=>readFileSync(new URL('../../app/operator/'+name,import.meta.url),'utf8');
 const render=(step,compact=true)=>renderToStaticMarkup(React.createElement(StopWizardSteps,{
  label:'Pickup',step,compact,place:'Example shipper',loadNumber:'TEST-1',
@@ -57,12 +59,55 @@ test('selection survives a new session, including previously removed photos',()=
    }
  }
 });
-test('driver gallery sits in each category, with one-tap Finish and existing recovery guards',()=>{
- const f=source('PickupWizardFiles.jsx'),pickup=source('PickupWizard.jsx'),delivery=source('DeliveryWizard.jsx');
- for(const kind of ['bol','cargo','seal']){
-   const pattern=new RegExp('<DocumentCard category="'+kind+'"[\\s\\S]*?sectionGallery\\(\\x27'+kind+'\\x27\\)[\\s\\S]*?</DocumentCard>');
-   assert.match(f,pattern);
+test('driver pickup has two capture buttons, with repeatable multi-select and BOL fallback',()=>{
+ const actions=props=>renderToStaticMarkup(React.createElement(PickupActions,{picker:{current:null},...props}));
+ const html=actions({});
+ assert.equal((html.match(/<button /g)||[]).length,2);
+ assert.equal((html.match(/<svg /g)||[]).length,2);
+ assert.match(html,process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER==='false'?/Add BOL/:/Scan BOL/);
+ assert.match(html,/>Photo<\/button>/);
+ assert.doesNotMatch(html,/cargo|seal/i);
+ assert.equal((html.match(/<input [^>]*multiple/g)||[]).length,2);
+ assert.match(html,/accept="image\/\*"/);
+ assert.match(html,/application\/pdf/);
+ assert.equal((actions({disabled:true}).match(/<button [^>]*disabled/g)||[]).length,2);
+ assert.equal((actions({uploading:true}).match(/<button [^>]*disabled/g)||[]).length,1);
+});
+test('driver warnings use this BOL only, including its pending phone-to-server ID change',()=>{
+ const item={id:'server',hash:'original'},row={documentId:'server',sha256:'original',status:'review',fields:['po_number','weight']};
+ const alert=bolNotice([item],[row]);
+ assert.ok(alert.flag);
+ assert.match(alert.lines.join(' '),/PO number, weight/);
+ assert.ok(bolNotice([{...item,id:'phone',pending:true}],[row]).flag);
+ assert.ok(!bolNotice([item],[{...row,sha256:'wrong'}]).flag);
+ assert.ok(!bolNotice([item],[{...row,documentId:'other'}]).flag);
+ assert.ok(bolNotice([item],[{...row,status:'reading'}]).refresh);
+ for(const status of ['missing_rate','unclear','unavailable','budget']){
+   const notice=bolNotice([item],[{...row,status}]);
+   assert.match(notice.lines.join(' '),/manually/);
+   assert.ok(!notice.flag);
  }
+});
+test('driver can review both previous photo types together without changing the saved packet',()=>{
+ const docs=['cargo','seal','cargo'].map((attachment_kind,i)=>({id:String(i),kind:'supporting',attachment_kind,
+   load_id:'load',file_name:i+'.jpg',is_ready:true,mime_type:'image/jpeg',sha256:String(i)}));
+ const html=renderToStaticMarkup(React.createElement(FileGallery,{kind:'photo',compact:true,docs,client:{},
+   excluded:new Set(['2']),onToggle:()=>{}}));
+ assert.match(html,/Preview Photo 1/);
+ assert.match(html,/Preview Photo 2/);
+ assert.doesNotMatch(html,/Preview (Cargo|Seal|Photo 3)/);
+ assert.match(html,/Undo/);
+ assert.deepEqual(docs.map(doc=>doc.attachment_kind),['cargo','seal','cargo']);
+});
+test('two driver galleries keep one-tap Finish and existing recovery guards',()=>{
+ const f=source('PickupWizardFiles.jsx'),pickup=source('PickupWizard.jsx'),delivery=source('DeliveryWizard.jsx');
+ const driver=f.split('{grouped ? <>')[1].split('</> : <>')[0];
+ assert.match(driver,/<PickupActions [^>]*picker=\{bol\} scan=\{openScanner\}/);
+ assert.doesNotMatch(driver,/<FileSources|category="(cargo|seal)"/);
+ assert.match(driver,/<DocumentCard category="bol" required>[\s\S]*?sectionGallery\('bol',paperFiles\)[\s\S]*?<\/DocumentCard>/);
+ assert.match(driver,/<DocumentCard category="photo">[\s\S]*?sectionGallery\('photo',photos\)[\s\S]*?<\/DocumentCard>/);
+ assert.match(f,/photos=grouped\?relevant\.filter\(doc=>\['cargo','seal'\]\.includes\(doc\.attachment_kind\)\)/);
+ assert.match(f,/purpose="bol" continuousBol/);
  assert.match(pickup,/primary\('Finish',finishDocuments/);
  assert.match(pickup,/await send\(true\)/);
  assert.match(pickup,/await verifyRecoveredDocuments\(\)/);

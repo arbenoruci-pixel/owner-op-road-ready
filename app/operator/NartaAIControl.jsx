@@ -58,6 +58,8 @@ export default function NartaAIControl({client,children,openOpsLoad,openInvoice}
   const total=(status?.estimatedUsedMicros||0)+(status?.heldMicros||0);
   const grantCents=status?.confirmedGrantCents??0,totalBudgetCents=status?.totalBudgetCents??status?.budgetCents??0;
   const remaining=Math.max(0,totalBudgetCents*10000-total);
+  const dailyLimit=Number.isSafeInteger(status?.dailyLimitMicros)&&status.dailyLimitMicros>0?status.dailyLimitMicros:null;
+  const hold=status?.callHoldMicros;
   return <details className={d.dashboard} aria-label="Narta AI Control">
     <summary className={d.collapsedHeader}>
       <span className={d.aiIcon} aria-hidden="true">AI</span>
@@ -85,8 +87,9 @@ export default function NartaAIControl({client,children,openOpsLoad,openInvoice}
           <div><span>Usage estimate</span><strong>{formatAiUsageMicros(status.estimatedUsedMicros)}</strong></div>
           <div><span>Reserved / unresolved</span><strong>{formatAiUsageMicros(status.heldMicros)}</strong></div>
         </div>
-        <div className={d.daily}><span>Today</span><strong>{formatAiUsageMicros(status.dailyMicros)} / $5</strong></div>
-        <progress className={d.progress} aria-label="Daily AI budget usage and reservations" max={5000000} value={Math.max(0,Math.min(5000000,Number(status.dailyMicros)||0))}/>
+        <div className={d.daily}><span>Today · Chicago</span><strong>{formatAiUsageMicros(status.dailyMicros)}{dailyLimit&&' / '+dollars(dailyLimit)}</strong></div>
+        {dailyLimit&&<progress className={d.progress} aria-label="Daily AI budget usage and reservations" max={dailyLimit} value={Math.max(0,Math.min(dailyLimit,Number(status.dailyMicros)||0))}/>}
+        {Number.isSafeInteger(hold)&&hold>0&&<small>Shared across the company. Each call reserves {dollars(hold)} until usage is confirmed. Two-pass reads reserve {dollars(hold*2)}.</small>}
         {status.cycleEnd&&<small>Cycle ends {status.cycleEnd} · Chicago</small>}
         <button className={d.textButton} type="button" disabled={busy} onClick={refresh}>{busy?'Checking…':'Refresh verified status'}</button>
       </div>

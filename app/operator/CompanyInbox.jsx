@@ -6,7 +6,7 @@ import React,{useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
 import {money,useRead} from './Step3Workspace.jsx';
 import {appointment} from './portalData.js';
-import {readCompanyToday,companyToday} from './companyToday.js';
+import {readCompanyToday,companyToday,readBolRateAlerts} from './companyToday.js';
 import {companyDecisions} from './companyDecisions.js';
 import {AttentionActions,AttentionHistory,useAttention} from './CompanyAttention.jsx';
 import CompanyInvoiceOverview from './CompanyInvoiceOverview.jsx';
@@ -95,7 +95,7 @@ function Issue({item,open,control}){
     <button type="button" className={s.issue} data-testid="today-issue" data-tone={item.tone} onClick={open}>
     <span className={s.symbol}><Icon name={icon}/></span>
     <span className={s.lines}><span className={s.headline}><b>{item.title}</b><span>{item.loadNumber?'#'+item.loadNumber:item.driverName}</span></span>
-      <span className={s.description}>{[item.loadNumber&&item.driverName,item.detail,item.receivedAt&&inboxDate(item.receivedAt,Date.now())].filter(Boolean).join(' · ')}</span>
+      <span className={s.description}>{[item.loadNumber&&item.driverName,item.summary||item.detail,item.receivedAt&&inboxDate(item.receivedAt,Date.now())].filter(Boolean).join(' · ')}</span>
       {item.action&&<span className={s.issueAction}>{[item.owner,item.action].filter(Boolean).join(' · ')}</span>}
       {item.lastConfirmedAt&&<small>Last confirmed · {appointment(item.lastConfirmedAt,item.zone)}</small>}
     </span><Icon name="arrow" size={15}/>
@@ -135,7 +135,13 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     if(!data)return null;
     return edits?.base===snapshot.value?{...data,billing:edits.rows}:data;
   },[snapshot.value,edits]);
-  const today=useMemo(()=>data&&companyToday(data,now),[data,now]);
+  // Reuse the visible inbox clock. A new BOL can arrive even when there are
+  // no missing-document alerts to trigger a full refresh.
+  const showBolAlerts=Boolean(ownerId&&ownerId===viewerId&&!target&&!emailsOpen&&['today','drivers'].includes(page));
+  const checks=useRead(()=>readBolRateAlerts(client,ownerId,viewerId),
+    [client,ownerId,viewerId,refresh,retry,Math.floor(clock/60000)],{enabled:showBolAlerts,keepWhileRefreshing:true});
+  const bolAlerts=showBolAlerts&&checks.value?.ownerId===ownerId?checks.value:null;
+  const today=useMemo(()=>data&&companyToday(data,now,bolAlerts),[data,now,bolAlerts]);
   const pay=useCompanyPayOverview(client,operators,refresh,now,snapshot.value?.value);
   const decisions=useMemo(()=>companyDecisions(today,viewerId===ownerId?brokerActions:[],now),[today,viewerId,ownerId,brokerActions,now]);
   const controlState=useAttention({today,decisions,brokerActions,ownerId,viewerId});
@@ -235,7 +241,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
   });
   function openItem(item){
     if(item.kind==='settlement')return open(item.id,{...item,focus:'settlement',attention:item});
-    const focus=item.stopKey?'stop':item.target==='invoice'?'invoice':item.kind==='review-pod'?'documents':
+    const focus=item.kind==='bol-rate'?'documents':item.stopKey?'stop':item.target==='invoice'?'invoice':item.kind==='review-pod'?'documents':
       item.kind==='firstline-receipt'?'billing':'load';
     const draft=snapshot.value.value.drafts.find(d=>d.load_id===item.loadId);
     open(item.id,{operatorId:item.operatorId,loadId:item.loadId,stopKey:item.stopKey,focus,
@@ -308,6 +314,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     {!overview&&(waiting?<p role="status" className={s.note}>Checking records…</p>:snapshot.error&&
       <p role="alert" className={s.note}>Couldn’t refresh. <button type="button" onClick={done}>Retry</button></p>)}
     {!!today?.warnings.length&&<details className={s.warn}><summary>Some checks are incomplete</summary>{today.warnings.map(w=><p key={w}>{w}</p>)}<button type="button" onClick={done}>Check again</button></details>}
+    {showBolAlerts&&checks.error&&<p role="alert" className={s.note}>BOL alerts may be out of date. <button type="button" onClick={done}>Refresh</button></p>}
     {controlState.error&&<p role="alert" className={s.note}>{controlState.error}</p>}
     {controlState.notice&&(overview||page==='drivers')&&<p role="status" className={s.note}>{controlState.notice}</p>}
     {overview?<div className={control.columns}>

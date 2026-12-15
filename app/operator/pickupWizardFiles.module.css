@@ -161,7 +161,19 @@
   .files .paperSources button { min-height:50px; }
 }
 
-/* Paper capture and the two optional photo rows share the driver's work area. */
+.pickupActions {
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;
+}
+.files .pickupActions button {
+  flex-direction:column;gap:8px;min-height:100px;padding:12px 3px;border-radius:15px;
+  font-size:1.02rem;font-weight:750;color:#c6e3ff;background:#162f50;border:1px solid #39669a;
+}
+.files .pickupActions button+button {color:#a1f3da;background:#103632;border-color:#286d61}
+.files .pickupActions button svg {width:34px;height:34px}
+.files .pickupActions button:active {filter:brightness(1.2)}
+.files .pickupActions button:disabled {opacity:.55}
+
+/* Saved documents and shared delivery controls. */
 .files .documentCard {
   display:grid;grid-template-columns:minmax(0,1fr);align-items:center;
   gap:8px;min-width:0;background:#0b1421;border:1px solid var(--line);border-radius:13px;

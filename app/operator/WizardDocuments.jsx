@@ -5,13 +5,37 @@ import {Icon,savedLabel,usePickupPages} from './PickupFileUI.jsx';
 import PickupThumbnail from './PickupThumbnail.jsx';
 import ui from './pickupWizardFiles.module.css';
 
-export const fileLabels = {pod:'POD', bol:'BOL', cargo:'Cargo', seal:'Seal'};
+export const fileLabels = {pod:'POD', bol:'BOL', photo:'Photo', cargo:'Cargo', seal:'Seal'};
+
+// The pickup API uses 'cargo' for a supporting upload. Keep existing file IDs
+// and stored types intact when showing all supporting photos together.
+export function PickupActions({disabled,uploading,choose,scan,picker}) {
+  const photos=useRef(null);
+  const canScan=process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER!=='false';
+  function pick(event,category) {
+    const files=Array.from(event.currentTarget.files || []);
+    event.currentTarget.value='';
+    if (files.length) choose(files,category);
+  }
+  return <div className={ui.pickupActions} role="group" aria-label="Add pickup documents">
+    <button type="button" disabled={disabled||uploading} onClick={canScan?scan:()=>picker.current.click()}>
+      <Icon name="scan"/>{canScan?'Scan BOL':'Add BOL'}
+    </button>
+    <button type="button" disabled={disabled} onClick={()=>photos.current.click()}>
+      <Icon name="camera"/>Photo
+    </button>
+    <input hidden type="file" ref={photos} multiple accept="image/*" aria-label="Choose pickup photos"
+      onChange={event=>pick(event,'cargo')}/>
+    <input hidden type="file" ref={picker} multiple accept="image/*,application/pdf,.pdf" aria-label="Choose pickup BOL file"
+      onChange={event=>pick(event,'bol')}/>
+  </div>;
+}
 
 export function DocumentCard({category,required=false,children}){
-  const paper=category==='bol'||category==='pod';
-  return <section className={ui.documentCard} data-document-card={category} aria-label={paper?fileLabels[category]:fileLabels[category]+' photos'}>
+  const heading=category==='photo'?'Photos':category==='bol'?'Bill of lading':category==='pod'?'Signed POD':fileLabels[category]+' photos';
+  return <section className={ui.documentCard} data-document-card={category} aria-label={category==='photo'?'Photos':fileLabels[category]}>
     <header className={ui.documentCardHeader}>
-      <strong><Icon name={category}/>{paper?(category==='bol'?'Bill of lading':'Signed POD'):fileLabels[category]+' photos'}</strong>
+      <strong>{category==='pod'&&<Icon name={category}/>}{heading}</strong>
       {required&&<small data-required>Required</small>}
     </header>
     {children}
@@ -64,7 +88,7 @@ export function FileGallery({kind,docs,client,recent,excluded,onToggle,onCategor
   const grid=compact && !(canEdit && editing);
   const selectionLabel=!pending?'✓ '+saved.length+' saved':
     pending===saved.length?saved.length+' on phone · Sync pending':(saved.length-pending)+' saved · '+pending+' pending';
-  const numbers = {pod:0,bol:0,cargo:0,seal:0};
+  const numbers = {pod:0,bol:0,cargo:0,seal:0,photo:0};
 
   if (!docs.length && !onSample) return null;
   return <section className={ui.gallery} aria-label={compact&&fileLabels[kind]?'Saved '+fileLabels[kind]+' files':pod?'Saved delivery files':'Saved pickup files'}>
@@ -89,22 +113,23 @@ export function FileGallery({kind,docs,client,recent,excluded,onToggle,onCategor
     </div>}
     {!!saved.length && <div className={ui.thumbs} data-grid={grid||undefined}>{saved.map(doc=>{
       const category = doc.attachment_kind || doc.kind;
-      const label = fileLabels[category]+' '+(++numbers[category]);
+      const displayKind = kind==='photo'?'photo':category;
+      const label = fileLabels[displayKind]+' '+(++numbers[displayKind]);
       return <div key={doc.id} className={ui.document} data-pickup-saved={pod?undefined:category} data-delivery-saved={pod?category:undefined}>
         <button type="button" className={ui.view} aria-label={'Preview '+label} title={doc.file_name}
           aria-description={compact?((pageCounts.get(doc.id)>1?pageCounts.get(doc.id)+' pages · ':'')+(doc.pendingSync?'Sync pending':'Saved')):undefined}
           disabled={disabled || uploading} onClick={()=>onPreview(doc)}>
           <PickupThumbnail client={client} doc={doc} file={doc.file || recent?.get(doc.id)} onPageCount={onPageCount}/>
-          {grid?<span className={ui.tileLabel} data-pending={doc.pendingSync||undefined}>{numbers[category]}{pageCounts.get(doc.id)>1&&<small>{pageCounts.get(doc.id)} pp</small>}</span>:
+          {grid?<span className={ui.tileLabel} data-pending={doc.pendingSync||undefined}>{numbers[displayKind]}{pageCounts.get(doc.id)>1&&<small>{pageCounts.get(doc.id)} pp</small>}</span>:
           <span className={ui.fileName}>{label}{pageCounts.get(doc.id)>1 && <small>{pageCounts.get(doc.id)} pages</small>}{compact&&<small className={ui.savedState} data-pending={doc.pendingSync||undefined}>{doc.pendingSync?'Sync pending':'✓ Saved'}</small>}</span>}
           {!compact&&<Icon name="preview"/>}
         </button>
         {!grid && onToggle && <button type="button" className={ui.remove} disabled={disabled}
           aria-label={'Remove '+label} title={pod?'Remove from delivery':'Remove from email'} onClick={()=>onToggle(doc.id)}><Icon name="remove"/></button>}
         {!grid && onCategoryChange && (compact?<details className={ui.categoryDetails}><summary aria-label={'Change type for '+label} title="Change type">⋯</summary>
-          <label className={ui.category}><select aria-label={'File type for '+doc.file_name} value={category} disabled={disabled || uploading}
-            onChange={event=>onCategoryChange(doc,event.target.value)}>
-            <option value="bol">BOL</option><option value="cargo">Cargo photo</option><option value="seal">Seal photo</option>
+          <label className={ui.category}><select aria-label={'File type for '+doc.file_name} value={displayKind} disabled={disabled || uploading}
+            onChange={event=>onCategoryChange(doc,event.target.value==='photo'?'cargo':event.target.value)}>
+            <option value="bol">BOL</option><option value="photo">Photo</option>
           </select></label>
         </details>:<label className={ui.category}>Type
           <select aria-label={'File type for '+doc.file_name} value={category} disabled={disabled || uploading}

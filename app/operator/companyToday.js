@@ -22,6 +22,57 @@ const recorded=draft=>draft?.status==='factoring_recorded'||
   (draft?.status==='correction_review'&&Boolean(draft.invoice_number?.trim()));
 let places;
 
+// Poll only the owner's saved results. Opening the inbox never initiates an AI read.
+export async function readBolRateAlerts(client,ownerId,viewerId){
+  if(!ownerId||ownerId!==viewerId)return null;
+  const {data,error}=await client.rpc('rr_bol_rate_alerts',{});
+  if(error||!Array.isArray(data))throw Error('BOL alerts could not be refreshed.');
+  return {ownerId,rows:data};
+}
+
+const bolFields={
+  pickup:'Pickup location',delivery:'Delivery location',shipper:'Shipper',consignee:'Receiver',
+  load_number:'Load number',po_number:'PO number',bol_number:'BOL number',commodity:'Commodity',
+  weight:'Weight',pallets:'Pallet count',ship_date:'Ship date',equipment:'Equipment',document_type:'Document type',
+};
+const bolReasons={
+  unavailable:'The automatic check could not finish.',
+  missing_rate:'No matching rate confirmation was available.',
+  budget:'The AI budget was too low to complete this check.',
+  unclear:'The printed details could not be verified.',
+};
+const bolText=value=>typeof value==='string'?value.replace(/\s+/g,' ').trim().slice(0,180):'';
+const bolPage=n=>Number.isInteger(n)&&n>0?' p. '+n:'';
+function bolRateIssues(load,name,stops,rows){
+  if(load.status==='staging')return [];
+  const result=[],seen=new Set();
+  for(const row of array(rows)){
+    if(!row||row.loadId!==load.id||!bolText(row.id)||seen.has(row.id)||!bolText(row.stopKey))continue;
+    const review=row.status==='review';
+    if(!review&&!Object.hasOwn(bolReasons,row.status))continue;
+    const stop=stops.find(s=>s.key===row.stopKey);
+    if(stops.length&&stop?.kind!=='pickup')continue;
+    seen.add(row.id);
+    const heading=stop?.number?'Pickup '+stop.number+' · ':'';
+    const differences=unique(array(row.issues).map(item=>{
+      if(!item||!Object.hasOwn(bolFields,item.field))return null;
+      const bol=bolText(item.bol),rate=bolText(item.rate);
+      if(!bol||!rate||bol===rate)return null;
+      return bolFields[item.field]+' · BOL'+bolPage(item.bolPage)+' “'+bol+'” vs. rate con'+bolPage(item.ratePage)+' “'+rate+'”';
+    }));
+    const detail=review?(differences.join(' · ')||'Check the BOL against the rate confirmation.'):bolReasons[row.status];
+    result.push({
+      id:load.id+':bol-rate:'+row.id,kind:'bol-rate',target:'documents',tone:review?'urgent':'warning',
+      operatorId:load.operator_id,driverName:name,loadId:load.id,loadNumber:load.load_number,stopKey:row.stopKey,
+      title:review?'Possible BOL mismatch':'BOL check incomplete',
+      detail:heading+detail,receivedAt:Number.isFinite(Date.parse(row.createdAt))?row.createdAt:null,
+      summary:review&&differences.length>1?heading+differences[0]+' · '+(differences.length-1)+' more':null,
+      action:row.status==='missing_rate'?'Locate the rate confirmation and check the BOL':'Open both originals and verify the shipment',
+    });
+  }
+  return result;
+}
+
 // A bounded operational snapshot. Load history and document bytes stay in
 // their existing detail screens. Only request routes for a small working set.
 export async function readCompanyToday(client,operators){
@@ -271,7 +322,7 @@ function loadIssues(load,name,stops,draft,coverage,nextStop,completed,now,workfl
   return out;
 }
 
-export function companyToday(data,nowMs=Date.now()){
+export function companyToday(data,nowMs=Date.now(),bolAlerts=null){
   const issues=[],drivers=[];
   const drafts=new Map(array(data.drafts).map(d=>[d.load_id,d]));
   const billing=new Map(array(data.billing).map(row=>[row.load_id,row]));
@@ -297,6 +348,8 @@ export function companyToday(data,nowMs=Date.now()){
       reports[load.id]={revision:load.updated_at||load,finished:completed,activity:stopActivity(stops),openTerminal};
       trips.set(load.id,{stops,coverage,nextStop,draft,docs:files});
       issues.push(...loadIssues(load,name,stops,draft,coverage,nextStop,completed,nowMs,data.stopWorkflows?.[load.id]));
+      if(bolAlerts?.ownerId&&operator.carrier_user_id===bolAlerts.ownerId)
+        issues.push(...bolRateIssues(load,name,stops,bolAlerts.rows));
     }
     const {current,upcoming,planned}=driverItinerary(own,reports,{now:nowMs});
     // A second picked-up trip needs review. Keep the next assignment visible.
