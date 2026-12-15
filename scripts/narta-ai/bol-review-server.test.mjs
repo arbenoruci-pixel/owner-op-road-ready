@@ -18,7 +18,7 @@ const pair={field:'po_number',bol:'PO-11223',rate:'PO-22334',bolPage:1,ratePage:
 const result=(...pairs)=>({scope:'single_shipment',pairs:pairs.map(v=>({...pair,comparison:'conflict',...v}))});
 const reference={bolLabel:'PO #',bol:pair.bol,bolPage:1,rateLabel:'Purchase Order No.',rate:pair.rate,ratePage:2};
 const read=(values={})=>({validDocuments:true,shipTo:null,requestedDelivery:null,shippedPallets:null,
-  packageCount:null,itemWeights:[],bolWeight:null,rateStops:[],rateWeight:null,splitOrPartial:true,pairs:[],references:[],...values});
+  packageCount:null,itemWeights:[],bolWeight:null,rateStops:[],rateWeight:null,splitOrPartial:true,pairs:[],references:[],shipmentDates:null,...values});
 const request=(body={ticket})=>new Request('https://test.invalid/api/bol-review',{method:'POST',headers:{'Content-Type':'application/json; charset=utf-8'},body:JSON.stringify(body)});
 
 function fixture({input=job,output=read({references:[reference]}),settings={},reserve=true,fail,reason='stop',refusal=false,usage=true}={}){
@@ -232,7 +232,7 @@ test('compare calendar days and printed counts natively, never supply a missing 
   await g.handler(request());
   assert.deepEqual(g.finish().p_issues.map(i=>i.field),['pallets','weight_check']);
 });
-test('a phone scan gets one extra page detail in the same request, keeping both PDFs unchanged',async()=>{
+test('a phone scan gets separate table and handwriting details in the same request, keeping both PDFs unchanged',async()=>{
   const {default:sharp}=await import('sharp');
   const jpeg=await sharp({create:{width:1400,height:1800,channels:3,background:'white'}}).jpeg().toBuffer();
   const original=file('application/pdf',Buffer.concat([Buffer.from('%PDF-1.4\n/Kids [3 0 R] /Count 1 /Im0 4 0 R /Contents 5 0 R\n4 0 obj\n<< /Type /XObject /Subtype /Image /Filter /DCTDecode /Length '+jpeg.length+' >>\nstream\n'),jpeg,
@@ -292,5 +292,16 @@ test('a quantity cannot become a freight weight and a bad line sum cannot hide t
     const issues=f.finish().p_issues;
     assert.deepEqual(issues.map(i=>i.field),ok?['delivery_date','pallets_handwritten','weight_check']:['delivery_date','pallets_handwritten']);
     if(ok)assert.equal(issues[2].bol,amount);
+  }
+});
+
+test('a document date alone cannot create an extra ship date alert',async()=>{
+  for(const bolLabel of ['DATE','BOL Date','Date Signed','Document Date','Requested Delivery Date','Date Shipped']){
+    const shipmentDates={bolLabel,bol:'2/10/26',bolPage:1,rateLabel:'Pick Up',rate:'02/13/26',ratePage:1};
+    const f=fixture({output:roundTrip({shipmentDates})});
+    await f.handler(request());
+    const expected=['delivery_date','pallets_handwritten','weight_check'];
+    if(bolLabel==='Date Shipped')expected.push('ship_date');
+    assert.deepEqual(f.finish().p_issues.map(i=>i.field),expected);
   }
 });
