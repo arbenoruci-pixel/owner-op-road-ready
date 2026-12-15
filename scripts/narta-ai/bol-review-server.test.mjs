@@ -18,7 +18,7 @@ const pair={field:'po_number',bol:'PO-11223',rate:'PO-22334',bolPage:1,ratePage:
 const result=(...pairs)=>({scope:'single_shipment',pairs:pairs.map(v=>({...pair,comparison:'conflict',...v}))});
 const reference={bolLabel:'PO #',bol:pair.bol,bolPage:1,rateLabel:'Purchase Order No.',rate:pair.rate,ratePage:2};
 const read=(values={})=>({validDocuments:true,shipTo:null,requestedDelivery:null,shippedPallets:null,
-  bolWeight:null,rateStops:[],rateWeight:null,splitOrPartial:true,pairs:[],references:[],...values});
+  packageCount:null,itemWeights:[],bolWeight:null,rateStops:[],rateWeight:null,splitOrPartial:true,pairs:[],references:[],...values});
 const request=(body={ticket})=>new Request('https://test.invalid/api/bol-review',{method:'POST',headers:{'Content-Type':'application/json; charset=utf-8'},body:JSON.stringify(body)});
 
 function fixture({input=job,output=read({references:[reference]}),settings={},reserve=true,fail,reason='stop',refusal=false,usage=true}={}){
@@ -240,13 +240,15 @@ test('a phone scan gets one extra page detail in the same request, keeping both 
   const f=fixture({input:{...job,bol:original},output:roundTrip()});
   await f.handler(request());
   const content=f.body('provider').messages[1].content;
-  assert.equal(content.length,6);
+  assert.equal(content.length,8);
   assert.equal(content[1].file.file_data,'data:application/pdf;base64,'+original.base64);
   assert.match(content[2].text,/BOL page 1/);
   const detail=await sharp(Buffer.from(content[3].image_url.url.split(',')[1],'base64')).metadata();
   assert.equal(detail.width,1400);
   assert.equal(detail.height,936);
-  assert.equal(content[5].file.file_data,'data:application/pdf;base64,'+rate.base64);
+  assert.match(content[4].text,/Weight column/);
+  assert.equal(content[5].type,'image_url');
+  assert.equal(content[7].file.file_data,'data:application/pdf;base64,'+rate.base64);
   assert.equal(f.methods().filter(m=>m==='provider').length,1);
   const g=fixture({input:{...job,bol:rate},output:roundTrip()});
   await g.handler(request());
@@ -272,4 +274,23 @@ test('only complete references with matching printed captions can become identif
   const h=fixture({output:roundTrip({pairs:result({field:'load_number'}).pairs})});
   await h.handler(request());
   assert.deepEqual(h.finish().p_issues.map(i=>i.field),['delivery_date','pallets_handwritten','weight_check']);
+});
+
+test('a quantity cannot become a freight weight and a bad line sum cannot hide the valid date and pallet alerts',async()=>{
+  const items=['1,341.70','985.35','2,391.75','4,351.90','1,280.90','1,986.05','6,865.75','3,052.10','10,987.15','1,448.25','4,099.70'];
+  for(const [amount,packageCount,itemWeights,ok] of [
+    ['601.00','601.00 BX',[],false],
+    ['601.00','601',items,false],
+    ['601.00',null,items,false],
+    ['38,790.60','601',items,true],
+    ['38,710.60','601',items,false],
+    ['38,790.60','601',['125 boxes'],false],
+    ['38,790.60','601',[],true]
+  ]){
+    const f=fixture({output:roundTrip({bolWeight:{amount,unit:null,page:1},packageCount,itemWeights})});
+    await f.handler(request());
+    const issues=f.finish().p_issues;
+    assert.deepEqual(issues.map(i=>i.field),ok?['delivery_date','pallets_handwritten','weight_check']:['delivery_date','pallets_handwritten']);
+    if(ok)assert.equal(issues[2].bol,amount);
+  }
 });
