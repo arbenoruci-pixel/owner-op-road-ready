@@ -99,6 +99,12 @@ begin
  select * into cfg from rr_dispatch_private.firstline_receipt_control where owner_id=office;
  select coalesce(jsonb_agg(to_jsonb(q) order by q."receivedAt" desc),'[]') into rows_ from (
  select e.invoice_number as "invoiceNumber",e.received_at as "receivedAt",e.web_link as "webLink",m.load_number as "loadNumber",m.load_id as "loadId",m.operator_id as "operatorId",
+  -- Preserve the review status. A timestamp explains the opt-in boundary,
+  -- but cannot establish who sent the original or prove payment.
+  m.invoice_number||':'||m.revision::text as "sourceKey",
+  coalesce(cfg.auto_confirm_exact and e.received_at<cfg.enabled_at and e.applied_at is null
+    and not m.already_ack and m.auth_pass and m.exact_load and nullif(e.parent_id,'') is not null
+    and e.invoice_number='NEX-'||e.load_hint,false) as "beforeAuto",
   -- A prior automatic acknowledgment is history unless the same current
   -- submission still has undisputed proof. Never carry its green status into
   -- a corrected invoice, reused number or later delivery dispute.

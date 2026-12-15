@@ -1,18 +1,20 @@
 'use client';
 import React,{useEffect,useRef,useState} from 'react';
 import d from './nartaDashboard.module.css';
-import NartaIntakeLearning from './NartaIntakeLearning.jsx';
+import NartaIntakeLearning,{FirstLineReplyCheck} from './NartaIntakeLearning.jsx';
 import NartaOfficeAlerts from './NartaOfficeAlerts.jsx';
 import {preventiveReview} from '../../lib/narta-ai/preventive-review.js';
 import {operationsPlaybook,operationsMoney,operationsCaseKey,validOperationsStatus,billingStage,usableCents} from '../../lib/narta-ai/operations-playbooks.js';
 const dollars=c=>usableCents(c)===null?'Unknown':new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(c/100);
 const stamp=v=>v&&Number.isFinite(Date.parse(v))?new Date(v).toLocaleString('en-US',{timeZone:'America/Chicago',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})+' CT':'Unavailable';
-function Case({item,openLoad}){
+function Case({item,openLoad,client}){
  const g=operationsPlaybook(item.rule_code);
  return <article className={d.task}>
   <div className={d.subhead}><strong>#{item.loadNumber||'—'} · {item.label}</strong><small data-priority={item.priority===1?'urgent':'review'}>{item.area}</small></div>
   <small>{item.driverName||'Assigned driver'}{item.deadline?' · Review time '+stamp(item.deadline):''}</small>
   <p>{g.action}</p>
+  {item.rule_code==='factor_receipt_pending'&&item.load_id&&item.operator_id&&item.source_key&&
+   <FirstLineReplyCheck client={client} item={item}/>}
   <details className={d.source}><summary>Risk, alternative &amp; evidence</summary><p><strong>Risk:</strong> {g.risk}</p><p><strong>Alternative:</strong> {g.alternative}</p><p><strong>Required proof:</strong> {g.proof}</p></details>
   {typeof openLoad==='function'&&<button type="button" className={d.button} onClick={()=>openLoad({loadId:item.load_id,operatorId:item.operator_id,stopKey:item.stop_key})}>Review load</button>}
  </article>;
@@ -96,8 +98,8 @@ export default function NartaAutonomousOperations({client,openLoad}){
     <small>Snapshot: {stamp(data.observedAt)} · Last stored scan: {stamp(data.lastScan)}</small>
     {(stale||data.coverageTruncated||data.issuesTruncated||data.scanTruncated)&&<p className={d.warning}>Coverage or scan freshness is limited. Do not assume that unlisted work is complete.</p>}
     <HeadsUp data={data} openLoad={openLoad}/>
-    {data.issues.length>0?<><strong>Priority reviews</strong>{data.issues.slice(0,3).map(x=><Case key={operationsCaseKey(x)} item={x} openLoad={openLoad}/>)}
-     {data.issues.length>3&&<details className={d.fold}><summary><span>Other current reviews</span><small>{data.issues.length-3}</small></summary>{data.issues.slice(3).map(x=><Case key={operationsCaseKey(x)} item={x} openLoad={openLoad}/>)}</details>}</>:<small>No current rule matches in the checked evidence.</small>}
+    {data.issues.length>0?<><strong>Priority reviews</strong>{data.issues.slice(0,3).map(x=><Case key={operationsCaseKey(x)} item={x} openLoad={openLoad} client={client}/>)}
+     {data.issues.length>3&&<details className={d.fold}><summary><span>Other current reviews</span><small>{data.issues.length-3}</small></summary>{data.issues.slice(3).map(x=><Case key={operationsCaseKey(x)} item={x} openLoad={openLoad} client={client}/>)}</details>}</>:<small>No current rule matches in the checked evidence.</small>}
     <details className={d.fold}><summary>Money &amp; invoice review</summary>
      <div className={d.metrics}><div><span>Unsubmitted freight · {money.invoice_not_submitted.count} loads</span><strong>{dollars(money.invoice_not_submitted.cents)}</strong></div>
       <div><span>Carrier-paid lumper · {money.lumper_unapproved.count} loads</span><strong>{dollars(money.lumper_unapproved.cents)}</strong></div>

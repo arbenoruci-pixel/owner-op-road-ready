@@ -93,10 +93,46 @@ begin
   and attempts=3 and error_code='rate_mail_incomplete' and next_attempt is null)
   or public.rr_rate_preflight_pending(lease) is distinct from '[]'::jsonb then raise exception 'Retry limit exceeded';end if;
 end $$;
+-- An authenticated reply to an unlinked provider ID can help an owner
+-- review the right invoice. It never records receipt or backdates consent.
+update public.rr_lease_loads set status='delivered',billing_channel='FIRSTLINE_FACTORED' where load_number='123456';
+insert into rr_lease_private.company_billing_events(load_id,carrier_user_id,status,invoice_number,amount_cents,invoiced_at,source,revision,sent_reference)
+ values('00000000-0000-4000-8000-000000000030',auth.uid(),'invoiced','NEX-123456',200000,now()-interval '3 hours','outlook',1,'<original@example.invalid>');
+insert into rr_dispatch_private.firstline_receipt_evidence(owner_id,message_id,invoice_number,subject,received_at,status,parent_id,load_hint,auth_pass)
+ values(auth.uid(),'early','NEX-123456','Automatic reply: Narta Express LLC | Invoice NEX-123456 | Load 123456',
+        now()-interval '2 hours','recognized','<provider@example.invalid>','123456',true);
+set local role authenticated;
+do $$begin
+ if public.rr_company_intake_learning_status()->'receipts'->0->>'beforeAuto' is distinct from 'false'
+  then raise exception 'No opt-in time available';end if;
+ if not public.rr_company_firstline_set_auto(true) then raise exception 'Fixture opt-in failed';end if;
+end $$;
+reset role;
+do $$declare r jsonb:=public.rr_company_intake_learning_status()->'receipts'->0;begin
+ if r->>'beforeAuto' is distinct from 'true' or r->>'status' is distinct from 'source_review'
+    or r->>'sourceKey' is distinct from 'NEX-123456:1' or r->>'operatorId' is distinct from '00000000-0000-4000-8000-000000000020'
+    or r->>'loadId' is distinct from '00000000-0000-4000-8000-000000000030' then raise exception 'Incorrect pending reply scope %',r;end if;
+ if rr_dispatch_private.firstline_promote(auth.uid(),'early') then raise exception 'Promoted old reply';end if;
+ update rr_dispatch_private.firstline_receipt_evidence set auth_pass=false where message_id='early';
+ if public.rr_company_intake_learning_status()->'receipts'->0->>'beforeAuto' is distinct from 'false'
+  then raise exception 'Unauthenticated receipt given early reply hint';end if;
+ update rr_dispatch_private.firstline_receipt_evidence set auth_pass=true,load_hint='987654' where message_id='early';
+ r:=public.rr_company_intake_learning_status()->'receipts'->0;
+ if r->>'beforeAuto' is distinct from 'false' or r->>'sourceKey' is not null then raise exception 'Wrong load associated';end if;
+ update rr_dispatch_private.firstline_receipt_control set enabled_at=now()-interval '2 hours' where owner_id=auth.uid();
+ update rr_dispatch_private.firstline_receipt_evidence set load_hint='123456' where message_id='early';
+ if public.rr_company_intake_learning_status()->'receipts'->0->>'beforeAuto' is distinct from 'false'
+  then raise exception 'Boundary receipt treated as old';end if;
+ if exists(select 1 from public.rr_lease_audit_events where event_type='COMPANY_PACKET_RECEIVED')
+    or exists(select 1 from rr_lease_private.company_billing_events where status<>'invoiced')
+    or exists(select 1 from rr_dispatch_private.firstline_receipt_evidence where applied_at is not null)
+    then raise exception 'Review changed billing or recorded a receipt';end if;
+end $$;
 set local role authenticated;
 select set_config('request.jwt.claim.sub','00000000-0000-4000-8000-000000000002',true);
 do $$declare checks jsonb:=public.rr_company_intake_learning_status()->'ratePreflight';begin
  if checks->'issues' is distinct from '[]'::jsonb or checks->>'failed' is distinct from '0' then raise exception 'Cross-office issues';end if;
+ if public.rr_company_intake_learning_status()->'receipts' is distinct from '[]'::jsonb then raise exception 'Cross-office receipts';end if;
 end $$;
 reset role;
 rollback;
