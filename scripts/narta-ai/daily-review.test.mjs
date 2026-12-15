@@ -8,7 +8,7 @@ function sample(){
     estimatedMicros:124,opened:3,recovered:2,systemRecoveries:1,tasksAdded:0,tasksConfirmed:0,
     patternsReviewed:1,receiptsApplied:0,frequent:[{label:'Missing pickup document',count:2}],
     snapshot:{scanAt:'2026-11-02T06:05:00Z',loads:4,checks:16,limited:false,
-      failedPdfs:0,retryingPdfs:0,reviewMail:0,reviewInvoices:0,openHealth:0}
+      failedPdfs:0,retryingPdfs:0,reviewMail:0,reviewInvoices:0,openHealth:0,openOperations:0,uncheckedOperations:0}
   };
 }
 
@@ -41,4 +41,15 @@ test('missing or stale scans warn the owner, including before the first scan',()
   Object.assign(today.snapshot,{scanAt:null,checks:null,loads:null,limited:null});
   assert.equal(validDailyReview({today,yesterday:null}),true);
   assert.match(reviewActions(today)[0],/refresh/);
+});
+test('an uneventful day can still have open alerts and older unverified cases',()=>{
+  const today={...sample(),opened:0,recovered:0,frequent:[]};
+  Object.assign(today.snapshot,{openOperations:3,uncheckedOperations:2});
+  assert.equal(validDailyReview({today,yesterday:null}),true);
+  const actions=reviewActions(today);
+  assert.equal(actions.length,2);
+  assert.match(actions[0],/Open alerts at the last scan \(3\)/);
+  assert.match(actions[1],/without fresh evidence \(2\)/);
+  delete today.snapshot.openOperations;
+  assert.equal(validDailyReview({today,yesterday:null}),false);
 });

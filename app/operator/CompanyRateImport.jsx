@@ -261,7 +261,15 @@ export default function CompanyRateImport({client,operators,ownerId,done,rateMai
                 onChange={(i,value)=>updateContact(contactStops[i].key,{arrivalNotifyEmail:value})}/>
             </div>
             <Stop prefix="pickup" stop={pickup} updateContact={updateContact} title="First pickup"/>
-            {extra.map((stop,i)=><Stop key={stop.key} prefix={stop.key} stop={stop} updateContact={updateContact} title={'Stop '+(i+2)+' · '+(stop.kind==='pickup'?'Pickup':'Delivery')}>
+            {extra.map((stop,i)=><Stop key={stop.key} prefix={stop.key} stop={stop} updateContact={updateContact} title={'Stop '+(i+2)+(stop.chooseKind?'':' · '+(stop.kind==='pickup'?'Pickup':'Delivery'))}>
+              {stop.chooseKind&&<label>Stop type<select required value={stop.kind} aria-label={'Stop '+(i+2)+' type'}
+                onChange={e=>{
+                  const kind=e.target.value;
+                  setExtra(rows=>rows.map(row=>row.key===stop.key?{...row,kind}:row));
+                  updateContact(stop.key,{arrivalNotifyEmail:''});
+                }}>
+                <option value="">Choose type</option><option value="pickup">Pickup</option><option value="delivery">Delivery</option>
+              </select></label>}
               <button type="button" onClick={()=>setExtra(extra.filter(t=>t.key!==stop.key))}>Remove stop</button>
             </Stop>)}
             <div className={s.row}>{['pickup','delivery'].map(kind=><button type="button" key={kind} disabled={extra.length>=46}

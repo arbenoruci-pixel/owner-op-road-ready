@@ -109,12 +109,39 @@ function samePickupRoute(review,current) {
 // retaining the acknowledged originals can extend a confirmed selection.
 export function preferPickupReceipt(saved,current) {
   if (!saved) return current;
+  // A failed refresh cannot undo a send, but an explicit dispute from
+  // the server must block completion even if the phone has an old receipt.
+  if (saved.status==='accepted' && current?.status==='review') return current;
+  // Clearance can become mandatory after submission. Keep the receipt
+  // while honoring the stricter rule until the driver records approval.
+  if (saved.status==='accepted' && current?.awaitBrokerOk===true && !saved.awaitBrokerOk)
+    saved={...saved,awaitBrokerOk:true};
+  if (saved.awaitBrokerOk===true && current?.status==='accepted' && current.awaitBrokerOk==null)
+    current={...current,awaitBrokerOk:true};
   if (saved.status!=='accepted' || current?.status!=='accepted' || !samePickupRoute(saved,current) ||
       !Array.isArray(current.documentIds) || !current.documentIds.length) return saved;
   const previous=Array.isArray(saved.documentIds)?saved.documentIds:[];
   const files=previous.length ? previous.map((id,i)=>({id,serverId:saved.serverDocumentIds?.[i]}))
     : current.documentIds.map(id=>({id}));
   return pickupReceiptCoverage(files,current).complete ? current : saved;
+}
+
+// A receipt remains saved for its original submission. Never use it to
+// finish a different route or to initiate a replacement email on refresh.
+export function reconcilePickupMail(previous,queued,server){
+  const prior=previous?.status==='accepted'?previous:null;
+  const local=preferPickupReceipt(prior,queued);
+  if(server?.status==='review')return server;
+  if (['accepted','queued'].includes(local?.status) && ['ready','retry','accepted'].includes(server?.status)) {
+    const address=x=>String(x??'').trim().toLowerCase();
+    const changed=['recipient','cc'].some(k=>address(local[k]) && address(server[k]) &&
+      address(local[k])!==address(server[k]));
+    if(changed || (local.loadNumber && server.loadNumber && server.loadNumber!==local.loadNumber))
+      return changedReceipt();
+  }
+  const current=preferPickupReceipt(prior,preferPickupReceipt(queued,server));
+  return current?.status==='queued' && server?.awaitBrokerOk===true
+    ? {...current,awaitBrokerOk:true} : current;
 }
 
 // Adjust only the selection. Every original remains attached to the load.

@@ -56,6 +56,18 @@ test('presents only exact uncontacted detention timers and labels backup timers'
   assert.deepEqual(codes(waiting,{issues:[{rule_code:'detention_contact',load_id:'load',stop_key:'p'}]}),[]);
 });
 
+test('an exact later check-in takes priority over a stale earlier appointment',()=>{
+  const timer={id:'arrived',stopKey:'d',checkInAt:plus(-50),notifyAt:plus(20),brokerRule:true,contactedAt:null};
+  const waiting={...load,stops:[pickup,{...delivery,checkedInAt:plus(-50)}],detention:[timer]};
+  const rows=preventiveReview(status([waiting]));
+  assert.deepEqual(rows.map(x=>[x.code,x.stopKey]),[['detention_soon','d']]);
+  for(const change of [{contactedAt:plus(-1)},{notifyAt:plus(15)},{stopKey:'missing'}]){
+    assert.deepEqual(codes({...waiting,detention:[{...timer,...change}]}),[]);
+  }
+  assert.deepEqual(codes({...waiting,detention:[timer,{...timer,stopKey:'p'}]}),[]);
+  assert.deepEqual(codes({...waiting,stops:[pickup,{...delivery,doneAt:plus(-5)}]}),[]);
+});
+
 const submitted={channel:'FIRSTLINE_FACTORED',state:'submitted',submittedAt:'2026-12-11T16:01:00Z',
   acknowledgedAt:'2026-12-11T16:02:00Z',invoiceNumber:'NEX-123',fundingVerified:false,paidAt:null,deliveryDisputed:false};
 const delivered={...load,status:'delivered',billing:submitted,docs:{pod:1}};

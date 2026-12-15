@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {pickupReceiptCoverage,pickupReceiptSelection,preferPickupReceipt,recordManualPickup,selectedPacket,
+import {pickupReceiptCoverage,pickupReceiptSelection,preferPickupReceipt,reconcilePickupMail,recordManualPickup,selectedPacket,
   submitPickup} from '../../app/operator/pickupWizard.js';
 
 const ready={status:'ready',recipient:'broker@example.test',cc:'driver@example.test',loadNumber:'123',awaitBrokerOk:false};
@@ -147,4 +147,46 @@ test('A broader receipt can extend synced proof without replacing it on a stale 
     assert.equal(preferPickupReceipt(saved,next),saved);
   }
   assert.equal(preferPickupReceipt(current,saved),current);
+});
+
+test('a server dispute or new clearance requirement overrides a cached pickup approval',()=>{
+  const saved=Object.freeze(accepted(pages));
+  const dispute={...saved,status:'review',reason:'Contact changed.',documentIds:[]};
+  const latest=preferPickupReceipt(saved,dispute);
+  assert.equal(latest.status,'review');
+  assert.equal(pickupReceiptCoverage(pages,latest).complete,false);
+  assert.equal(preferPickupReceipt(saved,{status:'unknown'}),saved);
+  for (const current of [{...saved,awaitBrokerOk:true},{...ready,awaitBrokerOk:true}]) {
+    const held=preferPickupReceipt(saved,current);
+    assert.equal(held.awaitBrokerOk,true);
+    assert.equal(pickupReceiptCoverage(pages,held).complete,true);
+    assert.equal(preferPickupReceipt(held,saved).awaitBrokerOk,true);
+    assert.equal(preferPickupReceipt(held,{...saved,awaitBrokerOk:undefined}).awaitBrokerOk,true);
+  }
+  assert.equal(saved.awaitBrokerOk,false);
+});
+
+test('a saved pickup cannot clear a different active broker route or start another send',()=>{
+  const proof=Object.freeze(accepted(pages));
+  for(const [previous,queued] of [[proof,null],[null,proof],[proof,proof]]){
+    for(const patch of [{recipient:'new@example.test'},{cc:'new@example.test'},{loadNumber:'456'}]){
+      for(const status of ['ready','accepted','retry']){
+        const result=reconcilePickupMail(previous,queued,{...ready,...patch,status});
+        assert.equal(result.status,'review');
+        assert.equal(pickupReceiptCoverage(pages,result).complete,false);
+      }
+    }
+    assert.equal(reconcilePickupMail(previous,queued,{...ready,recipient:'Broker@EXAMPLE.test'}).status,'accepted');
+    assert.equal(reconcilePickupMail(previous,queued,{status:'unknown'}).status,'accepted');
+  }
+  assert.equal(proof.status,'accepted');
+});
+
+test('an unsynced queue cannot override a dispute, changed address or new clearance rule',()=>{
+  const queued={...ready,status:'queued',documentIds:pages.map(d=>d.id),requestId:'local'};
+  for(const patch of [{status:'review'},{recipient:'changed@example.test'},{cc:'changed@example.test'}]){
+    assert.equal(reconcilePickupMail(null,queued,{...ready,...patch}).status,'review');
+  }
+  const held=reconcilePickupMail(null,queued,{...ready,awaitBrokerOk:true});
+  assert.equal(held.status,'queued');assert.equal(held.requestId,'local');assert.equal(held.awaitBrokerOk,true);
 });

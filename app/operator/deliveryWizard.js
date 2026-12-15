@@ -99,6 +99,15 @@ export async function submitDeliveryPacket(files,request,onProgress=()=>{},packe
 // A local POD can have a real logical ID and a null server ID until synced.
 // Missing IDs in either a document or a receipt are never evidence of sending.
 const presentId=id=>typeof id==='string' && id.trim().length>0;
+// A durable receipt remains evidence of its original submission only.
+// Never reuse it for a reassigned broker or silently start another email.
+export function deliveryMailForRecipient(mail,recipient){
+  if(!mail)return null;
+  if(!presentId(recipient) || !presentId(mail.recipient) ||
+     mail.recipient.trim().toLowerCase()!==recipient.trim().toLowerCase())return {status:'review'};
+  return mail;
+}
+
 export function deliveryFileStatus(doc,accepted,manuallySent){
   const ids=[doc.id,doc.serverId].filter(presentId);
   if(ids.some(id=>accepted.has(id)))return 'accepted';

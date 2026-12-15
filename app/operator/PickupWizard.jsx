@@ -3,7 +3,7 @@
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {pickupOffice,pickupPacketMessage} from '../../supabase/functions/rr-pickup-packet/message.js';
 import {pickupDraft,pickupFiles,pickupKinds,pickupMailStatus,pickupReceiptCoverage,pickupReceiptSelection,
-  preferPickupReceipt,recordManualPickup,rememberPickup,selectedPacket,submitPickup} from './pickupWizard.js';
+  reconcilePickupMail,recordManualPickup,rememberPickup,selectedPacket,submitPickup} from './pickupWizard.js';
 import {stopArrivalTime} from './stopGuide.js';
 import {loadOriginal} from './portalData.js';
 import {FiledOriginalPreview} from './PickupBol.jsx';
@@ -189,9 +189,10 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       if (savedMail || result) {
         // A failed check cannot erase an acknowledged send. A fresh accepted
         // receipt can include paperwork that dispatch submitted afterwards.
-        const latest=preferPickupReceipt(savedMail,localPickupMailContext(client,result,{handled:!!handled}));
-        setMail(prev=>prev.status==='accepted'?preferPickupReceipt(prev,latest):latest);
-        if ((latest.sentParts>0 || latest.status==='queued') && !done && !interacting.current && !reopened) setStep(4);
+        const server=localPickupMailContext(client,result,{handled:!!handled});
+        const latest=reconcilePickupMail(null,savedMail,server);
+        setMail(prev=>reconcilePickupMail(prev,savedMail,server));
+        if ((latest?.sentParts>0 || latest?.status==='queued') && !done && !interacting.current && !reopened) setStep(4);
       }
     });
     return ()=>{++check.current;};

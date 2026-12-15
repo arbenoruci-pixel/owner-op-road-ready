@@ -57,6 +57,7 @@ returns jsonb language sql stable security invoker set search_path='' set jit='o
      where owner_id=p_owner and applied_at>=lo and applied_at<hi),
    'snapshot',jsonb_build_object(
      'scanAt',s.last_scan,'loads',s.loads_checked,'checks',s.observations,'limited',s.truncated,
+     'openOperations',o.current_count,'uncheckedOperations',o.unchecked_count,
      'failedPdfs',q.failures,'retryingPdfs',q.retries,
      'reviewMail',(select count(*) from rr_ai_private.health_driver_notice_observations(p_owner,p_at)
        where reason is not null),
@@ -69,6 +70,15 @@ returns jsonb language sql stable security invoker set search_path='' set jit='o
    )
  ) from bounds cross join usage_totals u cross join pdf_queue q
  left join rr_ai_private.ops_scan_state s on s.owner_id=p_owner
+ -- Open alerts can predate this day. Separate the last scan's matches from
+ -- older cases without fresh evidence, using the scanner's own load scope.
+ cross join lateral (
+   select count(*) filter(where c.last_seen=s.last_scan) as current_count,
+     count(*) filter(where c.last_seen is distinct from s.last_scan) as unchecked_count
+   from rr_ai_private.ops_cases c
+   join rr_ai_private.ops_scope(p_owner,p_at) l on l.id=c.load_id and l.operator_id=c.operator_id
+   where c.owner_id=p_owner and c.state='open'
+ ) o
 $fn$;
 
 -- Independently scheduled, so a report failure cannot interrupt operations.

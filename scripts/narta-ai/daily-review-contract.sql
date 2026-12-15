@@ -53,6 +53,19 @@ begin
    "snapshot":{"failedPdfs":1,"retryingPdfs":1,"reviewInvoices":1,"reviewMail":1}}','owner, queue, DST and usage counts');
  perform pg_temp.expect((x#>>'{frequent,0,count}')::int>=2,'repeat detection');
  perform pg_temp.expect(rr_ai_private.daily_review_metrics(office,'2026-03-08',stamp)->>'patternsReviewed'='2','short DST day');
+ -- Carry earlier issues forward independently of today's opens, and never
+ -- count a stale case as a current failure or a verified recovery.
+ update rr_ai_private.ops_cases set last_seen=stamp-interval '1 day' where owner_id=office and state='open';
+ update rr_ai_private.ops_scan_state set last_scan=stamp-interval '2 minutes' where owner_id=office;
+ update rr_ai_private.ops_cases set last_seen=stamp-interval '2 minutes'
+   where owner_id=office and state='open' and rule_code='bol_unlinked';
+ x:=rr_ai_private.daily_review_metrics(office,day_,stamp);
+ perform pg_temp.expect(x @> '{"snapshot":{"openOperations":1}}'
+   and (x#>>'{snapshot,uncheckedOperations}')::int>0,'open and unchecked cases are distinct');
+ update public.rr_lease_loads set cancelled_at=stamp where id=lid;
+ perform pg_temp.expect(rr_ai_private.daily_review_metrics(office,day_,stamp)
+   @> '{"snapshot":{"openOperations":0,"uncheckedOperations":0}}','cancelled cases excluded');
+ update public.rr_lease_loads set cancelled_at=null where id=lid;
  perform pg_temp.expect(rr_ai_private.daily_review_tick()=1,'one archive for overlapping scopes');
  perform pg_temp.expect(rr_ai_private.daily_review_tick()=0,'idempotent rerun');
 end $$;

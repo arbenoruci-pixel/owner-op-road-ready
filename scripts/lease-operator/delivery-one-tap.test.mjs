@@ -1,8 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {oneTapDeliverySelection,submitDeliveryPacket} from '../../app/operator/deliveryWizard.js';
+import {oneTapDeliverySelection,submitDeliveryPacket,deliveryMailForRecipient} from '../../app/operator/deliveryWizard.js';
 
 const pod=(id,extra={})=>({id,kind:'pod',is_ready:true,operator_visible:true,byte_size:100,file_name:id+'.pdf',...extra});
+test('a different broker cannot inherit a queued or accepted POD email, including a synced page',()=>{
+  const doc=pod('phone',{serverId:'server'});
+  for(const status of ['queued','accepted']){
+    const saved=Object.freeze({status,recipient:'broker@example.test',documentIds:['phone'],serverDocumentIds:['server']});
+    assert.equal(deliveryMailForRecipient(saved,' BROKER@example.test '),saved);
+    for(const recipient of ['other@example.test',undefined,'']){
+      const held=deliveryMailForRecipient(saved,recipient);
+      assert.equal(held.status,'review');
+      assert.deepEqual(oneTapDeliverySelection([doc],[],held.serverDocumentIds).pending,[doc]);
+      assert.deepEqual(oneTapDeliverySelection([doc],[],held.documentIds).pending,[doc]);
+    }
+    assert.equal(deliveryMailForRecipient({...saved,recipient:null},'broker@example.test').status,'review');
+  }
+  assert.equal(deliveryMailForRecipient(null,'broker@example.test'),null);
+});
 test('a missing server ID and missing manual receipt never count as proof of sending',()=>{
   for(const serverId of [null,undefined,'']){
     const file=pod('local-pod',{serverId,pendingSync:true});

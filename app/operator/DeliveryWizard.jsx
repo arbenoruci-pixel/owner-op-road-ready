@@ -9,7 +9,7 @@ import {confirmedAssignedPod,podUploadMessage,uploadAssignedPod} from './podUplo
 import {trackPodUpload} from './operatorUpdate.js';
 import {prepareWizardFiles} from './pickupBol.js';
 import {reviewMailRequest} from './stopDocumentReview.js';
-import {deliveryDraft,rememberDelivery,deliveryReviewKey,deliveryPacket,deliveryPacketStatus,submitDeliveryPacket,oneTapDeliverySelection,deliveryFileStatus} from './deliveryWizard.js';
+import {deliveryDraft,rememberDelivery,deliveryReviewKey,deliveryPacket,deliveryPacketStatus,submitDeliveryPacket,oneTapDeliverySelection,deliveryFileStatus,deliveryMailForRecipient} from './deliveryWizard.js';
 import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocumentRecovery,readStopDocumentRecovery,stopDocumentLocallyReady} from './pendingStopDocuments.js';
 import {workflowFor,queueStopDocument,localStopDocuments,mergeStopDocuments,queueStopMail,queuedStopMail} from './operatorWorkflowDocuments.js';
 import {scannerLaunchVisible} from './scannerLaunchVisibility.js';
@@ -61,7 +61,9 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const [reviewedIds,setReviewedIds]=useState(draft.reviewed);
   const [packetVersion,setPacketVersion]=useState(draft.reviewed&&draft.packetVersion!==2?1:2);
   const [reviewSignature,setReviewSignature]=useState(draft.reviewKey||'');
-  const [knownAccepted,setKnownAccepted]=useState(()=>new Set());
+  const recipient=brokerEmail(load);
+  const [acceptedMail,setAcceptedMail]=useState(null);
+  const knownAccepted=acceptedMail && acceptedMail.recipient===recipient ? acceptedMail.ids : new Set();
   const manuallySent=stop.terminalProgress?.manuallySentAt ? stop.terminalProgress?.manuallySentDocumentId : null;
   const [status,setStatus]=useState('checking');
   const [revision,setRevision]=useState(0);
@@ -96,7 +98,6 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const packet=deliveryPacket(selected,packetVersion);
   const oneTapPacket=deliveryPacket(oneTap.pending);
   const tooLarge=!!packet.issue;
-  const recipient=brokerEmail(load);
   const reviewKey=deliveryReviewKey(recipient,selected.length?selected:chosen);
   const blocked=!!(busy || checkingDocument || uploading || staging || failed.length || Scanner || preview || restoring || lumper.preparing);
   const accepted=status==='accepted';
@@ -181,11 +182,11 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     if(fileState!=='ready')return;
     if(!docs.length){setStatus('missing');return;}
     if(!recipient){setStatus('unavailable');return;}
-    const savedMail=queuedStopMail(client,load.id,stop.key,'delivery');
+    const savedMail=deliveryMailForRecipient(queuedStopMail(client,load.id,stop.key,'delivery'),recipient);
     if(savedMail){
       setStatus(savedMail.status);setMailProgress(savedMail);
       if(Array.isArray(savedMail.documentIds)&&JSON.stringify(savedMail.documentIds)!==JSON.stringify(reviewedIds))setReviewedIds(savedMail.documentIds);
-      if(savedMail.status==='accepted')setKnownAccepted(new Set([...(savedMail.documentIds||[]),...(savedMail.serverDocumentIds||[])]));
+      if(savedMail.status==='accepted')setAcceptedMail({recipient,ids:new Set([...(savedMail.documentIds||[]),...(savedMail.serverDocumentIds||[])])});
       return;
     }
     if(selectionMissing){setStatus('stale');return;}
@@ -201,7 +202,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       const sent=new Set(data.filter(row=>row.stopKey===stop.key && row.kind==='pod' && row.status==='accepted' && row.documentId)
         .map(row=>row.documentId));
       if(!alive.current || version!==statusVersion.current)return;
-      setKnownAccepted(sent);
+      setAcceptedMail({recipient,ids:sent});
       const refreshed=oneTapDeliverySelection(docs,excluded,sent,manuallySent);
       const pending=reviewedIds ? selected : refreshed.pending;
       const result=pending.length ? await deliveryPacketStatus(pending,(group,statusOnly)=>reviewMailRequest({client,loadId:load.id,stop,recipient,files:group.map(doc=>({id:doc.serverId||doc.id,stopKey:stop.key})),statusOnly}),reviewedIds?packetVersion:2) : {status:refreshed.status,sentParts:0,parts:0};
@@ -266,15 +267,15 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       await lumper.persist();
       setStep(4);
       ++statusVersion.current;
-      const existing=queuedStopMail(client,load.id,stop.key,'delivery');
+      const existing=deliveryMailForRecipient(queuedStopMail(client,load.id,stop.key,'delivery'),recipient);
+      if(existing?.status==='review')throw Error('Ask dispatch to check the previous POD email and broker address before finishing.');
       let result='accepted',mailRequestId=existing?.requestId||null;
       if(!packetNow.pending.length){
         result=packetNow.status;
       }else if(existing){
         const ids=new Set(packetNow.pending.map(doc=>doc.id));
         const sameFiles=existing.documentIds?.length===ids.size && existing.documentIds.every(id=>ids.has(id));
-        const sameBroker=existing.recipient?.trim().toLowerCase()===recipient.trim().toLowerCase();
-        if(!sameFiles || !sameBroker)throw Error('A different POD email is already pending for this stop. The office must review that attempt before another email is sent.');
+        if(!sameFiles)throw Error('A different POD email is already pending for this stop. The office must review that attempt before another email is sent.');
         result=existing.status;
         setMailProgress(existing);
         setStatus(result);
