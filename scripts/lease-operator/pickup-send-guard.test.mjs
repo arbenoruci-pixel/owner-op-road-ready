@@ -1,0 +1,150 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {pickupReceiptCoverage,pickupReceiptSelection,preferPickupReceipt,recordManualPickup,selectedPacket,
+  submitPickup} from '../../app/operator/pickupWizard.js';
+
+const ready={status:'ready',recipient:'broker@example.test',cc:'driver@example.test',loadNumber:'123',awaitBrokerOk:false};
+const pages=Array.from({length:17},(_,n)=>({id:'page-'+n,kind:'bol',load_id:'load',file_name:'BOL.pdf',byte_size:12000}));
+const accepted=files=>({...ready,status:'accepted',documentIds:files.map(doc=>doc.id),parts:1,sentParts:1});
+const submit=(client,files=pages,review=ready,stop='pickup')=>submitPickup(client,'load',stop,review,files,undefined,{refresh:true});
+function fixture(status=ready) {
+  const calls=[];
+  const client={
+    rpc:async()=>({data:status}),
+    functions:{invoke:async(name,{body})=>{
+      calls.push(body);
+      return {data:{...accepted([]),documentIds:body.documentIds}};
+    }},
+  };
+  return {client,calls};
+}
+
+test('A prior 12-page receipt leaves five new pages visible and never resends the old packet',async()=>{
+  const previous=accepted(pages.slice(0,12));
+  const {client,calls}=fixture(previous);
+  assert.deepEqual(pickupReceiptCoverage(pages,previous),{complete:false,uncovered:pages.slice(12)});
+  assert.equal((await submit(client)).status,'review');
+  assert.equal((await submit(client,pages.slice(0,12))).status,'accepted');
+  assert.equal(calls.length,0);
+});
+
+test('Match phone and server IDs, never a file name, count or incomplete multipart receipt',()=>{
+  const local={...pages[0],id:'phone',serverId:pages[0].id};
+  assert.equal(pickupReceiptCoverage([local],accepted([pages[0]])).complete,true);
+  assert.equal(pickupReceiptCoverage([pages[0]],{...accepted([local]),serverDocumentIds:[local.serverId]}).complete,true);
+  assert.equal(pickupReceiptCoverage([local],{status:'queued',documentIds:['phone']}).complete,true);
+  assert.equal(pickupReceiptCoverage([local],{status:'accepted',source:'manual',documentIds:['phone']}).complete,true);
+  for(const mail of [
+    {status:'accepted',source:'outlook',count:1},
+    {...accepted([pages[0]]),parts:2}, accepted([pages[1]]), accepted([]),
+    {...accepted([local]),serverDocumentIds:[]},
+  ])assert.deepEqual(pickupReceiptCoverage([local],mail),{complete:false,uncovered:[local]});
+});
+
+test('Concurrent taps on the same stop share a guard from the first status read, other stops can send',async()=>{
+  const {client,calls}=fixture();
+  let resolve;
+  const current=new Promise(done=>{resolve=done;});
+  client.rpc=async(name,args)=>args.p_stop_key==='pickup'?current:{data:ready};
+  const sending=submit(client);
+  assert.equal((await submit(client)).status,'sending');
+  assert.equal((await submit(client,pages.slice(0,12))).status,'sending');
+  assert.equal((await submit(client,pages,ready,'other')).status,'accepted');
+  resolve({data:ready});
+  assert.equal((await sending).status,'accepted');
+  assert.deepEqual(calls.map(call=>call.stopKey),['other','pickup']);
+});
+
+test('Ambiguous attempts and changed route or multipart state hold the reviewed packet',async()=>{
+  for(const status of [
+    ...['review','sending','preparing','unknown','unavailable'].map(status=>({status})),
+    {...ready,recipient:'changed@example.test'},{...ready,cc:'other@example.test'},
+    {...ready,loadNumber:'124'},{...ready,awaitBrokerOk:true},
+    {...ready,status:'retry',parts:2,sentParts:1,documentIds:pages.map(page=>page.id)},
+    {...accepted(pages),documentIds:undefined},
+  ]) {
+    const {client,calls}=fixture(status);
+    assert.notEqual((await submit(client)).status,'accepted');
+    assert.equal(calls.length,0);
+  }
+});
+
+test('A lost response only reconciles the same files and route, and releases the guard for a later confirmed retry',async()=>{
+  for(const [receipt,expected] of [[accepted(pages),'accepted'],[accepted([pages[1]]),'review'],
+      [{...accepted(pages),cc:'other@example.test'},'review'],[ready,'unknown']]){
+    const {client}=fixture();
+    let reads=0,writes=0;
+    client.rpc=async()=>({data:++reads===2?receipt:ready});
+    client.functions.invoke=async()=>{writes++;throw Error('connection lost');};
+    const result=await submit(client);
+    assert.equal(result.status,expected);
+    assert.equal(writes,1);
+    assert.equal(reads,2);
+    if(receipt===ready){
+      client.rpc=async()=>({data:{...ready,status:'retry',sentParts:0}});
+      client.functions.invoke=async()=>{writes++;return {data:accepted(pages)};};
+      assert.equal((await submit(client)).status,'accepted');
+      assert.equal(writes,2);
+    }
+  }
+});
+
+test('A new single-part send cannot finish from a receipt for different files',async()=>{
+  const {client}=fixture();
+  client.functions.invoke=async()=>({data:accepted(pages.slice(0,12))});
+  assert.equal((await submit(client)).status,'review');
+});
+
+test('Manual confirmation waits for an explicit one-BOL selection before recording anything',async()=>{
+  const [bol,second]=pages;
+  const cargo={...second,kind:'supporting',attachment_kind:'cargo'};
+  for(const extra of [second,cargo]) {
+    const docs=Object.freeze([bol,extra]);
+    const actions=[];
+    const record=async action=>{
+      actions.push(action);
+      return {terminalProgress:{manuallySentAt:'2026-12-14T18:00:00Z',manuallySentDocumentId:bol.id}};
+    };
+    await assert.rejects(recordManualPickup(docs,bol.id,record),/Select only/);
+    await assert.rejects(recordManualPickup([extra],bol.id,record),/Select only/);
+    await assert.rejects(recordManualPickup([cargo],cargo.id,record),/Select only/);
+    assert.deepEqual(actions,[]);
+    const excluded=pickupReceiptSelection(docs,{status:'accepted',documentIds:[bol.id]});
+    const selected=selectedPacket(docs,excluded);
+    const receipt=await recordManualPickup(selected.files,bol.id,record);
+    assert.deepEqual(actions,['sent:'+bol.id]);
+    assert.equal(pickupReceiptCoverage(selected.files,receipt).complete,true);
+    assert.deepEqual(pickupReceiptCoverage(docs,receipt).uncovered,[extra]);
+    assert.deepEqual(docs,[bol,extra]);
+  }
+});
+
+test('A reopened pickup can use the acknowledged selection while keeping every extra on the load',()=>{
+  const docs=Object.freeze([...pages]);
+  const receipt=accepted(pages.slice(0,12));
+  const excluded=pickupReceiptSelection(docs,receipt);
+  assert.deepEqual([...excluded],pages.slice(12).map(doc=>doc.id));
+  const selected=selectedPacket(docs,excluded);
+  assert.equal(selected.hasBol,true);
+  assert.equal(pickupReceiptCoverage(selected.files,receipt).complete,true);
+  assert.deepEqual(selectedPacket(docs,new Set()).files,pages);
+  assert.deepEqual(pickupReceiptCoverage(docs,receipt).uncovered,pages.slice(12));
+  const photo={...pages[1],kind:'supporting',attachment_kind:'cargo'};
+  assert.equal(pickupReceiptSelection([pages[0],photo],accepted([photo])),null);
+  for(const invalid of [{...receipt,status:'queued'},{...receipt,parts:2},{...receipt,documentIds:[]}]){
+    assert.equal(pickupReceiptSelection(docs,invalid),null);
+  }
+});
+
+test('A broader receipt can extend synced proof without replacing it on a stale or incomplete refresh',()=>{
+  const saved={...accepted([{id:'phone'}]),serverDocumentIds:[pages[0].id]};
+  const current=accepted(pages);
+  assert.equal(preferPickupReceipt(saved,current),current);
+  const queued={...saved,status:'queued'};
+  assert.equal(preferPickupReceipt(queued,current),queued);
+  for(const next of [null,{status:'unknown'},accepted(pages.slice(1)),{...current,parts:2},
+      {...current,cc:'other@example.test'},{...current,recipient:'other@example.test'},{...current,loadNumber:'other'}]){
+    assert.equal(preferPickupReceipt(saved,next),saved);
+  }
+  assert.equal(preferPickupReceipt(current,saved),current);
+});

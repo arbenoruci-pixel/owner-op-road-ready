@@ -9,7 +9,7 @@ import {confirmedAssignedPod,podUploadMessage,uploadAssignedPod} from './podUplo
 import {trackPodUpload} from './operatorUpdate.js';
 import {prepareWizardFiles} from './pickupBol.js';
 import {reviewMailRequest} from './stopDocumentReview.js';
-import {deliveryDraft,rememberDelivery,deliveryReviewKey,deliveryPacket,deliveryPacketStatus,submitDeliveryPacket,oneTapDeliverySelection} from './deliveryWizard.js';
+import {deliveryDraft,rememberDelivery,deliveryReviewKey,deliveryPacket,deliveryPacketStatus,submitDeliveryPacket,oneTapDeliverySelection,deliveryFileStatus} from './deliveryWizard.js';
 import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocumentRecovery,readStopDocumentRecovery,stopDocumentLocallyReady} from './pendingStopDocuments.js';
 import {workflowFor,queueStopDocument,localStopDocuments,mergeStopDocuments,queueStopMail,queuedStopMail} from './operatorWorkflowDocuments.js';
 import {scannerLaunchVisible} from './scannerLaunchVisibility.js';
@@ -85,15 +85,15 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const root=useRef(null),picker=useRef(null),alive=useRef(true),lock=useRef(false),running=useRef(false),queue=useRef([]),scan=useRef(null),statusVersion=useRef(0);
   const refreshBlocked=useRef(false),pendingRefresh=useRef(false),parentRefresh=useRef(refreshKey),changed=useRef(onChanged);
   changed.current=onChanged;
-  const chosen=docs.filter(doc=>reviewedIds?reviewedIds.includes(doc.id):!excluded.has(doc.id));
-  const selected=reviewedIds ? reviewedIds.map(id=>docs.find(doc=>doc.id===id)).filter(Boolean) : chosen.filter(doc=>!knownAccepted.has(doc.id) && doc.id!==manuallySent);
-  const filesKey=JSON.stringify(docs.map(doc=>doc.id));
+  const oneTap=oneTapDeliverySelection(docs,excluded,knownAccepted,manuallySent);
+  const chosen=reviewedIds?docs.filter(doc=>reviewedIds.includes(doc.id)):oneTap.chosen;
+  const selected=reviewedIds ? reviewedIds.map(id=>docs.find(doc=>doc.id===id)).filter(Boolean) : oneTap.pending;
+  const filesKey=JSON.stringify(docs.map(doc=>[doc.id,doc.serverId,doc.pendingSync]));
   const excludedKey=JSON.stringify([...excluded]);
   const reviewedKey=JSON.stringify(reviewedIds);
   const selectionMissing=!!reviewedIds && reviewedIds.length!==selected.length;
-  const outsideReview=reviewedIds?docs.filter(doc=>!reviewedIds.includes(doc.id) && !excluded.has(doc.id) && !knownAccepted.has(doc.id) && doc.id!==manuallySent):[];
+  const outsideReview=reviewedIds?oneTap.pending.filter(doc=>!reviewedIds.includes(doc.id)):[];
   const packet=deliveryPacket(selected,packetVersion);
-  const oneTap=oneTapDeliverySelection(docs,excluded,knownAccepted,manuallySent);
   const oneTapPacket=deliveryPacket(oneTap.pending);
   const tooLarge=!!packet.issue;
   const recipient=brokerEmail(load);
@@ -185,7 +185,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     if(savedMail){
       setStatus(savedMail.status);setMailProgress(savedMail);
       if(Array.isArray(savedMail.documentIds)&&JSON.stringify(savedMail.documentIds)!==JSON.stringify(reviewedIds))setReviewedIds(savedMail.documentIds);
-      if(savedMail.status==='accepted')setKnownAccepted(new Set(savedMail.documentIds));
+      if(savedMail.status==='accepted')setKnownAccepted(new Set([...(savedMail.documentIds||[]),...(savedMail.serverDocumentIds||[])]));
       return;
     }
     if(selectionMissing){setStatus('stale');return;}
@@ -198,12 +198,13 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     (async()=>{
       const {data,error:failure}=await client.rpc('rr_driver_stop_mail_receipts',{p_load_id:load.id});
       if(failure || !Array.isArray(data))throw Error();
-      const sent=new Set(data.filter(row=>row.stopKey===stop.key && row.kind==='pod' && row.status==='accepted')
-        .map(row=>docs.find(doc=>doc.serverId===row.documentId)?.id || row.documentId));
+      const sent=new Set(data.filter(row=>row.stopKey===stop.key && row.kind==='pod' && row.status==='accepted' && row.documentId)
+        .map(row=>row.documentId));
       if(!alive.current || version!==statusVersion.current)return;
       setKnownAccepted(sent);
-      const pending=reviewedIds ? selected : chosen.filter(doc=>!sent.has(doc.id) && doc.id!==manuallySent);
-      const result=pending.length ? await deliveryPacketStatus(pending,(group,statusOnly)=>reviewMailRequest({client,loadId:load.id,stop,recipient,files:group.map(doc=>({id:doc.id,stopKey:stop.key})),statusOnly}),reviewedIds?packetVersion:2) : {status:chosen.length?(chosen.every(doc=>sent.has(doc.id))?'accepted':'manual'):'missing',sentParts:0,parts:0};
+      const refreshed=oneTapDeliverySelection(docs,excluded,sent,manuallySent);
+      const pending=reviewedIds ? selected : refreshed.pending;
+      const result=pending.length ? await deliveryPacketStatus(pending,(group,statusOnly)=>reviewMailRequest({client,loadId:load.id,stop,recipient,files:group.map(doc=>({id:doc.serverId||doc.id,stopKey:stop.key})),statusOnly}),reviewedIds?packetVersion:2) : {status:refreshed.status,sentParts:0,parts:0};
       if(alive.current && version===statusVersion.current){setStatus(result.status);setMailProgress(result);}
     })().catch(()=>{if(alive.current && version===statusVersion.current)setStatus(workflowFor(client)?'ready':'unknown');});
     return()=>{++statusVersion.current;};
@@ -268,7 +269,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       const existing=queuedStopMail(client,load.id,stop.key,'delivery');
       let result='accepted',mailRequestId=existing?.requestId||null;
       if(!packetNow.pending.length){
-        result=packetNow.chosen.every(doc=>knownAccepted.has(doc.id)||knownAccepted.has(doc.serverId))?'accepted':'manual';
+        result=packetNow.status;
       }else if(existing){
         const ids=new Set(packetNow.pending.map(doc=>doc.id));
         const sameFiles=existing.documentIds?.length===ids.size && existing.documentIds.every(id=>ids.has(id));
@@ -289,7 +290,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
           ? await queueStopMail(client,{load,stop,purpose:'delivery',recipient,files:pending})
           : await submitDeliveryPacket(pending,(group,statusOnly)=>reviewMailRequest({
               client,loadId:load.id,stop,recipient,
-              files:group.map(doc=>({id:doc.id,stopKey:stop.key})),statusOnly,
+              files:group.map(doc=>({id:doc.serverId||doc.id,stopKey:stop.key})),statusOnly,
             }), (part,parts)=>{if(alive.current)setBusy(parts>1?'Submitting email '+part+' of '+parts+'…':'Submitting email…');},version);
         result=receipt.status;mailRequestId=receipt.requestId||null;
         if(!alive.current)return;
@@ -480,7 +481,10 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const review=<>
     <dl className={ui.routing}><dt>Load</dt><dd>#{load.load_number}</dd><dt>Stop</dt><dd>{label} · {stop.place || stop.address}</dd><dt>To</dt><dd>{recipient || 'Broker email missing · Ask dispatch'}</dd></dl>
     <strong>{chosen.length} saved POD {chosen.length===1?'file':'files'} selected</strong>
-    <div className={ui.reviewRows}>{chosen.map(doc=><div key={doc.id}><button type="button" disabled={blocked} onClick={()=>openPreview(doc)}>{doc.file_name}{knownAccepted.has(doc.id)?' · Email already submitted':doc.id===manuallySent?' · Marked sent by driver':''}</button></div>)}</div>
+    <div className={ui.reviewRows}>{chosen.map(doc=>{
+      const evidence=deliveryFileStatus(doc,knownAccepted,manuallySent);
+      return <div key={doc.id}><button type="button" disabled={blocked} onClick={()=>openPreview(doc)}>{doc.file_name}{evidence==='accepted'?' · Email already submitted':evidence==='manual'?' · Marked sent by driver':doc.pendingSync?' · Waiting for upload':''}</button></div>;
+    })}</div>
     {selectionMissing && <small className={ui.hint}>A file from the original email review is unavailable. Ask dispatch to check that exact submission.</small>}
     {outsideReview.length>0 && <small className={ui.hint}>{outsideReview.length} saved files are outside the original email selection. Ask dispatch to review these extra files.</small>}
     {tooLarge && <small className={ui.hint}>{packet.issue}</small>}

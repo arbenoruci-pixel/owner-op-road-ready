@@ -1,6 +1,6 @@
 'use client';
 import React,{useEffect,useRef,useState} from 'react';
-import {CATEGORIES,brokerScope,validLoadNumber,buildCandidates,memoryKey,applyMemory,applyAiSuggestions,normalizeTemplate,requirementSteps,approvedMemory,requirementAssignment,autoAiBatch} from '../../lib/broker-requirements/core.js';
+import {CATEGORIES,brokerScope,validLoadNumber,buildCandidates,prepareReviewPatterns,reviewLookups,applyMemory,applyAiSuggestions,distinctAiRows,normalizeTemplate,requirementSteps,approvedMemory,conflictingPatterns,requirementAssignment,autoAiBatch} from '../../lib/broker-requirements/core.js';
 import s from './brokerRequirementsReview.module.css';
 
 async function mailRequest(client,action,payload,signal){
@@ -35,7 +35,9 @@ export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,
   const contextKey=JSON.stringify([scope,loadNumber,rows.map(r=>[r.id,r.key,r.quote,r.category])]);
   contextRef.current=contextKey;
   const unknown=rows.filter(r=>!r.category);
-  const aiRows=unknown.filter(r=>normalizeTemplate(r.quote).length<=500).slice(0,12);
+  const aiRows=distinctAiRows(unknown);
+  const conflicts=conflictingPatterns(rows);
+  const learnedRows=rows.filter(r=>r.origin==='learned').length;
   const dirty=manual.trim()!==pasted;
   const unverified=scan?.unmatchedMessages||[];
   const senderPending=unverified.some(m=>!inspected.includes(m.messageId));
@@ -79,12 +81,16 @@ export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,
       let next=result.rows;
       try{
         if(scope&&next.length){
-          next=await Promise.all(next.map(async row=>({...row,key:await memoryKey(scope,row.quote)})));
+          next=await prepareReviewPatterns(next,scope);
           signal.throwIfAborted();
-          const keys=[...new Set(next.map(row=>row.key).filter(Boolean))];
-          const {data,error}=await client.rpc('rr_company_broker_requirement_lookup',{p_keys:keys}).abortSignal(signal);
-          if(error||!data||typeof data!=='object'||Array.isArray(data))throw Error('Memory unavailable');
-          next=applyMemory(next,data);setMemoryOk(true);
+          const memory=Object.create(null);
+          for(const keys of reviewLookups(next)){
+            const {data,error}=await client.rpc('rr_company_broker_requirement_lookup',{p_keys:keys}).abortSignal(signal);
+            signal.throwIfAborted();
+            if(error||!data||typeof data!=='object'||Array.isArray(data))throw Error('Memory unavailable');
+            Object.assign(memory,data);
+          }
+          next=applyMemory(next,memory);setMemoryOk(true);
         }
       }catch{if(signal.aborted)return;setMemoryOk(false);}
       if(!signal.aborted){setRows(next);setOrganizing(false);}
@@ -130,7 +136,7 @@ export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,
       const steps=requirementSteps(rows);
       steps.push({title:'Broker email review',detail:'Dispatch reviewed broker email instructions and compared them with the current rate confirmation.',
         brokerRequirementReview:{version:1,reviewedAt:new Date().toISOString(),matchedEmails:scan?.sources?.length||0,messageIds:[...new Set([...(scan?.sources||[]).map(s=>s.messageId),...inspected])].filter(id=>typeof id==='string'&&id.length<=2048),manualCheck:uncertain||Boolean(pasted)}});
-      const patterns=approvedMemory(rows);
+      const patterns=approvedMemory(rows,{confirmed:checked,brokerEmail,loadNumber});
       let learned=0,notSaved=false;
       if(Object.keys(patterns).length){
         if(!memoryOk)notSaved=true;
@@ -144,7 +150,7 @@ export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,
       if(onSave)await onSave(steps);
       if(!mounted.current||controller.signal.aborted)return;
       reviewRef.current?.({number:loadNumber,email:brokerEmail,steps});
-      setConfirmed(true);setNotice(notSaved?'Review ready. Company memory could not be saved; the current requirements are preserved.':learned?'Review complete. '+learned+' approved pattern(s) saved for future loads.':'Review complete. No new AI patterns needed.');
+      setConfirmed(true);setNotice(notSaved?'Review ready. Company memory could not be saved; the current requirements are preserved.':learned?'Review complete. '+learned+' approved pattern(s) saved for future loads.':'Review complete. No new patterns saved.');
     }catch(e){if(mounted.current&&!controller.signal.aborted)setNotice(e.message||'Could not save the review.');}
     finally{lock.current=false;if(mounted.current)setWorking('');}
   }
@@ -187,10 +193,14 @@ export default function BrokerRequirementsReview({client,loadNumber,brokerEmail,
         <button type="button" disabled={disabled||!memoryOk||!aiRows.length||dirty} onClick={()=>assist()}>AI check new ({aiRows.length})</button>
       </div>
       {!memoryOk&&<small>Company memory is unavailable. Local and manual review still work; paid AI is disabled.</small>}
+      {learnedRows>0&&<small>{learnedRows} matched a reviewed broker rule. Check the current values before saving.</small>}
+      {conflicts.size>0&&<p className={s.warning} role="status">Similar instructions have different categories. These choices apply to this load only.</p>}
+      {pasted&&<small>Pasted instructions apply only to this load. Future rules come from matched broker emails.</small>}
       <button type="button" onClick={()=>setShowAll(v=>!v)}>{showAll?'Show only unclassified':'Show all recognized and new clauses'}</button>
       {(showAll?rows:unknown).map(row=><article className={s.clause} key={row.id}>
         <small>{labels[row.origin]||'Needs review'}{row.category&&CATEGORIES[row.category]?' · '+actorLabel[requirementAssignment(row.category).actor]:''}</small>
         <p>{row.quote}</p><small>{row.source.subject}</small>
+        {conflicts.has(row.key)&&<small>Different categories · current load only</small>}
         <label>Requirement<select value={row.category} disabled={disabled} onChange={e=>selectCategory(row.id,e.target.value)}>
           <option value="">Choose category</option>{Object.entries(CATEGORIES).map(([key,label])=><option key={key} value={key}>{label}</option>)}
           <option value="ignore">Informational only — do not add to load</option>

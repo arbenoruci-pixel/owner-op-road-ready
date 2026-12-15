@@ -3,6 +3,34 @@ import assert from 'node:assert/strict';
 import {oneTapDeliverySelection,submitDeliveryPacket} from '../../app/operator/deliveryWizard.js';
 
 const pod=(id,extra={})=>({id,kind:'pod',is_ready:true,operator_visible:true,byte_size:100,file_name:id+'.pdf',...extra});
+test('a missing server ID and missing manual receipt never count as proof of sending',()=>{
+  for(const serverId of [null,undefined,'']){
+    const file=pod('local-pod',{serverId,pendingSync:true});
+    for(const manual of [null,undefined,'',' ']){
+      const result=oneTapDeliverySelection([file],new Set(),new Set([null,undefined,'']),manual);
+      assert.deepEqual(result.pending,[file]);
+      assert.equal(result.status,'ready');
+    }
+  }
+});
+test('every selected unsent page stays in the packet, regardless of upload order',()=>{
+  const saved=pod('saved',{serverId:'server-saved'}),local=pod('local',{serverId:null,pendingSync:true});
+  for(const docs of [[saved,local],[local,saved]]){
+    assert.deepEqual(oneTapDeliverySelection(docs).pending,docs);
+    assert.deepEqual(oneTapDeliverySelection(docs,[],['server-saved']).pending,[local]);
+    assert.deepEqual(oneTapDeliverySelection(docs,[],[],'server-saved').pending,[local]);
+    assert.equal(oneTapDeliverySelection(docs,[],['server-saved','local']).status,'accepted');
+    assert.equal(oneTapDeliverySelection(docs,[],['local'],'server-saved').status,'manual');
+  }
+  assert.equal(oneTapDeliverySelection([local],['local']).status,'missing');
+});
+test('the direct email path cannot transmit a partial packet while an upload is pending',async()=>{
+  let calls=0;
+  const files=[...Array.from({length:16},(_,i)=>pod('saved-'+i)),pod('local',{serverId:null,pendingSync:true})];
+  const result=await submitDeliveryPacket(files,async()=>{calls++;return 'accepted';});
+  assert.equal(result.status,'review');
+  assert.equal(calls,0);
+});
 test('one tap uses the currently saved POD when old review IDs are stale',()=>{
   const current=[pod('new-pod')],oldReviewed=['old-pod'];
   const result=oneTapDeliverySelection(current,new Set(),new Set());

@@ -1,6 +1,7 @@
 'use client';
 import React,{useEffect,useRef,useState} from 'react';
 import s from './brokerRequirementsReview.module.css';
+import {verifiedRateOriginal} from './rateMailOriginal.js';
 
 export default function RateMailInbox({client,onOpen}){
   const [state,setState]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(null),[notice,setNotice]=useState('');
@@ -21,11 +22,11 @@ export default function RateMailInbox({client,onOpen}){
     if(lock.current||!state?.enabled)return;
     lock.current=true;setBusy(row.id);setNotice('');setError('');
     try{
-      const {data,error}=await client.functions.invoke('rr-broker-watch',{body:{action:'rate-pdf',fileId:row.id},timeout:55000});
+      const {data,error,response}=await client.functions.invoke('rr-broker-watch',{body:{action:'rate-pdf',fileId:row.id},timeout:55000});
       if(!active.current)return;
       if(error)throw Error('The email attachment could not be retrieved. Check the original Outlook message.');
       if(data?.alreadyFiled){setNotice('This exact PDF is already filed'+(data.loadNumber?' on load #'+data.loadNumber:'')+'. No duplicate was created.');await refresh();return;}
-      if(!(data instanceof Blob)||data.size!==row.size)throw Error('The original PDF could not be verified. Open the original email.');
+      if(!await verifiedRateOriginal(data,row.size,response))throw Error('The original PDF could not be verified. Open the original email.');
       const file=new File([data],row.name,{type:'application/pdf'});
       if(active.current)onOpen(file,row.id);
     }catch(e){if(active.current)setError(e.message);}

@@ -3,7 +3,7 @@ import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocume
 import {sha256} from './driverRecordUpload.js';
 import {filePickupAttachment} from './pickupBol.js';
 import {uploadAssignedPod,confirmedAssignedPod} from './podUpload.js';
-import {pickupMailStatus,submitPickup} from './pickupWizard.js';
+import {pickupMailStatus,pickupReceiptCoverage,submitPickup} from './pickupWizard.js';
 import {submitDeliveryPacket} from './deliveryWizard.js';
 import {reviewMailRequest} from './stopDocumentReview.js';
 
@@ -278,18 +278,20 @@ export function installOperatorDocumentExecutors(queue,{client,requestApi}) {
       if(['unknown','checking','preparing','sending'].includes(current.status))throw Error('Waiting to confirm the existing pickup email attempt.');
       if(normalized(current.recipient)!==normalized(body.recipient)||normalized(current.cc)!==normalized(body.cc) ||
         (current.loadNumber&&current.loadNumber!==body.loadNumber))throw reviewError('The broker or driver email changed. Review the saved email before sending.');
-      if(current.status==='accepted') {
-        if(!sameIds(current.documentIds,serverIds))throw reviewError('The existing email receipt has a different file selection. Ask dispatch to review it.');
-        return {...current,documentIds:logicalIds,serverDocumentIds:serverIds};
-      }
+      const reviewedClearance=body.review?.awaitBrokerOk ?? body.stop?.terminalRules?.awaitBrokerOk ?? false;
+      if(current.awaitBrokerOk!=null && current.awaitBrokerOk!==reviewedClearance)
+        throw reviewError('The broker clearance requirement changed. Review this pickup with dispatch.');
       if(['review','stale','unavailable','attachment_limit'].includes(current.status))throw reviewError(current.reason||'The pickup email needs review before it can be submitted.');
-      if(!['ready','retry'].includes(current.status))throw Error('Waiting to confirm the existing pickup email attempt.');
-      const receipt=await submitPickup(sendingClient,operation.loadId,operation.stopKey,current,files);
+      if(!['ready','retry','accepted'].includes(current.status))throw Error('Waiting to confirm the existing pickup email attempt.');
+      // Replay may find a receipt from a previous attempt. Apply the same
+      // multipart proof before releasing any dependent completion command.
+      const receipt=current.status==='accepted'?current:await submitPickup(sendingClient,operation.loadId,operation.stopKey,current,files);
       if(receipt.status!=='accepted') {
         if(['review','stale','unavailable','attachment_limit'].includes(receipt.status))throw reviewError(receipt.reason||'The pickup email needs review.');
         throw Error('Waiting for the pickup email acknowledgement.');
       }
       if(!sameIds(receipt.documentIds,serverIds))throw reviewError('The pickup email acknowledgement has a different file selection.');
+      if(!pickupReceiptCoverage(files,receipt).complete)throw reviewError('The pickup email receipt is incomplete. Ask dispatch to check every part.');
       return {...receipt,documentIds:logicalIds,serverDocumentIds:serverIds};
     }
     if(body.purpose!=='delivery')throw reviewError('Unknown saved email purpose.');

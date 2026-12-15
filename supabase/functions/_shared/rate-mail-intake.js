@@ -9,7 +9,7 @@ const generic=/\b(?:load|order|shipment|trip|rc)\s*(?:#|no\.?|number|id|:)?\s*[a
 const other=/\b(?:undeliverable|delivery status notification|invoice|remittance|payment|settlement|fuel receipt|proof of delivery|signed pod|pickup documents|tracking update)\b/i;
 const clean=(v,n)=>typeof v==='string'?v.replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,n):'';
 const address=v=>clean(v?.emailAddress?.address,320).toLowerCase();
-const safeId=v=>typeof v==='string'&&v.length>0&&v.length<=2048&&!/[\s\x00-\x1f\x7f]/.test(v);
+const safeId=v=>typeof v==='string'&&v.length>0&&v.length<=2048&&v!=='.'&&v!=='..'&&!/[\s\x00-\x1f\x7f]/.test(v);
 export function rateCandidate(m){
   if(!m||m.isDraft||m.hasAttachments!==true||!safeId(m.id)||!Number.isFinite(Date.parse(m.receivedDateTime)))return null;
   const sender=address(m.from),subject=clean(m.subject,300);
@@ -38,6 +38,42 @@ export function ratePdfEntries(attachments,mode){
 }
 const base='https://graph.microsoft.com/v1.0/me/messages';
 const encodeId=id=>{if(!safeId(id))throw Error('invalid_mail_identity');return encodeURIComponent(id);};
+
+// Outlook may count attachment metadata in the reported size. For a shorter
+// stream, require an intact final cross-reference and an independent copy of
+// the very same attachment. A PDF cut off at a previous revision may itself
+// have a valid EOF, so inspecting the trailer alone is insufficient.
+function validCrossReference(bytes,tail){
+  const pointer=tail.match(/startxref\s+(\d{1,12})\s+%%EOF$/);
+  if(!pointer)return false;
+  const offset=Number(pointer[1]);
+  if(offset<8||offset>=bytes.length)return false;
+  const section=new TextDecoder().decode(bytes.subarray(offset,offset+4096));
+  return /^xref\s+\d+\s+\d+\s/.test(section)||
+    (/^\d+\s+\d+\s+obj\s*<</.test(section)&&/\/Type\s*\/XRef\b/.test(section.split('stream',1)[0]));
+}
+
+function sameContent(encoded,bytes){
+  if(typeof encoded!=='string'||encoded.length!==4*Math.ceil(bytes.length/3))return false;
+  // Chunk boundaries are multiples of three to avoid intermediate padding.
+  for(let i=0;i<bytes.length;i+=24576){
+    const block=btoa(String.fromCharCode(...bytes.subarray(i,i+24576)));
+    if(!encoded.startsWith(block,i/3*4))return false;
+  }
+  return true;
+}
+
+async function completeBody(response,limit){
+  if(response.status!==200||response.headers.has('content-range'))throw Error('rate_mail_incomplete');
+  const length=response.headers.get('content-length');
+  let bytes;
+  try{bytes=await boundedBytes(response.body,limit);}
+  catch(e){throw Error(e?.message==='Content too large'?'rate_mail_size':'rate_mail_incomplete');}
+  // Fetch transparently decodes compressed bodies. The header describes the
+  // wire representation in that case, so compare only uncompressed lengths.
+  if(length!==null&&!response.headers.has('content-encoding')&&Number(length)!==bytes.length)throw Error('rate_mail_incomplete');
+  return bytes;
+}
 export function createRateMailIntake({token,request}){
   const headers={Authorization:'Bearer '+token,Prefer:'IdType="ImmutableId"'};
   async function get(url){
@@ -66,10 +102,22 @@ export function createRateMailIntake({token,request}){
     if(!Number.isSafeInteger(file.size)||file.size<1||file.size>RATE_PDF_LIMIT)throw Error('rate_mail_size');
     const path=base+'/'+encodeId(file.messageId)+'/attachments/'+encodeId(file.attachmentId);
     const r=await get(path+'/$value');
-    const bytes=await boundedBytes(r.body,file.size);
+    const bytes=await completeBody(r,file.size);
     const text=new TextDecoder();
-    if(bytes.length!==file.size||text.decode(bytes.slice(0,5))!=='%PDF-'||
-      !text.decode(bytes.slice(-1024)).replace(/[\s\0]+$/g,'').endsWith('%%EOF'))throw Error('rate_mail_invalid_pdf');
+    const tail=text.decode(bytes.slice(-1024)).replace(/[\s\0]+$/g,'');
+    if(text.decode(bytes.slice(0,5))!=='%PDF-'||!tail.endsWith('%%EOF'))throw Error('rate_mail_invalid_pdf');
+    if(bytes.length!==file.size){
+      if(!validCrossReference(bytes,tail))throw Error('rate_mail_invalid_pdf');
+      // The fileAttachment representation includes the ID, name, type,
+      // metadata size and base64 payload in one response. Compare all bytes
+      // before returning a digest, without modifying the stored metadata.
+      const original=await completeBody(await get(path),4*Math.ceil(bytes.length/3)+65536);
+      let copy;
+      try{copy=JSON.parse(text.decode(original));}catch{throw Error('rate_mail_incomplete');}
+      const [info]=ratePdfEntries([copy],'strong');
+      if(!info||info.attachmentId!==file.attachmentId||info.name!==file.name||
+        info.size!==file.size||!sameContent(copy.contentBytes,bytes))throw Error('rate_mail_changed');
+    }
     const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
     return {bytes,hash};
   }
