@@ -131,7 +131,8 @@ async function run(browser,width,{admin=false,recoveryCents=0}={}){
       const [picker]=await Promise.all([page.waitForEvent('filechooser'),start.tap()]);
       assert.ok(await picker.element().evaluate(el=>el.matches('input[type=file][accept*="xlsx"]')));
       await picker.setFiles({name:'Fixture-Relay.xlsx',mimeType:mime,buffer:workbook});
-      const generate=button('Generate settlement');
+      await button('Review & save to Pay').tap();
+      const generate=button('Save to driver Pay');
       await generate.waitFor();
       await page.getByText(recoveryCents?'$2,335.00':'$2,460.00',{exact:true}).first().waitFor();
       const panel=page.getByRole('region',{name:'Amazon Relay import'});

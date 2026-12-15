@@ -89,6 +89,7 @@ export default function RelayImport({operator,onSaved}) {
   const [busy,setBusy] = useState(''), [error,setError] = useState('');
   const [file,setFile] = useState(null), [model,setModel] = useState(null);
   const [confirmed,setConfirmed] = useState(false), [recovery,setRecovery] = useState(false);
+  const controls = useRef(null);
   const needsRecovery = model?.recoveryCents>0;
   function reset() { setFile(null);setModel(null);setError('');setConfirmed(false);setRecovery(false); }
   async function run(next,save=false) {
@@ -106,6 +107,7 @@ export default function RelayImport({operator,onSaved}) {
         section.current?.scrollIntoView({block:'start'});
       } else {
         setModel(result);setFile(next);
+        section.current?.scrollIntoView({block:'start'});
       }
     } catch (err) {
       setError(err.message || 'Could not verify this report. Try again.');
@@ -120,10 +122,19 @@ export default function RelayImport({operator,onSaved}) {
     {busy && <strong role="status">{busy}</strong>}
     {model && <>
       {model.status==='saved' && <strong className={css.success} role="status">✓ Draft saved · {operator.driver_name}</strong>}
-      {model.status==='existing' && <strong role="status">Already on file · No changes made</strong>}
-      {model.status==='review' && <strong role="alert">{model.message}</strong>}
+      {model.status==='existing' && <strong role="status">Already in {operator.driver_name}’s Pay · No duplicate created</strong>}
+      {model.status==='review' && <strong role="alert">Save paused · {model.message || 'Check this week in Pay before importing again.'}</strong>}
       <header><strong>{date(model.periodStart)} – {date(model.periodEnd)}</strong>
         <small>{model.invoiceId}</small></header>
+      {draft && <div>
+        <strong>{operator.driver_name} · {money(model.netCents)} estimated net</strong>
+        <small>Check the loads below before sharing this draft.</small>
+        <button type="button" className={css.primary} disabled={!!busy} onClick={()=>{
+          controls.current?.focus({preventScroll:true});
+          controls.current?.scrollIntoView({block:'center'});
+        }}>Review &amp; save to Pay</button>
+      </div>}
+      {model.status==='saved' && <small>The driver can open the settlement and Amazon report in Pay.</small>}
       {model.draftId && <PayPdfViewer documentId={model.draftId} operatorId={operator.id} className={css.secondary} label="Open settlement PDF"/>}
       {model.reportId && <PayPdfViewer documentId={model.reportId} operatorId={operator.id} className={css.secondary} label="Open Amazon report" heading="Amazon report"/>}
       {model.status==='existing' && <small>Showing the selected file below. Open the saved statement above to compare.</small>}
@@ -141,15 +152,16 @@ export default function RelayImport({operator,onSaved}) {
           <div className={css.total}><Row label="Estimated net" cents={model.netCents}/></div>
           <small>Scheduled pay date · {date(model.payDate)}</small>
         </div>
-        {draft && <>
+        {draft && <div ref={controls} tabIndex={-1} style={{display:"grid",gap:12}}>
+          <strong>Share in Pay · {operator.driver_name} · {money(model.netCents)} net</strong>
           <label><input type="checkbox" disabled={!!busy} checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>
             <span>I verified that every load and charge belongs to {operator.driver_name}.</span></label>
           {needsRecovery && <label><input type="checkbox" disabled={!!busy} checked={recovery} onChange={e=>setRecovery(e.target.checked)}/>
             <span>I verified the outstanding balance. No returned or voided payment needs credit.</span></label>}
-          <small>Saving adds a draft to the driver’s Pay history. No payment or email is sent.</small>
+          <small>{!confirmed || (needsRecovery && !recovery) ? 'Check the required boxes to enable saving. ' : ''}The driver will see both the draft and Amazon report in Pay. No payment or email is sent.</small>
           <button type="button" className={css.primary} disabled={!!busy || !confirmed || (needsRecovery && !recovery)}
-            onClick={()=>run(file,true)}>{busy?'Saving…':'Generate settlement'}</button>
-        </>}
+            onClick={()=>run(file,true)}>{busy?'Saving…':'Save to driver Pay'}</button>
+        </div>}
       </>}
       <button type="button" disabled={!!busy} className={css.secondary} onClick={reset}>{draft?'Cancel':'Close'}</button>
     </>}
