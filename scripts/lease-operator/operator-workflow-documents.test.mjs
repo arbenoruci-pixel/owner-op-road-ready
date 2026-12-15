@@ -5,6 +5,7 @@ import {stopDocumentStore,stopDocumentScopeKey,stopDocumentRecovery} from '../..
 import {bindOperatorWorkflowQueue,unbindOperatorWorkflowQueue} from '../../app/operator/operatorWorkflowQueue.js';
 import {queueStopDocument,localStopDocuments,mergeStopDocuments,queueStopMail,queuedStopMail,installOperatorDocumentExecutors,changeLocalDocumentCategory,projectOperatorWorkflowDocuments,localPickupMailContext} from '../../app/operator/operatorWorkflowDocuments.js';
 import {driverLoadProgress} from '../../app/operator/driverLoadProgress.js';
+import {oneTapDeliverySelection} from '../../app/operator/deliveryWizard.js';
 
 function fixture(t,{purpose='pickup'}={}) {
   const userId=randomUUID(),operatorId=randomUUID(),load={id:randomUUID(),operator_id:operatorId,load_number:'OFFLINE-TEST'},
@@ -163,6 +164,40 @@ test('changed broker routing holds a queued packet and uncertain server status r
   assert.equal(f.state.sends.length,0);
 });
 
+test('a queued pickup stays unconfirmed until every part of an existing receipt has been acknowledged',async t=>{
+  const f=fixture(t),doc=await queueStopDocument(f.client,f.scope,{id:randomUUID(),file:original(),category:'bol',ready:true});
+  const review={status:'ready',recipient:f.state.mailRecipient,cc:f.state.mailCc,awaitBrokerOk:false};
+  await queueStopMail(f.client,{load:f.load,stop:f.stop,purpose:'pickup',files:[doc],review});
+  const server=await f.acknowledge(f.entries[0]);
+  const receipt={...review,status:'accepted',documentIds:[server.id],sentParts:1,parts:2};
+  for(const progress of [{},{sentParts:undefined},{parts:undefined},{parts:0,sentParts:0}]){
+    f.state.accepted={...receipt,...progress};
+    await assert.rejects(f.acknowledge(f.entries[1]),error=>error.reviewRequired===true);
+    assert.equal(f.entries[1].state,'pending');
+  }
+  f.state.accepted={...receipt,sentParts:2};
+  const accepted=await f.acknowledge(f.entries[1]);
+  assert.deepEqual(accepted.serverDocumentIds,[server.id]);
+  assert.deepEqual(accepted.documentIds,[doc.id]);
+  assert.equal(f.state.sends.length,0);
+});
+
+test('a changed broker clearance requirement holds a queued pickup before sending or accepting a prior receipt',async t=>{
+  const f=fixture(t),doc=await queueStopDocument(f.client,f.scope,{id:randomUUID(),file:original(),category:'bol',ready:true});
+  const review={status:'ready',recipient:f.state.mailRecipient,cc:f.state.mailCc,awaitBrokerOk:false};
+  await queueStopMail(f.client,{load:f.load,stop:f.stop,purpose:'pickup',files:[doc],review});
+  const server=await f.acknowledge(f.entries[0]);
+  for(const status of ['ready','retry','accepted']){
+    f.state.accepted={...review,status,awaitBrokerOk:true,documentIds:[server.id],parts:1,sentParts:status==='accepted'?1:0};
+    await assert.rejects(f.acknowledge(f.entries[1]),error=>error.reviewRequired===true&&/clearance/.test(error.message));
+    assert.equal(f.entries[1].state,'pending');
+    assert.equal(f.state.sends.length,0);
+  }
+  f.state.accepted=review;
+  assert.equal((await f.acknowledge(f.entries[1])).status,'accepted');
+  assert.equal(f.state.sends.length,1);
+});
+
 test('delivery originals enter the same durable queue and only real provider acceptance becomes an accepted receipt',async t=>{
   const f=fixture(t,{purpose:'delivery'}),doc=await queueStopDocument(f.client,f.scope,{id:randomUUID(),file:original(),category:'pod',ready:true});
   const saved=await queueStopMail(f.client,{load:f.load,stop:f.stop,purpose:'delivery',files:[doc],recipient:f.state.mailRecipient});
@@ -171,6 +206,28 @@ test('delivery originals enter the same durable queue and only real provider acc
   const receipt=await f.acknowledge(f.entries[1]);assert.equal(receipt.status,'accepted');
   assert.deepEqual(f.state.sends[0].body.documentIds,[upload.id]);assert.equal(f.state.sends.length,1);
   assert.equal((await localStopDocuments(f.client,f.load,f.stop,'delivery'))[0].file.name,'signed-original.pdf');
+});
+
+test('one tap on mixed online/offline PODs queues both originals and waits for both acknowledgements',async t=>{
+  const f=fixture(t,{purpose:'delivery'});
+  const files=[original(),new File(['second page'],'second.pdf',{type:'application/pdf'})];
+  for(const file of files)await queueStopDocument(f.client,f.scope,{id:randomUUID(),file,category:'pod',ready:true});
+  const first=await f.acknowledge(f.entries[0]);
+  const docs=await localStopDocuments(f.client,f.load,f.stop,'delivery');
+  assert.deepEqual(docs.map(doc=>doc.serverId),[first.id,null]);
+  const {pending}=oneTapDeliverySelection(docs);
+  const queued=await queueStopMail(f.client,{load:f.load,stop:f.stop,purpose:'delivery',files:pending,recipient:f.state.mailRecipient});
+  assert.equal(queued.status,'queued');
+  const mail=f.entries[2];
+  assert.deepEqual(mail.dependencies,docs.map(doc=>doc.id));
+  await assert.rejects(f.acknowledge(mail),/matching server acknowledgement/);
+  assert.equal(f.state.sends.length,0);
+  const second=await f.acknowledge(f.entries[1]);
+  const receipt=await f.acknowledge(mail);
+  assert.equal(receipt.status,'accepted');
+  assert.deepEqual(f.state.sends[0].body.documentIds,[first.id,second.id]);
+  await f.handlers.get('send').execute(mail);
+  assert.equal(f.state.sends.length,1);
 });
 
 test('locally completed delivery keeps its POD in the ordinary itinerary without inventing office or email receipts',async t=>{

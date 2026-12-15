@@ -2,6 +2,7 @@
 import React,{useEffect,useState,useRef} from 'react';
 import d from './nartaDashboard.module.css';
 import NartaSystemHealth from './NartaSystemHealth.jsx';
+import NartaDailyReview from './NartaDailyReview.jsx';
 import NartaAutonomousOperations from './NartaAutonomousOperations.jsx';
 import InvoiceAutomation from './InvoiceAutomation.jsx';
 import {formatAiUsageMicros} from '../../lib/narta-ai/office-dashboard.js';
@@ -70,6 +71,7 @@ export default function NartaAIControl({client,children,openOpsLoad,openInvoice}
       <div className={d.subhead}><h3>Dispatch Memo</h3><small>Review before action</small></div>
       {children}
     </section>
+    <NartaDailyReview client={client}/>
     <NartaAutonomousOperations client={client} openLoad={openOpsLoad}/>
     <InvoiceAutomation client={client} openInvoice={openInvoice}/>
     <details className={d.fold}><summary><span>System health &amp; learning</span><small>Open checks</small></summary><NartaSystemHealth client={client}/></details>

@@ -11,6 +11,7 @@ import {rateFormLabels} from './rateFormLabels.js';
 import {parseScotlynnRate} from './scotlynnRateLayout.js';
 import {parseTqlRate} from './tqlRateLayout.js';
 import {parseEchoRate,echoLogoOnly} from './echoRateLayout.js';
+import {parseIelRate} from './ielRateLayout.js';
 import {parseLangeRate} from './langeRateLayout.js';
 import {invoiceReading} from './companyInvoiceReader.js';
 import {parseUSDCents} from '../../lib/rr-lease/intake-contract.js';
@@ -102,6 +103,12 @@ export function parseCompanyRatePages(pages){
   const readings=result.pages.filter(p=>!result.documents.some(d=>d.kind==='signing_certificate'&&d.pageIds.includes(p.id)))
     .flatMap(p=>p.observations.map(o=>({number:p.number,source:o.source==='pdf-text-layer'?'pdf':'ocr',lines:o.lines})));
   const combined=readings.some(p=>p.lines.slice(0,5).some(l=>(p.source==='pdf'||l.confidence>=.88)&&combinedTitle.test(clean(l.text))));
+  const iel=parseIelRate(pages);
+  if(iel){
+    if(wrongDoc||other||rates.length>1)
+      return {...out,invalidDocument:true,warnings:[...out.warnings,'Select one IEL confirmation without unrelated paperwork.']};
+    return {...out,...iel,uncertainTotal:!iel.gross,warnings:[...out.warnings,...iel.warnings]};
+  }
   const lange=parseLangeRate(pages);
   if(lange){
     if(wrongDoc||other||rates.length>1)

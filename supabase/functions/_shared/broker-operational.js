@@ -2,7 +2,7 @@
 // never from a previous shipment or from an AI-generated instruction.
 const tidy=s=>String(s??'').replace(/\s+/g,' ').trim();
 const patterns=[
- ['pickup_ref',/\b(?:pu|p\/u|pick[ -]?up)\s*(?:#|number\b|no\.?)\s*[:#]?\s*[a-z0-9][a-z0-9-]{2,}\b/i],
+ ['pickup_ref',/\b(?:pu|p\/u|pick[ -]?up)\s*(?:#|number\b|no\.?)\s*[:#]?\s*(?:[a-z0-9][a-z0-9-]{2,}|\d{1,2})\b/i],
  ['count_check',/\b(?:pics?|pictures?|photos?|images?)\b.{0,150}\b(?:boxes|cases|cartons|produce|product|cargo|pallets)\b|\b(?:boxes|cases|cartons|produce|product|cargo|pallets)\b.{0,120}\b(?:pics?|pictures?|photos?|images?)\b/i],
  ['delivery',/\b(?:check[ -]?out|dock[ -]?out)\s+time\b/i],
  ['pod',/\b(?:clean\s+(?:bills|paperwork)|signed\s+(?:bills|delivery receipt)|proof of delivery|PODs?)\b/i],
@@ -34,14 +34,43 @@ export const digestPayload=value=>hash(value);
 const action=/\b(?:please|must|required|need(?:s|ed)?|send|submit|provide|confirm|ensure|remember|before|within|do not|missing|deadline|mandatory|notify|report|attach|upload|verify|due|message)\b/i;
 const notificationNoise=/^(?:latest message from\s*(?:ai|driver\s*via\s*sms|team member)|if you do not want to receive these emails, please update your notification settings from settings\s*>\s*profile)[.!]?\s*$/i;
 const boiler=/^(?:hello[,!]?|good (?:morning|evening|afternoon)[,!]?|thank(?:s| you)(?: very much)?[.!]?|view conversation|open in chain|recent conversation|showing latest \d+ messages|new message from|latest message from|you received this email|unsubscribe|click here|contact support)\b/i;
+// Dispatch and Broker Watch must agree on where an instruction starts. Strip
+// only list markers before words. Preserve signs, reference IDs and quoted replies.
+export const instructionText=quote=>tidy(quote).replace(/^(?:(?:[•*-]|\d{1,2}[.)])\s+)+(?=[a-z])/i,'');
+const valueLabel=/(?:\b(?:appointment|appt|time|window|deadline|reefer|temp|temperature|set ?point|seal|pickup|pu|reference|ref|number|no\.?)|#)\s*:?\s*$/i;
+const numericValue=/^(?:[+-]? ?\d+(?:\.\d+)?(?: ?°? ?[FC])?\.?$|\d{1,2}:\d{2})/i;
+// Outlook may wrap a field value onto the next line. Join only clear numeric
+// continuations, leaving independent instructions and blank lines separate.
+export function brokerLines(text){
+  const lines=[];
+  for(const line of text.split('\n')){
+    if(lines.length&&valueLabel.test(lines.at(-1))&&numericValue.test(tidy(line)))lines[lines.length-1]+=' '+line;
+    else lines.push(line);
+  }
+  return lines;
+}
+export function splitBrokerSentences(line){
+  // Split “Pickup # 12. Send BOL” after 12, and “Check seal. 2. Send BOL”
+  // before the numbered item. A leading numeric identifier stays with its text.
+  const parts=tidy(line).split(/(?<=[.!?]) (?=[A-Z][a-z])|(?<=[.!?:;]) (?=\d{1,2}\. [A-Za-z])| (?=\d{1,2}\) [A-Za-z])/);
+  const clauses=[];
+  for(const part of parts){
+    const previous=clauses.at(-1);
+    const leadingId=/^(?:[•*-] )*[+#-]? ?\d+\.$/.test(previous);
+    const reference=valueLabel.test(previous)&&/^\d{1,2}\.(?: |$)/.test(part);
+    if(leadingId||reference)clauses[clauses.length-1]+=' '+part;
+    else clauses.push(part);
+  }
+  return clauses;
+}
+// Only a recognized notification heading owns a clock. Other times can be
+// broker deadlines or appointment windows and must remain in the current quote.
+const timedHeading=/^\s*latest message from\s*(?:ai|driver\s*via\s*sms|team member)\s*\d{1,2}:\d{2}\s*(?:AM|PM)\s*[ECMP][SD]T\b\s*/i;
 export function extractOperationalQuotes(body){
   const raw=String(body??'').replace(/\r\n?/g,'\n').slice(0,24000);
   const current=raw.split(/^\s*(?:-{2,}\s*Original Message\s*-{2,}|On .{1,180} wrote:|From:\s+.+@.+)\s*$/im)[0];
-  // Chain notifications repeat a short conversation. Split at message times as
-  // well as paragraphs; keep exact current evidence and ignore link footers.
-  const pieces=current.replace(/\b\d{1,2}:\d{2}\s*(?:AM|PM)\s*(?:[ECMP][SD]T)\b/gi,'\n')
-    .split(/\n\s*\n|\n|(?<=[.!?])\s+(?=[A-Z][a-z])/)
-    .map(x=>tidy(x.replace(/^(?:[|>*# -]+|\d+[.)]\s*)+/,'')))
+  const pieces=brokerLines(current).flatMap(line=>splitBrokerSentences(line.replace(timedHeading,'')))
+    .map(instructionText)
     .filter(x=>x.length>=4&&x.length<=500&&!boiler.test(x)&&!notificationNoise.test(x)&&!/^https?:\/\//i.test(x));
   const rows=[],seen=new Set();
   for(const quote of pieces){

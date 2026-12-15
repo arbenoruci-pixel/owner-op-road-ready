@@ -98,7 +98,8 @@ export async function handleBrokerWatch(req,deps){
       if(result?.status==='filed')return reply({alreadyFiled:true,loadNumber:result.loadNumber});
       if(result?.status==='ambiguous')return reply({error:'This PDF matches more than one record or a non-current load. Review its original load association.'},409);
       if(result?.status!=='pending')return reply({error:'Original changed. Review it in Outlook.'},409);
-      return new Response(bytes,{status:200,headers:{...cors,'Content-Type':'application/octet-stream'}});
+      return new Response(bytes,{status:200,headers:{...cors,'Content-Type':'application/octet-stream',
+        'Access-Control-Expose-Headers':'X-MyLoad-Rate-SHA256','X-MyLoad-Rate-SHA256':hash}});
     }
     const adapter=createBrokerMailbox({token,request:deps.request});
     return reply(await adapter.requirements(input.loadNumber,input.brokerEmail));

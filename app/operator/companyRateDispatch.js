@@ -55,7 +55,10 @@ export function dispatchDraft(f,operators,ownerId,extraStops=[]){
   if(!(gross>0))throw Error('Enter the total carrier rate in US dollars.');
   const pickup=stop(f,'pickup','pickup',1),numbers={pickup:1,delivery:0};
   const route=[pickup];
-  for(const {key,kind} of extraStops)route.push(stop(f,key,kind,++numbers[kind]));
+  for(const {key,kind} of extraStops){
+    if(!['pickup','delivery'].includes(kind))throw Error('Choose pickup or delivery for each intermediate stop.');
+    route.push(stop(f,key,kind,++numbers[kind]));
+  }
   const delivery=stop(f,'delivery','delivery',++numbers.delivery);
   route.push(delivery);
   const booked=route.filter(s=>s.at);

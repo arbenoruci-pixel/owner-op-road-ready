@@ -70,6 +70,10 @@ export async function deliveryPacketStatus(files,request,packetVersion=2){
 }
 
 export async function submitDeliveryPacket(files,request,onProgress=()=>{},packetVersion=2){
+  // A direct send must wait for the entire packet, even when only a later
+  // group is offline. The durable queue resolves upload dependencies first.
+  if(files.some(file=>file?.pendingSync || file?.localOnly || (file?.localId && !file.serverId)))
+    return {status:'review',sentParts:0,parts:0};
   const packet=deliveryPacket(files,packetVersion),parts=packet.groups.length;
   if(packet.issue)return {status:'attachment_limit',sentParts:0,parts:0};
   if(!parts)return {status:'missing',sentParts:0,parts:0};
@@ -92,14 +96,71 @@ export async function submitDeliveryPacket(files,request,onProgress=()=>{},packe
   return packetResult(states,parts);
 }
 
+// A local POD can have a real logical ID and a null server ID until synced.
+// Missing IDs in either a document or a receipt are never evidence of sending.
+const presentId=id=>typeof id==='string' && id.trim().length>0;
+// A durable receipt remains evidence of its original submission only.
+// Never reuse it for a reassigned broker or silently start another email.
+export function deliveryMailForRecipient(mail,recipient){
+  if(!mail)return null;
+  if(!presentId(recipient) || !presentId(mail.recipient) ||
+     mail.recipient.trim().toLowerCase()!==recipient.trim().toLowerCase())return {status:'review'};
+  return mail;
+}
+
+// A saved submission can cover only the exact originals it references.
+// Other selected pages need their own stop-scoped receipt or manual record.
+export function deliveryMailForSelection(mail,recipient,selection){
+  const current=deliveryMailForRecipient(mail,recipient);
+  if(!current || !['accepted','queued'].includes(current.status))return current;
+  const hold={status:'review',reason:'The saved email does not match all selected POD files. Ask dispatch to check the original submission before finishing.'};
+  const {documentIds:ids,serverDocumentIds:aliases,status,parts,sentParts}=current;
+  if(!Array.isArray(ids)||!ids.length||!ids.every(presentId)||
+     (aliases!=null&&(!Array.isArray(aliases)||aliases.length!==ids.length||!aliases.every(presentId))))return hold;
+  if(status==='queued'&&!presentId(current.requestId))return hold;
+  if(status==='accepted'&&(parts!=null||sentParts!=null||ids.length>deliveryMailMaxFiles)&&
+      (!Number.isSafeInteger(parts)||parts<Math.ceil(ids.length/deliveryMailMaxFiles)||sentParts!==parts))return hold;
+  const slots=new Map(),matched=new Set();
+  for(const [i,id] of ids.entries()){
+    for(const key of new Set([id,aliases?.[i]].filter(presentId))){
+      if(slots.has(key))return hold;
+      slots.set(key,i);
+    }
+  }
+  const pending=new Set(selection.pending);
+  let bytes=0;
+  for(const doc of selection.chosen){
+    const local=slots.get(doc.id),server=slots.get(doc.serverId);
+    const i=local??server;
+    if(i===undefined){
+      if(pending.has(doc))return {...hold,checkPrior:true};
+      continue;
+    }
+    if(matched.has(i)||(server!==undefined&&server!==i)||
+       (presentId(doc.serverId)&&aliases&&aliases[i]!==doc.serverId))return hold;
+    bytes+=Number(doc.byte_size||0);
+    matched.add(i);
+  }
+  if(status==='accepted' && bytes>(parts??1)*deliveryMailMaxBytes)return hold;
+  return matched.size===ids.length ? current : hold;
+}
+
+export function deliveryFileStatus(doc,accepted,manuallySent){
+  const ids=[doc.id,doc.serverId].filter(presentId);
+  if(ids.some(id=>accepted.has(id)))return 'accepted';
+  return ids.includes(manuallySent)?'manual':'ready';
+}
+
 /** The final driver's tap uses the current saved PODs, even if a prior
  * local review refers to an older file ID. Broker submissions still go
  * through the existing exact-document status check and idempotent queue. */
 export function oneTapDeliverySelection(documents=[],excluded=new Set(),accepted=new Set(),manuallySent=null){
   const skipped=new Set(excluded||[]),sent=new Set(accepted||[]);
-  const chosen=documents.filter(doc=>doc?.id && !skipped.has(doc.id) &&
+  const chosen=documents.filter(doc=>presentId(doc?.id) && !skipped.has(doc.id) &&
+    !(presentId(doc.serverId) && skipped.has(doc.serverId)) &&
     (doc.kind==='pod'||doc.attachment_kind==='pod') && doc.is_ready===true && doc.operator_visible!==false);
-  const pending=chosen.filter(doc=>!sent.has(doc.id) && !sent.has(doc.serverId) &&
-    doc.id!==manuallySent && doc.serverId!==manuallySent);
-  return {chosen,pending};
+  const pending=chosen.filter(doc=>deliveryFileStatus(doc,sent,manuallySent)==='ready');
+  const status=!chosen.length?'missing':pending.length?'ready':
+    chosen.every(doc=>deliveryFileStatus(doc,sent,manuallySent)==='accepted')?'accepted':'manual';
+  return {chosen,pending,status};
 }

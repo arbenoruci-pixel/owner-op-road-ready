@@ -9,7 +9,7 @@ import {confirmedAssignedPod,podUploadMessage,uploadAssignedPod} from './podUplo
 import {trackPodUpload} from './operatorUpdate.js';
 import {prepareWizardFiles} from './pickupBol.js';
 import {reviewMailRequest} from './stopDocumentReview.js';
-import {deliveryDraft,rememberDelivery,deliveryReviewKey,deliveryPacket,deliveryPacketStatus,submitDeliveryPacket,oneTapDeliverySelection} from './deliveryWizard.js';
+import {deliveryDraft,rememberDelivery,deliveryReviewKey,deliveryPacket,deliveryPacketStatus,submitDeliveryPacket,oneTapDeliverySelection,deliveryFileStatus,deliveryMailForSelection} from './deliveryWizard.js';
 import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocumentRecovery,readStopDocumentRecovery,stopDocumentLocallyReady} from './pendingStopDocuments.js';
 import {workflowFor,queueStopDocument,localStopDocuments,mergeStopDocuments,queueStopMail,queuedStopMail} from './operatorWorkflowDocuments.js';
 import {scannerLaunchVisible} from './scannerLaunchVisibility.js';
@@ -61,7 +61,9 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const [reviewedIds,setReviewedIds]=useState(draft.reviewed);
   const [packetVersion,setPacketVersion]=useState(draft.reviewed&&draft.packetVersion!==2?1:2);
   const [reviewSignature,setReviewSignature]=useState(draft.reviewKey||'');
-  const [knownAccepted,setKnownAccepted]=useState(()=>new Set());
+  const recipient=brokerEmail(load);
+  const [acceptedMail,setAcceptedMail]=useState(null);
+  const knownAccepted=acceptedMail && acceptedMail.recipient===recipient ? acceptedMail.ids : new Set();
   const manuallySent=stop.terminalProgress?.manuallySentAt ? stop.terminalProgress?.manuallySentDocumentId : null;
   const [status,setStatus]=useState('checking');
   const [revision,setRevision]=useState(0);
@@ -81,22 +83,23 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const [launchScan,setLaunchScan]=useState(false);
   const [preview,setPreview]=useState(null);
   const [confirm,setConfirm]=useState('');
-  const [emailWaived,setEmailWaived]=useState(false);
+  const [skipConfirmed,setEmailWaived]=useState(false);
+  const emailWaived=skipConfirmed&&!stop.terminalRules?.sendDocument;
   const root=useRef(null),picker=useRef(null),alive=useRef(true),lock=useRef(false),running=useRef(false),queue=useRef([]),scan=useRef(null),statusVersion=useRef(0);
   const refreshBlocked=useRef(false),pendingRefresh=useRef(false),parentRefresh=useRef(refreshKey),changed=useRef(onChanged);
   changed.current=onChanged;
-  const chosen=docs.filter(doc=>reviewedIds?reviewedIds.includes(doc.id):!excluded.has(doc.id));
-  const selected=reviewedIds ? reviewedIds.map(id=>docs.find(doc=>doc.id===id)).filter(Boolean) : chosen.filter(doc=>!knownAccepted.has(doc.id) && doc.id!==manuallySent);
-  const filesKey=JSON.stringify(docs.map(doc=>doc.id));
+  const oneTap=oneTapDeliverySelection(docs,excluded,knownAccepted,manuallySent);
+  const savedForSelection=()=>deliveryMailForSelection(queuedStopMail(client,load.id,stop.key,'delivery'),recipient,oneTap);
+  const chosen=reviewedIds?docs.filter(doc=>reviewedIds.includes(doc.id)):oneTap.chosen;
+  const selected=reviewedIds ? reviewedIds.map(id=>docs.find(doc=>doc.id===id)).filter(Boolean) : oneTap.pending;
+  const filesKey=JSON.stringify(docs.map(doc=>[doc.id,doc.serverId,doc.pendingSync]));
   const excludedKey=JSON.stringify([...excluded]);
   const reviewedKey=JSON.stringify(reviewedIds);
   const selectionMissing=!!reviewedIds && reviewedIds.length!==selected.length;
-  const outsideReview=reviewedIds?docs.filter(doc=>!reviewedIds.includes(doc.id) && !excluded.has(doc.id) && !knownAccepted.has(doc.id) && doc.id!==manuallySent):[];
+  const outsideReview=reviewedIds?oneTap.pending.filter(doc=>!reviewedIds.includes(doc.id)):[];
   const packet=deliveryPacket(selected,packetVersion);
-  const oneTap=oneTapDeliverySelection(docs,excluded,knownAccepted,manuallySent);
   const oneTapPacket=deliveryPacket(oneTap.pending);
   const tooLarge=!!packet.issue;
-  const recipient=brokerEmail(load);
   const reviewKey=deliveryReviewKey(recipient,selected.length?selected:chosen);
   const blocked=!!(busy || checkingDocument || uploading || staging || failed.length || Scanner || preview || restoring || lumper.preparing);
   const accepted=status==='accepted';
@@ -181,11 +184,34 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     if(fileState!=='ready')return;
     if(!docs.length){setStatus('missing');return;}
     if(!recipient){setStatus('unavailable');return;}
-    const savedMail=queuedStopMail(client,load.id,stop.key,'delivery');
-    if(savedMail){
+    function applyReceipt(savedMail,prior){
+      if(!alive.current || version!==statusVersion.current)return;
       setStatus(savedMail.status);setMailProgress(savedMail);
       if(Array.isArray(savedMail.documentIds)&&JSON.stringify(savedMail.documentIds)!==JSON.stringify(reviewedIds))setReviewedIds(savedMail.documentIds);
-      if(savedMail.status==='accepted')setKnownAccepted(new Set(savedMail.documentIds));
+      // Preserve independently verified receipts when a later packet is queued.
+      if(savedMail.status==='accepted')setAcceptedMail({recipient,ids:new Set([...prior,...savedMail.documentIds,...(savedMail.serverDocumentIds||[])])});
+      else if(savedMail.status==='queued')setAcceptedMail({recipient,ids:prior});
+    }
+    async function recordedIds(){
+      const {data,error:failure}=await client.rpc('rr_driver_stop_mail_receipts',{p_load_id:load.id});
+      if(failure || !Array.isArray(data))throw Error();
+      return new Set(data.filter(row=>row.stopKey===stop.key && row.kind==='pod' && row.status==='accepted' && row.documentId)
+        .map(row=>row.documentId));
+    }
+    const savedMail=savedForSelection();
+    if(savedMail){
+      // A previous, separate submission may cover extra pages after reopening.
+      // Check the exact stop receipts once, without initiating another send.
+      if(savedMail.checkPrior && navigator.onLine!==false){
+        setStatus('checking');
+        void recordedIds().then(sent=>{
+          const current=queuedStopMail(client,load.id,stop.key,'delivery');
+          const result=deliveryMailForSelection(current,recipient,oneTapDeliverySelection(docs,excluded,sent,manuallySent));
+          applyReceipt(result||savedMail,sent);
+        }).catch(()=>applyReceipt(savedMail,knownAccepted));
+        return()=>{++statusVersion.current;};
+      }
+      applyReceipt(savedMail,knownAccepted);
       return;
     }
     if(selectionMissing){setStatus('stale');return;}
@@ -196,15 +222,22 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     }
     setStatus('checking');
     (async()=>{
-      const {data,error:failure}=await client.rpc('rr_driver_stop_mail_receipts',{p_load_id:load.id});
-      if(failure || !Array.isArray(data))throw Error();
-      const sent=new Set(data.filter(row=>row.stopKey===stop.key && row.kind==='pod' && row.status==='accepted')
-        .map(row=>docs.find(doc=>doc.serverId===row.documentId)?.id || row.documentId));
+      const sent=await recordedIds();
       if(!alive.current || version!==statusVersion.current)return;
-      setKnownAccepted(sent);
-      const pending=reviewedIds ? selected : chosen.filter(doc=>!sent.has(doc.id) && doc.id!==manuallySent);
-      const result=pending.length ? await deliveryPacketStatus(pending,(group,statusOnly)=>reviewMailRequest({client,loadId:load.id,stop,recipient,files:group.map(doc=>({id:doc.id,stopKey:stop.key})),statusOnly}),reviewedIds?packetVersion:2) : {status:chosen.length?(chosen.every(doc=>sent.has(doc.id))?'accepted':'manual'):'missing',sentParts:0,parts:0};
-      if(alive.current && version===statusVersion.current){setStatus(result.status);setMailProgress(result);}
+      setAcceptedMail({recipient,ids:sent});
+      const refreshed=oneTapDeliverySelection(docs,excluded,sent,manuallySent);
+      const pending=reviewedIds ? selected : refreshed.pending;
+      const result=pending.length ? await deliveryPacketStatus(pending,(group,statusOnly)=>reviewMailRequest({client,loadId:load.id,stop,recipient,files:group.map(doc=>({id:doc.serverId||doc.id,stopKey:stop.key})),statusOnly}),reviewedIds?packetVersion:2) : {status:refreshed.status,sentParts:0,parts:0};
+      if(alive.current && version===statusVersion.current){
+        if(result.status==='accepted'){
+          const confirmed=new Set([...sent,...pending.map(doc=>doc.serverId||doc.id)]);
+          setAcceptedMail({recipient,ids:confirmed});
+          if(oneTapDeliverySelection(docs,excluded,confirmed,manuallySent).pending.length){
+            setStatus('ready');setMailProgress({sentParts:0,parts:0});return;
+          }
+        }
+        setStatus(result.status);setMailProgress(result);
+      }
     })().catch(()=>{if(alive.current && version===statusVersion.current)setStatus(workflowFor(client)?'ready':'unknown');});
     return()=>{++statusVersion.current;};
   },[client,load.id,stop.key,recipient,filesKey,excludedKey,reviewedKey,fileState,revision,manuallySent,packetVersion]);
@@ -265,17 +298,15 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       await lumper.persist();
       setStep(4);
       ++statusVersion.current;
-      const existing=queuedStopMail(client,load.id,stop.key,'delivery');
+      const existing=savedForSelection();
+      if(existing?.status==='review')throw Error(existing.reason||'Ask dispatch to check the previous POD email and broker address before finishing.');
       let result='accepted',mailRequestId=existing?.requestId||null;
-      if(!packetNow.pending.length){
-        result=packetNow.chosen.every(doc=>knownAccepted.has(doc.id)||knownAccepted.has(doc.serverId))?'accepted':'manual';
-      }else if(existing){
-        const ids=new Set(packetNow.pending.map(doc=>doc.id));
-        const sameFiles=existing.documentIds?.length===ids.size && existing.documentIds.every(id=>ids.has(id));
-        const sameBroker=existing.recipient?.trim().toLowerCase()===recipient.trim().toLowerCase();
-        if(!sameFiles || !sameBroker)throw Error('A different POD email is already pending for this stop. The office must review that attempt before another email is sent.');
+      if(existing){
         result=existing.status;
         setMailProgress(existing);
+        setStatus(result);
+      }else if(!packetNow.pending.length){
+        result=packetNow.status;
         setStatus(result);
       }else{
         const pending=packetNow.pending,ids=pending.map(doc=>doc.id);
@@ -289,10 +320,13 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
           ? await queueStopMail(client,{load,stop,purpose:'delivery',recipient,files:pending})
           : await submitDeliveryPacket(pending,(group,statusOnly)=>reviewMailRequest({
               client,loadId:load.id,stop,recipient,
-              files:group.map(doc=>({id:doc.id,stopKey:stop.key})),statusOnly,
+              files:group.map(doc=>({id:doc.serverId||doc.id,stopKey:stop.key})),statusOnly,
             }), (part,parts)=>{if(alive.current)setBusy(parts>1?'Submitting email '+part+' of '+parts+'…':'Submitting email…');},version);
+        if(workflowFor(client)&&deliveryMailForSelection(receipt,recipient,packetNow)?.status==='review')
+          throw Error('The saved POD email changed. Ask dispatch to review the submission before finishing.');
         result=receipt.status;mailRequestId=receipt.requestId||null;
         if(!alive.current)return;
+        if(result==='accepted')setAcceptedMail({recipient,ids:new Set([...knownAccepted,...pending.flatMap(d=>[d.id,d.serverId].filter(Boolean))])});
         setMailProgress(receipt);setStatus(result);
       }
       if(!alive.current)return;
@@ -303,6 +337,21 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
         throw Error('POD is saved. The broker email needs office review before this stop can be completed. No duplicate email was sent.');
       }
     });
+  }
+  async function approveAndFinish(){
+    await verifyRecoveryComplete();
+    await lumper.persist();
+    // The queue can enter review while the clearance prompt is open.
+    // Re-read it before recording either driver action.
+    const saved=savedForSelection();
+    if(!emailWaived && (saved ? !['accepted','queued'].includes(saved.status)
+      : queued || mailProgress.requestId || oneTap.pending.length)){
+      setStatus('review');setConfirm('');
+      throw Error(saved?.reason||'Check the POD files and broker email with dispatch before confirming clearance.');
+    }
+    await record('broker_ok');
+    await finish(!emailWaived && (saved?saved.status==='accepted':accepted),emailWaived,
+      !emailWaived && saved?.status==='queued'?saved.requestId:null);
   }
   async function finishDocuments(){
     if(blocked || (!progress.handledAt&&!done) || scanDraftCount ||
@@ -480,7 +529,10 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const review=<>
     <dl className={ui.routing}><dt>Load</dt><dd>#{load.load_number}</dd><dt>Stop</dt><dd>{label} · {stop.place || stop.address}</dd><dt>To</dt><dd>{recipient || 'Broker email missing · Ask dispatch'}</dd></dl>
     <strong>{chosen.length} saved POD {chosen.length===1?'file':'files'} selected</strong>
-    <div className={ui.reviewRows}>{chosen.map(doc=><div key={doc.id}><button type="button" disabled={blocked} onClick={()=>openPreview(doc)}>{doc.file_name}{knownAccepted.has(doc.id)?' · Email already submitted':doc.id===manuallySent?' · Marked sent by driver':''}</button></div>)}</div>
+    <div className={ui.reviewRows}>{chosen.map(doc=>{
+      const evidence=deliveryFileStatus(doc,knownAccepted,manuallySent);
+      return <div key={doc.id}><button type="button" disabled={blocked} onClick={()=>openPreview(doc)}>{doc.file_name}{evidence==='accepted'?' · Email already submitted':evidence==='manual'?' · Marked sent by driver':doc.pendingSync?' · Waiting for upload':''}</button></div>;
+    })}</div>
     {selectionMissing && <small className={ui.hint}>A file from the original email review is unavailable. Ask dispatch to check that exact submission.</small>}
     {outsideReview.length>0 && <small className={ui.hint}>{outsideReview.length} saved files are outside the original email selection. Ask dispatch to review these extra files.</small>}
     {tooLarge && <small className={ui.hint}>{packet.issue}</small>}
@@ -579,7 +631,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
         {needsClearance && (mailSaved || emailWaived) ? <>
           <p>Broker clearance is required before leaving this stop.</p>
           {confirm==='clearance' ? <div className={ui.actions}>
-            {primary('Yes, broker approved',()=>act('Finishing delivery…',async()=>{await lumper.persist();await record('broker_ok');await finish();}),!!scanDraftCount || fileState!=='ready' || !oneTap.chosen.length || !lumper.ready)}
+            {primary('Yes, broker approved',()=>act('Finishing delivery…',approveAndFinish),!!scanDraftCount || fileState!=='ready' || !oneTap.chosen.length || !lumper.ready)}
             </div>
             : primary('Broker gave OK',()=>setConfirm('clearance'))}
         </> : confirm==='skip' ? <>

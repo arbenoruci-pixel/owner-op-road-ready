@@ -14,7 +14,7 @@ export function ArrivalContactGroup({stops,onChange}) {
     <small>Only add requested addresses. We’ll email each contact when the driver reports arrival at their stop.</small>
     {stops.map((stop,i)=>{
       const location=stop.place?.trim()||stop.address?.trim();
-      const label=['Stop '+(i+1),stop.kind==='pickup'?'Shipper':'Receiver',location].filter(Boolean).join(' · ');
+      const label=['Stop '+(i+1),stop.kind==='pickup'?'Shipper':stop.kind==='delivery'?'Receiver':'Contact',location].filter(Boolean).join(' · ');
       return <div key={stop.key}>
         {stop.arrivedAt||stop.doneAt?<small>{label} · {stop.arrivedAt?'Arrival already reported':'Stop complete'} · No resend</small>:
           <ArrivalContactField label={label} name={stop.key+'ArrivalNotifyEmail'} value={stop.arrivalNotifyEmail||''}
