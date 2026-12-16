@@ -1,4 +1,5 @@
 import {prepareOperationalRows,applyApprovedPatterns,template,digestPayload,validCategories} from './broker-operational.js';
+import {dispatchDocumentFollowup} from './broker-document-followup.js';
 import {brokerScope} from './broker-identity.js';
 
 // Background job: bounded, fail-safe, no sending and no driver/load mutations.
@@ -26,6 +27,7 @@ export async function analyzeBrokerWatch({call,lease,matches,adapter,request,por
   for(const b of batch){
     const saved=await call('rr_broker_operational_record',{p_lease:lease,p_load_id:b.item.loadId,p_message_id:b.item.messageId,p_items:b.rows,p_error:null,p_body:b.body});
     if(saved!==true)throw Error('operational_record');
+    try{await dispatchDocumentFollowup({call,lease,item:b.item,body:b.body,request});}catch{/* Keep evidence; an uncertain send is never retried automatically. */}
   }
 }
 
