@@ -189,6 +189,9 @@
 .reeferPhotos {display:grid;grid-template-columns:minmax(0,1fr);gap:5px;max-height:175px;overflow:auto}
 .wizard .reeferPhotos button {display:flex;align-items:center;gap:10px;text-align:left;color:var(--fg);background:#172e47;border:1px solid #375674;border-radius:10px;padding:6px 8px;line-height:1.35;font-weight:660}
 .reeferPhotos button>span:first-child {width:54px;max-height:68px;flex:none;overflow:hidden}
-.reeferPhotos button>span:last-child {display:grid;gap:3px}
-.wizard .reeferPhotos small {color:#9edfd6;font-size:.82rem}
+.reeferPhotos button>span:last-child {display:grid;min-width:0;overflow-wrap:anywhere;gap:3px}
+.wizard .reeferPhotos small {color:#c2d9f4;font-size:.82rem}
+.wizard .reeferPhotos small[data-mail=submitted] {color:var(--valid)}
+.wizard .reeferPhotos small:is([data-mail=failed],[data-mail=review],[data-mail=unknown]) {color:var(--warn)}
+.wizard button.reeferRefresh {min-height:44px;border:1px solid #375674;border-radius:10px;background:#10243b;color:#b8dcff;font-weight:650}
 

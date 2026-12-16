@@ -10,6 +10,8 @@ import {FiledOriginalPreview} from './PickupBol.jsx';
 import PickupWizardFiles from './PickupWizardFiles.jsx';
 import PickupThumbnail from './PickupThumbnail.jsx';
 import {arrivalTemperatureHint,isArrivalPhoto,needsArrivalTemperaturePhoto} from './arrivalTemperature.js';
+import {photoMailState} from './reeferPhotoMail.js';
+import {requestWithDeadline} from './operatorRequestDeadline.js';
 import PickupBolNotice from './PickupBolNotice.jsx';
 import {pendingStopFinish} from './stopFinish.js';
 import StopFinishStatus,{useStopFinish} from './StopFinishStatus.jsx';
@@ -23,6 +25,75 @@ import ui from './pickupWizard.module.css';
 
 const waiting=state=>['preparing','sending','review','unknown'].includes(state);
 const sentLabel=source=>({manual:'Email marked sent by driver','demo-office':'Test accepted for sending'})[source] || 'Email accepted for sending';
+
+// The upload starts delivery on the server. This view only reads receipts.
+function ReeferPhotoList({client,loadId,stopKey,photos,blocked,onPreview,reload}) {
+  const scope=JSON.stringify([loadId,stopKey,photos.map(({id,serverId,localId,sha256,pendingSync,localOnly})=>
+    ({id,serverId,localId,sha256,pendingSync,localOnly}))]);
+  const [last,setLast]=useState(null);
+  const [revision,setRevision]=useState(0);
+  const rows=last?.scope===scope && last.client===client ? last.rows : undefined;
+  useEffect(()=>{
+    const items=JSON.parse(scope)[2];
+    const pending=items.filter(doc=>photoMailState(doc).state==='local');
+    // A local ID is never evidence of submission. Re-read the saved files
+    // when this stop's upload obtains a server ID, even with the screen open.
+    const queue=pending.length && workflowFor(client);
+    const seen=new Set();
+    function checkUploads(){
+      const commands=queue?.forStop?.(loadId,stopKey)||[];
+      for(const op of commands)if(op.kind==='document' && op.state==='confirmed' &&
+        !seen.has(op.requestId) && pending.some(doc=>doc.id===op.requestId)){
+        seen.add(op.requestId);reload();
+      }
+    }
+    const unsubscribe=queue?.subscribe?.(checkUploads);
+    if(queue)checkUploads();
+    if(pending.length===items.length)return unsubscribe;
+    let closed=false,reading=false,timer,count=0;
+    const cancel=new AbortController();
+    async function read(){
+      if(closed||reading||document.visibilityState==='hidden')return;
+      clearTimeout(timer);
+      reading=true;
+      try{
+        if(navigator.onLine===false)throw Error();
+        const {data,error}=await requestWithDeadline(signal=>{
+          const query=(client.networkClient||client).rpc('rr_reefer_photo_status',{p_load_id:loadId,p_stop_key:stopKey});
+          return query.abortSignal?.(signal) || query;
+        },{timeoutMs:10000,signal:cancel.signal});
+        if(closed)return;
+        if(error||!Array.isArray(data))throw Error();
+        setLast({scope,client,rows:data});
+        const waiting=items.some(doc=>['queued','sending'].includes(photoMailState(doc,data).state));
+        if(waiting&&count<20)timer=setTimeout(read,count++<5?3500:12000);
+      }catch{
+        if(!closed)setLast({scope,client,rows:null});
+      }finally{reading=false;}
+    }
+    const resume=()=>{count=0;void read();};
+    void read();
+    document.addEventListener('visibilitychange',resume);
+    window.addEventListener('online',resume);
+    return ()=>{closed=true;cancel.abort();clearTimeout(timer);unsubscribe?.();
+      document.removeEventListener('visibilitychange',resume);window.removeEventListener('online',resume);};
+  },[scope,client,loadId,stopKey,revision,reload]);
+  return <>
+    <div className={ui.reeferPhotos} aria-live="polite">
+      {photos.map((doc,index)=>{
+        const {label,state,recipient}=photoMailState(doc,rows);
+        return <button type="button" key={doc.id} disabled={blocked} onClick={()=>onPreview(doc)}
+          aria-label={'View temperature photo '+(index+1)+' · '+label+(recipient?' · '+recipient:'')}>
+          <PickupThumbnail client={client} doc={doc} file={doc.file}/>
+          <span>Photo {index+1}<small data-mail={state}>{label}</small>
+            {recipient&&<small>{recipient}</small>}</span>
+        </button>;
+      })}
+    </div>
+    <button className={ui.reeferRefresh} type="button" disabled={blocked}
+      onClick={()=>{reload();setRevision(n=>n+1);}}>Refresh email status</button>
+  </>;
+}
 
 function Receipt({mail,zone}) {
   return <div role="status" className={ui.receipt}>
@@ -385,18 +456,13 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       {temperatureHint&&<small className={ui.reeferLimit}>{temperatureHint}</small>}
       {canAddTemperature&&<>
         <small>Photograph the display with the setpoint and box temperature.</small>
+        <small>MyLoad automatically emails each photo to the assigned broker after it syncs.</small>
         {recoveryChecked&&<PickupWizardFiles key="temperature" client={client} kind="temperature"
           load={load} stop={stop} docs={arrivalPhotos} compact onSaved={savedFile} onBusy={setUploading}
           onPendingChange={pendingChanged} disabled={!!busy||!!preview||!!checkingDocument}/>}
       </>}
-      {arrivalPhotos.length>0&&<div className={ui.reeferPhotos} aria-live="polite">
-        {arrivalPhotos.map((doc,index)=><button type="button" key={doc.id} disabled={blocked}
-          aria-label={'View temperature photo '+(index+1)} onClick={()=>previewFile(doc)}>
-          <PickupThumbnail client={client} doc={doc} file={doc.file}/>
-          <span>Photo {index+1}<small>{doc.pendingSync||doc.localOnly?'On phone · Sync pending':'✓ Saved to load'}</small></span>
-        </button>)}
-      </div>}
-      <small>MyLoad only · Share with the broker separately.</small>
+      {arrivalPhotos.length>0&&<ReeferPhotoList client={client} loadId={load.id} stopKey={stop.key}
+        photos={arrivalPhotos} blocked={blocked} onPreview={previewFile} reload={reload}/>}
     </section>
   );
   const reviewFiles=<section className={ui.review} aria-label="Email attachments">

@@ -1,3 +1,4 @@
+import {processReeferPhoto} from './reeferPhoto.js';
 import {officePodAttachment} from './attachment.js';
 import {portal, project, rpc} from '../_shared/operator-outlook.js';
 import {nartaSender,submitNartaMail} from '../_shared/domain-mail.js';
@@ -197,6 +198,9 @@ export async function handleOfficeNotice(req, deps) {
     if (!await call('rr_office_pod_consume_wake', {p_ticket:ticket})) return new Response(null, {status:403});
     let session;
     const getToken = () => session ??= nartaSender(call);
+    // Separate from arrival notices and the BOL packet, with its own receipt.
+    try { await processReeferPhoto(call,getToken,deps); }
+    catch { /* An interrupted claim is reconciled by the existing minute sweep. */ }
     for (let i = 0; i < 5; i++) {
       const job = await call('rr_stop_notice_claim', {p_broker_first:i % 2 === 1});
       if (!job) break;
