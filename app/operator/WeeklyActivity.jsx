@@ -21,7 +21,7 @@ async function readPurchases(client, operator, week, end, settlementId) {
       .eq('operator_id', operator.id).in('kind', ['fuel','insurance','eld'])
       .gte('purchased_on', week).lt('purchased_on', end).order('id'));
   }
-  const fields = 'id,kind,description,amount_cents,paid_by,evidence_reference,intake_status,wallet_document_id';
+  const fields = 'id,settlement_id,kind,description,amount_cents,paid_by,evidence_reference,intake_status,wallet_document_id';
   const dated = allRows(() => client.from('rr_lease_adjustments')
     .select(fields + ',rr_lease_wallet_documents!inner(category,issued_on)')
     .eq('operator_id', operator.id).eq('kind', 'fuel')
@@ -34,7 +34,11 @@ async function readPurchases(client, operator, week, end, settlementId) {
     .eq('operator_id', operator.id).eq('settlement_id', settlementId)
     .in('kind', ['fuel','credit']).order('id')) : Promise.resolve([]);
   const [purchases, entries] = await Promise.all([dated, statement]);
-  return [...purchases, ...entries.filter(row => {
+  // A booked Monday morning purchase appears via the prior statement.
+  // Keep it out of the following week's provisional totals.
+  const inPeriod=purchases.filter(row=>!(week>='2026-12-21'&&row.rr_lease_wallet_documents?.issued_on===week&&
+    row.settlement_id&&row.settlement_id!==settlementId));
+  return [...inPeriod, ...entries.filter(row => {
     const purchased=row.rr_lease_wallet_documents?.issued_on;
     return row.kind==='credit'||!purchased||purchased<week||purchased>=end;
   })];
@@ -44,7 +48,7 @@ export default function WeeklyActivity({operator, week, settlementId, refresh, a
   const client = usePortalClient();
   const state = useRead(async () => {
     const end = moveDay(week, 7);
-    const [loadRows, datedDocs, expenses] = await Promise.all([
+    const [loadRows, calendarDocs, expenses, workIndex] = await Promise.all([
       operator.workspace_kind==='leased'
         ? rpc(client,'rr_lease_week_load_preview',{p_operator_id:operator.id,p_week:week})
         : allRows(() => client.from('rr_lease_loads').select('id').eq('operator_id', operator.id)
@@ -55,7 +59,11 @@ export default function WeeklyActivity({operator, week, settlementId, refresh, a
         .eq('operator_id', operator.id).eq('category','fuel_receipt').eq('is_ready',true).eq('is_current',true)
         .gte('issued_on',week).lt('issued_on',end).order('issued_on').order('id')),
       readPurchases(client,operator,week,end,settlementId),
+      operator.workspace_kind==='leased'&&week>='2026-12-21'
+        ? rpc(client,'rr_lease_week_work_index',{p_operator_id:operator.id}) : Promise.resolve([]),
     ]);
+    const dates=new Map((workIndex||[]).map(r=>[r.id,r.date]));
+    const datedDocs=calendarDocs.filter(d=>!dates.has(d.id)||dates.get(d.id)>=week&&dates.get(d.id)<end);
     // Include prior-Sunday fuel only when the expense was explicitly attached
     // to this settlement. Its original purchase date remains unchanged.
     const existingIds=new Set(datedDocs.map(doc=>doc.id));

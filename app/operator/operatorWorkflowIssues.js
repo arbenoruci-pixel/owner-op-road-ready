@@ -45,7 +45,11 @@ export function stepAlerts(entries,scope,loads){
   const excluded=new Set(retired.map(load=>load.id));
   const pending=scopedSteps(entries,scope).filter(row=>row.state!=='confirmed'&&!excluded.has(row.loadId));
   const held=pending.filter(row=>row.state==='review'||row.state==='blocked');
-  return {retired,pending,held,issues:held.filter(row=>!row.alertDismissed),dismissed:held.filter(row=>row.alertDismissed)};
+  // Dismissing a reminder never dismisses other work waiting on it.
+  const dismissed=held.filter(row=>row.alertDismissed);
+  const dependencies=new Set(pending.flatMap(row=>row.dependencies||[]));
+  const blocking=dismissed.filter(row=>dependencies.has(row.requestId));
+  return {retired,pending,held,issues:held.filter(row=>!row.alertDismissed),dismissed,blocking};
 }
 
 function task(row,routeStop){
@@ -58,6 +62,7 @@ function task(row,routeStop){
   let step=actions[action]||'Stop update';
   if(action==='handled')step=purpose==='pickup'?'Loading':purpose==='delivery'?'Unloading':'Freight handling';
   if(action?.startsWith('sent:'))step='Manual email confirmation';
+  if(kind==='lumper_none')step='No lumper confirmation';
   if(kind==='send')step='Broker email';
   if(kind==='document'){
     const file=documents[payload.category]||(purpose==='delivery'?'POD':'Document');
@@ -93,6 +98,9 @@ function guidance(row,load){
     'The server could not find this load in your assignments.',
     'Ask dispatch to check which driver has this load.'];
   if(/device time/i.test(error))return [error,'Check the date and time on this phone and confirm the stop time with dispatch.'];
+  if(row.kind==='lumper_none')return [
+    error||'The server could not confirm the lumper answer.',
+    'Ask dispatch to verify the delivery and any receipt before closing the stop.'];
   if(row.kind==='send'||row.action?.startsWith('sent:'))return [
     error||'The app could not confirm the email status.',
     'Check the stop email history and verify receipt with dispatch before sending another copy.'];
@@ -119,5 +127,5 @@ export function savedStepIssue(row,scope,entries,loads,cachedRoutes){
     progress,
     time:Number.isFinite(Date.parse(row.occurredAt))?savedTime.format(new Date(row.occurredAt)):'',
     status:statuses[load?.status]||'',canOpen:!!load&&!isRetiredTestLoad(load),reason,waiting,
-    next:progress.startsWith('Server time for this step')?'If the times match, dismiss this alert.':next};
+    next:waiting?next+' Other saved steps are on hold. Dismissing this reminder does not release them.':progress.startsWith('Server time for this step')?'If the times match, dismiss this alert.':next};
 }

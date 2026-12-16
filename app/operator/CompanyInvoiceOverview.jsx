@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import InvoiceDepositReview from './InvoiceDepositReview.jsx';
 import {usd} from './portalData.js';
 import {companyInvoiceOverview,invoiceGroups} from './companyInvoiceOverview.js';
 import s from './companyControl.module.css';
@@ -9,7 +10,7 @@ const money=cents=>Number.isSafeInteger(cents)&&cents>0?usd(cents).replace(/\.00
 const tone={failed:s.danger,pending:s.warn,action:s.warn,paid:s.positive};
 const date=new Intl.DateTimeFormat('en-US',{timeZone:'America/Chicago',month:'short',day:'numeric'});
 
-export default function CompanyInvoiceOverview({today,data,query,compact=false,filter='all',onFilter,onSeeAll,onOpen,onReview}){
+export default function CompanyInvoiceOverview({today,data,query,compact=false,ownerScope=null,filter='all',onFilter,onSeeAll,onOpen,onReview}){
   const {rows,groups,partial,openCount,openCents}=companyInvoiceOverview(today,data,query);
   const active=compact?'all':filter;
   const visible=active==='all'?rows:rows.filter(row=>row.group===active);
@@ -24,8 +25,10 @@ export default function CompanyInvoiceOverview({today,data,query,compact=false,f
     {!compact&&openCount>0&&<div className={s.hero}>
       <span>{partial?'Known open invoice value':'Open invoice value'} · {openCount}</span>
       <strong className={s.amount}>{money(openCents)}</strong>
-      <span className={s.sub}>FirstLine receipt confirms delivery only. Paid invoices are excluded.</span>
+      <span className={s.sub}>Gross face value before fees. Receipt and payment are separate. Paid invoices are excluded.</span>
     </div>}
+    {!compact&&ownerScope&&!query?.trim()&&active==='all'&&
+      <InvoiceDepositReview key={ownerScope} rows={rows} partial={partial} onOpen={onOpen}/>}
     {compact&&rows.length>0&&<span className={s.sub}>{scope} · {partial?'Known invoice values':'Invoice values'}</span>}
     {groups.length>0?<div className={s.panel} role="group" aria-label="Invoice status">
       {groups.map(({key,count,cents})=>{

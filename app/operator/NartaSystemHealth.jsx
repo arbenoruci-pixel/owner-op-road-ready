@@ -1,5 +1,6 @@
 'use client';
 import React,{useEffect,useState,useRef} from 'react';
+import {isProviderOnly} from './invoiceReconciliation.js';
 import d from './nartaDashboard.module.css';
 import {SolutionDetails} from './NartaCaseAdvisor.jsx';
 import {recoverySolution} from '../../lib/narta-ai/advisor-policy.js';
@@ -22,7 +23,9 @@ export default function NartaSystemHealth({client}){
   }
   useEffect(()=>{void refresh();},[client]);
   const stale=Boolean(state?.lastScan&&Date.now()-Date.parse(state.lastScan)>45*60000);
-  const issues=state?.issues||[];
+  const all=state?.issues||[];
+  const issues=all.filter(x=>!isProviderOnly(x)),receipts=all.filter(isProviderOnly);
+  const actionCount=Math.max(0,(state?.openCount||0)-receipts.length);
   function Issue({item}){
     const g=healthGuidance(item);
     return <article className={d.task}>
@@ -35,7 +38,7 @@ export default function NartaSystemHealth({client}){
     </article>;
   }
   return <section className={d.panel} aria-label="System health and learned recoveries">
-    <div className={d.subhead}><strong>System health &amp; learning</strong><span className={d.status} data-tone={error||stale||state?.truncated||state?.openCount?'warn':state?.lastScan?'good':'neutral'}>{error?'Unavailable':stale?'Stale':state?state.openCount+' open':'Checking'}</span></div>
+    <div className={d.subhead}><strong>System health &amp; learning</strong><span className={d.status} data-tone={error||stale||state?.truncated||actionCount?'warn':state?.lastScan?'good':'neutral'}>{error?'Unavailable':stale?'Stale':state?actionCount+' to review':'Checking'}</span></div>
     {error&&<p role="alert" className={d.warning}>{error}</p>}
     {state&&<>
       <small>{state.lastScan?'Last verified check: '+new Date(state.lastScan).toLocaleString('en-US',{timeZone:'America/Chicago'})+' CT':'Monitoring not started'}</small>
@@ -43,7 +46,11 @@ export default function NartaSystemHealth({client}){
       {state.truncated&&<p role="alert" className={d.warning}>This check was bounded; some records were not reviewed.</p>}
       {issues.length>0&&<Issue item={issues[0]}/>}
       {issues.length>1&&<details className={d.fold}><summary><span>Other open cases</span><small>{issues.length-1}</small></summary>{issues.slice(1).map(item=><Issue key={item.id} item={item}/>)}</details>}
-      {state.openCount>issues.length&&<small>Showing {issues.length} of {state.openCount} open cases.</small>}
+      {actionCount>issues.length&&<small>Showing {issues.length} of {actionCount} checks for review.</small>}
+      {receipts.length>0&&<details className={d.fold}>
+        <summary>Receipts already recorded · {receipts.length}</summary>
+        {receipts.map(x=><p key={x.id}>Load #{x.loadNumber} · FirstLine receipt on file. Provider confirmation is still pending. No resend needed.</p>)}
+      </details>}
       {!state.openCount&&!stale&&!state.truncated&&state.lastScan&&<p className={d.muted}>No open cases in the last verified check.</p>}
       <details className={d.fold}><summary><span>Verified recovery history</span><small>{state.verifiedRecoveries} observed</small></summary>
         {(state.learned||[]).map(item=><p key={item.module+'-'+item.reason+'-'+item.proof}>{HEALTH_MODULES[item.module]||item.module} · {recoveryLabel(item.proof)} · {item.recoveries} time(s)</p>)}

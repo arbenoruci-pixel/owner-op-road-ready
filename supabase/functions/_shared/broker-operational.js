@@ -34,9 +34,13 @@ export const digestPayload=value=>hash(value);
 const action=/\b(?:please|must|required|need(?:s|ed)?|send|submit|provide|confirm|ensure|remember|before|within|do not|missing|deadline|mandatory|notify|report|attach|upload|verify|due|message)\b/i;
 const notificationNoise=/^(?:latest message from\s*(?:ai|driver\s*via\s*sms|team member)|if you do not want to receive these emails, please update your notification settings from settings\s*>\s*profile)[.!]?\s*$/i;
 const boiler=/^(?:hello[,!]?|good (?:morning|evening|afternoon)[,!]?|thank(?:s| you)(?: very much)?[.!]?|view conversation|open in chain|recent conversation|showing latest \d+ messages|new message from|latest message from|you received this email|unsubscribe|click here|contact support)\b/i;
-// Dispatch and Broker Watch must agree on where an instruction starts. Strip
-// only list markers before words. Preserve signs, reference IDs and quoted replies.
-export const instructionText=quote=>tidy(quote).replace(/^(?:(?:[•*-]|\d{1,2}[.)])\s+)+(?=[a-z])/i,'');
+// Dispatch and Broker Watch use the same instruction for matching. Drop only
+// the greeting prefix so the boilerplate filter keeps the rest of the line.
+// Preserve qualifications, signs, reference IDs and the full source body.
+const greeting=/^(?:hello|good (?:morning|evening|afternoon)|thank(?:s| you)(?: very much)?)(?: (?:team|all|everyone))?(?:[,!:.]\s*| (?=please\b))(?=[a-z])/i;
+export const instructionText=quote=>tidy(quote)
+  .replace(/^(?:(?:[•*-]|\d{1,2}[.)])\s+)+(?=[a-z])/i,'')
+  .replace(greeting,'');
 const valueLabel=/(?:\b(?:appointment|appt|time|window|deadline|reefer|temp|temperature|set ?point|seal|pickup|pu|reference|ref|number|no\.?)|#)\s*:?\s*$/i;
 const numericValue=/^(?:[+-]? ?\d+(?:\.\d+)?(?: ?°? ?[FC])?\.?$|\d{1,2}:\d{2})/i;
 // Outlook may wrap a field value onto the next line. Join only clear numeric

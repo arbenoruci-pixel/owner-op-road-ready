@@ -1,5 +1,6 @@
 import {billingLabel,deliveryState,isBilled} from './companyBilling.js';
 import {invoiceQueueState} from './officeInvoices.js';
+import {reconciliationInfo,reconciliationLabel} from './invoiceReconciliation.js';
 import {newestInvoiceFirst} from './invoiceSort.js';
 
 export const invoiceGroups={
@@ -45,17 +46,18 @@ export function companyInvoiceOverview(today,data,query=''){
       // the open amount. A draft with no verified billing stays out of totals.
       const group=isBilled(bill)?deliveryState(bill)||bill.status:'action';
       const review=state?.state==='correction'||group==='action'||group==='failed';
-      const label=[billingLabel(bill),review&&state?.state!=='failed'&&state?.label].filter(Boolean).join(' · ');
+      const reconciliation=reconciliationInfo(bill);
+      const label=[billingLabel(bill),reconciliationLabel(reconciliation),review&&state?.state!=='failed'&&state?.label].filter(Boolean).join(' · ');
       const number=bill?.invoice_number||(!bill?draft?.invoice_number:null);
       const amount=draft?.invoice_number&&number&&draft.invoice_number!==number?null:draft?.gross_cents;
       if(q&&![driver.name,driver.operator.company_name,'#'+load.load_number,load.broker_name,
         load.pickup_address,load.delivery_address,number&&'#'+number,label,invoiceGroups[group]]
         .some(v=>v&&String(v).toLowerCase().includes(q)))continue;
       rows.push({load_id:load.id,load_number:load.load_number,operatorId:driver.operatorId,
-        driver:driver.name,broker:load.broker_name,group,label,number,review,
+        driver:driver.name,broker:load.broker_name,group,label,number,review,reconciliation,
         invoiceDate:bill?.invoiced_at,
         updated_at:bill?.invoiced_at||draft?.updated_at||load.updated_at,
-        cents:bill?.invoice_total_cents??amount??load.gross_cents});
+        cents:reconciliation?.cents??bill?.invoice_total_cents??amount??load.gross_cents});
     }
   }
   const groups=Object.keys(invoiceGroups).map(key=>{

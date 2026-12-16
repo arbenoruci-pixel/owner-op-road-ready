@@ -35,7 +35,10 @@ function DateForm({client,load,context,docs,DocumentButton,onSaved,onRefresh}){
   const selected=files.length===1&&context.final_pod_ids.length===1?files[0]:files.find(d=>d.id===choice);
   const week=context.paid_week||context.locked_week;
   const today=chicagoDay();
-  const conflict=week&&dateOnly(date)&&weekStart(date)!==week;
+  // A confirmed Monday morning delivery can belong to the prior freight week.
+  // The RPC validates the actual timestamp against its locked allocation.
+  const conflict=week&&dateOnly(date)&&weekStart(date)!==week&&
+    !(date>='2026-12-21'&&date===moveDay(week,7)&&date===context.suggested_date);
   const guard=context.blocked_reason||(!files.length||files.length!==context.final_pod_ids.length?
     'The final delivery POD is unavailable. Check the stop documents in the full load and refresh.':'');
   const dateError=conflict?'This date belongs to another week. Check the settlement with accounting before changing weeks.':

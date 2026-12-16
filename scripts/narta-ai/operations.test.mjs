@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {OPERATIONS_PLAYBOOKS,operationsPlaybook,operationsMoney,operationsCaseKey,validOperationsStatus,billingStage,usableCents} from '../../lib/narta-ai/operations-playbooks.js';
 test('each versioned advisory rule supplies a risk, action, alternative and positive proof',()=>{
- assert.equal(Object.keys(OPERATIONS_PLAYBOOKS).length,13);
+ assert.equal(Object.keys(OPERATIONS_PLAYBOOKS).length,14);
+ assert.match(operationsPlaybook('active_billed').proof,/same invoice/);
  for(const code of Object.keys(OPERATIONS_PLAYBOOKS)){const p=operationsPlaybook(code);assert.ok(p.risk&&p.action&&p.alternative&&p.proof);}
  assert.match(operationsPlaybook('clearance_pending').alternative,/Never bypass/);
  assert.match(operationsPlaybook('factor_receipt_pending').proof,/payment requires separate proof/);

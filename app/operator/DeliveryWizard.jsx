@@ -11,7 +11,7 @@ import {prepareWizardFiles} from './pickupBol.js';
 import {reviewMailRequest} from './stopDocumentReview.js';
 import {deliveryDraft,rememberDelivery,deliveryReviewKey,deliveryPacket,deliveryPacketStatus,submitDeliveryPacket,oneTapDeliverySelection,deliveryFileStatus,deliveryMailForSelection} from './deliveryWizard.js';
 import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocumentRecovery,readStopDocumentRecovery,stopDocumentLocallyReady} from './pendingStopDocuments.js';
-import {workflowFor,queueStopDocument,localStopDocuments,mergeStopDocuments,queueStopMail,queuedStopMail} from './operatorWorkflowDocuments.js';
+import {workflowFor,queueStopDocument,localStopDocuments,mergeStopDocuments,activeDeliveryFiles,verifyDeliveryOriginals,queueStopMail,queuedStopMail} from './operatorWorkflowDocuments.js';
 import {scannerLaunchVisible} from './scannerLaunchVisibility.js';
 import {FiledOriginalPreview} from './PickupBol.jsx';
 import {DocumentCard,FileGallery,FileSources} from './WizardDocuments.jsx';
@@ -25,7 +25,7 @@ import {deriveStopWorkflow} from './stopWorkflow.js';
 import ui from './pickupWizard.module.css';
 import filesUI from './pickupWizardFiles.module.css';
 
-const fields='id,load_id,kind,file_name,mime_type,byte_size,sha256,chunk_count,storage_backend,storage_path,is_ready,operator_visible';
+const fields='id,load_id,kind,file_name,mime_type,byte_size,sha256,chunk_count,storage_backend,storage_path,is_ready,is_current,operator_visible';
 const waiting=status=>['checking','unknown','review','preparing','sending'].includes(status);
 const messages={
   checking:'Checking the broker email and saved POD…',
@@ -51,8 +51,9 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const lumper=useDeliveryLumper(client,load,stop,done);
   const [summary,setSummary]=useState(done || completion.waiting);
   const [step,setStep]=useState(stop.doneAt?4:stop.terminalProgress?.handledAt?2:1);
-  const originals=(stop.pods||[]).filter(doc=>doc.original===true && !doc.rejected);
-  const sourceIds=JSON.stringify(originals.map(doc=>doc.id).sort());
+  const originals=(stop.pods||[]).filter(doc=>doc.original===true && !doc.rejected && doc.is_current!==false);
+  const sourceIds=JSON.stringify(originals.filter(doc=>!doc.pendingSync).map(doc=>doc.serverId||doc.id).sort());
+  const routePods=JSON.stringify((stop.pods||[]).map(({id,serverId,original,rejected,is_current})=>({id,serverId,original,rejected,is_current})));
   const [docs,setDocs]=useState([]);
   const [fileState,setFileState]=useState(originals.length?'loading':'ready');
   const draftKey='rr:delivery:'+load.id+':'+stop.key;
@@ -130,9 +131,6 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       const pendingScan=stopDocumentRecovery(rows,scannerDraft).scannerPages;
       const scanIds=new Set((scannerDraft?.uploadBatch?.parts||[]).map(part=>part.id));
       const uploads=rows.filter(row=>!scanIds.has(row.id)&&!stopDocumentLocallyReady(row));
-      const localFiles=await localStopDocuments(client,load,stop,'delivery');
-      if(!current)return;
-      setDocs(previous=>mergeStopDocuments(previous,localFiles));
       setScope(savedScope);
       setScanDraftCount(pendingScan);
       setRetained(uploads.filter(row=>row.deferred));
@@ -173,11 +171,13 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       const availableLocally=id=>localFiles.some(doc=>doc.id===id||doc.serverId===id);
       if(((failure || !Array.isArray(data)) && ids.some(id=>!availableLocally(id))) ||
         ids.some(id=>!availableLocally(id)&&!remote.some(doc=>doc.id===id&&doc.is_ready&&doc.operator_visible))){setFileState('error');return;}
-      setDocs(previous=>mergeStopDocuments(previous,[...remote.map(doc=>({...doc,attachment_kind:'pod'})),...localFiles]));
+      const pods=JSON.parse(routePods);
+      const refreshed=[...remote.map(doc=>({...doc,attachment_kind:'pod'})),...localFiles];
+      setDocs(previous=>mergeStopDocuments([],activeDeliveryFiles(pods,[...previous,...refreshed])));
       setFileState('ready');
     }).catch(()=>{if(current)setFileState('error');});
     return()=>{current=false;};
-  },[client,load.id,sourceIds,revision]);
+  },[client,load.id,stop.key,sourceIds,routePods,revision]);
   useEffect(()=>{
     if(lock.current)return;
     const version=++statusVersion.current;
@@ -316,6 +316,8 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
         if(!rememberDelivery(draftKey,excluded,ids,signature,version)&&!workflowFor(client))
           throw Error('The email retry details could not be saved on this phone. Your POD remains safely filed.');
         setReviewedIds(ids);setReviewSignature(signature);setPacketVersion(version);
+        if(!workflowFor(client))await verifyDeliveryOriginals(client.networkClient||client,load.id,stop.key,
+          pending.map(doc=>({id:doc.serverId||doc.id,sha256:doc.sha256})),{isCurrent:()=>alive.current});
         const receipt=workflowFor(client)
           ? await queueStopMail(client,{load,stop,purpose:'delivery',recipient,files:pending})
           : await submitDeliveryPacket(pending,(group,statusOnly)=>reviewMailRequest({

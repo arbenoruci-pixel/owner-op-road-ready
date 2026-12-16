@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {stopDocumentStore,stopDocumentScopeKey,stopDocumentRecovery} from '../../app/operator/pendingStopDocuments.js';
 import {bindOperatorWorkflowQueue,unbindOperatorWorkflowQueue} from '../../app/operator/operatorWorkflowQueue.js';
-import {queueStopDocument,localStopDocuments,mergeStopDocuments,queueStopMail,queuedStopMail,installOperatorDocumentExecutors,changeLocalDocumentCategory,projectOperatorWorkflowDocuments,localPickupMailContext} from '../../app/operator/operatorWorkflowDocuments.js';
+import {activeDeliveryFiles,queueStopDocument,localStopDocuments,mergeStopDocuments,queueStopMail,queuedStopMail,installOperatorDocumentExecutors,changeLocalDocumentCategory,projectOperatorWorkflowDocuments,localPickupMailContext} from '../../app/operator/operatorWorkflowDocuments.js';
 import {driverLoadProgress} from '../../app/operator/driverLoadProgress.js';
+import {podImportBatch,restoredScannerDraft} from '../../app/operator/scannerReview.js';
 import {oneTapDeliverySelection} from '../../app/operator/deliveryWizard.js';
 
 function fixture(t,{purpose='pickup'}={}) {
@@ -31,6 +32,10 @@ function fixture(t,{purpose='pickup'}={}) {
     register(kind,execute,options){handlers.set(kind,{execute,...options});return()=>handlers.delete(kind);},
   };
   const client={auth:{getSession:async()=>({data:{session:{user:{id:userId}}}})},rpc:async(name,args)=>{
+    if(name==='rr_lease_driver_route'){
+      assert.equal(args.p_load_id,load.id);
+      return {data:[{...stop,pods:entries.filter(op=>op.kind==='document'&&op.result).map(op=>({id:op.result.id,original:true,rejected:false}))}]};
+    }
     if(name==='rr_pickup_attachment_file') {
       state.uploads.push({...args});
       if(!state.documents.has(args.p_request_id))state.documents.set(args.p_request_id,{
@@ -47,6 +52,12 @@ function fixture(t,{purpose='pickup'}={}) {
       assert.ok(document);Object.assign(document,{attachment_kind:args.p_kind,kind:args.p_kind==='bol'?'bol':'supporting'});return {data:{...document}};
     }
     throw Error('Unexpected test RPC: '+name);
+  },from(name){
+    assert.equal(name,'rr_lease_documents');
+    return {select(){return this;},eq(){return this;},in(field,ids){
+      assert.equal(field,'id');
+      return {data:entries.filter(op=>op.kind==='document'&&ids.includes(op.result?.id)).map(op=>({...op.result,is_current:true}))};
+    }};
   },functions:{invoke:async(name,{body})=>{
     if(name==='rr-pickup-packet') {
       state.sends.push({name,body});state.accepted={status:'accepted',recipient:body.recipient,cc:body.cc,documentIds:body.documentIds,sentParts:1,parts:1};
@@ -270,4 +281,57 @@ test('held delivery POD is recovered only from an exact current non-rejected ori
   docs=[server];route=[{...f.stop,pods:[{id:server.id,original:true,rejected:true}]}];assert.equal(await handler.reconcile(op,context),null);
   route=[{...f.stop,key:'different-delivery',pods:[{id:server.id,original:true,rejected:false}]}];assert.equal(await handler.reconcile(op,context),null);
   assert.equal(f.state.uploads.length,0);assert.equal(f.state.sends.length,0);
+});
+
+test('new delivery membership removes rejected and replaced originals under both aliases',()=>{
+  const doc={kind:'pod',is_ready:true,operator_visible:true};
+  const pending={...doc,id:'phone',pendingSync:true};
+  const synced={...doc,id:'phone',serverId:'server'};
+  const unsynced={...pending,id:'other'};
+  const rejected={id:'server',original:true,rejected:true};
+  assert.deepEqual(activeDeliveryFiles([rejected],[pending,synced,unsynced]),[unsynced]);
+  assert.deepEqual(activeDeliveryFiles([], [pending,synced]),[]);
+  const current={...rejected,rejected:false};
+  assert.deepEqual(activeDeliveryFiles([current],[synced,{...doc,id:'server',is_current:false}]),[]);
+  assert.deepEqual(activeDeliveryFiles([current],[pending,synced]),[synced]);
+  assert.deepEqual(oneTapDeliverySelection([{...synced,rejected:true},{...doc,id:'old',is_current:false}]).chosen,[]);
+});
+
+for(const change of ['rejected','removed','superseded','altered digest']){
+  test('delivery replay holds a '+change+' POD and preserves its local original',async t=>{
+    const f=fixture(t,{purpose:'delivery'}),file=original();
+    const doc=await queueStopDocument(f.client,f.scope,{id:randomUUID(),file,category:'pod',ready:true});
+    await queueStopMail(f.client,{load:f.load,stop:f.stop,purpose:'delivery',files:[doc],recipient:f.state.mailRecipient});
+    const uploaded=await f.acknowledge(f.entries[0]);
+    const pods=change==='removed'?[]:[{id:uploaded.id,original:true,rejected:change==='rejected'}];
+    const route=[{...f.stop,pods}];
+    f.client.rpc=async name=>{assert.equal(name,'rr_lease_driver_route');return {data:route};};
+    f.client.from=()=>({select(){return this;},eq(){return this;},in(){return {data:[{...uploaded,
+      is_current:change!=='superseded',sha256:change==='altered digest'?'0'.repeat(64):uploaded.sha256}]};}});
+    const [projected]=await projectOperatorWorkflowDocuments(f.client,f.load.id,route);
+    if(change==='rejected')assert.equal(projected.pods[0].rejected,true);
+    if(change==='removed')assert.deepEqual(projected.pods,[]);
+    await assert.rejects(f.acknowledge(f.entries[1]),e=>e.reviewRequired&&/selection changed/.test(e.message));
+    assert.deepEqual(f.state.sends,[]);
+    const [saved]=await localStopDocuments(f.client,f.load,f.stop,'delivery');
+    assert.equal(await saved.file.text(),await file.text());
+  });
+}
+
+test('POD review splits 61 originals into ordered PDFs and restores waiting pages after restart',()=>{
+  const files=Array.from({length:61},(_,n)=>new Blob([String(n)]));
+  const first=podImportBatch(files,[],30,150);
+  const second=podImportBatch(files.slice(first.length),[],30,150);
+  const last=podImportBatch(files.slice(first.length+second.length),[],30,150);
+  assert.deepEqual([first.length,second.length,last.length],[30,30,1]);
+  assert.ok([...first,...second,...last].every((file,n)=>file===files[n]));
+  const pages=first.map(original=>({original,preview:original}));
+  assert.equal(restoredScannerDraft({pages,waiting:second,failedIndex:null}).failedIndex,null);
+  assert.equal(restoredScannerDraft({pages:[],waiting:second,failedIndex:null}).failedIndex,0);
+  assert.equal(restoredScannerDraft({pages,waiting:second,failedIndex:3}).failedIndex,3);
+  assert.equal(podImportBatch(files,pages.slice(1),30,150).length,1);
+  assert.equal(podImportBatch(files,[],30,5).length,5);
+  assert.deepEqual(podImportBatch(files,[{original:new Blob(['12345'])}],30,5),[]);
+  const oversized=new Blob(['123456']);
+  assert.deepEqual(podImportBatch([oversized,...files],[],30,5),[oversized]);
 });

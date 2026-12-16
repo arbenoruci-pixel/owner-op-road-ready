@@ -57,6 +57,26 @@ function purchaseDay(value) {
   return date.toISOString().slice(0,10);
 }
 
+// Never infer the charge time from an email arrival, stop address, or truck.
+// Date-only receipts still file normally. Monday finance waits for review.
+function purchaseInstant(lines, day) {
+  let raw;
+  try {raw = field(lines,'PURCHASE TIME','purchase_time',true);} catch {return null;}
+  const match=/^(\d{1,2}):([0-5]\d)(?::([0-5]\d))?\s*(AM|PM)?\s*(UTC|Z|[ECMP][SD]T|[+-](?:0\d|1[0-4]):?[0-5]\d)$/i.exec(raw||'');
+  if (!match) return null;
+  const [,h,m,s='00',ampm,zone]=match;
+  let hour=Number(h);
+  if (ampm) {
+    if (hour<1||hour>12) return null;
+    hour=hour%12+(ampm.toUpperCase()==='PM'?12:0);
+  } else if (hour>23) return null;
+  const offsets={UTC:'Z',Z:'Z',EDT:'-04:00',EST:'-05:00',CDT:'-05:00',CST:'-06:00',
+    MDT:'-06:00',MST:'-07:00',PDT:'-07:00',PST:'-08:00'};
+  const offset=offsets[zone.toUpperCase()] || zone.replace(/^([+-]\d\d)(\d\d)$/,'$1:$2');
+  if (offset==='-00:00') return null;
+  return day+'T'+String(hour).padStart(2,'0')+':'+m+':'+s+offset;
+}
+
 function cents(value) {
   const m = /^\$\s*((?:\d{1,3}(?:,\d{3})+|\d+))\.(\d{2})$/.exec(value);
   if (!m) throw Error('total_charged');
@@ -112,6 +132,7 @@ export function parseMudflapReceipt(message) {
   if (/\b(?:refund(?:ed)?|reversal|reversed|voided|corrected receipt|receipt correction|authorization (?:only|hold)|pending authorization)\b/i.test([message.subject,...lines].join('\n')))
     throw Error('receipt_correction_or_hold');
   const purchaseDate = purchaseDay(field(lines, 'PURCHASE DATE', 'purchase_date'));
+  const purchasedAt = purchaseInstant(lines, purchaseDate);
   const transactionId = field(lines, 'TRANSACTION ID', 'transaction_id').toUpperCase();
   if (!/^T\d{6,24}$/.test(transactionId)) throw Error('transaction_id');
   const purchasedBy = field(lines, 'PURCHASED BY', 'purchased_by');
@@ -124,7 +145,7 @@ export function parseMudflapReceipt(message) {
   const defMillis = products.reduce((sum, item) => sum + (item.kind === 'def' ? Math.round(item.gallons * 1000) : 0), 0);
   const merchant = RECEIPT_SUBJECT.exec(message.subject.trim())[1].trim();
   return {
-    purchaseDate, transactionId, purchasedBy, truckNumber,
+    purchaseDate, ...(purchasedAt?{purchasedAt}:{}), transactionId, purchasedBy, truckNumber,
     amountCents: cents(field(lines, 'TOTAL CHARGED', 'total_charged')),
     gallons: fuelMillis / 1000, defGallons: defMillis / 1000, products,
     location: receiptLocation(lines, merchant),

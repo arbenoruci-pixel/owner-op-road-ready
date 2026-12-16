@@ -3,15 +3,18 @@ import React,{useEffect,useRef,useState} from 'react';
 import d from './nartaDashboard.module.css';
 import NartaIntakeLearning,{FirstLineReplyCheck} from './NartaIntakeLearning.jsx';
 import NartaOfficeAlerts from './NartaOfficeAlerts.jsx';
+import {operationsQueue,caseAge,caseOwner,byLoad,extraDisplay,stopHint} from '../../lib/narta-ai/operations-queue.js';
 import {preventiveReview} from '../../lib/narta-ai/preventive-review.js';
 import {operationsPlaybook,operationsMoney,operationsCaseKey,validOperationsStatus,billingStage,usableCents} from '../../lib/narta-ai/operations-playbooks.js';
 const dollars=c=>usableCents(c)===null?'Unknown':new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(c/100);
 const stamp=v=>v&&Number.isFinite(Date.parse(v))?new Date(v).toLocaleString('en-US',{timeZone:'America/Chicago',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'})+' CT':'Unavailable';
-function Case({item,openLoad,client}){
+function Case({item,openLoad,client,data}){
+ const age=caseAge(item.first_seen,data.observedAt),stop=stopHint(item,data.loads);
  const g=operationsPlaybook(item.rule_code);
  return <article className={d.task}>
-  <div className={d.subhead}><strong>#{item.loadNumber||'—'} · {item.label}</strong><small data-priority={item.priority===1?'urgent':'review'}>{item.area}</small></div>
-  <small>{item.driverName||'Assigned driver'}{item.deadline?' · Review time '+stamp(item.deadline):''}</small>
+  <div className={d.subhead}><strong>{item.label}</strong><small data-priority={item.priority===1?'urgent':'review'}>{caseOwner(item.rule_code)}</small></div>
+  {stop&&<strong>{stop}</strong>}
+  <small>{age?'Open '+age+' · Last seen '+stamp(item.last_seen):'New in current check'}{item.deadline?' · Review time '+stamp(item.deadline):''}</small>
   <p>{g.action}</p>
   {item.rule_code==='factor_receipt_pending'&&item.load_id&&item.operator_id&&item.source_key&&
    <FirstLineReplyCheck client={client} item={item}/>}
@@ -19,8 +22,59 @@ function Case({item,openLoad,client}){
   {typeof openLoad==='function'&&<button type="button" className={d.button} onClick={()=>openLoad({loadId:item.load_id,operatorId:item.operator_id,stopKey:item.stop_key})}>Review load</button>}
  </article>;
 }
+function ReviewGroups({groups,data,client,openLoad,prior=false}){
+ return groups.map((group,index)=><details className={d.fold} key={group.key} open={!prior&&index===0}>
+  <summary><span>#{group.number||'—'}{group.driver?' · '+group.driver:''}</span><small>{group.items.length} {group.items.length===1?'review':'reviews'}</small></summary>
+  {group.items.map(item=>prior?
+   <article key={operationsCaseKey(item)} className={d.task}>
+    <strong>{item.label||item.rule_code.replaceAll('_',' ')}</strong>
+    <small>Last seen {stamp(item.last_seen)} · {caseOwner(item.rule_code)}</small>
+    <p>Compare the previous evidence with this load’s current records before taking action.</p>
+   </article>:
+   <Case key={operationsCaseKey(item)} item={item} data={data} openLoad={openLoad} client={client}/>)}
+  {prior&&typeof openLoad==='function'&&<button type="button" className={d.button} onClick={()=>openLoad({loadId:group.items[0].load_id,operatorId:group.items[0].operator_id})}>Review load history</button>}
+ </details>);
+}
+function Reviews({data,openLoad,client}){
+ const {current,prior}=operationsQueue(data);
+ const props={data,openLoad,client};
+ return <>
+  {current.length?<><strong>Priority reviews by load</strong>
+   <ReviewGroups groups={current} {...props}/>
+  </>:<small>No current rule matches in the checked evidence.</small>}
+  {data.staleOpenCases>0&&<details className={d.fold}>
+   <summary><span>Previous reviews</span><small>{data.staleOpenCases} at last scan</small></summary>
+   <small>These cases had no fresh match at the last scan. Recovery requires verified evidence. Recurring cases appear above.</small>
+   {(!data.priorCases||data.priorCases.length<data.staleOpenCases)&&<p className={d.warning}>Only the most recent available cases are listed.</p>}
+   <ReviewGroups groups={prior} prior {...props}/>
+  </details>}
+ </>;
+}
+function ExtraCharges({data,openLoad}){
+ const groups=byLoad(data.extras?.items);
+ if(!data.extras)return null;
+ return <details className={d.fold}>
+  <summary><span>Extra charges &amp; revised rates</span><small>{groups.length} {groups.length===1?'load':'loads'}</small></summary>
+  <small>Billing review · Current documents, recorded notices, office entries and recent cancellations. A request or credit alone cannot prove payment.</small>
+  {data.extras.limited&&<p className={d.warning}>Limited coverage. Check individual loads for other evidence.</p>}
+  {!groups.length&&<small>No matching evidence found in the checked loads.</small>}
+  {groups.map(group=><article key={group.key} className={d.task}>
+   <strong>#{group.number||'—'}</strong>
+   {group.items.map((item,i)=>{
+    const display=extraDisplay(item),stop=stopHint(item,data.loads);
+    return <div key={i}>
+     <div className={d.inline}><strong>{display.kind}{display.showAmount?' · '+dollars(item.amount_cents):''}</strong><span>{display.stage}</span></div>
+     <small>{stop?stop+' · ':''}{stamp(item.observed_at)}</small>
+     <p>{display.action}</p>
+    </div>;
+   })}
+   {typeof openLoad==='function'&&<button type="button" className={d.button} onClick={()=>openLoad({loadId:group.items[0].load_id,operatorId:group.items[0].operator_id})}>Review load</button>}
+  </article>)}
+ </details>;
+}
 function HeadsUp({data,openLoad}){
- const rows=preventiveReview(data);
+ const rows=preventiveReview(data).filter(row=>row.code!=='active_billed'||
+  !data.issues.some(x=>x.load_id===row.loadId&&x.operator_id===row.operatorId&&x.rule_code===row.code));
  return <details className={d.fold}>
   <summary><span>Heads up</span><small>{rows.length} {rows.length===1?'item':'items'}</small></summary>
   <small>Based on {data.loads.length} of {data.loadsChecked} loads as of {stamp(data.observedAt)}.</small>
@@ -94,12 +148,12 @@ export default function NartaAutonomousOperations({client,openLoad}){
    {error&&<p role="alert" className={d.warning}>{error}</p>}
    {busy&&!data&&<p role="status" className={d.muted}>Checking current load evidence…</p>}
    {data&&<>
-    <div className={d.metrics}><div><span>Loads checked</span><strong>{data.loadsChecked}</strong></div><div><span>Current reviews</span><strong>{data.issuesCount}</strong></div><div><span>Previous cases not rechecked</span><strong>{data.staleOpenCases}</strong></div><div><span>Verified rules</span><strong>{data.rules.length}</strong></div></div>
+    <div className={d.metrics}><div><span>Loads checked</span><strong>{data.loadsChecked}</strong></div><div><span>Current reviews</span><strong>{data.issuesCount}</strong></div><div><span>Earlier unresolved cases</span><strong>{data.staleOpenCases}</strong></div><div><span>Verified rules</span><strong>{data.rules.length}</strong></div></div>
     <small>Snapshot: {stamp(data.observedAt)} · Last stored scan: {stamp(data.lastScan)}</small>
     {(stale||data.coverageTruncated||data.issuesTruncated||data.scanTruncated)&&<p className={d.warning}>Coverage or scan freshness is limited. Do not assume that unlisted work is complete.</p>}
     <HeadsUp data={data} openLoad={openLoad}/>
-    {data.issues.length>0?<><strong>Priority reviews</strong>{data.issues.slice(0,3).map(x=><Case key={operationsCaseKey(x)} item={x} openLoad={openLoad} client={client}/>)}
-     {data.issues.length>3&&<details className={d.fold}><summary><span>Other current reviews</span><small>{data.issues.length-3}</small></summary>{data.issues.slice(3).map(x=><Case key={operationsCaseKey(x)} item={x} openLoad={openLoad} client={client}/>)}</details>}</>:<small>No current rule matches in the checked evidence.</small>}
+    <Reviews data={data} openLoad={openLoad} client={client}/>
+    <ExtraCharges data={data} openLoad={openLoad}/>
     <details className={d.fold}><summary>Money &amp; invoice review</summary>
      <div className={d.metrics}><div><span>Unsubmitted freight · {money.invoice_not_submitted.count} loads</span><strong>{dollars(money.invoice_not_submitted.cents)}</strong></div>
       <div><span>Carrier-paid lumper · {money.lumper_unapproved.count} loads</span><strong>{dollars(money.lumper_unapproved.cents)}</strong></div>

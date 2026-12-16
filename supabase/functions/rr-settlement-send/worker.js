@@ -1,9 +1,9 @@
 import {portal,project,rpc} from '../_shared/operator-outlook.js';
 import {nartaSender,submitNartaMail} from '../_shared/domain-mail.js';
 import {boundedBytes} from '../_shared/original-mail-attachment.js';
-import {freightWeek} from '../../../app/operator/freightWeek.js';
+import {currentFreightWeek,freightWeek} from '../../../app/operator/freightWeek.js';
 import {buildDriverStatement} from '../../../app/operator/weeklyStatement.js';
-import {currentWeek,formatDay,weekStart} from '../../../app/operator/financials.js';
+import {formatDay,weekStart} from '../../../app/operator/financials.js';
 
 const owner='adfe5868-3256-4fc4-80a3-27acb7c77404';
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -30,7 +30,7 @@ function base64(bytes){
   return btoa(parts.join(''));
 }
 function message(job,m){
-  const period=formatDay(m.weekStart)+' – '+formatDay(m.weekEnd);
+  const period=formatDay(m.weekStart)+' – '+formatDay(m.weekStart>='2026-12-14'?m.statementDate:m.weekEnd)+(m.weekStart>='2026-12-14'?' (Monday noon CT cutoff)':'');
   return {
     subject:'Narta Express | Weekly settlement draft | '+period,
     toRecipients:[{emailAddress:{address:job.email}}],
@@ -72,7 +72,7 @@ export async function handleWeeklyDelivery(req,deps){
     if(!raw?.eligible||raw.status!=='draft'||raw.operator_id!==v.operatorId||raw.week_start!==v.week||
       raw.source_hash!==v.sourceHash||raw.saved_hash!==v.sourceHash||raw.revision!==v.revision)return result('stale');
     m=freightWeek(raw);
-    const monday=currentWeek(deps.now?.()||new Date());
+    const monday=currentFreightWeek(deps.now?.()||new Date());
     if(m.blockers.length||m.netCents!==v.netCents||!m.lines.length||v.week>monday)return result('stale');
     const pdf=await buildDriverStatement(m,v.week===monday);
     const args={p_operator_id:v.operatorId,p_week:v.week,

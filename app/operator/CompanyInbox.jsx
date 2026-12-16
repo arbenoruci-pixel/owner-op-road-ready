@@ -288,6 +288,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
       {!overview&&<AttentionHistory control={controlState}/>}
     </section>;
   const invoices=today&&<CompanyInvoiceOverview today={today} data={data} query={query}
+    ownerScope={ownerId&&ownerId===viewerId&&!snapshot.error?ownerId:null}
     compact={overview} filter={invoiceFilter} onFilter={setInvoiceFilter}
     onOpen={(operatorId,loadId)=>open('billing:'+loadId,{operatorId,loadId,focus:'billing'})}
     onReview={(operatorId,loadId)=>open('billing:'+loadId,{operatorId,loadId,focus:'invoice'})}

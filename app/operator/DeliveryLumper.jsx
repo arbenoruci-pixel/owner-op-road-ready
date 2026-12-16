@@ -1,13 +1,17 @@
 'use client';
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useRef,useState,useSyncExternalStore} from 'react';
 import {deliveryLumperReady,readDeliveryLumpers,saveDeliveryLumper} from './deliveryLumper.js';
 import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore} from './pendingStopDocuments.js';
+import {workflowFor} from './operatorWorkflowDocuments.js';
+import {queueNoLumper,noLumperCommand,lumperConnectionLost} from './operatorNoLumper.js';
+import {readDeadline} from './operatorRead.js';
 import {preparePickupFiles} from './pickupBol.js';
 import {decimal} from './invoiceWizard.js';
 import {requestLumperRate,requestText,readLumperRate} from './lumperRate.js';
 import ui from './pickupWizard.module.css';
 import css from './invoiceWizard.module.css';
 
+const emptySnapshot=()=>null,noop=()=>()=>{};
 const empty=()=>({hasLumper:'',payer:'',amount:'',file:null});
 export function useDeliveryLumper(client,load,stop,done){
   const [form,setForm]=useState(empty),[saved,setSaved]=useState(null),[status,setStatus]=useState('loading');
@@ -15,6 +19,18 @@ export function useDeliveryLumper(client,load,stop,done){
   const savedRef=useRef(null),scopeRef=useRef(null),active=useRef(true),requestRef=useRef(null);
   const [requestStatus,setRequestStatus]=useState('pending'),[savingEarly,setSavingEarly]=useState(false);
   const earlyLock=useRef(false);
+  const queue=workflowFor(client);
+  useSyncExternalStore(queue?.subscribe||noop,queue?.snapshot||emptySnapshot,emptySnapshot);
+  const queued=noLumperCommand(queue,load,stop);
+  const held=queued&&['review','blocked'].includes(queued.state);
+  const localOnly=queued&&queued.state!=='confirmed';
+  const offline=status==='offline';
+  useEffect(()=>{
+    if(!offline)return;
+    const reconnect=()=>reload(n=>n+1);
+    window.addEventListener('online',reconnect);
+    return()=>window.removeEventListener('online',reconnect);
+  },[offline]);
   useEffect(()=>{
     active.current=true;let live=true;
     savedRef.current=null;scopeRef.current=null;requestRef.current=null;setRequestStatus('pending');setSaved(null);setStatus('loading');setProblem('');
@@ -25,7 +41,14 @@ export function useDeliveryLumper(client,load,stop,done){
       if(!live)return;
       scopeRef.current=scope;
       if(local&&['','yes','no'].includes(local.hasLumper))setForm(local);
-      const reports=await readDeliveryLumpers(client,load.id);
+      if(queue&&!done&&navigator.onLine===false){setStatus('offline');return;}
+      let reports;
+      try{reports=await readDeadline(readDeliveryLumpers(client,load.id));}
+      catch(e){
+        if(!live)return;
+        if(queue&&!done&&lumperConnectionLost(e)){setStatus('offline');return;}
+        throw e;
+      }
       if(!live)return;
       const report=reports.find(r=>r.stop_key===stop.key)||null;
       savedRef.current=report;setSaved(report);setStatus('ready');
@@ -41,7 +64,7 @@ export function useDeliveryLumper(client,load,stop,done){
       }
     })().catch(e=>{if(live){setStatus('error');setProblem(e.message||'Could not check lumper. Retry.');}});
     return ()=>{live=false;active.current=false;};
-  },[client,load.id,stop.key,retry]);
+  },[client,load.id,stop.key,stop.workflowRouteVersion,stop.workflowDriverVersion,retry]);
   function update(changes){
     setProblem('');
     setForm(previous=>({...previous,...changes}));
@@ -72,15 +95,32 @@ export function useDeliveryLumper(client,load,stop,done){
     return pending;
   }
   async function persist(){
+    const existing=noLumperCommand(queue,load,stop);
+    if(existing){
+      if(['blocked','review'].includes(existing.state))throw Error(existing.lastError||'Ask dispatch to verify the lumper answer.');
+      return existing.result||{payer:'none',pendingSync:true};
+    }
     if(savedRef.current){await sendRateRequest(savedRef.current);return savedRef.current;}
     if(done)return null; // Historical, already completed deliveries remain untouched.
-    if(status!=='ready'||!deliveryLumperReady(form)||preparing)throw Error('Complete the lumper question before finishing delivery.');
+    if((status!=='ready'&&!(offline&&form.payer==='none'))||!deliveryLumperReady(form)||preparing)throw Error('Complete the lumper question before finishing delivery.');
     if(scopeRef.current){
       await verifyDocumentQueueScope(client,scopeRef.current);
       // Save the complete recovery copy first; a failed network request is retryable.
       await stopDocumentStore.saveDraft(scopeRef.current,form);
     }
-    const report=await saveDeliveryLumper(client,load.id,stop.key,form);
+    const canQueue=queue&&scopeRef.current&&form.hasLumper==='no'&&form.payer==='none';
+    let report;
+    if(!canQueue||(!offline&&navigator.onLine!==false)){
+      try{report=await saveDeliveryLumper(client,load.id,stop.key,form);}
+      catch(e){if(!canQueue||!lumperConnectionLost(e))throw e;}
+    }
+    if(!report){
+      await verifyDocumentQueueScope(client,scopeRef.current);
+      await queueNoLumper(queue,load,stop,form);
+      // The durable command now owns this specific zero-cost answer.
+      await stopDocumentStore.removeDraft(scopeRef.current).catch(()=>{});
+      return {payer:'none',pendingSync:true};
+    }
     savedRef.current=report;
     if(active.current)setSaved(report);
     if(scopeRef.current)await stopDocumentStore.removeDraft(scopeRef.current).catch(()=>{});
@@ -93,8 +133,10 @@ export function useDeliveryLumper(client,load,stop,done){
     try{await persist();}catch(e){if(active.current)setProblem(e.message||'Could not save the receipt. Retry.');}
     finally{earlyLock.current=false;if(active.current)setSavingEarly(false);}
   }
-  return {form,saved,status,preparing:preparing||savingEarly,problem,done,ready:done||Boolean(saved)||(status==='ready'&&!preparing&&!savingEarly&&deliveryLumperReady(form)),saveEarly,
-    dirty:!saved&&!done&&Boolean(form.hasLumper),update,select,persist,requestStatus,retryRequest:()=>{requestRef.current=null;void sendRateRequest(savedRef.current);},retry:()=>reload(n=>n+1)};
+  const displayed=queued?.result||saved||(localOnly?{payer:'none',pendingSync:true}:null);
+  return {form,saved:displayed,status,preparing:preparing||savingEarly,problem,done,held,ready:!held&&(done||Boolean(displayed)||
+    ((status==='ready'||(offline&&form.payer==='none'))&&!preparing&&!savingEarly&&deliveryLumperReady(form))),saveEarly,
+    dirty:!displayed&&!done&&Boolean(form.hasLumper),update,select,persist,requestStatus,retryRequest:()=>{requestRef.current=null;void sendRateRequest(savedRef.current);},retry:()=>reload(n=>n+1)};
 }
 export default function DeliveryLumper({model,disabled=false}){
   const camera=useRef(null),picker=useRef(null);
@@ -105,15 +147,19 @@ export default function DeliveryLumper({model,disabled=false}){
     const url=URL.createObjectURL(form.file);setPreview(url);return ()=>URL.revokeObjectURL(url);
   },[form.file]);
   if(done&&!saved)return null;
+  if(model.held)return <small role="alert">Lumper answer needs review. Open Saved steps for details.</small>;
+  if(saved?.pendingSync)return <small role="status">No lumper · Saved on this phone · Waiting for sync</small>;
   if(saved)return <div className={ui.simpleStop}><strong>✓ Lumper · {saved.payer==='none'?'No lumper':saved.payer==='broker'?'Broker paid':'We paid'}</strong>
     {saved.payer!=='none'&&<small>${decimal(saved.amount_cents)} · Receipt saved for invoice</small>}
     {saved.payer==='carrier'&&<><small>{requestText[model.requestStatus]||'Revised rate request pending'}</small>
       {['pending','retry','unavailable','needs_contact'].includes(model.requestStatus)&&<button type="button" disabled={disabled} onClick={model.retryRequest}>Check / request revised RateCon</button>}</>}</div>;
-  const locked=disabled||preparing||status!=='ready';
+  const locked=disabled||preparing||!['ready','offline'].includes(status);
   const pick=e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';void select(file);};
   return <section className={css.wrap+' '+ui.stopLumper} aria-label="Delivery lumper">
     <h4>Any lumper fee?</h4>
     {status==='loading'&&<small role="status">Checking delivery report…</small>}
+    {status==='offline'&&<small role="status">Offline · No lumper can be saved on this phone. Reconnect to confirm paid receipts.
+      <button type="button" disabled={disabled} onClick={retry}>Check connection</button></small>}
     {status==='error'&&<button type="button" disabled={disabled} onClick={retry}>Retry checking lumper</button>}
     <div className={css.choices}>
       <button type="button" disabled={locked} aria-pressed={form.hasLumper==='no'} onClick={()=>update({hasLumper:'no',payer:'none',amount:'',file:null})}>No</button>
@@ -136,7 +182,7 @@ export default function DeliveryLumper({model,disabled=false}){
       {form.file&&<div className={css.receipt}><b>{form.file.name}</b>{preview&&<img src={preview} alt="Selected lumper receipt" style={{maxWidth:'100%',maxHeight:200,objectFit:'contain'}}/>}
         <button type="button" disabled={locked} onClick={()=>update({file:null})}>Remove receipt</button></div>}
       <small>{form.payer==='broker'?'Receipt for records only · No reimbursement.':form.payer==='carrier'?'The broker will receive the request with this receipt as soon as you save it. Finish also saves it automatically.':'Choose who paid and attach the receipt.'}</small>
-      {form.payer==='carrier'&&<button type="button" className={css.primary} disabled={locked||!deliveryLumperReady(form)} onClick={model.saveEarly}>Save receipt &amp; request revised RateCon</button>}
+      {form.payer==='carrier'&&<button type="button" className={css.primary} disabled={locked||status==='offline'||!deliveryLumperReady(form)} onClick={model.saveEarly}>Save receipt &amp; request revised RateCon</button>}
     </>}
     {problem&&<small role="alert" data-tone="amber">{problem}</small>}
     {!model.ready&&status==='ready'&&<small data-tone="amber">Complete this question before Finish.</small>}

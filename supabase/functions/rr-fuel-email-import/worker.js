@@ -182,7 +182,8 @@ async function processMessage(id, token, lease, call, deps) {
     const amount = (fields.amountCents / 100).toFixed(2);
     const title = ('Mudflap · Truck '+fields.truckNumber+' · '+fields.location+' · $'+amount).slice(0,160);
     const record = await call('rr_office_fuel_record', {p_lease_id:lease, p_receipt:{
-      reference:'mudflap:'+fields.transactionId.toLowerCase(),issuedOn:fields.purchaseDate,driver:fields.purchasedBy,truck:fields.truckNumber,
+      reference:'mudflap:'+fields.transactionId.toLowerCase(),issuedOn:fields.purchaseDate,
+      ...(fields.purchasedAt?{purchasedAt:fields.purchasedAt}:{}),driver:fields.purchasedBy,truck:fields.truckNumber,
       amountCents:fields.amountCents,gallons:fields.gallons,defGallons:fields.defGallons,products:fields.products,location:fields.location,paymentMethod:fields.paymentMethod,title,
       sourceRef:file.sourceRef,messageId:id,fileName:file.fileName,mime:file.mime,sha256,byteSize:file.bytes.length,data:base64(file.bytes),
     }});

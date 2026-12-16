@@ -3,6 +3,7 @@ import React,{useRef,useState} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
 import {usd} from './portalData.js';
 import {billingLabel,deliveryState,readBillingIds} from './companyBilling.js';
+import {reconciliationInfo,reconciliationLabel} from './invoiceReconciliation.js';
 import FirstLineDelivery from './FirstLineDelivery.jsx';
 import css from './companyBilling.module.css';
 
@@ -19,7 +20,7 @@ export default function CompanyBilling({load,billing,onSaved,invoiceFiled=false}
     return <p className={css.unavailable}>Billing status unavailable. Refresh to check again.</p>;
   }
   // A refreshed record invalidates any unfinished confirmation.
-  return <BillingCard key={[load.id,billing.revision,billing.status,billing.source,billing.can_edit,billing.firstlineDelivery,billing.canConfirmDelivery].join(':')}
+  return <BillingCard key={[load.id,billing.revision,billing.status,billing.source,billing.can_edit,billing.firstlineDelivery,billing.canConfirmDelivery,billing.reconciliation?.recognizedAt].join(':')}
     load={load} billing={billing} onSaved={onSaved} invoiceFiled={invoiceFiled}/>;
 }
 
@@ -30,6 +31,7 @@ function BillingCard({load,billing,onSaved,invoiceFiled}){
   const [invoice,setInvoice]=useState(()=>invoiceFormat.test(suggested)?suggested:'');
   const [mode,setMode]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState('');
   const editable=billing.can_edit===true;
+  const info=reconciliationInfo(billing);
   const delivery=deliveryState(billing);
   async function refreshDelivery(){
     const [fresh]=await readBillingIds(client,[load.id]);
@@ -71,10 +73,11 @@ function BillingCard({load,billing,onSaved,invoiceFiled}){
       <span className={css.badge} data-status={delivery||status} role="status">{invoiceFiled&&status==='none'?'Check submission':billingLabel(billing)||labels[status]}</span>
     </div>
     <div className={css.summary}>
-      <strong>{usd(billing.invoice_total_cents??load.gross_cents)}</strong>
+      <strong>{usd(info?.cents??billing.invoice_total_cents??load.gross_cents)}</strong>
       {number&&<span>#{number.replace(/^#/,'')}</span>}
       {date&&<span>{date}</span>}
     </div>
+    {info?.payment&&<small>{reconciliationLabel({...info,receipt:''})}</small>}
     {delivery&&!mode&&<FirstLineDelivery billing={billing} showTitle={false} onRefresh={refreshDelivery}/>}
     {invoiceFiled&&status==='none'&&!mode&&<small>Invoice PDF on file. Check Hotmail Sent Items before marking it invoiced.</small>}
     {error?<p role="alert">{error}</p>:!mode?<div className={css.actions}>

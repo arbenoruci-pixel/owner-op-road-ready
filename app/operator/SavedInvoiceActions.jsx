@@ -2,6 +2,7 @@
 
 import React,{useEffect,useRef,useState} from 'react';
 import {usd} from './portalData.js';
+import {reconciliationInfo} from './invoiceReconciliation.js';
 import {deliveryState} from './companyBilling.js';
 import {canEmailSavedInvoice,checkSavedInvoiceForEmail,createSavedInvoiceDraft,readSavedInvoice,savedInvoiceDraftReady,savedInvoiceOwner,savedInvoiceRecipient,canReviewSavedRate,readSavedRateRevision,checkSavedRateForEmail,readSavedInvoiceWithRate} from './savedInvoice.js';
 import {canShareInvoiceFiles,invoiceEmailCheckMs,invoiceEmailCheckValid,openInvoiceEmail} from './invoiceEmailHandoff.js';
@@ -22,7 +23,7 @@ const draftMessages={
 export default function SavedInvoiceActions(props){
   const {load,doc}=props,billing=props.billing||{};
   const key=JSON.stringify([load.id,doc.id,doc.sha256,billing.load_id,billing.revision,billing.status,billing.source,
-    billing.invoice_number,billing.invoice_total_cents,deliveryState(billing),billing.can_edit,billing.canConfirmDelivery,props.ratecon?.id,props.ratecon?.sha256]);
+    billing.invoice_number,billing.invoice_total_cents,deliveryState(billing),billing.reconciliation?.recognizedAt,billing.can_edit,billing.canConfirmDelivery,props.ratecon?.id,props.ratecon?.sha256]);
   return <SavedInvoicePanel key={key} {...props}/>;
 }
 
@@ -37,7 +38,10 @@ function SavedInvoicePanel({client,load,doc,billing,ratecon,onView,onRefresh,bus
   const lock=useRef(false),live=useRef(true),autoOpen=useRef(false),autoDraft=useRef(false),panel=useRef(null),draftGeneration=useRef(0);
   const rateRequired=canReviewSavedRate(load,billing,doc,ratecon);
   const updatedRate=rateRequired&&rateMeta?.corrected===true;
-  const canEmail=canEmailSavedInvoice(billing,load.id,owner===true)&&(!rateRequired||Boolean(rateMeta));
+  const [replyReviewed,setReplyReviewed]=useState(false);
+  const eligible=canEmailSavedInvoice(billing,load.id,owner===true)&&(!rateRequired||Boolean(rateMeta));
+  const checkReply=eligible&&reconciliationInfo(billing)?.receipt==='recognized'&&!replyReviewed;
+  const canEmail=eligible&&!checkReply;
   const ready=Boolean(file)&&(!updatedRate||Boolean(rateFile))&&check==='ready'&&invoiceEmailCheckValid(until);
   const shareable=canShareInvoiceFiles(updatedRate?[file,rateFile]:[file]);
   const verifyAccess=()=>rateRequired?checkSavedRateForEmail(client,load,doc,billing,ratecon,rateMeta):
@@ -221,13 +225,18 @@ function SavedInvoicePanel({client,load,doc,billing,ratecon,onView,onRefresh,bus
       <button type="button" disabled={disabled} onClick={onView}>{single?'View existing invoice':'View '+doc.file_name}</button>
       <button type="button" disabled={disabled} onClick={()=>prepare('download')}>{working==='download'?'Preparing PDF…':'Download invoice PDF'}</button>
     </div>
+    {checkReply&&<div className={css.actions}>
+      <small>FirstLine reply found. Check the original before attempting another copy.</small>
+      <a href="https://outlook.live.com/mail/0/inbox" target="_blank" rel="noopener noreferrer">Verify in Outlook</a>
+      <button type="button" disabled={disabled} onClick={()=>{autoDraft.current=true;setReplyReviewed(true);}}>I checked the reply · show options</button>
+    </div>}
     {canEmail&&<div className={css.actions}>
       {!(open&&domainPath)&&<button className={css.primary} type="button" disabled={disabled} aria-expanded={open} onClick={()=>prepare('email')}>
         {working==='email'?'Checking saved PDF…':recorded?'Resend invoice':'Email invoice'}
       </button>}
       {outlook&&!reopened&&!domainAttempt&&domain.state!=='sending'&&domain.state!=='review'&&<button type="button" disabled={disabled} onClick={notReceived}>{working==='status'?'Updating…':'Not received'}</button>}
     </div>}
-    {statusLabel&&<strong className={css.draftState} data-ready={draftReady?'true':undefined} role="status">{statusLabel}</strong>}
+    {statusLabel&&!checkReply&&delivery!=='received'&&<strong className={css.draftState} data-ready={draftReady?'true':undefined} role="status">{statusLabel}</strong>}
     {accessError&&<><p role="alert">{accessError}</p><div className={css.actions}><button type="button" onClick={()=>retryAccess(n=>n+1)}>Check resend access</button></div></>}
     {open&&canEmail&&<div className={css.savedEmail} ref={panel}>
       <strong>{number} · {usd(billing.invoice_total_cents??load.gross_cents)}</strong>

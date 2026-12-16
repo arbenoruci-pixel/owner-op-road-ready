@@ -1,6 +1,6 @@
 import {nartaSender,submitNartaMail,nartaEnvelope} from './domain-mail.js';
 import {validateThread} from './broker-thread.js';
-import {senderMatches} from './broker-identity.js';
+import {senderMatches,subjectMatches} from './broker-identity.js';
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const docRequest=/^(?:please (?:send|share|provide|forward|resend)(?: us)?|(?:can|could|would) you (?:please )?(?:send|share|provide|forward|resend)(?: us)?|we (?:still )?need) (?:the |a |your )?(?:signed |clean |delivery |pickup )?(POD|BOL|proof of delivery|bill of lading)(?: (?:here|again|please))?[.!?]?$/i;
 // A classification alone never authorizes email. Accept only an explicit
@@ -33,18 +33,27 @@ const ct=t=>new Date(t).toLocaleString('en-US',{timeZone:'America/Chicago'})+' C
 export async function followupMail(job,requestSender){
  if(!uuid.test(job?.id||'')||job.status!=='claimed'||!['pod','bol'].includes(job.kind)||!/^[a-z0-9][a-z0-9._/-]{1,59}$/i.test(job.loadNumber)||!Number.isFinite(Date.parse(job.originalAt))||job.route?.mode!=='thread')throw Error('unverified_context');
  const thread=validateThread(job.route.thread);
+ if(!thread.conversationId||!subjectMatches(thread.subject,job.loadNumber)||
+    !senderMatches(thread.sender,job.recipient)||!(Date.parse(job.originalAt)<Date.parse(job.requestedAt)))throw Error('unverified_thread');
  if(!senderMatches(requestSender,job.recipient)||![job.recipient,...thread.to,...thread.cc].includes(requestSender)||
     ![...thread.to,...thread.cc].every(a=>senderMatches(a,job.recipient)))throw Error('unverified_team');
  if(!Array.isArray(job.files)||job.files.length<1||job.files.length>12)throw Error('document_unavailable');
  const attachments=[];let total=0;const ids=new Set();
  for(const f of job.files){
-   if(!uuid.test(f?.id||'')||ids.has(f.id)||f.mime!=='application/pdf'||!Number.isSafeInteger(f.size)||f.size<1||typeof f.bytes!=='string'||f.bytes.length!==4*Math.ceil(f.size/3)||!f.bytes.startsWith('JVBERi0')||!/^[0-9a-f]{64}$/.test(f.sha256||''))throw Error('document_unavailable');
+   if(!uuid.test(f?.id||'')||ids.has(f.id)||!Number.isSafeInteger(f.size)||f.size<1||typeof f.bytes!=='string'||f.bytes.length!==4*Math.ceil(f.size/3)||!/^[0-9a-f]{64}$/.test(f.sha256||''))throw Error('document_unavailable');
    const raw=atob(f.bytes);total+=raw.length;
-   if(raw.length!==f.size||total>5000000||!raw.trimEnd().endsWith('%%EOF')||btoa(raw)!==f.bytes)throw Error('document_unavailable');
+   const pdf=f.mime==='application/pdf'&&raw.startsWith('%PDF-')&&raw.trimEnd().endsWith('%%EOF');
+   const image=job.kind==='bol'&&(
+     (f.mime==='image/jpeg'&&raw.startsWith('\xff\xd8\xff')&&raw.endsWith('\xff\xd9'))||
+     (f.mime==='image/png'&&raw.startsWith('\x89PNG\r\n\x1a\n')&&raw.endsWith('IEND\xaeB\x60\x82')));
+   if((!pdf&&!image)||raw.length!==f.size||total>5000000||btoa(raw)!==f.bytes)throw Error('document_unavailable');
    const bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));
    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
    if(hash!==f.sha256)throw Error('document_changed');
-   ids.add(f.id);attachments.push({name:f.name,contentType:f.mime,contentBytes:f.bytes});
+   ids.add(f.id);
+   const ext=pdf?'pdf':f.mime==='image/jpeg'?'jpg':'png';
+   const safeName=job.kind.toUpperCase()+'-'+job.loadNumber.replace(/[^a-z0-9_-]/ig,'_')+'-'+String(attachments.length+1).padStart(2,'0')+'.'+ext;
+   attachments.push({name:safeName,contentType:f.mime,contentBytes:f.bytes});
  }
  const name=job.kind.toUpperCase();
  const proof='Our records show the original '+name+' email was submitted on '+ct(job.originalAt)+' to '+job.recipient+'.';
@@ -52,29 +61,47 @@ export async function followupMail(job,requestSender){
  internetMessageHeaders:[{name:job.kind==='pod'?'X-RoadReady-Delivery-Review-Reference':'X-RoadReady-BOL-Reference',value:job.id}]}};
  nartaEnvelope(msg);return msg;
 }
-export async function dispatchDocumentFollowup({call,lease,item,body,request,send=submitNartaMail,resolveSender=nartaSender}){
+export async function dispatchDocumentFollowup({call,lease,item,body,request,verify,send=submitNartaMail,resolveSender=nartaSender}){
  const kind=requestedDocument(body,item.sender);
  if(!kind)return;
  const job=await call('rr_broker_document_followup_claim',{p_lease:lease,p_load_id:item.loadId,p_message_id:item.messageId,p_kind:kind});
- if(!job)return;
- const finish=(status,providerId,reason)=>call('rr_broker_document_followup_finish',{p_lease:lease,p_id:job.id,p_status:status,p_provider_id:providerId,p_reason:reason});
- if(job.status==='claimed'){
+ if(!job||!uuid.test(job.id||'')||job.kind!==kind||job.loadNumber!==item.loadNumber)return;
+ async function finish(status,providerId,reason){
+   try{return await call('rr_broker_document_followup_finish',{p_lease:lease,p_id:job.id,p_status:status,p_provider_id:providerId,p_reason:reason})===true;}
+   catch{return false;}
+ }
+ let state=job.status,reason=job.reason;
+ if(state==='claimed'){
    let mail,sender;
-   try{mail=await followupMail(job,item.sender);sender=await resolveSender(call);}
-   catch{await finish('held',null,'document_or_sender_unverified');job.status='held';}
-   if(mail&&sender&&job.status==='claimed'){
-     try{
-       const result=await send(mail,sender,request,'rr-document-followup-'+job.id);
-       if(result?.status===202&&uuid.test(result.providerMessageId||'')){await finish('accepted',result.providerMessageId,null);return;}
-       await finish('unknown',null,'submission_uncertain');
-     }catch{await finish('unknown',null,'submission_uncertain');}
-     job.status='unknown';
+   try{
+     reason='document_or_sender_unverified';
+     mail=await followupMail(job,item.sender);
+     sender=await resolveSender(call);
+     if(!sender)throw Error('sender_unverified');
+     reason='mailbox_or_prior_send_review';
+     if(typeof verify!=='function'||await verify(item,job)!==true)throw Error('review_needed');
+   }catch{
+     state=await finish('held',null,reason)?'held':'unknown';
+   }
+   if(state==='claimed'){
+     // A failed receipt write is uncertain, never permission to submit twice.
+     let result;
+     try{result=await send(mail,sender,request,'rr-document-followup-'+job.id);}catch{}
+     if(result?.status===202&&uuid.test(result.providerMessageId||'')){
+       if(await finish('accepted',result.providerMessageId,null))return;
+       reason='receipt_not_recorded';
+     }else reason='submission_uncertain';
+     await finish('unknown',null,reason);
+     state='unknown';
    }
  }
- // Internal-only exception. No attachment and no new external recipients.
- if(['held','unknown'].includes(job.status)&&uuid.test(job.id||'')&&/^[a-z0-9][a-z0-9._/-]{1,59}$/i.test(job.loadNumber||'')){
+ if(state==='held'&&reason==='already_attempted')return;
+ if(['held','unknown'].includes(state)&&/^[a-z0-9][a-z0-9._/-]{1,59}$/i.test(job.loadNumber||'')){
+   const action=state==='unknown'?'Submission could not be confirmed. Check the sender receipt before replying. Do not resend automatically.':
+     reason==='mailbox_or_prior_send_review'?'Check Outlook for an existing reply and verify the request before sending.':
+     'Automatic follow-up was held. Verify the broker team, saved document and original send before replying.';
    try{await send({message:{subject:'RoadReady | Document follow-up review | Load '+job.loadNumber,
-     body:{contentType:'Text',content:'A broker requested the '+kind.toUpperCase()+' for load '+job.loadNumber+'. Automatic follow-up was held or its submission could not be confirmed. Open the broker email and verify the saved document and original send before replying. Reference: '+job.id},
-     toRecipients:[addr('nartaexpress@hotmail.com')]}},await resolveSender(call),request,'rr-followup-office-'+job.id);}catch{}
+     body:{contentType:'Text',content:'A broker requested the '+kind.toUpperCase()+' for load '+job.loadNumber+'. '+action+' Reference: '+job.id},
+     toRecipients:[addr('nartaexpress@hotmail.com')]}},await resolveSender(call),request,'rr-followup-office-'+job.id);}catch{/* The office tracker keeps held and uncertain attempts visible. */}
  }
 }

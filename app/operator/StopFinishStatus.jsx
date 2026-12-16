@@ -37,7 +37,7 @@ export default function StopFinishStatus({finish,refresh,disabled,label}) {
     <div><span aria-hidden="true">{issue?'!':'↻'}</span>
       <strong>{issue?label+' needs attention':'Finish saved · Sync pending'}</strong>
     </div>
-    <small>{issue?issue.reason:label+' is saved on this phone. Sync resumes automatically when connected.'}</small>
+    <small>{issue?issue.reason:label+' is saved on this phone. Keep MyLoad open with a connection until sync finishes.'}</small>
     <small>{issue?issue.next:'No need to tap Finish again.'}</small>
     <button type="button" className={ui.secondary} disabled={disabled||checking} onClick={check}>
       {checking?'Checking…':'Check status'}

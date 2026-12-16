@@ -1,6 +1,14 @@
 import {chicagoDay,moveDay,weekStart as monday} from './financials.js';
 import {databaseCents} from '../../lib/rr-lease/intake-contract.js';
 
+// Freight only. Calendar accounting, historical weeks, and Relay retain their rules.
+export function currentFreightWeek(now=new Date()){
+  const day=chicagoDay(now),week=monday(day);
+  if(day<'2026-12-21'||day!==week)return week;
+  const hour=Number(new Intl.DateTimeFormat('en-US',{timeZone:'America/Chicago',hour:'2-digit',hourCycle:'h23'}).format(now));
+  return hour<12?moveDay(week,-7):week;
+}
+
 const earnings=new Set(['FREIGHT','FSC','DETENTION','LAYOVER','TONU']);
 const charges=new Set(['FUEL','INSURANCE','ELD','OTHER','ADVANCE']);
 const extras=new Set(['eld','other','advance','credit','drug_test']);
@@ -59,12 +67,16 @@ export function freightWeek(raw,edits={}){
   for(const r of sources('receipts')){
     if(r.is_current===false)continue;
     if(!validDay(r.issued_on)){blocks.add('Check the date on each fuel receipt.');continue;}
+    if(Object.hasOwn(r,'cutoff_week')&&(r.cutoff_week!==weekStart||r.issued_on<weekStart||r.issued_on>statementDate)){
+      blocks.add('Verify the Monday charge time for '+(r.title||r.issued_on)+' in fuel review. Book it once to the correct week after checking the payer.');
+      continue;
+    }
     // A documented one-week carry keeps the actual purchase date on all statements.
     if(r.deferred_to!=null){
       if(r.deferred_to!==weekStart||monday(r.issued_on)!==moveDay(weekStart,-7)){
         blocks.add('Check the authorized week for this fuel receipt.');continue;
       }
-    }else if(!thisWeek(r.issued_on))continue;
+    }else if(!thisWeek(r.issued_on)&&r.cutoff_week!==weekStart)continue;
     if(!r.id||!r.is_ready){blocks.add('Review the incomplete fuel receipt.');continue;}
     if(receipts.has(r.id)||r.sha256&&seenFiles.has(r.sha256)){blocks.add('Check duplicate fuel receipts.');continue;}
     receipts.set(r.id,r);
@@ -108,7 +120,11 @@ export function freightWeek(raw,edits={}){
     if(!validDay(date)||l.delivery_date&&l.delivery_date!==date){
       blocks.add('Check the delivery date for '+title+'.');continue;
     }
-    if(!thisWeek(date))continue;
+    if(Object.hasOwn(l,'cutoff_week')&&(l.cutoff_week!==weekStart||date<weekStart||date>statementDate)){
+      blocks.add('Check the signed POD for '+title+' and confirm the actual Monday unload time in Chicago.');
+      continue;
+    }
+    if(!thisWeek(date)&&l.cutoff_week!==weekStart)continue;
     if(l.date_source==='pod'&&(!l.pod_complete||!['invoiced','paid'].includes(l.billing_status))){
       blocks.add('Verify the final POD date for '+title+'.');continue;
     }
@@ -179,7 +195,7 @@ export function freightWeek(raw,edits={}){
     if(type==='FUEL'||(type==='CREDIT'||type==='REVERSAL')&&(receipt||e.ref.startsWith('mudflap:'))){
       const refund=e.effect>0;
       const carried=receipt?.deferred_to===weekStart;
-      if((!thisWeek(day)&&!carried)||receipt&&receipt.issued_on!==day){
+      if((!thisWeek(day)&&!carried&&receipt?.cutoff_week!==weekStart)||receipt&&receipt.issued_on!==day){
         blocks.add('Check the purchase week of each fuel receipt.');continue;
       }
       if(!refund){

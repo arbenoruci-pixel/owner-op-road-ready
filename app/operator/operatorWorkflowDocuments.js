@@ -1,3 +1,4 @@
+import {replayNoLumper} from './operatorNoLumper.js';
 import {getOperatorWorkflowQueue} from './operatorWorkflowQueue.js';
 import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocumentLocallyReady} from './pendingStopDocuments.js';
 import {sha256} from './driverRecordUpload.js';
@@ -56,6 +57,27 @@ export function mergeStopDocuments(previous=[],incoming=[]) {
   return [...values.values()].filter(document=>document.localId || !aliases.has(document.id));
 }
 
+// A stop refresh replaces server membership. The only additional eligible
+// originals are unsynced phone files. A rejection wins under either alias.
+export function activeDeliveryFiles(pods,documents){
+  const allowed=new Set(),removed=new Set();
+  for(const pod of pods||[]){
+    const ids=[pod.id,pod.serverId].filter(Boolean);
+    const out=pod.rejected||pod.original!==true||pod.is_current===false?removed:allowed;
+    for(const id of ids)out.add(id);
+  }
+  for(const doc of documents){
+    if(doc.rejected||doc.is_current===false||doc.operator_visible===false||doc.is_ready===false)
+      for(const id of [doc.id,doc.serverId].filter(Boolean))removed.add(id);
+  }
+  // The latest server mapping replaces an earlier pending copy with the
+  // same logical ID, even if the mapped original is now rejected.
+  const latest=new Map(documents.map(doc=>[doc.id,doc]));
+  return [...latest.values()].filter(doc=>!removed.has(doc.id)&&!removed.has(doc.serverId)&&
+    (allowed.has(doc.id)||allowed.has(doc.serverId)||
+     (!doc.serverId&&(doc.pendingSync||doc.localOnly))));
+}
+
 export async function queueStopDocument(client,scope,input) {
   const queue=workflowFor(client);
   if(!queue)throw Error('Reopen the load before saving this document.');
@@ -104,11 +126,13 @@ export async function projectOperatorWorkflowDocuments(client,loadId,route) {
     const byServer=new Map(sources.filter(doc=>doc.serverId).map(doc=>[doc.serverId,doc]));
     const byLocal=new Map(sources.map(doc=>[doc.id,doc]));
     const preserved=existing.filter(item=>!byServer.has(item.id)&&!byLocal.has(item.id));
-    const projected=sources.map(document=>{
+    const projected=sources.flatMap(document=>{
       const acknowledged=existing.find(item=>item.id===document.serverId||item.id===document.id);
+      // Do not restore an acknowledged POD removed from the server route.
+      if(purpose==='delivery'&&document.serverId&&!acknowledged)return [];
       const operation=docOperation(queue,document.workflowRequestId);
       return {...acknowledged,id:document.id,name:document.file_name,file_name:document.file_name,
-        original:true,rejected:acknowledged?.rejected===true,
+        original:acknowledged?.original!==false,rejected:acknowledged?.rejected===true,
         attachedAt:acknowledged?.attachedAt||operation?.occurredAt,
         localOnly:document.localOnly,pendingSync:document.pendingSync,
         localDocument:document,...(document.serverId&&{serverId:document.serverId})};
@@ -221,7 +245,31 @@ function confirmedDocument(queue,operation,reference) {
   return {...reference,...document,...(classification?.result||{})};
 }
 
+// A persisted packet is immutable. Recheck the entire set together before
+// replay so a stale first or last page cannot cause a partial submission.
+export async function verifyDeliveryOriginals(client,loadId,stopKey,files,context){
+  await requireCurrent(context);
+  const {data:route,error}=await client.rpc('rr_lease_driver_route',{p_load_id:loadId});
+  if(error)throw Object.assign(Error('Could not verify the delivery originals.'),{code:error.code,status:error.status});
+  const stops=Array.isArray(route)?route.filter(stop=>stop.kind==='delivery'&&stop.key===stopKey):[];
+  const hold=()=>reviewError('The saved POD selection changed. Review the current originals with dispatch.');
+  if(stops.length!==1||!files.length||new Set(files.map(f=>f.id)).size!==files.length)throw hold();
+  const pods=stops[0].pods||[];
+  if(files.some(file=>!pods.some(p=>p.id===file.id&&p.original===true&&p.rejected===false)))throw hold();
+  await requireCurrent(context);
+  const {data:docs,error:failure}=await client.from('rr_lease_documents')
+    .select('id,load_id,kind,is_ready,is_current,operator_visible,sha256')
+    .eq('load_id',loadId).eq('kind','pod').eq('is_ready',true).eq('is_current',true)
+    .eq('operator_visible',true).in('id',files.map(f=>f.id));
+  if(failure)throw Object.assign(Error('Could not verify the current PODs.'),{code:failure.code,status:failure.status});
+  if(!Array.isArray(docs)||docs.length!==files.length||files.some(file=>!docs.some(d=>d.id===file.id&&
+    d.load_id===loadId&&d.kind==='pod'&&d.is_ready===true&&d.is_current===true&&d.operator_visible===true&&
+    (!file.sha256||file.sha256===d.sha256))))throw hold();
+  await requireCurrent(context);
+}
+
 export function installOperatorDocumentExecutors(queue,{client,requestApi}) {
+  const unregisterLumper=queue.register('lumper_none',replayNoLumper);
   const unregisterDocument=queue.register('document',async(operation,context)=>{
     const {scope,id,mode,category}=operation.payload;
     if(scope.loadId!==operation.loadId||scope.stopKey!==operation.stopKey)throw reviewError('The saved document scope changed.');
@@ -295,6 +343,7 @@ export function installOperatorDocumentExecutors(queue,{client,requestApi}) {
       return {...receipt,documentIds:logicalIds,serverDocumentIds:serverIds};
     }
     if(body.purpose!=='delivery')throw reviewError('Unknown saved email purpose.');
+    await verifyDeliveryOriginals(client,operation.loadId,operation.stopKey,files,context);
     const receipt=await submitDeliveryPacket(files,(group,statusOnly)=>reviewMailRequest({client:sendingClient,loadId:operation.loadId,
       stop:body.stop,recipient:body.recipient,files:group.map(file=>({id:file.id,stopKey:operation.stopKey})),statusOnly}),undefined,body.mailPacketVersion===2?2:1);
     if(receipt.status!=='accepted') {
@@ -303,5 +352,5 @@ export function installOperatorDocumentExecutors(queue,{client,requestApi}) {
     }
     return {...receipt,recipient:body.recipient,documentIds:logicalIds,serverDocumentIds:serverIds};
   });
-  return ()=>{unregisterDocument?.();unregisterSend?.();};
+  return ()=>{unregisterDocument?.();unregisterSend?.();unregisterLumper?.();};
 }

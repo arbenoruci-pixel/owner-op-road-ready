@@ -12,7 +12,7 @@ import {buildPickupScanParts, preparePickupFiles} from './pickupBol.js';
 import {rememberReceiptPhotos,rememberReceiptPhotoSource} from './maintenanceReceiptPhotos.js';
 import {prepareReviewedPod, uploadReviewedPod} from './podUpload.js';
 import {stopDocumentStore} from './pendingStopDocuments.js';
-import {readScannerCaptureMode,rememberScannerCaptureMode,restoredScannerDraft,scannerPageWarnings} from './scannerReview.js';
+import {podImportBatch,readScannerCaptureMode,rememberScannerCaptureMode,restoredScannerDraft,scannerPageWarnings} from './scannerReview.js';
 import {scannerLaunchVisible} from './scannerLaunchVisibility.js';
 import css from './podScanner.module.css';
 
@@ -73,6 +73,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   const draftClosing = useRef(false), draftSequence = useRef(0);
   const bol = purpose === 'bol';
   const continuous = bol && continuousBol;
+  const continuousPod = purpose === 'pod' && continuousBol && recoverable;
   const pageLimit = receipt || bol ? MAX_PHOTO_PAGES : MAX_POD_PHOTO_PAGES;
   const selectionLimits = receipt ? undefined : {maxPages: pageLimit, maxBytes: MAX_POD_SOURCE_BYTES};
   const documentLabel = receipt ? 'receipt' : bol ? 'BOL' : 'POD';
@@ -248,8 +249,13 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
 
   async function addPhotos(files, source, capture = null, cameraScene = null, base = pages) {
     if (!files.length || working.current) return false;
-    const importing = continuous && source === 'photo-intake' && !replacing;
-    const batch = importing ? files.slice(0, pageLimit - base.length) : files;
+    const importing = (continuous || continuousPod) && source === 'photo-intake' && !replacing;
+    const batch = importing ? (continuousPod ? podImportBatch(files,base,pageLimit,MAX_POD_SOURCE_BYTES)
+      : files.slice(0, pageLimit - base.length)) : files;
+    if (importing && !batch.length && base.length) {
+      setWaiting(files);setFailedIndex(null);setView('pages');setError('');
+      return true;
+    }
     let index = 0;
     // Keep the shutter confirmation visible until the new page is ready to review.
     const guidedShot = source === 'camera' && capture?.method === 'live-page-frame';
@@ -408,7 +414,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
               uploadBatch.current.parts[0].id=nextId;await persistDraft();
             }};
           }
-          return bol ? onUpload(file,continueScanning,options) : recoverable ? onUpload(file,false,options) : onUpload(file);
+          return bol ? onUpload(file,continueScanning,options) : recoverable ? onUpload(file,continuousPod && continueScanning,options) : onUpload(file);
         },
         );
         if (recoverable) {acknowledgedUpload.current=true;setServerAcked(true);}
@@ -424,7 +430,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
         return;
       }
       // Free the last batch only after every page has been acknowledged.
-      if (saved && bol && continueScanning && mounted.current) {
+      if (saved && (bol || continuousPod) && continueScanning && mounted.current) {
         acknowledgedUpload.current=false;setServerAcked(false);
         reviewedPdf.current = null;
         lastCameraScene.current = null;
@@ -485,7 +491,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
           <summary>More</summary>
           <div className={css.menuItems} onClick={() => { if (pageOptions.current) pageOptions.current.open = false; }}>
             <button type="button" disabled={Boolean(busy)} onClick={() => setView('zoom')}>Zoom page</button>
-            <button type="button" disabled={Boolean(busy)} onClick={() => openCamera(true)}>Retake</button>
+            <button type="button" disabled={Boolean(busy) || hasWaiting} onClick={() => openCamera(true)}>Retake</button>
             {canAdd && <button type="button" disabled={Boolean(busy)} onClick={() => { setReplaceIndex(null); photos.current.click(); }}>Add photos</button>}
             {pages.length > 1 && <>
               <button type="button" disabled={Boolean(busy) || selected === 0} onClick={() => moveSelected(-1)}>Move earlier</button>
@@ -530,7 +536,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
             {recoverable && <div className={css.pageTools}>
               <strong>{pages.length} {pages.length===1?'page':'pages'}</strong>
               <button type="button" disabled={Boolean(busy)} onClick={()=>setView('contact')}>Review all</button>
-              <button type="button" disabled={Boolean(busy)} onClick={()=>openCamera(true)}>Retake page {selected+1}</button>
+              <button type="button" disabled={Boolean(busy) || hasWaiting} onClick={()=>openCamera(true)}>Retake page {selected+1}</button>
             </div>}
             <button type="button" className={css.paper} disabled={Boolean(busy)} onClick={() => setView('zoom')} aria-label="Enlarge selected page">
               <PagePhoto file={current.preview} alt={'Scanned ' + documentLabel + ' page ' + (selected + 1)}/>
@@ -573,14 +579,14 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
             <button type="button" className={css.primary} onClick={()=>addPhotos(waiting, 'photo-intake')}>Retry import</button>
           </footer>
         </>}
-        {!failedPhoto && hasWaiting && !busy && <p className={css.note}>{waiting.length} more {waiting.length===1?'page':'pages'} waiting for review.</p>}
+        {!failedPhoto && hasWaiting && !busy && <p className={css.note}>{waiting.length} more {waiting.length===1?'page':'pages'} waiting for review.{continuousPod?' Save this PDF to review the next one.':''}</p>}
         {review && !failedPhoto && !hasWaiting && !receipt && brokerRecipient &&
           <p className={css.note} style={{overflowWrap:'anywhere'}}>Email {documentLabel} to <strong>{brokerRecipient}</strong></p>}
         {review && !failedPhoto && <footer className={css.footer}>
           <button type="button" disabled={Boolean(busy)} onClick={adjust}><ScanIcon name="frame"/>Adjust edges</button>
           {canAdd && <button type="button" className={recoverable?undefined:css.primary} disabled={Boolean(busy)} onClick={() => openCamera()}><ScanIcon name="camera"/>Add more</button>}
           {hasWaiting && <button type="button" className={css.primary} disabled={Boolean(busy)} onClick={()=>upload(true)}>Save &amp; review next</button>}
-          {bol && !canAdd && !hasWaiting && <button type="button" disabled={Boolean(busy)} onClick={() => upload(true)}>Save &amp; scan more</button>}
+          {(bol || continuousPod) && !canAdd && !hasWaiting && <button type="button" disabled={Boolean(busy)} onClick={() => upload(true)}>Save &amp; scan more</button>}
           {!hasWaiting && <button type="button" disabled={Boolean(busy)} className={recoverable || !canAdd || brokerRecipient ? css.primary : undefined} onClick={() => upload()}>{receipt ? (uploading ? 'Preparing…' : 'Use receipt') : brokerRecipient ? (uploading ? 'Uploading…' : 'Upload & email broker') : bol ? (uploading ? 'Saving…' : 'Save BOL') : (uploading ? 'Uploading…' : 'Upload POD')}</button>}
         </footer>}
       </>}

@@ -3,6 +3,7 @@
 import React,{useRef,useState} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
 import {billingLabel,deliveryState} from './companyBilling.js';
+import {reconciliationInfo} from './invoiceReconciliation.js';
 import css from './firstLineDelivery.module.css';
 
 export const deliveryTone=state=>state==='received'?'green':state==='failed'?'red':'amber';
@@ -50,6 +51,7 @@ function DeliveryEvidence({billing,onRefresh}){
 }
 
 export default function FirstLineDelivery({billing,state=deliveryState(billing),onRefresh,showTitle=true,resendOptions=false}){
+  const info=reconciliationInfo(billing);
   const title=state==='review'?'Check Outlook submission':state==='sending'?'Invoice submission in progress':
     state==='invoiced'?'Invoice on file':['pending','failed','received'].includes(state)?
       billingLabel({status:'invoiced',firstlineDelivery:state}):'Could not verify prior submissions';
@@ -57,7 +59,13 @@ export default function FirstLineDelivery({billing,state=deliveryState(billing),
     ['pending','failed'].includes(billing.firstlineDelivery);
   return <div className={css.delivery} data-delivery={state}>
     {showTitle&&<strong data-tone={deliveryTone(state)}>{title}</strong>}
-    {state==='received'?<span>FirstLine confirmed receipt. Payment is tracked separately.</span>:<>
+    {state==='received'?<>
+      <span>FirstLine confirmed receipt. Payment is tracked separately.</span>
+      {info&&<small>{info.receipt==='linked'?'Authenticated reply linked to the original submission.':'Receipt already recorded. No repeat submission needed.'}</small>}
+    </>:info?.receipt==='recognized'?<>
+      <span>Reply found on {new Date(info.recognizedAt).toLocaleString('en-US',{timeZone:'America/Chicago'})} CT. Review the original submission before another copy.</span>
+      <a href={mailbox} target="_blank" rel="noopener noreferrer">Verify in Outlook</a>
+    </>:<>
       {state==='failed'?<>
         <span>Invoice email failed. {resendOptions?'Review the resend options for this saved invoice.':'Open the existing invoice to review resend options.'} Keep the existing invoice number and amount.</span>
         <span>Check for a later FirstLine receipt before sending another copy.</span>

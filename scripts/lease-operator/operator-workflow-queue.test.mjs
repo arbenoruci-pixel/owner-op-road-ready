@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {createOperatorWorkflowQueue,overlayOperatorWorkflowRoute,bindOperatorWorkflowQueue,getOperatorWorkflowQueue,unbindOperatorWorkflowQueue} from '../../app/operator/operatorWorkflowQueue.js';
 import {createOperatorWorkflowStore,workflowJson} from '../../app/operator/operatorWorkflowStore.js';
+import {driverLoadProgress} from '../../app/operator/driverLoadProgress.js';
+import {stepAlerts} from '../../app/operator/operatorWorkflowIssues.js';
+import {noLumperCommand,queueNoLumper,replayNoLumper,lumperConnectionLost} from '../../app/operator/operatorNoLumper.js';
 import {queueStopMail} from '../../app/operator/operatorWorkflowDocuments.js';
 import {stopDocumentStore} from '../../app/operator/pendingStopDocuments.js';
 import {finishHold,pendingStopFinish} from '../../app/operator/stopFinish.js';
@@ -438,4 +441,99 @@ test('dismiss and restore change only a held reminder, persist on reopen, and ne
   assert.equal(await reopened.dismissAlert(held.requestId),false);
   assert.equal(store.rows.get(held.requestId).alertDismissed,false);
   assert.equal(await reopened.restoreAlert(blocked.requestId),false);
+});
+
+test('Finish without dependencies stays active through a phone restart or a held receipt',async t=>{
+  const {queue,state}=fixture(t);
+  const stop={key:'delivery',kind:'delivery',pods:[{id:'pod'}]};
+  const receipt=await queue.record('load-a',stop.key,'complete',{basis:stop});
+  const [command]=queue.entries();
+  assert.deepEqual(command.dependencies,[]);
+  assert.equal(receipt.doneAt,undefined);
+  assert.equal(receipt.finishPending,true);
+  const legacy={...receipt,doneAt:command.occurredAt,terminalProgress:{completedAt:command.occurredAt}};
+  for(const status of ['pending','sending','review','blocked']){
+    const [current]=overlayOperatorWorkflowRoute([legacy],[{...command,state:status}],'load-a');
+    assert.equal(current.doneAt,undefined);
+    assert.equal(current.terminalProgress.completedAt,undefined);
+    assert.equal(current.finishPending,true);
+    assert.equal(driverLoadProgress({load_type:'FREIGHT',status:'picked_up'},[current]).finished,false);
+  }
+  const serverTime='2026-12-11T18:04:12.100Z';
+  assert.equal(queue.overlayRoute('load-a',[{...legacy,doneAt:serverTime}])[0].doneAt,serverTime);
+  state.online=true;await replay(queue);
+  const [confirmed]=queue.overlayRoute('load-a',[legacy]);
+  assert.equal(confirmed.doneAt,command.occurredAt);
+  assert.ok(!confirmed.finishPending);
+});
+
+const delivery={key:'delivery',kind:'delivery',workflowRouteVersion:'route-a',workflowDriverVersion:'driver-a'};
+const none={hasLumper:'no',payer:'none',amount:'',file:null};
+test('offline No lumper saves once, survives restart and replays before mail and Finish',async t=>{
+  const {queue,scope,state,client,create,store}=fixture(t);
+  const load={id:'load-a',operator_id:scope.operatorId};
+  for(const answer of [{...none,hasLumper:'yes'},{...none,payer:'carrier'},{...none,amount:'30'},{...none,file:{size:1}}]){
+    await assert.rejects(queueNoLumper(queue,load,delivery,answer),/Confirm/);
+  }
+  await assert.rejects(queueNoLumper(queue,{...load,operator_id:'other'},delivery,none),/Confirm/);
+  store.failAppend=true;
+  await assert.rejects(queueNoLumper(queue,load,delivery,none),/Storage full/);
+  assert.equal(noLumperCommand(queue,load,delivery),null);
+  store.failAppend=false;
+  const saved=await queueNoLumper(queue,load,delivery,none);
+  assert.equal((await queueNoLumper(queue,load,delivery,none)).requestId,saved.requestId);
+  const mail=await queue.enqueue({kind:'send',loadId:load.id,stopKey:delivery.key});
+  const finish=await queue.record(load.id,delivery.key,'complete',{basis:delivery});
+  assert.deepEqual(mail.dependencies,[saved.requestId]);
+  assert.equal(finish.doneAt,undefined);
+  const events=[],original=client.rpc;
+  client.rpc=async(name,args)=>{
+    if(name==='rr_lease_driver_route')return {data:[delivery]};
+    if(name==='rr_driver_delivery_lumper_save'){
+      events.push('none');
+      assert.equal(args.p_amount_cents,0);assert.equal(args.p_payer,'none');assert.equal(args.p_base64,null);
+      return {data:{load_id:load.id,stop_key:delivery.key,payer:'none',amount_cents:0,document_id:null}};
+    }
+    if(name==='rr_driver_workflow_apply')events.push(args.p_action);
+    return original(name,args);
+  };
+  const reopened=create();t.after(()=>reopened.stop());
+  reopened.register('lumper_none',replayNoLumper);
+  reopened.register('send',async()=>{events.push('mail');return {status:'accepted'};});
+  state.online=true;await replay(reopened);
+  assert.deepEqual(events,['none','mail','complete']);
+  assert.equal(noLumperCommand(reopened,load,delivery).state,'confirmed');
+  assert.equal(noLumperCommand(reopened,load,{...delivery,workflowDriverVersion:'replacement'}),null);
+  assert.ok(reopened.overlayRoute(load.id,[delivery])[0].doneAt);
+});
+
+for(const conflict of ['paid report','driver reassignment']){
+  test('a dismissed '+conflict+' conflict remains visible and blocks Finish',async t=>{
+    const {queue,scope,state,client}=fixture(t),load={id:'load-a',operator_id:scope.operatorId};
+    const saved=await queueNoLumper(queue,load,delivery,none);
+    await queue.record(load.id,delivery.key,'complete',{basis:delivery});
+    const original=client.rpc;let writes=0;
+    client.rpc=async(name,args)=>{
+      if(name==='rr_lease_driver_route')return {data:[conflict==='paid report'?delivery:{...delivery,workflowDriverVersion:'other'}]};
+      if(name==='rr_driver_delivery_lumper_save'){writes++;return {error:{code:'23505',message:'Existing receipt'}};}
+      return original(name,args);
+    };
+    queue.register('lumper_none',replayNoLumper);
+    state.online=true;await replay(queue);
+    assert.equal(writes,conflict==='paid report'?1:0);
+    assert.equal(noLumperCommand(queue,load,delivery).state,'review');
+    assert.equal(await queue.dismissAlert(saved.requestId),true);
+    const {blocking,issues}=stepAlerts(queue.entries(),scope,[load]);
+    assert.equal(issues.length,0);
+    assert.deepEqual(blocking.map(row=>row.requestId),[saved.requestId]);
+    assert.equal(state.calls.length,0);
+    assert.equal(queue.overlayRoute(load.id,[delivery])[0].doneAt,undefined);
+  });
+}
+
+test('only transport failures enable offline lumper fallback',()=>{
+  assert.equal(lumperConnectionLost({code:'42501',status:403}),false);
+  assert.equal(lumperConnectionLost({code:'23505',status:409}),false);
+  assert.equal(lumperConnectionLost({status:0}),true);
+  assert.equal(lumperConnectionLost({code:'OPERATOR_REQUEST_UNCONFIRMED'}),true);
 });

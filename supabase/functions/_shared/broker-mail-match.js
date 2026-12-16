@@ -74,12 +74,69 @@ export function createBrokerMailbox({token,request}){
     if(!matched||(!matched.senderMatched&&sender!=='noreply@truckertools.com'))throw Error('operational_identity');
     return m.uniqueBody.content;
   }
+  // Header-only, bounded search. A full initial page is not proof that a
+  // later tracking notification is the only conversation for this load.
+  async function subjectHeaders(loadNumber,select,includeRoute){
+    const limit=includeRoute?100:40,seen=new Set(),ids=new Set(),value=[];
+    let next=base+'?'+new URLSearchParams({'$search':'"subject:'+loadNumber+'"','$select':select,'$top':String(limit)});
+    for(let i=0;i<(includeRoute?3:1);i++){
+      if(seen.has(next))break;
+      seen.add(next);
+      let page;
+      try{
+        if(validUrl(next).pathname!=='/v1.0/me/messages')break;
+        page=await get(next);
+        if(!Array.isArray(page.value)||page.value.length>limit)throw Error('graph_response');
+      }catch(e){if(!i)throw e;break;}
+      for(const row of page.value){
+        if(!row?.id||ids.has(row.id))return {value,incomplete:true};
+        ids.add(row.id);value.push(row);
+      }
+      next=page['@odata.nextLink'];
+      if(!next)return {value,incomplete:page.value.length===limit};
+    }
+    return {value,incomplete:true};
+  }
+  // Use mailbox metadata, including our Sent Items and the domain sender's
+  // CC copy. Hold if another attachment went out for this load after the ask.
+  async function verifyFollowup(item,job){
+    const start=Date.parse(job.requestedAt);
+    if(!Number.isFinite(start)||item.loadNumber!==job.loadNumber||
+       String(item.brokerEmail||'').toLowerCase()!==job.recipient)return false;
+    const args=new URLSearchParams({'$filter':'receivedDateTime ge '+new Date(start-2000).toISOString(),
+      '$select':fields+',toRecipients,ccRecipients,replyTo,sentDateTime,conversationId','$top':'100'});
+    const team=new Set([job.recipient,...job.route.thread.to,...job.route.thread.cc]);
+    const own=new Set([officeMailbox,'docs@nartaexpress.com']);
+    const addr=x=>String(x?.emailAddress?.address||'').toLowerCase();
+    let verified=false,next=base+'?'+args;
+    const seen=new Set();
+    for(let i=0;next&&i<4;i++){
+      if(seen.has(next)||validUrl(next).pathname!=='/v1.0/me/messages')return false;
+      seen.add(next);
+      const page=await get(next);
+      if(!Array.isArray(page.value))return false;
+      for(const row of page.value){
+        const sender=addr(row.from);
+        const addressed=[...(row.toRecipients||[]),...(row.ccRecipients||[])].map(addr);
+        if(row.id===item.messageId){
+          if(row.isDraft||sender!==item.sender||!team.has(sender)||!subjectMatches(row.subject,item.loadNumber)||
+             !addressed.some(x=>own.has(x))||(row.replyTo||[]).some(x=>!team.has(addr(x)))||
+             Math.abs(Date.parse(row.receivedDateTime)-start)>1000||!Number.isFinite(Date.parse(row.receivedDateTime)))return false;
+          verified=true;
+        }
+        if(!row.isDraft&&own.has(sender)&&row.hasAttachments!==false&&
+           (!row.sentDateTime||Date.parse(row.sentDateTime)>=start-1000)&&
+           (subjectMatches(row.subject,item.loadNumber)||row.conversationId===job.route.thread.conversationId)&&
+           addressed.some(x=>team.has(x)||senderMatches(x,job.recipient)))return false;
+      }
+      next=page['@odata.nextLink'];
+    }
+    return !next&&verified;
+  }
   async function requirements(loadNumber,brokerEmail,{includeRoute=false}={}){
     if(!validLoadNumber(loadNumber)||!brokerScope(brokerEmail))throw Error('load_identity');
-    const q=new URLSearchParams({'$search':'"subject:'+loadNumber+'"','$select':includeRoute?threadFields:fields+',webLink','$top':'40'});
-    const page=await get(base+'?'+q);
-    if(!Array.isArray(page.value))throw Error('graph_response');
-    let incomplete=Boolean(page['@odata.nextLink'])||page.value.length>=40;
+    const page=await subjectHeaders(loadNumber,includeRoute?threadFields:fields+',webLink',includeRoute);
+    let incomplete=page.incomplete;
     const routeCandidate=includeRoute?chooseAutomaticThread({incomplete,candidates:page.value
       .filter(message=>Date.parse(message.receivedDateTime)>=Date.now()-7*86400000)
       .map(message=>threadFromMessage(message,loadNumber,brokerEmail)).filter(Boolean)}):undefined;
@@ -108,16 +165,14 @@ export function createBrokerMailbox({token,request}){
   const threadFields=fields+',internetMessageId,conversationId,replyTo,toRecipients,ccRecipients,webLink';
   async function threadOptions(loadNumber,brokerEmail,notBefore){
     if(!validLoadNumber(loadNumber)||!brokerScope(brokerEmail))throw Error('load_identity');
-    const q=new URLSearchParams({'$search':'"subject:'+loadNumber+'"','$select':threadFields,'$top':'40'});
-    const page=await get(base+'?'+q);
-    if(!Array.isArray(page.value))throw Error('graph_response');
+    const page=await subjectHeaders(loadNumber,threadFields,true);
     const candidates=[];
     for(const message of page.value){
       if(notBefore&&(!Number.isFinite(Date.parse(notBefore))||Date.parse(message.receivedDateTime)<Date.parse(notBefore)))continue;
       const thread=threadFromMessage(message,loadNumber,brokerEmail);
       if(thread)candidates.push({...thread,key:await threadKey(thread),receivedAt:message.receivedDateTime||'',webLink:safeOutlookLink(message.webLink)});
     }
-    return {candidates,incomplete:Boolean(page['@odata.nextLink'])||page.value.length>=40};
+    return {candidates,incomplete:page.incomplete};
   }
   async function thread(messageId,loadNumber,brokerEmail,expectedKey){
     if(typeof messageId!=='string'||!messageId||messageId.length>2048||!/^[a-f0-9]{64}$/.test(expectedKey||''))throw Error('invalid_thread');
@@ -154,5 +209,5 @@ export function createBrokerMailbox({token,request}){
     const submission=await firstlineSubmission(evidence,m.toRecipients[0],{token,request}).catch(()=>null);
     return {...evidence,submission};
   }
-  return {recent,recentScan,operationalSource,requirements,threadOptions,thread,firstlineWindow,firstlineSource};
+  return {recent,recentScan,operationalSource,verifyFollowup,requirements,threadOptions,thread,firstlineWindow,firstlineSource};
 }

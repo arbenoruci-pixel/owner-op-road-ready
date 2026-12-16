@@ -25,10 +25,6 @@ function projectedStop(stop,command){
     progress.manuallySentAt=progress.manuallySentAt||stamp;
     progress.manuallySentDocumentId=progress.manuallySentDocumentId||command.action.slice(5);
   }
-  if(command.action==='complete'){
-    result.doneAt=result.doneAt||stamp;
-    progress.completedAt=progress.completedAt||stamp;
-  }
   if(command.action==='pickup_close')result.pickupReopened=false;
   if(Object.keys(progress).length)result.terminalProgress=progress;
   return result;
@@ -45,6 +41,18 @@ export function overlayOperatorWorkflowRoute(route,entries,loadId){
     if(!own.length)return stop;
     let next=stop;
     const pending=[];
+    // Old app builds persisted an optimistic tap time in the read snapshot.
+    // Remove only that projection. Retain independent server times.
+    if(stop.pendingSync&&own.some(command=>command.action==='complete'&&
+        stop.localRequestIds?.includes(command.requestId)&&stop.doneAt===command.occurredAt)){
+      const {doneAt,...rest}=stop;
+      next=rest;
+      if(rest.terminalProgress?.completedAt===doneAt){
+        const {completedAt,...progress}=rest.terminalProgress;
+        next.terminalProgress=progress;
+      }
+    }
+    let finishPending=false;
     for(const command of own){
       const changedRoute=stop.workflowRouteVersion&&command.payload?.routeVersion&&stop.workflowRouteVersion!==command.payload.routeVersion;
       const changedDriver=stop.workflowDriverVersion&&command.payload?.driverVersion&&stop.workflowDriverVersion!==command.payload.driverVersion;
@@ -62,16 +70,16 @@ export function overlayOperatorWorkflowRoute(route,entries,loadId){
           ...(acknowledged.brokerArrivalNotice?{brokerArrivalNotice:acknowledged.brokerArrivalNotice}:{}),
           ...(acknowledged.facilityArrivalNotice?{facilityArrivalNotice:acknowledged.facilityArrivalNotice}:{})};
       }else if(pendingStates.has(command.state)){
-        // A Finish command gated by the saved POD email stays pending until
-        // the server actually acknowledges the stop. Preserve the offline
-        // projection for ordinary arrival/loading and legacy ungated steps.
-        if(command.action!=='complete'||!command.dependencies?.length)next=projectedStop(next,command);
+        // Finish requires a server receipt, including when mail was already sent.
+        if(command.action==='complete')finishPending=true;
+        else next=projectedStop(next,command);
         pending.push(command.requestId);
       }
     }
-    if(pending.length)return {...next,localOnly:true,pendingSync:true,localRequestIds:pending};
+    if(pending.length)return {...next,localOnly:true,pendingSync:true,localRequestIds:pending,
+      finishPending:finishPending&&!next.doneAt};
     // The base route may itself contain an older local projection.
-    const {localOnly:_,pendingSync:__,localRequestIds:___,...clean}=next;
+    const {localOnly:_,pendingSync:__,localRequestIds:___,finishPending:____,...clean}=next;
     return clean;
   });
 }
@@ -311,7 +319,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
       // membership persistence, hashing, or a restored queue to finish.
       const capturedAt=input?.occurredAt||new Date(now()).toISOString();
       const operation=async()=>{
-        if(!safeId(input?.loadId)||!safeId(input?.stopKey)||!['workflow','document','send'].includes(input?.kind))throw Error('Open the assigned load and stop before saving this step.');
+        if(!safeId(input?.loadId)||!safeId(input?.stopKey)||!['workflow','document','send','lumper_none'].includes(input?.kind))throw Error('Open the assigned load and stop before saving this step.');
         if(input.userId&&input.userId!==scope.userId||input.operatorId&&input.operatorId!==scope.operatorId)throw Error('This step belongs to a different workspace.');
         if(!await restore()||!await valid())throw Error('Open your signed-in workspace before saving this step.');
         const requestId=input.requestId||makeRequestId();

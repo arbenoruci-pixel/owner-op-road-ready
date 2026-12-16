@@ -46,7 +46,7 @@ export function WorkflowSaveStatus({queue,driver,onOpenLoad,showDismissed}){
   const checkLock=useRef(false);
   const detailsId=React.useId();
   const source=lookup?.loadIds===loadIds?lookup:null;
-  const {pending,held,issues,dismissed}=stepAlerts(entries,queue.scope,source?.loads||[]);
+  const {pending,held,issues,dismissed,blocking}=stepAlerts(entries,queue.scope,source?.loads||[]);
 
   useEffect(()=>{
     if(loadIds==='[]')return;
@@ -103,7 +103,8 @@ export function WorkflowSaveStatus({queue,driver,onOpenLoad,showDismissed}){
     checkLock.current=true;setChecking(true);setChecked('');
     try{
       const next=await queue.checkUpdates({verifyOnly:true});
-      const count=stepAlerts(next.entries,queue.scope,source?.loads||[]).issues.length;
+      const alerts=stepAlerts(next.entries,queue.scope,source?.loads||[]);
+      const count=alerts.issues.length+alerts.blocking.length;
       setChecked(next.error||(navigator.onLine===false?'Reconnect to check for updates.':
         count===1?'One saved step still needs attention.':count?count+' saved steps still need attention.':'No open alerts.'));
       setRevision(value=>value+1);
@@ -127,12 +128,14 @@ export function WorkflowSaveStatus({queue,driver,onOpenLoad,showDismissed}){
   if(loadIds!=='[]'&&!source&&!status.error)return null;
   const describe=row=>savedStepIssue(row,queue.scope,entries,source?.loads||[],source?.cachedRoutes);
   const first=issues.length?describe(issues[0]):null;
+  const blocker=blocking.length?describe(blocking[0]):null;
   return <>
     {error&&<p role="alert">{error}</p>}
-    {first||status.error?<aside aria-label="Saved steps" className={styles.panel} data-workflow-pending={pending.length||undefined}>
+    {first||blocker||status.error?<aside aria-label="Saved steps" className={styles.panel} data-workflow-pending={pending.length||undefined}>
       <button type="button" className={styles.summary} aria-expanded={expanded} aria-controls={detailsId}
         onClick={()=>{setChecked('');setExpanded(!expanded);}}>
         <span><strong>Saved steps need attention{issues.length?' · '+issues.length:''}</strong>
+          {!expanded&&blocker&&<span role="alert">{blocker.label} · Sync blocked by a dismissed step</span>}
           {!expanded&&first&&<span>{first.label} · {first.task}</span>}
           <span>{driver||'Your driver account'} · This phone</span></span>
         <span>{expanded?'Hide':'Details'} <span aria-hidden="true">{expanded?'⌃':'⌄'}</span></span>
@@ -140,6 +143,11 @@ export function WorkflowSaveStatus({queue,driver,onOpenLoad,showDismissed}){
       <div id={detailsId} hidden={!expanded}>
         {status.error&&<p role="alert">{status.error} Reconnect and check updates from this account.</p>}
         {source?.state==='offline'&&<p role="status">Offline · Showing information saved on this phone.</p>}
+        {expanded&&blocking.map(row=><section key={row.requestId} className={styles.step}>
+          <strong>{describe(row).label} · {describe(row).task}</strong>
+          <p role="alert">Later steps are still waiting. Restore the reminder to review this hold with dispatch.</p>
+          <button type="button" disabled={changing||checking} onClick={()=>change(row)}>Restore reminder</button>
+        </section>)}
         {expanded&&issues.map(row=><StepAlert key={row.requestId} row={row} info={describe(row)} driver={driver}
           disabled={changing||checking} change={()=>change(row)}
           open={onOpenLoad&&(()=>{setExpanded(false);onOpenLoad(row);})}/>)}
@@ -150,7 +158,7 @@ export function WorkflowSaveStatus({queue,driver,onOpenLoad,showDismissed}){
         </div>
       </div>
     </aside>:!held.length&&<div role="status" aria-label="Saved steps" data-workflow-pending={pending.length} className={styles.sync}>
-      {status.busy?'Saved · updating…':'Saved on this phone · updates send automatically'}
+      {status.busy?'Saved · updating…':'Saved on this phone · Keep MyLoad open until sync finishes'}
     </div>}
     {showDismissed&&dismissed.length>0&&<details className={styles.dismissed}>
       <summary>Dismissed alerts · {dismissed.length}</summary>

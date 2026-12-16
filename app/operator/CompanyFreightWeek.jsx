@@ -1,9 +1,9 @@
 'use client';
 import React,{useEffect,useRef,useState} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
-import {chicagoDay,currentWeek,formatDay,moveDay,weekStart} from './financials.js';
+import {chicagoDay,formatDay,moveDay,weekStart} from './financials.js';
 import {usd} from './portalData.js';
-import {freightWeek} from './freightWeek.js';
+import {freightWeek,currentFreightWeek} from './freightWeek.js';
 import {settlementOverview} from './settlementOverview.js';
 import CompanyFreightDocuments from './CompanyFreightDocuments.jsx';
 import CompanyFreightPayment,{readFreightPayment,RecordedFreightWeek} from './CompanyFreightPayment.jsx';
@@ -58,16 +58,16 @@ export default function CompanyFreightWeek({operator,viewerId,initialWeek,starti
 
 function Weekly({operator,initialWeek,startingWeek,children}){
   const client=usePortalClient(),id=operator.id;
-  const [now,tick]=useState(()=>new Date()),thisWeek=currentWeek(now),lastWeek=moveDay(thisWeek,-7);
-  // Default to the current open Monday–Sunday Chicago week on every day,
+  const [now,tick]=useState(()=>new Date()),thisWeek=currentFreightWeek(now),lastWeek=moveDay(thisWeek,-7);
+  // Default to the current open Chicago freight period on every day,
   // including Saturday. The previous week remains accessible explicitly.
   // A dashboard shortcut chooses a week without pinning the ledger to a draft.
-  const [week,setWeek]=useState(()=>initialWeek||startingWeek||thisWeek);
+  const [week,setWeek]=useState(()=>initialWeek||(startingWeek&&startingWeek<=thisWeek?startingWeek:thisWeek));
   const [pending,setPending]=useState(true),[error,setError]=useState(''),[raw,setRaw]=useState(null);
   const [retry,reload]=useState(0),[changed,change]=useState(false),[busy,setBusy]=useState(false);
   const [receipt,setReceipt]=useState(null),[historyVersion,refreshHistory]=useState(0);
   useEffect(()=>{
-    // Align the display with the next minute, including Monday midnight CT.
+    // Align the display with the next minute, including Monday noon CT.
     let timer;
     const update=()=>{
       clearTimeout(timer);
@@ -105,10 +105,10 @@ function Weekly({operator,initialWeek,startingWeek,children}){
       </header>
       <div className={s.nav}>
         <button type="button" disabled={busy||pending} onClick={()=>pick(moveDay(week,-7))} aria-label="Previous week">‹</button>
-        <label><strong>{date(week)} – {date(moveDay(week,6))}, {moveDay(week,6).slice(0,4)}</strong>
-          <span>Mon – Sun · Chicago time</span>
+        <label><strong>{date(week)} – {date(moveDay(week,week>='2026-12-14'?7:6))}, {moveDay(week,week>='2026-12-14'?7:6).slice(0,4)}</strong>
+          <span>{week>='2026-12-14'?'Monday cutoff · Noon Chicago':'Mon – Sun · Chicago time'}</span>
           <input aria-label="Choose a day in the settlement week" value={week} type="date" min="2000-01-03" max={chicagoDay(now)}
-            disabled={busy||pending} onChange={e=>{if(e.target.value)pick(weekStart(e.target.value));}}/>
+            disabled={busy||pending} onChange={e=>{if(e.target.value)pick(e.target.value===chicagoDay(now)?thisWeek:weekStart(e.target.value));}}/>
         </label>
         <button type="button" disabled={busy||pending||week>=thisWeek} onClick={()=>pick(moveDay(week,7))} aria-label="Next week">›</button>
       </div>
@@ -118,7 +118,7 @@ function Weekly({operator,initialWeek,startingWeek,children}){
       {pending?<p role="status">Matching deliveries and receipts…</p>:
         mismatch?<p role="alert">Payment recorded. Tap Refresh to verify the updated statement before continuing.</p>:
         error?<p role="alert">{error}</p>:
-        draft?<Review key={week+':'+retry} client={client} raw={raw} active={week===thisWeek} change={change} busy={busy} setBusy={setBusy}
+        draft?<Review key={week+':'+retry} client={client} raw={raw} active={week>=thisWeek} change={change} busy={busy} setBusy={setBusy}
             onRefresh={onRefresh} onSave={fresh=>{change(false);setRaw(fresh);}}/>:
         raw?.recorded?<><RecordedFreightWeek raw={raw} client={client} busy={busy} setBusy={setBusy} onRefresh={onRefresh}/>
           <WeekDocuments raw={raw}/></>:
@@ -208,7 +208,7 @@ function Review({client,raw,active,change,setBusy,busy,onSave,onRefresh}){
       }
       const {buildWeeklyStatement,buildDriverStatement}=await import('./weeklyStatementPreview.js');
       let fresh=await checkedWeek(raw);
-      const open=fresh.week_start>=currentWeek();
+      const open=fresh.week_start>=currentFreightWeek();
       // A tap labelled as an open-week preview must never save, even at rollover.
       if(generate&&active!==open)throw Error('The week rolled over. Refresh to review the cutoff.');
       if(generate&&!open&&(!fresh.revision||fresh.saved_hash!==fresh.source_hash)){
@@ -232,7 +232,7 @@ function Review({client,raw,active,change,setBusy,busy,onSave,onRefresh}){
         <small>{dirty?'Unsaved':stale?'Changed':active?'Week open':raw.revision?'Draft saved':'Draft'}</small></div>
       <strong>{usd(m.netCents)}</strong>
       <p>{m.payee} · {date(m.statementDate)}</p>
-      <p>{active?'Accounting closes':'Accounting closed'} Monday at 12:00 AM CT · Statement prepared by noon CT{m.netCents<=0?' · No check due':''}</p>
+      <p>{active?'Accounting closes':'Accounting closed'} Monday at {raw.week_start>='2026-12-14'?'noon CT':'midnight CT'}{m.netCents<=0?' · No check due':''}</p>
     </div>
     {!active&&!dirty&&!modal&&!blocked&&m.loadCount>0&&m.netCents>0&&
       <CompanyFreightPayment client={client} raw={raw} netCents={m.netCents}
@@ -247,7 +247,7 @@ function Review({client,raw,active,change,setBusy,busy,onSave,onRefresh}){
       <button type="button" className={s.primary} disabled={busy||dirty||blocked||!activity} onClick={()=>act('generate')}>
         Generate settlement</button>
       {activity&&!blocked&&<p className={s.caption}>{dirty?'Save or discard edits before generating.':
-        active?'Preview only until Monday at 12:00 AM Chicago time.':'Opens the draft PDF. Changes are saved without sending or paying.'}</p>}
+        active?'Preview only until Monday at noon Chicago time.':'Opens the draft PDF. Changes are saved without sending or paying.'}</p>}
       {error&&<p role="alert">{error}</p>}
     </>}
     <details className={s.fullDetails} aria-label="Load and fuel details">

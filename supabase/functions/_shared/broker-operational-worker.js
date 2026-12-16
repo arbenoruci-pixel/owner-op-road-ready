@@ -2,7 +2,7 @@ import {prepareOperationalRows,applyApprovedPatterns,template,digestPayload,vali
 import {dispatchDocumentFollowup} from './broker-document-followup.js';
 import {brokerScope} from './broker-identity.js';
 
-// Background job: bounded, fail-safe, no sending and no driver/load mutations.
+// Background job: bounded, fail-safe, save evidence before guarded follow-up.
 // Save original evidence; model results can only assign approved enum categories.
 export async function analyzeBrokerWatch({call,lease,matches,adapter,request,portal}){
   const pending=await call('rr_broker_operational_queue',{p_lease:lease,p_matches:matches});
@@ -27,7 +27,7 @@ export async function analyzeBrokerWatch({call,lease,matches,adapter,request,por
   for(const b of batch){
     const saved=await call('rr_broker_operational_record',{p_lease:lease,p_load_id:b.item.loadId,p_message_id:b.item.messageId,p_items:b.rows,p_error:null,p_body:b.body});
     if(saved!==true)throw Error('operational_record');
-    try{await dispatchDocumentFollowup({call,lease,item:b.item,body:b.body,request});}catch{/* Keep evidence; an uncertain send is never retried automatically. */}
+    try{await dispatchDocumentFollowup({call,lease,item:b.item,body:b.body,request,verify:adapter.verifyFollowup});}catch{/* Keep evidence; an uncertain send is never retried automatically. */}
   }
 }
 

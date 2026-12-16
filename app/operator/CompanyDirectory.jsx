@@ -16,6 +16,7 @@ import CompanyTripProgress,{InvoiceButtonLabel} from './CompanyTripProgress.jsx'
 import CompanyBilling from './CompanyBilling.jsx';
 import BrokerRequirementsReview from './BrokerRequirementsReview.jsx';
 import BrokerMailRouting from './BrokerMailRouting.jsx';
+import DocumentStatus from './DocumentStatus.jsx';
 import {mergeRequirementSteps} from '../../lib/broker-requirements/core.js';
 import {brokerEmail} from './stopGuide.js';
 import PickupBol from './PickupBol.jsx';
@@ -253,6 +254,8 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
         <details className={css.card}><summary>Email routing · Broker only / Reply All</summary>
           <BrokerMailRouting key={load.id+':'+load.updated_at} client={c} loadId={load.id}/>
         </details>}
+      {viewerId&&viewerId===operator.carrier_user_id&&load.load_type==='FREIGHT'&&!load.cancelled_at&&['assigned','picked_up','delivered','closed'].includes(load.status)&&
+        <DocumentStatus key={load.id} client={c} loadId={load.id} revision={refresh+':'+version+':'+load.updated_at}/>}
       {target?<><h4 {...(focus==='documents'?anchor:{})}>Load documents</h4>
         {focus==='documents'&&!version&&<CompanyIssueHelp item={target?.attention}/>}
         {docs.length?<div className={jump.attachments}>{docs.map(d=><DocumentButton key={d.id} doc={d} tile/>)}</div>:<p>No documents filed.</p>}</>:

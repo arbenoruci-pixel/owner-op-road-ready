@@ -30,8 +30,11 @@ export function ratePdfEntries(attachments,mode){
       !safeId(a.id)||seen.has(a.id)||!name||/[\/\\]/.test(name)||!/\.pdf$/i.test(name)||
       !['application/pdf','application/octet-stream'].includes(String(a.contentType).toLowerCase())||
       !Number.isSafeInteger(a.size)||a.size<1||a.size>RATE_PDF_LIMIT)continue;
-    if(other.test(name)&&!strong.test(name))continue;
-    if(mode==='filename'&&!strong.test(name)&&!/\b(?:rc|rate)[\s_#-]*[a-z0-9]*\d/i.test(name))continue;
+    // An underscore is a word character in JS. Treat it like a space for
+    // classification only, keeping the original name for attachment checks.
+    const label=name.replace(/_+/g,' ');
+    if(other.test(label)&&!strong.test(label))continue;
+    if(mode==='filename'&&!strong.test(label)&&!/\b(?:rc|rate)[\s#-]*[a-z0-9]*\d/i.test(label))continue;
     seen.add(a.id);result.push({attachmentId:a.id,name,size:a.size});
   }
   return result;

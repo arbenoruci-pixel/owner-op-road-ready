@@ -38,7 +38,19 @@ test('offline POD survives restarts and lost upload and mail receipts without du
       online=false;
       throw Error('Provider accepted, then the connection dropped');
     }},
+    from(name){
+      assert.equal(name,'rr_lease_documents');
+      return {select(){return this;},eq(){return this;},in(field,requested){
+        assert.equal(field,'id');
+        return {data:queue.entries().filter(op=>op.kind==='document'&&requested.includes(op.result?.id))
+          .map(op=>({...op.result,is_current:true}))};
+      }};
+    },
     rpc:async(name,args)=>{
+      if(name==='rr_lease_driver_route'){
+        assert.equal(args.p_load_id,load.id);
+        return {data:[{...stop,pods:[...server.values()].map(id=>({id,original:true,rejected:false}))}]};
+      }
       finishes.push([name,args.p_load_id,args.p_stop_key,args.p_action]);
       return {data:{requestId:args.p_request_id,stop:{key:stop.key,doneAt:args.p_occurred_at}}};
     },

@@ -156,7 +156,7 @@ export function deliveryFileStatus(doc,accepted,manuallySent){
  * through the existing exact-document status check and idempotent queue. */
 export function oneTapDeliverySelection(documents=[],excluded=new Set(),accepted=new Set(),manuallySent=null){
   const skipped=new Set(excluded||[]),sent=new Set(accepted||[]);
-  const chosen=documents.filter(doc=>presentId(doc?.id) && !skipped.has(doc.id) &&
+  const chosen=documents.filter(doc=>presentId(doc?.id) && !doc.rejected && doc.is_current!==false && !skipped.has(doc.id) &&
     !(presentId(doc.serverId) && skipped.has(doc.serverId)) &&
     (doc.kind==='pod'||doc.attachment_kind==='pod') && doc.is_ready===true && doc.operator_visible!==false);
   const pending=chosen.filter(doc=>deliveryFileStatus(doc,sent,manuallySent)==='ready');

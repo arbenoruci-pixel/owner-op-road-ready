@@ -20,6 +20,19 @@ export function scannerPageWarnings(page = {}) {
   return [...new Set(messages)];
 }
 
+// Keep the next review within PDF and source-byte limits. Never skip an
+// oversized first original. Let validation show the exact photo to retry.
+export function podImportBatch(files,pages,maxPages,maxBytes) {
+  let bytes=pages.reduce((total,page)=>total+page.original.size,0);
+  let count=0;
+  for(const file of files){
+    if(pages.length+count>=maxPages||bytes+file.size>maxBytes)break;
+    bytes+=file.size;
+    count++;
+  }
+  return files.slice(0,count||(!pages.length?1:0));
+}
+
 export function restoredScannerDraft(value) {
   const validFile = file => typeof Blob !== 'undefined' && file instanceof Blob && file.size > 0;
   if (value == null) return null;
@@ -38,6 +51,6 @@ export function restoredScannerDraft(value) {
     waiting: value.waiting,
     selected: Math.max(0, Math.min(Number(value.selected) || 0, value.pages.length - 1)),
     replaceIndex: Number.isInteger(value.replaceIndex) && value.replaceIndex>=0 && value.replaceIndex<value.pages.length ? value.replaceIndex : null,
-    failedIndex: value.waiting.length ? Math.max(0, Math.min(Number(value.failedIndex) || 0, value.waiting.length - 1)) : null,
+    failedIndex: value.waiting.length && !(value.pages.length && value.failedIndex===null) ? Math.max(0, Math.min(Number(value.failedIndex) || 0, value.waiting.length - 1)) : null,
   };
 }
