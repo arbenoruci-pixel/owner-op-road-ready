@@ -255,7 +255,8 @@ function OfficeTools({operators,ownerId,viewerId=ownerId,refresh,done,podLoadId,
    </OfficeGroup>
    <OfficeGroup title="Documents & dispatch"
      description={queueSummary([inbox,work],()=>intake.length+' in intake · '+rates.length+' rates · '+attachments.length+' attachments')}>
-    <CompanyRateImport key={ownerId} client={c} operators={operators} ownerId={ownerId} done={done}/>
+     <CompanyRateImport key={ownerId} client={c} operators={operators} ownerId={ownerId} done={done}
+       rateMailEnabled={Boolean(ownerId&&viewerId===ownerId)}/>
      <ReadState state={inbox}>{()=><>
        <h3>Intake ({intake.length})</h3>
        {intake.length>0&&<ReadState state={history}>{()=>intake.map(i=>

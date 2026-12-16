@@ -306,9 +306,11 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
       </button>)}
     </nav>
     <div className={control.actions}>
-      <CompanyRateImport key={ownerId} compact client={client} operators={operators} ownerId={ownerId} done={done}/>
-      {viewerId===ownerId&&<button type="button" aria-label="Emails · Sent & Replies" className={control.mail}
-        onClick={()=>{setEmailsOpen(true);window.scrollTo(0,0);}}><Icon name="mail" size={17}/>Emails</button>}
+      <CompanyRateImport key={ownerId} compact client={client} operators={operators} ownerId={ownerId} done={done}
+        rateMailEnabled={Boolean(ownerId&&viewerId===ownerId)}>
+        {viewerId===ownerId&&<button type="button" aria-label="Emails · Sent & Replies" className={control.mail}
+          onClick={()=>{setEmailsOpen(true);window.scrollTo(0,0);}}><Icon name="mail" size={17}/>Emails</button>}
+      </CompanyRateImport>
     </div>
     {page!=='pay'&&<div className={s.search}><Icon name="search"/><input type="search" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck="false"
       aria-label="Search driver, load number, broker or city" placeholder={page==='invoices'?'Search invoice, load #, broker or driver…':'Search driver, load #, broker or city…'} value={query} onChange={e=>setQuery(e.target.value)}/></div>}

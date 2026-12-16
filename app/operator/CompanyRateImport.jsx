@@ -9,6 +9,7 @@ import {rateSuggestionsForForm} from './companyRateSuggestions.js';
 import s from './companyRateImport.module.css';
 import BrokerRequirementsReview from './BrokerRequirementsReview.jsx';
 import RateMailInbox from './RateMailInbox.jsx';
+import {prefillRateReview} from './rateMailReview.js';
 import {mergeRequirementSteps} from '../../lib/broker-requirements/core.js';
 
 function Field({label,name,value,area=false,...props}){
@@ -109,7 +110,7 @@ function PageCheck({client,ownerId,file,pages,onWorking,onApply,disabled}){
   </div>;
 }
 
-export default function CompanyRateImport({client,operators,ownerId,done,rateMailEnabled=false,compact=false}){
+export default function CompanyRateImport({client,operators,ownerId,done,rateMailEnabled=false,compact=false,children}){
   const [file,setFile]=useState(null),[data,setData]=useState(null),[preview,setPreview]=useState(false);
   const [sourceNames,setSourceNames]=useState([]);
   const [mailFileId,setMailFileId]=useState(null);
@@ -165,17 +166,18 @@ export default function CompanyRateImport({client,operators,ownerId,done,rateMai
     return count;
   }
   function makeStop(stop){return {...stop,key:'extra'+next.current++};}
-  async function open(inputs,sourceId=null){
+  async function open(inputs,source=null){
     if(!inputs?.length||active.current)return;
-    reset();setMailFileId(sourceId);
+    reset();setMailFileId(source?.id??null);
     const job=new AbortController(),{signal}=job;
     active.current=job;setPhase('reading');
     try{
       const {readCompanyRateFiles}=await import('./companyRatePacket.js');
       const {file:pdf,reading:local,pages,sourceNames:names}=await readCompanyRateFiles(inputs,{signal});
       signal.throwIfAborted();setFile(pdf);setSourceNames(names);
-      const reading=await reviewWithLayout(client,pages,local,signal);
+      const reviewed=await reviewWithLayout(client,pages,local,signal);
       signal.throwIfAborted();
+      const reading=prefillRateReview(reviewed,source,stopFromReading);
       setData(reading);setExtra(reading.extraStops.map(makeStop));
       updateBrokerIdentity(String(reading.loadNumber||'').trim(),String(reading.brokerEmail||'').trim().toLowerCase());
     }catch(e){
@@ -228,13 +230,16 @@ export default function CompanyRateImport({client,operators,ownerId,done,rateMai
       {confirmed.learned===false&&' The layout could not be saved. No need to assign again.'}
       {confirmed.mailFiled===false&&' The email queue will reconcile the original checksum on reopening. Do not assign again.'}
     </div>}
-    {!pending&&rateMailEnabled&&<RateMailInbox client={client} onOpen={(original,id)=>open([original],id)}/>}
-    {!pending&&<button type="button" className={s.launch} onClick={()=>chooser.current?.click()}
-      title={compact?'Smart Reader · 12 MB total · Select TQL rate + instructions together':undefined}>
-      <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M4 16v4h16v-4M12 15V3m-5 5 5-5 5 5"/></svg>
-      <span>Import rate confirmation{!compact&&<small>Smart Reader · 12 MB total · Select TQL rate + instructions together</small>}</span>
-    </button>}
+    {!pending&&<div data-rate-actions="">
+      <button type="button" className={s.launch} onClick={()=>chooser.current?.click()}
+        title={compact?'Smart Reader · 12 MB total · Select TQL rate + instructions together':undefined}>
+        <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M4 16v4h16v-4M12 15V3m-5 5 5-5 5 5"/></svg>
+        <span>Import rate confirmation{!compact&&<small>Smart Reader · 12 MB total · Select TQL rate + instructions together</small>}</span>
+      </button>
+      {children}
+    </div>}
+    {!pending&&rateMailEnabled&&<RateMailInbox client={client} onOpen={(original,row)=>open([original],row)}/>}
     {pending&&<div className={s.panel}>
       <div className={s.row}><strong>Smart Reader</strong>
         <button type="button" disabled={!!phase&&phase!=='reading'} onClick={reset}>{receipt?'Close':'Cancel'}</button>
@@ -244,6 +249,7 @@ export default function CompanyRateImport({client,operators,ownerId,done,rateMai
       {data?.warnings.length>0&&<div className={s.warning} role="status">{data.warnings.map((w,i)=><p key={i}>{w}</p>)}</div>}
       {data&&!data.invalidDocument&&!receipt&&<>
         {!!data.layoutFields?.length&&<p role="status">Company layout matched. MyLoad filled {data.layoutFields.length} more {data.layoutFields.length===1?'field':'fields'} from this PDF.</p>}
+        {data.mailReview&&<p role="status">Choose a driver below. Check the suggested details against the original PDF first.</p>}
         <p>Compare the details with the original. Check each stop, rate and appointment before assigning.</p>
         {data.identifiedRate&&<PageCheck key={ownerId} ownerId={ownerId} client={client} file={file} pages={data.pageText} onWorking={setWorking} onApply={applySuggestions} disabled={!!phase}/>}
         <form ref={formRef} onSubmit={e=>e.preventDefault()} onInput={trackFormInput} onChange={trackFormInput}>

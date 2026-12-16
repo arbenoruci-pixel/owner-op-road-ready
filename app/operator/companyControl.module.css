@@ -7,12 +7,13 @@
 .tabs {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;padding:4px;border-radius:16px;background:var(--mail-field);border:1px solid var(--mail-line)}
 .tabs.tabs button {display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;color:var(--mail-muted);min-height:59px;padding:6px 2px;font-size:.76rem;font-weight:700;border:1px solid transparent;border-radius:12px;line-height:1.2;letter-spacing:-.01em}
 .tabs.tabs button[aria-pressed=true] {color:var(--mail-gold);background:color-mix(in srgb,var(--mail-gold) 10%,var(--mail-bg));border-color:color-mix(in srgb,var(--mail-gold) 31%,var(--mail-bg))}
-.actions {display:flex;gap:8px;align-items:flex-start;margin-block:10px 8px}
-.actions.actions > section {flex:1;min-width:0;margin:0}
-.actions.actions > section > button,.actions.actions button.mail {font-size:.855rem;letter-spacing:-.015em;min-height:44px;display:flex;align-items:center;justify-content:center;gap:7px;line-height:1.18;padding:7px 6px;border-radius:12px;font-weight:680}
-.actions > section > button svg {width:18px;height:18px}
+.actions {margin-block:10px 8px}
+.actions [data-rate-actions] {display:flex;align-items:stretch;gap:8px}
+.actions [data-rate-actions] > button:first-child {flex:1}
+.actions.actions > section {min-width:0;margin:0}
+.actions.actions [data-rate-actions] > button {font-size:.855rem;letter-spacing:-.015em;min-height:44px;display:flex;align-items:center;justify-content:center;gap:7px;line-height:1.18;padding:7px 6px;border-radius:12px;font-weight:680}
+.actions [data-rate-actions] > button svg {width:18px;height:18px}
 .actions.actions button.mail {background:var(--mail-field);border:1px solid var(--mail-line);color:var(--mail-blue);padding-inline:14px}
-.actions > section[data-operator-update-pending=true] + .mail {display:none}
 .columns {display:grid;grid-template-columns:minmax(0,1fr);gap:4px}
 .columns>div {min-width:0}
 .section {display:grid;grid-template-columns:minmax(0,1fr);gap:8px;margin-bottom:14px;overflow-wrap:anywhere}
@@ -44,7 +45,7 @@
 @media(max-width:369px){
   .tabs.tabs button {font-size:.71rem}
   .caption strong {font-size:1rem}
-  .actions.actions > section > button,.actions.actions button.mail {font-size:.78rem;gap:5px}
+  .actions.actions [data-rate-actions] > button {font-size:.78rem;gap:5px}
   .actions.actions button.mail {padding-inline:9px}
   .section .row {gap:7px;padding:11px 9px}
 }

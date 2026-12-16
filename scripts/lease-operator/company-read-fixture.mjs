@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 // Synthetic owner dashboard reads. Handle only exact RPCs and arguments so
 // mutations and cross-driver reads still reach the fixture's rejection path.
 const status={
+  rr_company_rate_mail_inbox:{enabled:false,total:0,files:[],pendingMessages:0},
   rr_company_broker_watch_status:{owner:false,enabled:false},
   rr_company_health_status:{issues:[],openCount:0,verifiedRecoveries:0,lastScan:null},
   rr_company_ai_control_status:{provisioned:false,enabled:false},

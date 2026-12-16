@@ -15,6 +15,17 @@ const bytes=Buffer.from(await pdf.save());
 const doc={id:'fixture-pod',kind:'pod',file_name:'signed-fixture.pdf',mime_type:'application/pdf',storage_backend:'database',chunk_count:1,is_ready:true,is_current:true,byte_size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
 try {
   const office=await visit(browser,viewport,{profile:'carrier',intercept:async({req,url,route})=>{
+    if(req.method()==='POST'&&url.pathname==='/rest/v1/rpc/rr_company_rate_mail_inbox'){
+      assert.deepEqual(req.postDataJSON(),{});
+      const entry={id:'00000000-0000-4000-8000-000000000077',name:'Fixture.pdf',subject:'Fixture confirmation',
+        sender:'broker@example.test',receivedAt:'2026-01-02T17:00:00Z',size:bytes.length,
+        autoState:'review',reason:'driver_unclear',extracted:{broker:'Fixture Broker',loadNumber:'REVIEW-01',fields:{gross_cents:123400}}};
+      await route.fulfill({json:{enabled:true,total:1,reviewCount:1,files:[entry],pendingMessages:0}});return true;
+    }
+    if(req.method()==='POST'&&url.pathname==='/functions/v1/rr-broker-watch'){
+      assert.deepEqual(req.postDataJSON(),{action:'rate-pdf',fileId:'00000000-0000-4000-8000-000000000077'});
+      await route.fulfill({json:{alreadyFiled:true,loadNumber:'REVIEW-01'}});return true;
+    }
     const read=companyRead(req,url,{loadId:load.id});
     if(read){await route.fulfill({json:read});return true;}
     if(req.method()==='GET'&&url.pathname==='/rest/v1/rr_lease_freight_payments'){
@@ -57,6 +68,16 @@ try {
   });
   await page.locator('summary').filter({hasText:/^Profile$/}).click();
   await page.getByRole('button',{name:'Company control',exact:true}).click();
+  const incoming=page.locator('summary').filter({hasText:'Incoming Rate Cons'});
+  await incoming.getByText('1 to review',{exact:true}).waitFor();
+  await incoming.click();
+  const pending=page.getByRole('region',{name:'Pending rate confirmations'});
+  await pending.getByText('Choose a driver',{exact:true}).waitFor();
+  await pending.getByText('#REVIEW-01 · Fixture Broker · $1234.00',{exact:true}).waitFor();
+  await pending.getByRole('button',{name:'Review & auto-fill'}).click();
+  await page.getByText('This PDF is already filed on load #REVIEW-01.',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Assign to driver'}).count(),0);
+  await incoming.click();
   const team=page.locator('details').filter({has:page.getByText('Team & access',{exact:true})}).last();
   const recipient='trusted-manager@example.test';
   const ownerId='00000000-0000-4000-8000-000000000011';

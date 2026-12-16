@@ -40,3 +40,19 @@
 .tool .success {color:var(--mail-green,var(--fg));background:var(--mail-green-bg,var(--surface))}
 .evidence {border-color:var(--blue)}
 .tool button.primary {background:#1959bf;color:#fff;border:none;border-radius:12px;font-size:16px;min-height:50px;width:100%}
+/* Keep pending email imports visible without expanding the office dashboard. */
+.queue {margin-top:8px;border:1px solid var(--edge);border-radius:12px;background:var(--paper)}
+.tool .queue > summary {display:flex;align-items:center;gap:8px;min-height:44px;padding:8px 11px;
+  color:var(--ink);font-size:.87rem;line-height:1.35;list-style:none}
+.queue > summary::-webkit-details-marker {display:none}
+.queue > summary::after {content:"";width:7px;height:7px;flex:none;border:solid var(--soft);
+  border-width:0 2px 2px 0;transform:translateY(-2px) rotate(45deg);margin-inline:3px}
+.queue[open] > summary::after {transform:translateY(2px) rotate(225deg)}
+.queue > summary [role=status] {margin-left:auto;font-size:.79rem;font-weight:600;color:var(--soft);text-align:right}
+.queue > summary [data-attention=true] {color:var(--mail-gold,var(--blue));font-variant-numeric:tabular-nums}
+.tool .queue > section {border:0;border-top:1px solid var(--edge);border-radius:0 0 12px 12px}
+.queueList {min-width:0;max-height:min(50vh,32rem);overflow-y:auto}
+.queueList .reason {font-size:.85rem;color:var(--soft);font-weight:600}
+.queueList .reason[data-review=true] {color:var(--mail-gold,var(--blue))}
+.tool .queueList article {grid-template-columns:minmax(0,1fr);padding:12px 2px}
+.tool .queueList button {background:var(--mail-blue-bg,var(--btn));border-color:var(--mail-blue-edge,var(--edge))}
