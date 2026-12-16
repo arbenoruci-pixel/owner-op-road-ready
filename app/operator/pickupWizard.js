@@ -1,4 +1,5 @@
 import {pickupMailMaxBytes,pickupMailMaxFiles} from '../../supabase/functions/rr-pickup-packet/message.js';
+import {isArrivalPhoto} from './arrivalTemperature.js';
 
 export const pickupKinds={bol:'BOL',cargo:'Cargo',seal:'Seal'};
 
@@ -58,7 +59,7 @@ export function selectedPacket(docs,excluded,lockedIds=null) {
     if (!doc || byId.get(doc.id)!==doc) return false;
     const server=originalId(doc);
     return !server || byId.get(server)===doc;
-  }) : docs.filter(d=>!excluded.has(d.id));
+  }) : docs.filter(d=>!isArrivalPhoto(d)&&!excluded.has(d.id));
   const seen=new Set();
   const ordered=lockedIds ? selected : ['bol','cargo','seal'].flatMap(kind=>
     selected.filter(d=>(d.attachment_kind || d.kind)===kind));

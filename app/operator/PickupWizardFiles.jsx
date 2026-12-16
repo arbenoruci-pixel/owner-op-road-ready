@@ -10,6 +10,7 @@ import {filePickupAttachment, prepareWizardFiles} from './pickupBol.js';
 import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocumentRecovery,stopDocumentLocallyReady} from './pendingStopDocuments.js';
 import {workflowFor,queueStopDocument,localStopDocuments} from './operatorWorkflowDocuments.js';
 import {scannerLaunchVisible} from './scannerLaunchVisibility.js';
+import {arrivalPhotoName,tagArrivalPhoto} from './arrivalTemperature.js';
 import ui from './pickupWizardFiles.module.css';
 
 const scannerUnavailable='Scanner unavailable. Try again or import your BOL.';
@@ -35,13 +36,17 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
   const pendingChangeRef=useRef(onPendingChange);pendingChangeRef.current=onPendingChange;
   failedRef.current=failed;retainedRef.current=retained;
   const root = useRef(null), bol = useRef(null), cargo = useRef(null), seal = useRef(null);
-  const pending = !!(progress || failed.length || opening || Scanner || preview || restoring || persisting || scannerPages || recoveryUnknown);
+  const temperature=kind==='temperature';
+  // A photo request is optional. Only active work or an unpersisted attempt
+  // should prevent navigation away from the arrival card.
+  const pending = temperature ? !!(progress||persisting||failed.some(row=>!row.durable)) :
+    !!(progress || failed.length || opening || Scanner || preview || restoring || persisting || scannerPages || recoveryUnknown);
   const previewBlocked = !!(disabled || opening || Scanner || preview || restoring);
   const blocked = previewBlocked || readOnly;
   const relevant = (docs || []).filter(doc=>kind==='all' || (kind==='bol' ? doc.kind==='bol' : ['cargo','seal'].includes(doc.attachment_kind)));
   const savedFiles = relevant.filter(doc=>doc.id && doc.load_id===load.id && doc.is_ready===true && !excluded?.has(doc.id));
   const grouped=compact&&kind==='all';
-  const fileLabel=category=>grouped && ['cargo','seal'].includes(category)?'Photo':names[category];
+  const fileLabel=category=>temperature?'Temperature photo':grouped && ['cargo','seal'].includes(category)?'Photo':names[category];
   const paperFiles=grouped?relevant.filter(doc=>doc.kind==='bol'):[];
   const photos=grouped?relevant.filter(doc=>['cargo','seal'].includes(doc.attachment_kind)):[];
   const hasSavedBol = savedFiles.some(doc=>doc.kind==='bol' && (!doc.attachment_kind || doc.attachment_kind==='bol'));
@@ -64,7 +69,8 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
           recent.current.set(document.id,document.file);onSaved(document,{recovering:true});
         }
         const scanIds=new Set(draft?.uploadBatch?.parts?.map(part=>part.id)||[]);
-        const waiting=rows.filter(row=>!row.deferred&&!scanIds.has(row.id)&&!stopDocumentLocallyReady(row));
+        const waiting=rows.filter(row=>!row.deferred&&!scanIds.has(row.id)&&!stopDocumentLocallyReady(row)&&
+          (!temperature || arrivalPhotoName(row.file?.name)));
         if (stop.doneAt) {
           setFailed(waiting.map(row=>({...row,error:'This stop is already complete. Review these saved pages with the office.'})));
         } else {
@@ -171,11 +177,16 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
   }
 
   async function choose(files,category) {
-    if (!files.length || disabled) return;
+    if (!files.length || disabled || readOnly) return;
     const version=generation.current;setError('');setPersisting(value=>value+1);
     try {
       for(const file of files) {
-        let row={file,category,id:crypto.randomUUID(),ready:false,createdAt:Date.now()};
+        const id=crypto.randomUUID();
+        let row={file,category,id,ready:false,createdAt:Date.now()};
+        if(temperature){
+          try {row.file=tagArrivalPhoto(file,id);row.category='cargo';}
+          catch(e){setError(e.message);continue;}
+        }
         try {
           const scope=await getScope();row=await stopDocumentStore.put(scope,row);
           await recount(scope,version);
@@ -297,7 +308,7 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
       <small>Could not verify this phone’s saved pages. Check again before continuing.</small>
       <button type="button" disabled={blocked||!!persisting} onClick={async()=>{setPersisting(value=>value+1);try{await recount(await getScope());}catch(cause){setError(cause.message);}finally{if(mounted.current)setPersisting(value=>Math.max(0,value-1));}}}>Retry saved-page check</button>
     </div>}
-    {scannerPages>0&&!Scanner&&<div className={ui.failed} role="group" aria-label="Saved BOL scan">
+    {!temperature&&scannerPages>0&&!Scanner&&<div className={ui.failed} role="group" aria-label="Saved BOL scan">
       <strong>{scannerPages} scanned {scannerPages===1?'page saved':'pages saved'} on this phone</strong>
       <small>Resume this BOL scan to finish saving its pages to the load.</small>
       {discardScan?<>
@@ -309,7 +320,8 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
         <button type="button" disabled={blocked||!!progress||!!persisting} onClick={()=>setDiscardScan(true)}>Discard saved scan</button>
       </>}
     </div>}
-    {grouped ? <>
+    {temperature ? <FileSources compact category="temperature" choose={choose} picker={cargo}
+      disabled={blocked||!!persisting||!!progress}/> : grouped ? <>
       <PickupActions choose={choose} disabled={blocked} picker={bol} scan={openScanner} uploading={!!progress}/>
       {error===scannerUnavailable && <button type="button" disabled={blocked} onClick={()=>bol.current.click()}>Import BOL</button>}
       {transportFile && <button type="button" disabled={blocked} onClick={()=>choose([transportFile],'bol')}>Use scanned BOL</button>}
@@ -333,9 +345,9 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
     </>}
     </>}
     {(progress || opening || restoring || persisting>0) && <small role="status" data-pickup-queued={progress?.category}>{progress?.label || (restoring?'Checking this phone for saved pages…':persisting?'Saving a recovery copy on this phone…':'Opening…')}</small>}
-    {!grouped&&localCount>0 && <small role="status">{localCount} {localCount===1?'file saved':'files saved'} · {workflowFor(client)?'Changes sync automatically.':Math.max(0,localCount-retained.length)+' waiting to upload'}</small>}
+    {!temperature&&!grouped&&localCount>0 && <small role="status">{localCount} {localCount===1?'file saved':'files saved'} · {workflowFor(client)?'Changes sync automatically.':Math.max(0,localCount-retained.length)+' waiting to upload'}</small>}
     {error && <small role="alert">{error}</small>}
-    {failed.length>0 && <div className={ui.files} role="group" aria-label="Unsaved pickup files">
+    {!temperature&&failed.length>0 && <div className={ui.files} role="group" aria-label="Unsaved pickup files">
       <small role="status">{failed.length} {failed.length===1?'file was':'files were'} not saved. Retry or remove the failed uploads below.</small>
       <small>{savedFiles.length} saved {savedFiles.length===1?'file is':'files are'} selected on this pickup.</small>
       <small>{hasSavedBol ? 'You can continue with the saved files. The failed files will not be included.' : 'Add or retry a BOL before continuing with saved files.'}</small>
@@ -348,11 +360,11 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
       <button type="button" disabled={blocked || !!persisting || !!stop.doneAt} aria-label={'Retry '+row.file.name} onClick={()=>resolveFailure(row,true)}>Retry</button>
       <button type="button" disabled={blocked || !!persisting} aria-label={'Remove '+row.file.name} onClick={()=>resolveFailure(row,false)}>Remove</button>
     </div>)}
-    {retained.length>0 && <div className={ui.failed}>
+    {!temperature&&retained.length>0 && <div className={ui.failed}>
       <small>{retained.length} {retained.length===1?'file is':'files are'} saved on this phone outside the current review.</small>
       <button type="button" disabled={blocked || !!progress || !!persisting || !!stop.doneAt} onClick={()=>resumeFiles(retainedRef.current)}>Recover saved files</button>
     </div>}
-    {!grouped&&<FileGallery kind={kind} client={client} docs={relevant} recent={recent.current} excluded={excluded} onToggle={onToggle}
+    {!temperature&&!grouped&&<FileGallery kind={kind} client={client} docs={relevant} recent={recent.current} excluded={excluded} onToggle={onToggle}
       onCategoryChange={onCategoryChange}
       disabled={blocked} uploading={!!progress} onPreview={openSaved} onSample={client?.demoPickup && demoSamples ? useSample : null}/>}
     {preview && <FiledOriginalPreview {...preview} close={()=>setPreview(null)}/>}

@@ -1,5 +1,6 @@
 // Pending paperwork belongs to one signed-in account and one assigned stop.
 // This store contains phone-only copies; a committed local write is never an upload receipt.
+import {arrivalPhotoName} from './arrivalTemperature.js';
 const DB_NAME = 'road-ready-stop-documents-v1';
 const DB_VERSION = 1;
 const LOCAL_ERROR = 'This phone could not save a recovery copy. Keep this screen open and try again, or free some storage.';
@@ -86,7 +87,12 @@ export async function readStopDocumentRecovery(client,load,stop,purpose) {
   const scope=await documentQueueScope(client,load,stop,purpose);
   const [rows,draft]=await Promise.all([stopDocumentStore.list(scope),stopDocumentStore.readDraft(scope)]);
   await verifyDocumentQueueScope(client,scope);
-  return {...stopDocumentRecovery(rows,draft),scope};
+  const recovery=stopDocumentRecovery(rows,draft);
+  if(purpose==='pickup' && recovery.pendingFiles && !recovery.scannerPages &&
+     rows.every(row=>row.deferred || stopDocumentLocallyReady(row) || arrivalPhotoName(row.file?.name))) {
+    return {...recovery,scope,arrivalPhotosOnly:true};
+  }
+  return {...recovery,scope};
 }
 
 function serialize(key,run) {

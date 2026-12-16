@@ -5,7 +5,7 @@ import {Icon,savedLabel,usePickupPages} from './PickupFileUI.jsx';
 import PickupThumbnail from './PickupThumbnail.jsx';
 import ui from './pickupWizardFiles.module.css';
 
-export const fileLabels = {pod:'POD', bol:'BOL', photo:'Photo', cargo:'Cargo', seal:'Seal'};
+export const fileLabels = {pod:'POD', bol:'BOL', photo:'Photo', cargo:'Cargo', seal:'Seal', temperature:'Reefer temperature'};
 
 // The pickup API uses 'cargo' for a supporting upload. Keep existing file IDs
 // and stored types intact when showing all supporting photos together.
@@ -61,11 +61,11 @@ export function FileSources({category, disabled, choose, picker, scan, uploading
       {!paper && !compact && <strong><Icon name={category}/>{fileLabels[category]}</strong>}
       <button type="button" disabled={disabled} aria-label={paper ? 'Take Photo' : 'Add '+category+' photo'}
         onClick={()=>camera.current.click()}>
-        <Icon name="camera"/>{compact?(paper?'Photo':<span>Photo</span>):'Take Photo'}
+        <Icon name="camera"/>{category==='temperature'?'Take photo':compact?(paper?'Photo':<span>Photo</span>):'Take Photo'}
       </button>
       <button type="button" disabled={disabled} aria-label={paper ? 'Import File' : 'Choose '+category+' photos'}
         onClick={()=>picker.current.click()}>
-        <Icon name={paper?'folder':'gallery'}/>{compact?(paper?'Import':<span>Import</span>):paper?'Import File':'Import Photo'}
+        <Icon name={paper?'folder':'gallery'}/>{category==='temperature'?'Photo library':compact?(paper?'Import':<span>Import</span>):paper?'Import File':'Import Photo'}
       </button>
       <input type="file" hidden ref={camera} accept="image/*" capture="environment"
         aria-label={'Take '+fileLabels[category]+' photo'} onChange={pick}/>

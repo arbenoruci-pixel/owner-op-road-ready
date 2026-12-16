@@ -8,6 +8,8 @@ import {stopArrivalTime} from './stopGuide.js';
 import {loadOriginal} from './portalData.js';
 import {FiledOriginalPreview} from './PickupBol.jsx';
 import PickupWizardFiles from './PickupWizardFiles.jsx';
+import PickupThumbnail from './PickupThumbnail.jsx';
+import {arrivalTemperatureHint,isArrivalPhoto,needsArrivalTemperaturePhoto} from './arrivalTemperature.js';
 import PickupBolNotice from './PickupBolNotice.jsx';
 import {pendingStopFinish} from './stopFinish.js';
 import StopFinishStatus,{useStopFinish} from './StopFinishStatus.jsx';
@@ -70,7 +72,12 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   const reopened=Boolean(stop.pickupReopened);
   const [step,setStep]=useState(()=>done && !reopened ? 4 : reopened ? 2 : handled ? (compact&&initial.step===3?2:initial.step) : 1);
   const [summary,setSummary]=useState(done && !reopened || completion.waiting);
-  const [docs,setDocs]=useState([]);
+  const [allDocs,setDocs]=useState([]);
+  // Pre-check-in evidence stays with this stop, outside the loading packet.
+  const docs=allDocs.filter(doc=>!isArrivalPhoto(doc));
+  const arrivalPhotos=allDocs.filter(isArrivalPhoto);
+  const requestTemperature=compact && !demo && !!stop.arrivedAt && !done && !reopened &&
+    !handled && needsArrivalTemperaturePhoto(load,stop);
   const [excluded,setExcluded]=useState(()=>new Set(initial.exclude));
   const [fileState,setFileState]=useState('loading');
   const [mail,setMail]=useState({status:'checking'});
@@ -127,7 +134,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       if(!current)return;
       setPendingFiles(saved.pendingFiles+(saved.scannerPages>0?1:0));
       if(saved.hasPending){
-        setSummary(false);setStep(2);setReviewStamp('');
+        setSummary(false);setStep(saved.arrivalPhotosOnly&&requestTemperature?1:2);setReviewStamp('');
         setPendingFiles(saved.pendingFiles+(saved.scannerPages>0?1:0));
         // Recovery may run under a collapsed load or stop. Keep the saved scan
         // available through Resume; only the driver's action opens its modal.
@@ -364,6 +371,34 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   </div>;
   const time=checkedIn && (detentionCheckIn || checkedIn);
   const arrivalNotice=stop.brokerArrivalNotice;
+  const canAddTemperature=requestTemperature && step===1 && !summary && !completion.waiting;
+  const temperatureHint=canAddTemperature && arrivalTemperatureHint(load,stop);
+  const temperatureCard=(canAddTemperature || arrivalPhotos.length>0) && (
+    <section className={ui.reefer} aria-label="Reefer temperature photo">
+      <div className={ui.reeferTitle}>
+        <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
+          <path d="M9 14V5a3 3 0 1 1 6 0v9a5 5 0 1 1-6 0ZM12 9v9m6-13h3m-3 4h2"/><circle cx="12" cy="18" r="1.3"/>
+        </svg>
+        <strong>Reefer temperature</strong>
+        {canAddTemperature&&<small>Before pickup</small>}
+      </div>
+      {temperatureHint&&<small className={ui.reeferLimit}>{temperatureHint}</small>}
+      {canAddTemperature&&<>
+        <small>Photograph the display with the setpoint and box temperature.</small>
+        {recoveryChecked&&<PickupWizardFiles key="temperature" client={client} kind="temperature"
+          load={load} stop={stop} docs={arrivalPhotos} compact onSaved={savedFile} onBusy={setUploading}
+          onPendingChange={pendingChanged} disabled={!!busy||!!preview||!!checkingDocument}/>}
+      </>}
+      {arrivalPhotos.length>0&&<div className={ui.reeferPhotos} aria-live="polite">
+        {arrivalPhotos.map((doc,index)=><button type="button" key={doc.id} disabled={blocked}
+          aria-label={'View temperature photo '+(index+1)} onClick={()=>previewFile(doc)}>
+          <PickupThumbnail client={client} doc={doc} file={doc.file}/>
+          <span>Photo {index+1}<small>{doc.pendingSync||doc.localOnly?'On phone · Sync pending':'✓ Saved to load'}</small></span>
+        </button>)}
+      </div>}
+      <small>MyLoad only · Share with the broker separately.</small>
+    </section>
+  );
   const reviewFiles=<section className={ui.review} aria-label="Email attachments">
     <strong>{packet.files.length} selected · {packet.bytes<100000?Math.ceil(packet.bytes/1000)+' KB':(packet.bytes/1000000).toFixed(2)+' MB'}</strong>
     {partial ? <small className={ui.hint} role="status">{mail.sentParts} of {mail.parts} emails submitted. Only the remaining parts will go out.</small>
@@ -385,6 +420,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     {!recoveryChecked&&<small role="status">Checking this phone for unfinished documents…</small>}
     {recoveryError&&<div className={ui.warn} role="alert">{recoveryError}<button type="button" onClick={()=>setRecoveryRevision(n=>n+1)}>Retry document recovery</button></div>}
     {summary ? <>
+      {temperatureCard}
       {completion.waiting?<StopFinishStatus label="Pickup" finish={completion} disabled={blocked} refresh={reload}/>:
         done?<strong className={ui.done}>✓ Pickup complete</strong>:<strong className={ui.hint}>Pickup saved · Completion pending</strong>}
       {!completion.waiting && fileState==='ready' && (!packet.hasBol || (!sent&&!queued) || unsentExtras.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}
@@ -403,6 +439,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
         {arrivalNotice==='queued'&&compact&&<small>Broker arrival email queued</small>}
         {arrivalNotice==='review'&&compact&&<small className={ui.hint}>Arrival email needs office review</small>}
         {time && <small className={compact?ui.confirmed:undefined}>✓ Checked in · {stopArrivalTime(time,stop.zone)}</small>}
+        {temperatureCard}
         <div className={compact?ui.simpleStop:undefined}>
         <h4>{!checkedIn?'Check in':handled?'Loading done':'Loading in progress'}</h4>
         {handled ? <>
@@ -438,6 +475,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
           transportFile={transportFile} onFilePicked={onFilePicked} disabled={!!busy||(!compact&&queued)} readOnly={compact&&(queued||completion.waiting)}
           onCategoryChange={!demo && !completion.waiting && !sent && !queued && !partial && !stale && !checking ? changeCategory : null}
           excluded={sent?new Set():excluded} onToggle={completion.waiting||sent||queued||partial||stale||(checking && !!handled)?null:toggle}/>
+        {temperatureCard}
         {!packet.hasBol && fileState==='ready' && <small role="status" className={ui.hint}>{compact?'Add a BOL to finish.':'BOL missing. Add it above, or change an uploaded file’s Type to BOL. Cargo and seal photos do not count as a BOL.'}</small>}
         {partial && <small>Sending has started. Only the files from your original review will go out.</small>}
         {compact ? <>

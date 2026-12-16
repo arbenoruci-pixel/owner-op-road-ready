@@ -335,3 +335,25 @@ test('POD review splits 61 originals into ordered PDFs and restores waiting page
   const oversized=new Blob(['123456']);
   assert.deepEqual(podImportBatch([oversized,...files],[],30,5),[oversized]);
 });
+
+test('arrival reefer photo queues before check-in and syncs to just that pickup without mail',async t=>{
+  const {tagArrivalPhoto,isArrivalPhoto}=await import('../../app/operator/arrivalTemperature.js');
+  const {selectedPacket}=await import('../../app/operator/pickupWizard.js');
+  const f=fixture(t),id=randomUUID(),file=tagArrivalPhoto(new File(['display'],'IMG.jpg',{type:'image/jpeg'}),id);
+  f.stop.arrivedAt=new Date().toISOString();
+  const local=await queueStopDocument(f.client,f.scope,{id,file,category:'cargo',ready:true});
+  assert.ok(local.pendingSync&&isArrivalPhoto(local));
+  assert.equal(f.state.uploads.length,0);
+  assert.equal(selectedPacket([local],new Set()).files.length,0);
+  assert.equal((await localStopDocuments(f.client,f.load,{...f.stop,key:'pickup-2'},'pickup')).length,0);
+  const remote=await f.acknowledge(f.entries[0]);
+  const [synced]=await localStopDocuments(f.client,f.load,f.stop,'pickup');
+  assert.equal(synced.serverId,remote.id);
+  assert.equal(synced.pendingSync,false);
+  assert.ok(isArrivalPhoto(remote)&&isArrivalPhoto(synced));
+  assert.equal(f.state.uploads[0].p_stop_key,f.stop.key);
+  assert.equal(f.state.uploads[0].p_load_id,f.load.id);
+  assert.equal(f.state.uploads[0].p_request_id,id);
+  assert.equal(f.entries.length,1);
+  assert.equal(f.state.sends.length,0);
+});
