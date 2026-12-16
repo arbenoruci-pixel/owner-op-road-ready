@@ -102,7 +102,16 @@ export async function handleBrokerWatch(req,deps){
         'Access-Control-Expose-Headers':'X-MyLoad-Rate-SHA256','X-MyLoad-Rate-SHA256':hash}});
     }
     const adapter=createBrokerMailbox({token,request:deps.request});
-    return reply(await adapter.requirements(input.loadNumber,input.brokerEmail));
+    const {routeCandidate,...requirements}=await adapter.requirements(input.loadNumber,input.brokerEmail,{includeRoute:true});
+    // The same authenticated Graph header read supplies exact-load routing.
+    // No AI call, no body-address mining, and no cross-load recipient copying.
+    let routeSaved=false;
+    if(routeCandidate)try{
+      routeSaved=await call('rr_stage_broker_import_route',{p_actor:user.id,p_load_number:input.loadNumber,
+        p_broker:input.brokerEmail.toLowerCase(),p_thread:routeCandidate.thread||null,p_reason:routeCandidate.reason||null})===true;
+    }catch{/* Import remains available; the scheduled monitor resolves the route later. */}
+    return reply({...requirements,brokerRouting:{status:routeSaved?(routeCandidate.mode==='thread'?'verified':'review'):'pending',
+      ...(routeSaved&&routeCandidate.mode==='thread'?{to:routeCandidate.thread.to,cc:routeCandidate.thread.cc}:{})}});
   }catch(error){
     if(lease){const reason=/^[a-z0-9_]{1,60}$/.test(error.message)?error.message:'broker_watch_error';
       try{await call('rr_broker_watch_finish',{p_lease:lease,p_matches:[],p_error:reason});}catch{}}

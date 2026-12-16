@@ -1,6 +1,6 @@
 import {brokerScope,senderMatches,validLoadNumber,subjectMatches} from './broker-identity.js';
 export {brokerScope,senderMatches,validLoadNumber,subjectMatches};
-import {threadFromMessage,threadKey} from './broker-thread.js';
+import {threadFromMessage,threadKey,chooseAutomaticThread} from './broker-thread.js';
 import {rateCandidate} from './rate-mail-intake.js';
 import {FIRSTLINE_RECEIPT_SENDER,firstlineMetadata,firstlineEvidence,firstlineSubmission,isFirstlineMail} from './intake-learning.js';
 export const officeMailbox='nartaexpress@hotmail.com';
@@ -74,12 +74,15 @@ export function createBrokerMailbox({token,request}){
     if(!matched||(!matched.senderMatched&&sender!=='noreply@truckertools.com'))throw Error('operational_identity');
     return m.uniqueBody.content;
   }
-  async function requirements(loadNumber,brokerEmail){
+  async function requirements(loadNumber,brokerEmail,{includeRoute=false}={}){
     if(!validLoadNumber(loadNumber)||!brokerScope(brokerEmail))throw Error('load_identity');
-    const q=new URLSearchParams({'$search':'"subject:'+loadNumber+'"','$select':fields+',webLink','$top':'40'});
+    const q=new URLSearchParams({'$search':'"subject:'+loadNumber+'"','$select':includeRoute?threadFields:fields+',webLink','$top':'40'});
     const page=await get(base+'?'+q);
     if(!Array.isArray(page.value))throw Error('graph_response');
     let incomplete=Boolean(page['@odata.nextLink'])||page.value.length>=40;
+    const routeCandidate=includeRoute?chooseAutomaticThread({incomplete,candidates:page.value
+      .filter(message=>Date.parse(message.receivedDateTime)>=Date.now()-7*86400000)
+      .map(message=>threadFromMessage(message,loadNumber,brokerEmail)).filter(Boolean)}):undefined;
     const exact=page.value.filter(m=>!m.isDraft&&subjectMatches(m.subject,loadNumber)&&m.from?.emailAddress?.address?.toLowerCase()!==officeMailbox&&
       !isFirstlineMail(clean(m.from?.emailAddress?.address,320).toLowerCase(),m.subject));
     const matched=exact.filter(m=>senderMatches(m.from?.emailAddress?.address,brokerEmail));
@@ -100,7 +103,7 @@ export function createBrokerMailbox({token,request}){
     const unmatchedMessages=exact.filter(m=>!senderMatches(m.from?.emailAddress?.address,brokerEmail)).map(m=>({
       messageId:clean(m.id,2048),subject:clean(m.subject,300),sender:clean(m.from?.emailAddress?.address,320),receivedAt:m.receivedDateTime||'',webLink:safeOutlookLink(m.webLink)
     }));
-    return {sources,incomplete,unmatchedSenders:unmatchedMessages.length,unmatchedMessages,searchScope:'Exact load number in subject and matching broker sender'};
+    return {sources,incomplete,unmatchedSenders:unmatchedMessages.length,unmatchedMessages,searchScope:'Exact load number in subject and matching broker sender',...(includeRoute?{routeCandidate}:{})};
   }
   const threadFields=fields+',internetMessageId,conversationId,replyTo,toRecipients,ccRecipients,webLink';
   async function threadOptions(loadNumber,brokerEmail,notBefore){
