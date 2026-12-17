@@ -1,11 +1,11 @@
-import {replayNoLumper,replayBrokerPaid} from './operatorNoLumper.js';
+import {replayNoLumper,replayBrokerPaid,replayCarrierPaid,releaseCarrierReceipt} from './operatorNoLumper.js';
 import {getOperatorWorkflowQueue} from './operatorWorkflowQueue.js';
 import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocumentLocallyReady} from './pendingStopDocuments.js';
 import {sha256} from './driverRecordUpload.js';
 import {filePickupAttachment} from './pickupBol.js';
 import {uploadAssignedPod,confirmedAssignedPod} from './podUpload.js';
 import {pickupMailStatus,pickupReceiptCoverage,submitPickup,pickupBatchIssue} from './pickupWizard.js';
-import {submitDeliveryPacket,deliveryPacket,deliveryPacketVersion,savedDeliveryVersion} from './deliveryWizard.js';
+import {submitDeliveryPacket,deliveryPacket,deliveryPacketVersion,savedDeliveryVersion,deliveryMailForSelection} from './deliveryWizard.js';
 import {reviewMailRequest} from './stopDocumentReview.js';
 
 const hashPattern=/^[0-9a-f]{64}$/i;
@@ -174,7 +174,7 @@ export function localPickupMailContext(client,mail,{handled=false}={}) {
   return mail;
 }
 
-export async function queueStopMail(client,{load,stop,purpose,files,review={},recipient=review.recipient,cc=review.cc}) {
+export async function queueStopMail(client,{load,stop,purpose,files,review={},recipient=review.recipient,cc=review.cc,finishBasis=null}) {
   const queue=workflowFor(client);
   if(!queue || !files.length || !recipient || (purpose==='pickup'&&!cc))throw Error('Review the saved files and broker address before finishing.');
   await stopDocumentStore.touch({...queue.scope,loadId:load.id,stopKey:stop.key,purpose},files.map(file=>file.localId||file.workflowRequestId).filter(Boolean));
@@ -183,19 +183,35 @@ export async function queueStopMail(client,{load,stop,purpose,files,review={},re
     ...(document.workflowRequestId&&{documentRequestId:document.workflowRequestId}),
     ...(document.serverId&&{serverId:document.serverId})}));
   if(manifest.some(file=>!file.id||file.load_id!==load.id))throw Error('The reviewed files belong to a different load.');
-  if(current) {
-    if(sameIds(current.documentIds,manifest.map(file=>file.id)) && normalized(current.recipient)===normalized(recipient) && normalized(current.cc)===normalized(cc))return current;
+  if(current && !(sameIds(current.documentIds,manifest.map(file=>file.id)) && normalized(current.recipient)===normalized(recipient) && normalized(current.cc)===normalized(cc)))
     throw reviewError('A reviewed email is already saved for this stop. Keep its original file selection while its status is checked.');
-  }
+  if(current&&!finishBasis)return current;
   const issue=purpose==='delivery'?deliveryPacket(files).issue:
     purpose==='pickup'&&!review.sentParts?pickupBatchIssue(files):'';
   if(issue)throw reviewError(issue);
-  await queue.enqueue({kind:'send',loadId:load.id,stopKey:stop.key,
+  const input={kind:'send',loadId:load.id,stopKey:stop.key,
     dedupeKey:JSON.stringify(['send',load.id,stop.key,purpose]),
     payload:{purpose,recipient,cc:cc||'',files:manifest,mailPacketVersion:purpose==='delivery'?deliveryPacketVersion:2,review:{...review,documentIds:undefined},
       stop:{key:stop.key,kind:stop.kind,terminalRules:stop.terminalRules||{}},loadNumber:load.load_number},
-    dependencies:manifest.map(file=>file.documentRequestId).filter(Boolean)});
-  return queuedStopMail(client,load.id,stop.key,purpose);
+    dependencies:manifest.map(file=>file.documentRequestId).filter(Boolean)};
+  if(!finishBasis){
+    await queue.enqueue(input);
+    return queuedStopMail(client,load.id,stop.key,purpose);
+  }
+  // A single local commit owns both actions, even if React unmounts the
+  // wizard as soon as it sees the pending stop. Never queue past clearance.
+  const proof=current||{status:'queued',requestId:'review',recipient,documentIds:manifest.map(file=>file.id)};
+  const complete=purpose==='pickup'
+    ? files.some(file=>file.attachment_kind==='bol'||file.kind==='bol') && pickupReceiptCoverage(files,proof).complete
+    : purpose==='delivery' && deliveryMailForSelection(proof,recipient,{chosen:files,pending:files})?.status===proof.status;
+  if(!complete || !['accepted','queued'].includes(proof.status) || (load.operator_id&&load.operator_id!==queue.scope.operatorId) ||
+    stop.kind!==purpose||stop.key!==finishBasis.key||stop.doneAt||stop.pickupReopened||!finishBasis.terminalProgress?.handledAt||
+    ((stop.terminalRules?.awaitBrokerOk||review.awaitBrokerOk)&&!finishBasis.terminalProgress.brokerOkAt))
+    throw reviewError('Review the files and required approvals before finishing this stop.');
+  if(!current&&!review.sentParts&&!stop.terminalRules?.awaitBrokerOk&&!review.awaitBrokerOk)input.payload.finishPacket=true;
+  const {finish}=await queue.enqueueMailAndFinish(current
+    ?{loadId:load.id,stopKey:stop.key,existingRequestId:current.requestId}:input,{basis:finishBasis});
+  return {...queuedStopMail(client,load.id,stop.key,purpose),finishRequestId:finish.requestId};
 }
 
 async function savedRow(operation) {
@@ -274,6 +290,7 @@ export async function verifyDeliveryOriginals(client,loadId,stopKey,files,contex
 export function installOperatorDocumentExecutors(queue,{client,requestApi}) {
   const unregisterLumper=queue.register('lumper_none',replayNoLumper);
   const unregisterBroker=queue.register('lumper_broker',replayBrokerPaid);
+  const unregisterCarrier=queue.register('lumper_carrier',replayCarrierPaid,{confirmed:releaseCarrierReceipt});
   const unregisterDocument=queue.register('document',async(operation,context)=>{
     const {scope,id,mode,category}=operation.payload;
     if(scope.loadId!==operation.loadId||scope.stopKey!==operation.stopKey)throw reviewError('The saved document scope changed.');
@@ -324,6 +341,31 @@ export function installOperatorDocumentExecutors(queue,{client,requestApi}) {
     const body=operation.payload;
     const files=body.files.map(reference=>confirmedDocument(queue,operation,reference));
     const serverIds=files.map(file=>file.id),logicalIds=body.files.map(file=>file.id);
+    // Transfer only an explicitly approved new pair, after every file and
+    // payment decision is confirmed. Unpaired/legacy/clearance sends retain
+    // their original receipt handling. No binary data or auth in the job.
+    const finish=body.finishPacket&&queue.forStop(operation.loadId,operation.stopKey).find(row=>
+      row.kind==='workflow'&&row.action==='complete'&&row.state==='pending'&&!row.reviewRequired&&
+      row.userId===operation.userId&&row.operatorId===operation.operatorId&&row.epoch===operation.epoch&&
+      row.dependencies?.length===1&&row.dependencies[0]===operation.requestId);
+    if(finish && typeof requestApi==='function'){
+      await requireCurrent(context);
+      const result=await requestApi(client,'finish-packet',{
+        userId:operation.userId,operatorId:operation.operatorId,loadId:operation.loadId,stopKey:operation.stopKey,
+        purpose:body.purpose,recipient:body.recipient,cc:body.cc,loadNumber:body.loadNumber,
+        files:files.map(({id,sha256})=>({id,sha256})),requestId:finish.requestId,occurredAt:finish.occurredAt,
+        routeVersion:finish.payload.routeVersion,driverVersion:finish.payload.driverVersion,
+      });
+      if(result?.status==='review')throw reviewError('The files, assignment or email need review. Check this stop with dispatch.');
+      if(result?.status!=='accepted')throw Error('Waiting for the saved packet to sync.');
+      if(result.requestId!==finish.requestId||!sameIds(result.documentIds,serverIds)||
+         normalized(result.recipient)!==normalized(body.recipient)||result.parts!==1||result.sentParts!==1||
+         (body.purpose==='pickup'&&(normalized(result.cc)!==normalized(body.cc)||!pickupReceiptCoverage(files,result).complete)))
+        throw reviewError('The broker email receipt changed. Ask dispatch to review this stop.');
+      // The next command replays the same ID to obtain its own signed-in
+      // receipt, including when the phone slept during the first response.
+      return {...result,mailPacketVersion:body.mailPacketVersion,documentIds:logicalIds,serverDocumentIds:serverIds};
+    }
     if(body.purpose==='pickup') {
       const current=await pickupMailStatus(sendingClient,operation.loadId,operation.stopKey);
       await requireCurrent(context);
@@ -357,5 +399,5 @@ export function installOperatorDocumentExecutors(queue,{client,requestApi}) {
     return {...receipt,mailPacketVersion:savedDeliveryVersion(body.mailPacketVersion),
       recipient:body.recipient,documentIds:logicalIds,serverDocumentIds:serverIds};
   });
-  return ()=>{unregisterDocument?.();unregisterSend?.();unregisterLumper?.();unregisterBroker?.();};
+  return ()=>{unregisterDocument?.();unregisterSend?.();unregisterLumper?.();unregisterBroker?.();unregisterCarrier?.();};
 }

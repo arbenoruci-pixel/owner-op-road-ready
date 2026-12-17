@@ -15,6 +15,11 @@ async function operatorFetch(input, init) {
       cache: 'no-store',
     });
   }
+  // Small idempotent step writes can outlive navigation. Never send file
+  // uploads through the browser's limited keepalive budget.
+  if(url.origin===project && url.pathname==='/rest/v1/rpc/rr_driver_workflow_apply' &&
+    init?.method==='POST' && typeof init.body==='string' && new TextEncoder().encode(init.body).byteLength<=16384)
+    return fetch(input,{...init,keepalive:true});
   return fetch(input, init);
 }
 

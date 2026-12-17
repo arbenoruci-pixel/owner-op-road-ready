@@ -3,6 +3,7 @@
 const DATABASE='road-ready-operator-workflow-v1';
 const LOCAL_ERROR='This phone could not save this step. Keep this screen open and try again, or free some storage.';
 const MAX_COMMANDS=2000;
+const lumperKinds=new Set(['lumper_none','lumper_broker','lumper_carrier']);
 
 export const workflowScopeKey=scope=>{
   if(!scope || ['userId','operatorId'].some(key=>typeof scope[key]!=='string'||!scope[key]))throw Error('Open your signed-in workspace first.');
@@ -82,6 +83,56 @@ export function createOperatorWorkflowStore({indexedDB=()=>globalThis.indexedDB,
   }
   const scoped=(entry,scope,epoch)=>entry?.scope===workflowScopeKey(scope)&&entry.epoch===epoch&&
     entry.userId===scope.userId&&entry.operatorId===scope.operatorId;
+  // Remain inside the same live IndexedDB transaction, including duplicate
+  // lookups. The second command must depend on the actual saved request ID.
+  function appendCommand(commands,metadata,scope,epoch,record,set,fail){
+    const scopeKey=workflowScopeKey(scope);
+    const dedupe=JSON.stringify([scopeKey,epoch,record.dedupeKey||record.requestId]);
+    const read=commands.get(record.requestId);
+    read.onsuccess=()=>{
+      if(read.result){
+        const existing=read.result;
+        if(!scoped(existing,scope,epoch)||existing.signature!==record.signature||existing.state==='archived'){fail(Error('The saved request belongs to a different step.'));return;}
+        set(existing);return;
+      }
+      const duplicate=commands.index('dedupe').get(dedupe);
+      duplicate.onsuccess=()=>{
+        if(duplicate.result){
+          if(duplicate.result.signature!==record.signature||duplicate.result.state==='archived'){fail(Error('This saved step changed. Reopen the stop before continuing.'));return;}
+          set(duplicate.result);return;
+        }
+        const rows=commands.index('scope').getAll(scopeKey);
+        rows.onsuccess=()=>{
+          if(rows.result.some(row=>row.loadId===record.loadId&&row.state==='archived')){fail(Error('This practice load has been retired.'));return;}
+          const current=rows.result.filter(row=>row.epoch===epoch&&row.state!=='archived');
+          // Older clients dedupe each payer separately. Check across those
+          // keys inside this write transaction, even without Web Locks.
+          if(lumperKinds.has(record.kind)){
+            const answer=current.find(row=>lumperKinds.has(row.kind)&&row.loadId===record.loadId&&
+              row.stopKey===record.stopKey&&row.payload?.routeVersion===record.payload?.routeVersion&&
+              row.payload?.driverVersion===record.payload?.driverVersion);
+            if(answer){
+              if(answer.kind!==record.kind||answer.signature!==record.signature){
+                fail(Error('A different lumper answer is already saved. Ask dispatch to check.'));return;
+              }
+              set(answer);return;
+            }
+          }
+          if(current.filter(row=>row.state!=='confirmed').length>=MAX_COMMANDS){fail(Error('This phone has too many waiting steps. Reconnect before adding another.'));return;}
+          const metaKey=JSON.stringify(['sequence',scopeKey,epoch]),seq=metadata.get(metaKey);
+          seq.onsuccess=()=>{
+            const sequence=(Number(seq.result?.value)||0)+1;
+            // Keep the driver's order across stops on the same load. A
+            // delayed pickup upload must finish before its later delivery.
+            const predecessor=current.filter(row=>row.loadId===record.loadId&&row.state!=='confirmed').sort((a,b)=>b.sequence-a.sequence)[0];
+            const dependencies=[...new Set([...(record.dependencies||[]),...(predecessor?[predecessor.requestId]:[])])];
+            const next={...record,...scope,scope:scopeKey,epoch,dedupe,sequence,dependencies,version:1,id:record.requestId};
+            commands.add(next);metadata.put({key:metaKey,value:sequence});set(next);
+          };
+        };
+      };
+    };
+  }
   return {
     async list(scope,epoch){
       const key=workflowScopeKey(scope);
@@ -91,40 +142,37 @@ export function createOperatorWorkflowStore({indexedDB=()=>globalThis.indexedDB,
       });
     },
     async append(scope,epoch,input){
-      const record=workflowJson(input),scopeKey=workflowScopeKey(scope);
-      const dedupe=JSON.stringify([scopeKey,epoch,record.dedupeKey||record.requestId]);
+      const record=workflowJson(input);
       return transaction('readwrite',(commands,metadata,set,fail)=>{
-        const read=commands.get(record.requestId);
-        read.onsuccess=()=>{
-          if(read.result){
-            const existing=read.result;
-            if(!scoped(existing,scope,epoch)||existing.signature!==record.signature||existing.state==='archived'){fail(Error('The saved request belongs to a different step.'));return;}
-            set(existing);return;
+        appendCommand(commands,metadata,scope,epoch,record,set,fail);
+      });
+    },
+    async appendMailAndFinish(scope,epoch,mailInput,finishInput){
+      const send=workflowJson(mailInput),finish=workflowJson(finishInput);
+      if(finish.kind!=='workflow'||finish.action!=='complete'||finish.loadId!==send.loadId||finish.stopKey!==send.stopKey||
+        (!send.existingRequestId&&send.kind!=='send'))throw Error('Review the saved email for this stop before finishing.');
+      return transaction('readwrite',(commands,metadata,set,fail)=>{
+        const stageFinish=mail=>{
+          if(!scoped(mail,scope,epoch)||mail.kind!=='send'||mail.loadId!==finish.loadId||mail.stopKey!==finish.stopKey||
+            !['pending','sending','confirmed'].includes(mail.state)||mail.reviewRequired||
+            (mail.state==='confirmed'&&mail.result?.status!=='accepted')){
+            fail(Error('Review the saved email for this stop before finishing.'));return;
           }
-          const duplicate=commands.index('dedupe').get(dedupe);
-          duplicate.onsuccess=()=>{
-            if(duplicate.result){
-              if(duplicate.result.signature!==record.signature||duplicate.result.state==='archived'){fail(Error('This saved step changed. Reopen the stop before continuing.'));return;}
-              set(duplicate.result);return;
+          const next={...finish,dependencies:[...new Set([...finish.dependencies,mail.requestId])]};
+          appendCommand(commands,metadata,scope,epoch,next,saved=>{
+            // Never attach new mail to an unrelated, older Finish or silently
+            // reuse a held Finish. Abort also rolls back the first insert.
+            if(saved.sequence<=mail.sequence||!['pending','sending','confirmed'].includes(saved.state)||
+              (mail.state!=='confirmed'&&!saved.dependencies.includes(mail.requestId))){
+              fail(Error('This stop already has a different Finish. Reopen the load to review it.'));return;
             }
-            const rows=commands.index('scope').getAll(scopeKey);
-            rows.onsuccess=()=>{
-              if(rows.result.some(row=>row.loadId===record.loadId&&row.state==='archived')){fail(Error('This practice load has been retired.'));return;}
-              const current=rows.result.filter(row=>row.epoch===epoch&&row.state!=='archived');
-              if(current.filter(row=>row.state!=='confirmed').length>=MAX_COMMANDS){fail(Error('This phone has too many waiting steps. Reconnect before adding another.'));return;}
-              const metaKey=JSON.stringify(['sequence',scopeKey,epoch]),seq=metadata.get(metaKey);
-              seq.onsuccess=()=>{
-                const sequence=(Number(seq.result?.value)||0)+1;
-                // Keep the driver's order across stops on the same load. A
-                // delayed pickup upload must finish before its later delivery.
-                const predecessor=current.filter(row=>row.loadId===record.loadId&&row.state!=='confirmed').sort((a,b)=>b.sequence-a.sequence)[0];
-                const dependencies=[...new Set([...(record.dependencies||[]),...(predecessor?[predecessor.requestId]:[])])];
-                const next={...record,...scope,scope:scopeKey,epoch,dedupe,sequence,dependencies,version:1,id:record.requestId};
-                commands.add(next);metadata.put({key:metaKey,value:sequence});set(next);
-              };
-            };
-          };
+            set({mail,finish:saved});
+          },fail);
         };
+        if(send.existingRequestId){
+          const read=commands.get(send.existingRequestId);
+          read.onsuccess=()=>stageFinish(read.result);
+        }else appendCommand(commands,metadata,scope,epoch,send,stageFinish,fail);
       });
     },
     async update(scope,epoch,requestId,changes){

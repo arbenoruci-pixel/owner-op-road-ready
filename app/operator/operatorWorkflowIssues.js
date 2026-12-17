@@ -64,6 +64,7 @@ function task(row,routeStop){
   if(action?.startsWith('sent:'))step='Manual email confirmation';
   if(kind==='lumper_none')step='No lumper confirmation';
   if(kind==='lumper_broker')step='Broker-paid lumper confirmation';
+  if(kind==='lumper_carrier')step='Lumper receipt upload';
   if(kind==='send')step='Broker email';
   if(kind==='document'){
     const file=documents[payload.category]||(purpose==='delivery'?'POD':'Document');
@@ -99,7 +100,7 @@ function guidance(row,load){
     'The server could not find this load in your assignments.',
     'Ask dispatch to check which driver has this load.'];
   if(/device time/i.test(error))return [error,'Check the date and time on this phone and confirm the stop time with dispatch.'];
-  if(row.kind==='lumper_none'||row.kind==='lumper_broker')return [
+  if(['lumper_none','lumper_broker','lumper_carrier'].includes(row.kind))return [
     error||'The server could not confirm the lumper answer.',
     'Ask dispatch to verify the delivery and any receipt before closing the stop.'];
   if(row.kind==='send'||row.action?.startsWith('sent:'))return [

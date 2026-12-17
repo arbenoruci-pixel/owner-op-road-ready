@@ -30,15 +30,30 @@ function projectedStop(stop,command){
   return result;
 }
 
+// Advancing the driver's focus requires an intact, live dependency chain.
+// A suspended email, held original or missing step keeps the stop visible.
+function heldFinish(command,byId){
+  const pending=[command],seen=new Set();
+  while(pending.length){
+    const row=pending.pop();
+    if(!row||row.reviewRequired||!['pending','sending','confirmed'].includes(row.state))return true;
+    if(row.state==='confirmed'||seen.has(row.requestId))continue;
+    seen.add(row.requestId);
+    for(const id of row.dependencies||[])pending.push(byId.get(id));
+  }
+  return false;
+}
+
 // Only driver-entered state is projected. Email/provider, office notification,
 // and upload receipt fields always come from an acknowledged server response.
 export function overlayOperatorWorkflowRoute(route,entries,loadId){
   if(!Array.isArray(route))return route;
   const commands=entries.filter(row=>row.loadId===loadId&&row.kind==='workflow').sort((a,b)=>a.sequence-b.sequence);
-  if(!commands.length)return route;
+  const byId=new Map(entries.filter(row=>row.loadId===loadId).map(row=>[row.requestId,row]));
   return route.map(stop=>{
     const own=commands.filter(row=>row.stopKey===stop.key);
-    if(!own.length)return stop;
+    // A cached projection alone cannot authorize the next stop.
+    if(!own.length)return stop.finishPending?{...stop,finishHeld:true}:stop;
     let next=stop;
     const pending=[];
     // Old app builds persisted an optimistic tap time in the read snapshot.
@@ -52,7 +67,7 @@ export function overlayOperatorWorkflowRoute(route,entries,loadId){
         next.terminalProgress=progress;
       }
     }
-    let finishPending=false;
+    let finishPending=false,finishHeld=false;
     for(const command of own){
       const changedRoute=stop.workflowRouteVersion&&command.payload?.routeVersion&&stop.workflowRouteVersion!==command.payload.routeVersion;
       const changedDriver=stop.workflowDriverVersion&&command.payload?.driverVersion&&stop.workflowDriverVersion!==command.payload.driverVersion;
@@ -71,15 +86,19 @@ export function overlayOperatorWorkflowRoute(route,entries,loadId){
           ...(acknowledged.facilityArrivalNotice?{facilityArrivalNotice:acknowledged.facilityArrivalNotice}:{})};
       }else if(pendingStates.has(command.state)){
         // Finish requires a server receipt, including when mail was already sent.
-        if(command.action==='complete')finishPending=true;
+        if(command.action==='complete'){
+          finishPending=true;
+          finishHeld=finishHeld||command.payload?.routeVersion!==(stop.workflowRouteVersion||'initial')||
+            command.payload?.driverVersion!==(stop.workflowDriverVersion||'initial')||heldFinish(command,byId);
+        }
         else next=projectedStop(next,command);
         pending.push(command.requestId);
       }
     }
     if(pending.length)return {...next,localOnly:true,pendingSync:true,localRequestIds:pending,
-      finishPending:finishPending&&!next.doneAt};
+      finishPending:finishPending&&!next.doneAt,finishHeld:finishPending&&!next.doneAt&&finishHeld};
     // The base route may itself contain an older local projection.
-    const {localOnly:_,pendingSync:__,localRequestIds:___,finishPending:____,...clean}=next;
+    const {localOnly:_,pendingSync:__,localRequestIds:___,finishPending:____,finishHeld:_____,...clean}=next;
     return clean;
   });
 }
@@ -97,7 +116,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
   const owner=makeRequestId()||String(now())+'-owner';
   let active=false,grant=null,loading=null,running=null,recovering=null,checking=null,appendChain=Promise.resolve(),timer=null,cleanupEvents=null;
   let lastMaintenance=0, wakePending=false;
-  const urgent=()=>view.entries.some(r=>['pending','sending'].includes(r.state)&&(r.kind==='send'||r.kind==='lumper_broker'||(r.kind==='document'&&r.payload?.purpose==='delivery')||r.action==='complete'));
+  const urgent=()=>view.entries.some(r=>['pending','sending'].includes(r.state));
   let view=Object.freeze({entries:[],ready:false,busy:false,error:''});
   function publish(changes){
     if(changes.entries&&changes.entries!==view.entries&&JSON.stringify(changes.entries)===JSON.stringify(view.entries))changes={...changes,entries:view.entries};
@@ -119,14 +138,13 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
       .finally(()=>{loading=null;});
     return loading;
   }
-  function replace(row){
-    if(row.state==='archived'){
-      publish({entries:view.entries.filter(item=>item.requestId!==row.requestId)});
-      return;
+  function replace(...rows){
+    const byId=new Map(view.entries.map(item=>[item.requestId,item]));
+    for(const row of rows){
+      if(row.state==='archived')byId.delete(row.requestId);
+      else byId.set(row.requestId,row);
     }
-    const entries=view.entries.some(item=>item.requestId===row.requestId)
-      ?view.entries.map(item=>item.requestId===row.requestId?row:item):[...view.entries,row];
-    publish({entries:entries.sort((a,b)=>a.sequence-b.sequence),error:''});
+    publish({entries:[...byId.values()].sort((a,b)=>a.sequence-b.sequence),error:''});
   }
   async function update(command,changes){
     const next=await store.update(scope,command.epoch,command.requestId,changes);
@@ -237,6 +255,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
         try{
           const result=await withDeadline(()=>executors.get(command.kind).execute(sending,context(sending)),operationTimeoutMs,'This step is saved while its server confirmation is checked.');
           if(!await valid())break;
+          if(sending.kind==='send'&&result?.status!=='accepted')throw Error('Waiting for the reviewed email acknowledgement.');
           const acknowledged=await update(sending,{state:'confirmed',result:workflowJson(result),confirmedAt:now(),nextAttemptAt:0,lastError:''});
           try{await cleanup(acknowledged);}catch{/* An acknowledged command keeps bytes until durable cleanup succeeds. */}
         }catch(error){
@@ -255,6 +274,50 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
       publish({busy:false});
       if(!options.verifyOnly&&active&&maintenance.size&&now()-lastMaintenance>3600000)await queue.maintain().catch(()=>{});
     }
+  }
+
+  function prepare(input,capturedAt){
+    if(!safeId(input?.loadId)||!safeId(input?.stopKey)||!['workflow','document','send','lumper_none','lumper_broker','lumper_carrier'].includes(input?.kind))throw Error('Open the assigned load and stop before saving this step.');
+    if(input.userId&&input.userId!==scope.userId||input.operatorId&&input.operatorId!==scope.operatorId)throw Error('This step belongs to a different workspace.');
+    const requestId=input.requestId||makeRequestId();
+    if(!safeId(requestId))throw Error('This phone could not create a safe request for the step.');
+    const occurredAt=capturedAt;
+    if(!Number.isFinite(Date.parse(occurredAt))||Date.parse(occurredAt)>now()+60000)throw Error('Check this phone’s time before saving the step.');
+    const payload=workflowJson(input.payload||{}),dependencies=[...new Set(input.dependencies||[])];
+    if(dependencies.some(id=>!safeId(id)||id===requestId))throw Error('The required saved steps could not be verified.');
+    if(payload.scope&&['userId','operatorId'].some(key=>payload.scope[key]!==scope[key]))throw Error('The saved document belongs to a different workspace.');
+    if(dependencies.some(id=>!view.entries.some(row=>row.requestId===id&&row.loadId===input.loadId)))throw Error('The required saved steps belong to another load or are unavailable.');
+    if(input.kind==='workflow'&&!(new Set(['arrive','check_in','handled','broker_ok','complete','pickup_close']).has(input.action)||/^sent:[A-Za-z0-9_-]+$/.test(input.action||'')))throw Error('This driver step cannot be saved.');
+    const signature=canonical({kind:input.kind,loadId:input.loadId,stopKey:input.stopKey,action:input.action||'',payload});
+    return {requestId,kind:input.kind,loadId:input.loadId,stopKey:input.stopKey,action:input.action||'',payload,dependencies,
+      dedupeKey:input.dedupeKey||requestId,signature,occurredAt,createdAt:now(),state:'pending',attempts:0,nextAttemptAt:0,lastError:''};
+  }
+  function workflowInput(loadId,stopKey,action,basis,options={}){
+    const routeVersion=basis?.workflowRouteVersion||'initial',driverVersion=basis?.workflowDriverVersion||'initial';
+    return {kind:'workflow',loadId,stopKey,action,occurredAt:options.occurredAt,requestId:options.requestId,
+      payload:{routeVersion,driverVersion,...options.payload},dependencies:options.dependencies,
+      dedupeKey:JSON.stringify(['workflow',loadId,stopKey,action,routeVersion,driverVersion])};
+  }
+  function persist(input,finish){
+    // Capture the tap before waiting for membership, storage or another write.
+    const capturedAt=finish?.occurredAt||input?.occurredAt||new Date(now()).toISOString();
+    const operation=async()=>{
+      if(!await restore()||!await valid())throw Error('Open your signed-in workspace before saving this step.');
+      const epoch=grant.epoch;
+      const record=finish&&input.existingRequestId
+        ?{loadId:input.loadId,stopKey:input.stopKey,existingRequestId:input.existingRequestId}
+        :prepare(input,capturedAt);
+      const saved=finish
+        ?await store.appendMailAndFinish(scope,epoch,record,prepare(finish,capturedAt))
+        :await store.append(scope,epoch,record);
+      if(grant?.epoch!==epoch||!await valid())throw Error('The account changed before this step could be saved.');
+      if(finish)replace(saved.mail,saved.finish);
+      else replace(saved);
+      if(active)void queue.retry({wake:true});
+      return saved;
+    };
+    const task=appendChain.catch(()=>{}).then(()=>withWorkflowStorageLock(scope,operation));
+    appendChain=task;return task;
   }
 
   const queue={
@@ -298,7 +361,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
       const handler=typeof execute==='function'?{execute,...options}:execute;
       if(typeof handler?.execute!=='function')throw Error('A saved step needs a replay handler.');
       executors.set(kind,handler);
-      if(active)void queue.retry();
+      if(active)void queue.retry({wake:true});
       return()=>{if(executors.get(kind)===handler)executors.delete(kind);};
     },
     registerMaintenance(run){maintenance.add(run);return()=>maintenance.delete(run);},
@@ -315,34 +378,13 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
         lastMaintenance=now();return true;
       },{required:true});
     },
-    async enqueue(input){
-      // Capture the driver's tap before waiting for another local transaction,
-      // membership persistence, hashing, or a restored queue to finish.
-      const capturedAt=input?.occurredAt||new Date(now()).toISOString();
-      const operation=async()=>{
-        if(!safeId(input?.loadId)||!safeId(input?.stopKey)||!['workflow','document','send','lumper_none','lumper_broker'].includes(input?.kind))throw Error('Open the assigned load and stop before saving this step.');
-        if(input.userId&&input.userId!==scope.userId||input.operatorId&&input.operatorId!==scope.operatorId)throw Error('This step belongs to a different workspace.');
-        if(!await restore()||!await valid())throw Error('Open your signed-in workspace before saving this step.');
-        const requestId=input.requestId||makeRequestId();
-        if(!safeId(requestId))throw Error('This phone could not create a safe request for the step.');
-        const occurredAt=capturedAt;
-        if(!Number.isFinite(Date.parse(occurredAt))||Date.parse(occurredAt)>now()+60000)throw Error('Check this phone’s time before saving the step.');
-        const payload=workflowJson(input.payload||{}),dependencies=[...new Set(input.dependencies||[])];
-        if(dependencies.some(id=>!safeId(id)||id===requestId))throw Error('The required saved steps could not be verified.');
-        if(payload.scope&&['userId','operatorId'].some(key=>payload.scope[key]!==scope[key]))throw Error('The saved document belongs to a different workspace.');
-        if(dependencies.some(id=>!view.entries.some(row=>row.requestId===id&&row.loadId===input.loadId)))throw Error('The required saved steps belong to another load or are unavailable.');
-        if(input.kind==='workflow'&&!(new Set(['arrive','check_in','handled','broker_ok','complete','pickup_close']).has(input.action)||/^sent:[A-Za-z0-9_-]+$/.test(input.action||'')))throw Error('This driver step cannot be saved.');
-        const signature=canonical({kind:input.kind,loadId:input.loadId,stopKey:input.stopKey,action:input.action||'',payload});
-        const record={requestId,kind:input.kind,loadId:input.loadId,stopKey:input.stopKey,action:input.action||'',payload,dependencies,
-          dedupeKey:input.dedupeKey||requestId,signature,occurredAt,createdAt:now(),state:'pending',attempts:0,nextAttemptAt:0,lastError:''};
-        const saved=await store.append(scope,grant.epoch,record);
-        if(!await valid())throw Error('The account changed before this step could be saved.');
-        replace(saved);
-        if(active)void queue.retry({force:true,wake:true});
-        return saved;
-      };
-      const task=appendChain.catch(()=>{}).then(()=>withWorkflowStorageLock(scope,operation));
-      appendChain=task;return task;
+    enqueue(input){return persist(input);},
+    async enqueueMailAndFinish(input,{basis,occurredAt}={}){
+      if(!basis||basis.key!==input?.stopKey||basis.doneAt||
+        (input.existingRequestId?!safeId(input.existingRequestId):input.kind!=='send')||
+        (input.userId&&input.userId!==scope.userId)||(input.operatorId&&input.operatorId!==scope.operatorId))
+        throw Error('Review the saved email for this stop before finishing.');
+      return persist(input,workflowInput(input.loadId,input.stopKey,'complete',basis,{occurredAt}));
     },
     async record(loadId,stopKey,action,{basis,payload={},dependencies=[],occurredAt,requestId}={}){
       const capturedAt=occurredAt||new Date(now()).toISOString();
@@ -351,9 +393,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
         const cached=await authority.readSnapshot(scope,'route:'+loadId);
         original=Array.isArray(cached?.value)?cached.value.find(stop=>stop.key===stopKey):null;
       }
-      const command=await queue.enqueue({kind:'workflow',loadId,stopKey,action,occurredAt:capturedAt,requestId,
-        payload:{routeVersion:original?.workflowRouteVersion||'initial',driverVersion:original?.workflowDriverVersion||'initial',...payload},dependencies,
-        dedupeKey:JSON.stringify(['workflow',loadId,stopKey,action,original?.workflowRouteVersion||'initial',original?.workflowDriverVersion||'initial'])});
+      const command=await queue.enqueue(workflowInput(loadId,stopKey,action,original,{occurredAt:capturedAt,requestId,payload,dependencies}));
       const result=overlayOperatorWorkflowRoute([original||{key:stopKey}],view.entries,loadId)[0];
       return {...result,localRequestId:command.requestId};
     },
@@ -389,7 +429,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
           await restore();
         }finally{await store.releaseLease(scope,epoch,owner).catch(()=>{});}
         return true;
-      })().catch(()=>false).finally(()=>{recovering=null;if(active)void queue.retry({force:true});});
+      })().catch(()=>false).finally(()=>{recovering=null;if(active)void queue.retry({wake:true});});
       return recovering;
     },
     checkUpdates({verifyOnly=false}={}){
@@ -412,7 +452,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
         running=null;
         if(wakePending){
           wakePending=false;
-          if(active&&online()&&urgent())void queue.retry();
+          if(active&&online())void queue.retry();
         }
       });
       return running;
@@ -422,8 +462,8 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
       active=true;
       const target=typeof events==='function'?events():events;
       const page=typeof document==='function'?document():document;
-      const retry=()=>{if(!page?.hidden||urgent())void queue.retry({force:true,wake:true});};
-      const resume=()=>{if(active&&online()&&urgent())void queue.retry({force:true,wake:true});};
+      const retry=event=>{if(!page?.hidden||urgent())void queue.retry({force:event?.type==='online',wake:true});};
+      const resume=()=>{if(active&&online()&&urgent())void queue.retry({wake:true});};
       target?.addEventListener?.('focus',resume);
       target?.addEventListener?.('pagehide',resume);
       const fast=setInterval(()=>{if(active&&online()&&urgent())void queue.retry();},4000);

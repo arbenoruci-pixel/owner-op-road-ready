@@ -253,10 +253,25 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     if (handled || done) setMail(previous=>previous.status==='accepted'?previous:{status:'checking'});
     // Use one revision for both reads so a late file list cannot restore an old
     // selection while the driver is saving or sending a newer packet.
+    const local=localStopDocuments(client,load,stop,'pickup').catch(()=>[]);
+    const address=handled || done ? pickupMailStatus(client,load.id,stop.key) : Promise.resolve(null);
+    // A reviewed local BOL can be used as soon as the scoped recipient
+    // becomes available. Never guess an address or release a held send.
+    if(!office&&!demo&&handled&&!done&&!reopened&&workflowFor(client)){
+      void Promise.all([local,address]).then(([originals,result])=>{
+        if(!mounted.current||version!==check.current||lock.current||refreshBlocked.current||fileChanges.current!==fileVersion)return;
+        if(!originals.some(f=>f.kind==='bol')||(stop.bolFiles||[]).some(f=>!originals.some(o=>o.id===f.id||o.serverId===f.id)))return;
+        const server=localPickupMailContext(client,result,{handled:true});
+        if(!server?.recipient||!server.cc||!['ready','retry'].includes(server.status)||server.sentParts||
+           queuedStopMail(client,load.id,stop.key,'pickup'))return;
+        setDocs(prev=>pickupFiles(load.id,mergeStopDocuments(prev,originals)));
+        setMail(prev=>reconcilePickupMail(prev,null,server));
+        setFileState('ready');
+      }).catch(()=>{});
+    }
     Promise.all([
       Promise.resolve().then(()=>client.rpc('rr_pickup_attachments',{p_load_id:load.id,p_stop_key:stop.key})).catch(()=>({error:true})),
-      handled || done ? pickupMailStatus(client,load.id,stop.key) : Promise.resolve(null),
-      localStopDocuments(client,load,stop,'pickup').catch(()=>[]),
+      address,local,
     ]).then(([files,result,localFiles])=>{
       if (!mounted.current || version!==check.current) return;
       if (refreshBlocked.current || lock.current) {pendingRefresh.current=true;return;}
@@ -390,7 +405,8 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     const direct=fromDocuments===true;
     if (!canSend || packet.issue || fileState!=='ready' || sent || queued || recoveryError || pendingFiles ||
       (direct?(!compact||step!==2||(!handled&&!done)):step!==4||!reviewed)) return;
-    await act('Sending…',async()=>{
+    await act(workflowFor(client)&&!office?'Saving pickup…':'Sending…',async()=>{
+      if(!recoveryChecked)throw Error('Check saved paperwork before sending.');
       await verifyRecoveredDocuments();
       if(direct){
         // Finish is the driver's approval of the visible files and assigned recipient.
@@ -400,11 +416,18 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       }
       ++check.current;
       pendingRefresh.current=true;
-      const result=workflowFor(client)&&!office ? await queueStopMail(client,{load,stop,purpose:'pickup',review:mail,files:packet.files}) : await submitPickup(client,load.id,stop.key,mail,packet.files,(part,parts)=>{
+      const result=workflowFor(client)&&!office ? await queueStopMail(client,{load,stop,purpose:'pickup',review:mail,files:packet.files,
+        finishBasis:!done&&!reopened&&!approval&&canFinish&&packet.hasBol&&handled
+          ?{...stop,...immediate,terminalProgress:{...progress,...immediate.terminalProgress}}:null}) : await submitPickup(client,load.id,stop.key,mail,packet.files,(part,parts)=>{
         if (mounted.current && parts>1) setBusy('Sending '+part+' of '+parts+'…');
       },{refresh:true});
       if (!mounted.current) return;
       setMail(result);
+      if(result.finishRequestId){
+        setConfirm('');setSummary(true);setStep(4);
+        if(!demo)rememberPickup(key,null,excluded);
+        onChanged?.();return;
+      }
       if (['accepted','queued'].includes(result.status) && !approval && canFinish) await finish(result);
     });
   }

@@ -3,7 +3,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {appointment} from './portalData.js';
 import {pickupCompleteForTransit} from './driverLoadProgress.js';
-import {stopStillOpen,nextAfterCompletedDelivery} from './stopGuide.js';
+import {stopStillOpen,driverStopFocus} from './stopGuide.js';
 import {stopPresentation} from './stopPresentation.js';
 import {useArrivalSnapshot} from './PendingStopArrivals.jsx';
 import LoadTripMetrics from './LoadTripMetrics.jsx';
@@ -151,20 +151,7 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
     const entry = entries[queue.lookup(load.id, stop.key)];
     if (entry?.state !== 'review' && !stop.arrivalNeedsReview) return entry?.arrivedAt || entry?.reportedAt;
   }
-  const openStops = active ? stops.filter(stop => stopStillOpen(stop, stops, load.status)) : [];
-  const nextDelivery = active && !queued ? nextAfterCompletedDelivery(stops,openStops,reportedAt) : null;
-  const expected = nextDelivery || openStops[0];
-  // A previous stop can still be open when the driver checks in at the next one.
-  let atStop = null;
-  let latestArrival = -Infinity;
-  for (const stop of openStops) {
-    if (nextDelivery) break;
-    const time = Date.parse(reportedAt(stop));
-    if (time >= latestArrival) {
-      latestArrival = time;
-      atStop = stop;
-    }
-  }
+  const {expected,atStop,nextDelivery,syncing} = driverStopFocus(active ? stops : [],load.status,reportedAt,{queued,driverPreview});
   const needsCorrection = stop => stop.pods?.length ? stop.pods.every(pod => pod.rejected)
     : completed && correction && deliveries === 1 && stop.kind === 'delivery';
   const correctionStop = stops.find(needsCorrection);
@@ -178,7 +165,7 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
   const first = active && focus ? focus : null;
   const displayed = first ? [first, ...stops.filter(stop => stop !== first)] : stops;
   const stopKey = stop => stop.key || stop.kind + '-' + stop.number;
-  const isFinished = stop => stop !== reopened && !hasIssue(stop) && !needsCorrection(stop) && (completed || !stopStillOpen(stop,stops,load.status));
+  const isFinished = stop => stop !== reopened && !hasIssue(stop) && !needsCorrection(stop) && (completed || (!stop.finishPending && !stopStillOpen(stop,stops,load.status)));
   const finishedStops = stops.filter(isFinished);
   const finishedCount = finishedStops.length;
   const lastFinished = finishedStops.at(-1);
@@ -192,7 +179,9 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
     pickupCompleteForTransit(load, route);
   const badge = pickedUp ? (atStop || expected?.terminalProgress?.checkedInAt ? 'At Delivery' : 'In Transit') : status;
   const accepted = status === 'Accepted';
-  const stageKey = JSON.stringify([isCompact, currentKey, finishedCount, accepted]);
+  // A server acknowledgement must not scroll a driver away from the next stop.
+  const stageCount = finishedCount + syncing.length;
+  const stageKey = JSON.stringify([isCompact, currentKey, stageCount, accepted]);
   const expandedKey = chosenStop?.stage === stageKey ? chosenStop.key : currentKey;
   function selectStop(key) { chooseStop({stage:stageKey, key}); }
   function reviewCompletedStop() {
@@ -206,15 +195,15 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
   useEffect(() => {
     // A fresh page opens at the right stage without moving the driver's scroll.
     const previous = previousStage.current;
-    previousStage.current = {finishedCount, routeReady:Boolean(route?.length), status};
+    previousStage.current = {stageCount, routeReady:Boolean(route?.length), status};
     const justAccepted = previous?.status === 'Needs your review' && accepted;
-    const stopCompleted = previous?.routeReady && finishedCount > previous.finishedCount;
-    if ((!justAccepted && !stopCompleted) || !card.current?.open ||
+    const advanced = previous?.routeReady && stageCount > previous.stageCount;
+    if ((!justAccepted && !advanced) || !card.current?.open ||
         !currentHeading.current || document.querySelector('dialog[open]')) return;
     if (document.activeElement !== document.body && !card.current.contains(document.activeElement)) return;
     currentHeading.current.focus({preventScroll:true});
     (progressStrip.current || currentHeading.current).scrollIntoView({block:'start'});
-  }, [finishedCount, currentKey, route?.length, accepted, status]);
+  }, [stageCount, currentKey, route?.length, accepted, status]);
   useEffect(() => {
     if (!completed || !route?.length) return;
     const url=new URL(window.location.href);
@@ -233,7 +222,9 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
   }
   const routeTitle = [endpoint(stops[0], load.pickup_address), endpoint(stops.at(-1), load.delivery_address)].filter(Boolean).join(' → ');
   const loadIdentity = [load.broker_name, load.load_number && '#' + load.load_number].filter(Boolean).join(' · ');
+  const finishStatus = stop => stop.finishHeld ? 'Finish needs attention' : 'Finish saved · Sync pending';
   const stage = focus ? (needsCorrection(focus) ? 'POD correction' : !active ? status :
+    focus.finishPending ? finishStatus(focus) :
     focus===reopened ? 'Loading in progress' : focus.doneAt || (!focus.terminalWorkflow && focus.pods?.some(p => !p.rejected)) ? 'Stop complete' :
     reportedAt(focus) ? 'At ' + focus.kind : 'Next: ' + focus.kind) : (active ? 'Route pending' : status);
   const attention = correction || Boolean(correctionStop);
@@ -290,6 +281,7 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
           {stops.map(stop => <span key={stopKey(stop)} data-stage={isFinished(stop) ? 'done' : stop === first ? 'current' : undefined}/>)}
         </div>
         <small>{finishedCount} of {stops.length} stops complete</small>
+        {syncing.length > 0 && <small role="status">{syncing.map(stopLabel).join(', ')} · Finish saved · Sync pending</small>}
         {nextDelivery && <small>Earlier delivery paperwork still open</small>}
         {pickupReceipt && <strong role="status" className={css.pickupReceipt}>✓ {pickupReceipt.label} · {pickupReceipt.receipt}</strong>}
       </div>}
@@ -308,7 +300,7 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
           const view = stopPresentation(load,stop,stops);
           const phoneTools = brokerAction?.(stop,view.facilityCalls);
           const progress = stop===reopened ? 'Loading in progress' : needsCorrection(stop) ? 'POD correction' : hasIssue(stop) ? (isPickup ? 'Completion missing' : 'POD missing') : finished ? 'Completed' :
-            stop.arrivalNeedsReview ? 'Review arrival' : reportedAt(stop) ? 'Arrived' : stop === expected ? 'Next stop' : 'Upcoming';
+            stop.arrivalNeedsReview ? 'Review arrival' : stop.finishPending ? finishStatus(stop) : reportedAt(stop) ? 'Arrived' : stop === expected ? 'Next stop' : 'Upcoming';
           const paperwork=Boolean(isPickup && active && (stop.terminalProgress?.checkedInAt || stop.pickupReopened) && !stop.arrivalNeedsReview);
           return <TrainingStop paperwork={paperwork} key={stopKey(stop)} {...details} label={label} current={stop === first}
             position={stops.indexOf(stop) + 1} total={stops.length} expanded={expandedKey === stopKey(stop)}

@@ -220,10 +220,34 @@ export function guideStorageKey(loadId, stopKey, items) {
   return 'rr:stop-guide:' + loadId + ':' + stopKey + ':' + (hash >>> 0).toString(16);
 }
 
+// The queue sets finishHeld=false only for a live Finish whose entire dependency
+// chain is clear. A cached finishPending flag alone cannot move the driver on.
+export function syncingFinish(stop) {
+  return stop.finishPending===true && stop.finishHeld===false && !stop.doneAt &&
+    !stop.arrivalNeedsReview && !stop.pickupReopened &&
+    !(stop.pods?.length && stop.pods.every(pod=>pod.rejected));
+}
+
+// Navigation only. Keep every pending stop in the timeline until the server
+// confirms completion, including the last stop when there is nowhere to advance.
+export function driverStopFocus(stops,status,reportedAt,{queued=false,driverPreview=false}={}) {
+  const open=stops.filter(stop=>stopStillOpen(stop,stops,status) || (stop.finishPending && !stop.doneAt));
+  const syncing=queued || driverPreview ? [] : open.filter(syncingFinish);
+  const remaining=open.filter(stop=>!syncing.includes(stop));
+  const nextDelivery=queued ? null : nextAfterCompletedDelivery(stops,remaining,reportedAt,syncing);
+  const expected=nextDelivery || remaining[0] || syncing.at(-1);
+  let atStop=null, latestArrival=-Infinity;
+  if(!nextDelivery)for(const stop of remaining){
+    const time=Date.parse(reportedAt(stop));
+    if(time>=latestArrival){latestArrival=time;atStop=stop;}
+  }
+  return {expected,atStop,nextDelivery,syncing};
+}
+
 // Only move the card focus. Earlier arrivals remain open for missing paperwork,
 // and the driver's actual arrival at the next receiver still needs confirmation.
-export function nextAfterCompletedDelivery(stops,openStops,reportedAt) {
-  const index=stops.findLastIndex(s=>s.kind==='delivery'&&s.doneAt&&s.arrivedAt);
+export function nextAfterCompletedDelivery(stops,openStops,reportedAt,syncing=[]) {
+  const index=stops.findLastIndex(s=>s.kind==='delivery'&&(s.doneAt||syncing.includes(s))&&s.arrivedAt);
   if(index<1)return null;
   const prior=openStops.filter(s=>stops.indexOf(s)<index);
   const arrived=Date.parse(stops[index].arrivedAt);

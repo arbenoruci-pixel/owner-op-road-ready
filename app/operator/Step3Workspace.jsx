@@ -16,7 +16,7 @@ import {DeliveryPicker,StartLoadDialog,openStopPaperwork} from './StopToolDialog
 import PickupBol from './PickupBol.jsx';
 import PickupWizard from './PickupWizard.jsx';
 import DeliveryWizard from './DeliveryWizard.jsx';
-import {stopStillOpen} from './stopGuide.js';
+import {stopStillOpen,syncingFinish} from './stopGuide.js';
 import {driverLoadProgress} from './driverLoadProgress.js';
 import {previousDeliveries} from './tripMileage.js';
 import {driverItinerary,stopActivity} from './driverItinerary.js';
@@ -63,7 +63,9 @@ export async function api(client,path,body,headers={},options={}){
  requireOperatorConnection();
  const {data,error}=await client.auth.getSession();const token=data?.session?.access_token;if(error||!token)throw Error('Sign in again');
  const binary=body instanceof Blob||body instanceof ArrayBuffer;
- const response=await fetch('/api/operator/'+path,{method:body===undefined?'GET':'POST',cache:'no-store',...(options.signal?{signal:options.signal}:{}),headers:{Authorization:'Bearer '+token,...(body===undefined||binary?{}:{'Content-Type':'application/json'}),...headers},...(body===undefined?{}:{body:binary?body:JSON.stringify(body)})});
+ const wireBody=body===undefined||binary?body:JSON.stringify(body);
+ const keepalive=path==='finish-packet'&&typeof wireBody==='string'&&new TextEncoder().encode(wireBody).byteLength<=16384;
+ const response=await fetch('/api/operator/'+path,{...(keepalive?{keepalive:true}:{}),method:body===undefined?'GET':'POST',cache:'no-store',...(options.signal?{signal:options.signal}:{}),headers:{Authorization:'Bearer '+token,...(body===undefined||binary?{}:{'Content-Type':'application/json'}),...headers},...(body===undefined?{}:{body:wireBody})});
  const result=await response.json();if(!response.ok)throw Error(result.error||'Request rejected');return result;
 }
 export function useRead(reader,deps,{keepWhileRefreshing=false,enabled=true,offlineKey=null}={}){
@@ -376,7 +378,9 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
  }
  const documented = deliveries.filter(stop=>stop.pods.some(p=>!p.rejected)).length;
  const arrivalActive = personalLayout && load.load_type === 'FREIGHT' && ['assigned', 'picked_up'].includes(load.status);
- const expectedStop = route.value?.find(stop => stopStillOpen(stop,route.value,load.status));
+ // Keep out-of-order confirmation when earlier paperwork is genuinely open.
+ const expectedStop = route.value?.find(stop => arrivalActive && !driverPreview && stop.finishPending && !stop.doneAt
+   ? !syncingFinish(stop) : stopStillOpen(stop,route.value,load.status));
  const stops = route.value;
  const progress = React.useMemo(() => driverLoadProgress(load, stops, {received:pending || approved, rejected}),
    [load, stops, pending, approved, rejected]);

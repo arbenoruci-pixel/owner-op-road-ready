@@ -1,6 +1,7 @@
 'use client';
 import React,{useEffect,useState,useSyncExternalStore} from 'react';
 import {unfinished,dispatchChecks} from './stopSync.js';
+import {finishHold} from './stopFinish.js';
 
 const warning={background:'#991b1b',color:'#fff',padding:14,borderRadius:12,margin:'8px 0',lineHeight:1.45};
 export function FinishWarning({queue}){
@@ -26,6 +27,11 @@ export function FinishWarning({queue}){
     return()=>{clearTimeout(timer);release();};
   },[waiting]);
   if(!rows.length)return null;
+  const held=rows.some(row=>finishHold(status.entries,row));
+  if(!held&&waiting)return <aside role="status" style={{...warning,background:'#154362'}}>
+    <strong>Finish saved · Sync pending ({rows.length})</strong><br/>
+    Continue in MyLoad. Keep it open until files sync. No need to resend.
+  </aside>;
   return <aside role="alert" style={warning}>
     <strong>Finish not confirmed by server ({rows.length})</strong><br/>
     Keep MyLoad open until confirmed. Do not resend documents.

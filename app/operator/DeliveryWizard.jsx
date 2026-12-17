@@ -167,20 +167,31 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   useEffect(()=>{
     const ids=JSON.parse(sourceIds);
     let current=true;setFileState('loading');
+    const local=localStopDocuments(client,load,stop,'delivery');
+    const pods=JSON.parse(routePods);
+    const available=files=>ids.every(id=>files.some(doc=>doc.id===id||doc.serverId===id));
+    let localReady=false;
+    void local.then(files=>{
+      if(!current||!files.length||!available(files))return;
+      const originals=activeDeliveryFiles(pods,files);
+      if(!available(originals)||!originals.length)return;
+      localReady=true;
+      setDocs(previous=>mergeStopDocuments([],activeDeliveryFiles(pods,[...previous,...originals])));
+      setFileState('ready');
+    }).catch(()=>{});
     Promise.all([
       ids.length?driverSharedDocuments(client,fields).eq('load_id',load.id).eq('kind','pod').in('id',ids):Promise.resolve({data:[]}),
-      localStopDocuments(client,load,stop,'delivery'),
+      local,
     ]).then(([{data,error:failure},localFiles])=>{
       if(!current)return;
       const remote=Array.isArray(data)?data:[];
       const availableLocally=id=>localFiles.some(doc=>doc.id===id||doc.serverId===id);
       if(((failure || !Array.isArray(data)) && ids.some(id=>!availableLocally(id))) ||
         ids.some(id=>!availableLocally(id)&&!remote.some(doc=>doc.id===id&&doc.is_ready&&doc.operator_visible))){setFileState('error');return;}
-      const pods=JSON.parse(routePods);
       const refreshed=[...remote.map(doc=>({...doc,attachment_kind:'pod'})),...localFiles];
       setDocs(previous=>mergeStopDocuments([],activeDeliveryFiles(pods,[...previous,...refreshed])));
       setFileState('ready');
-    }).catch(()=>{if(current)setFileState('error');});
+    }).catch(()=>{if(current&&!localReady)setFileState('error');});
     return()=>{current=false;};
   },[client,load.id,stop.key,sourceIds,routePods,revision]);
   useEffect(()=>{
@@ -298,7 +309,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     const packetNow=oneTapDeliverySelection(docs,excluded,knownAccepted,manuallySent);
     if((!progress.handledAt&&!done) || !packetNow.chosen.length || scanDraftCount || fileState!=='ready' || !recipient || deliveryPacket(packetNow.pending,selectionVersion(packetNow.pending)).issue || !lumper.ready)return;
     if(emailWaived){await act('Finishing delivery…',()=>finish(false));return;}
-    await act('Sending POD & finishing delivery…',async()=>{
+    await act(workflowFor(client)?'Saving delivery…':'Sending POD & finishing delivery…',async()=>{
       await verifyRecoveryComplete();
       await lumper.persist();
       setStep(4);
@@ -323,7 +334,8 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
         if(!workflowFor(client))await verifyDeliveryOriginals(client.networkClient||client,load.id,stop.key,
           pending.map(doc=>({id:doc.serverId||doc.id,sha256:doc.sha256})),{isCurrent:()=>alive.current});
         const receipt=workflowFor(client)
-          ? await queueStopMail(client,{load,stop,purpose:'delivery',recipient,files:pending})
+          ? await queueStopMail(client,{load,stop,purpose:'delivery',recipient,files:pending,
+              finishBasis:!done&&!needsClearance?{...stop,...immediate,terminalProgress:progress}:null})
           : await submitDeliveryPacket(pending,(group,statusOnly)=>reviewMailRequest({
               client,loadId:load.id,stop,recipient,
               files:group.map(doc=>({id:doc.serverId||doc.id,stopKey:stop.key})),statusOnly,
@@ -334,6 +346,9 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
         if(!alive.current)return;
         if(result==='accepted')setAcceptedMail({recipient,ids:new Set([...knownAccepted,...pending.flatMap(d=>[d.id,d.serverId].filter(Boolean))])});
         setMailProgress(receipt);setStatus(result);
+        if(receipt.finishRequestId){
+          setSummary(true);setConfirm('');setStep(4);onChanged?.();return;
+        }
       }
       if(!alive.current)return;
       if(['accepted','manual','queued'].includes(result)){
