@@ -1,3 +1,20 @@
+async function attachStopPacket(job,message,call,deps) {
+  const ids=job.stop_documents;
+  if(!ids.includes(job.document_id)||new Set(ids).size!==ids.length)throw Error('Invalid packet');
+  const files=[]; let total=0;
+  for(const id of ids){
+    if(files.length>=30)break;
+    const {file}=await officePodAttachment({...job,document_id:id},call,deps);
+    if(!file)continue;
+    if(total+file.contentBytes.length>19*1024*1024)continue;
+    total+=file.contentBytes.length;
+    files.push({...file,name:String(files.length+1).padStart(2,'0')+'-'+file.name});
+  }
+  if(files.length)message.attachments=files;
+  message.body.content+='\n\nDelivery stop completed. Attached '+files.length+' of '+ids.length+' files.'+
+    (files.length<ids.length?' Open the private RoadReady link above for the full set.':'')+
+    '\nFor office review. Check the paperwork before forwarding.';
+}
 import {processReeferPhoto} from './reeferPhoto.js';
 import {officePodAttachment} from './attachment.js';
 import {portal, project, rpc} from '../_shared/operator-outlook.js';
@@ -116,7 +133,9 @@ async function deliver(job, call, getToken, deps) {
     await mark('retry', 'narta_domain_unavailable');
     return;
   }
-  if (!arrival) {
+  if (!arrival && Array.isArray(job.stop_documents)) {
+    try {await attachStopPacket(job,message,call,deps);} catch {await mark("retry","stop_packet_lookup_failed");return;}
+  } else if (!arrival) {
     try {original=await officePodAttachment(job,call,deps);}
     catch {await mark('retry','original_lookup_failed');return;}
     if (original.copy && !original.file) {
@@ -128,7 +147,7 @@ async function deliver(job, call, getToken, deps) {
       if (original.copy) message.subject=message.subject.replace('POD received','POD original copy').replace('POD correction received','POD correction original copy');
       message.body.content+='\n\nOriginal POD attached for office review and forwarding. Check the signature and load before sending to the broker.';
     } else {
-      message.body.content+=original.status==='too_large'?'\n\nOriginal exceeds the direct Hotmail attachment limit. Open the private RoadReady link to retrieve it.':'\n\nOriginal could not be attached. Open the private RoadReady link to retrieve it.';
+      message.body.content+=original.status==='too_large'?'\n\nOriginal exceeds the current email transport budget. Open the private RoadReady link to retrieve it.':'\n\nOriginal could not be attached. Open the private RoadReady link to retrieve it.';
     }
   }
   let mail={message};
@@ -141,12 +160,12 @@ async function deliver(job, call, getToken, deps) {
   if (!await mark('sending')) return;
   let sent;
   try {
-    sent = await submitNartaMail(mail,token,request,'rr-notice-'+job.claim_id);
+    sent = await submitNartaMail(mail,token,request,job.notice_kind==='broker_arrival'?'rr-broker-arrival-'+job.arrival_id:'rr-notice-'+job.claim_id);
   } catch {
     await mark('review', 'uncertain_delivery_check_resend');
     return;
   }
-  if (sent.status === 202) await mark('accepted',arrival?null:original?.file?'POD original attached':original?.status==='too_large'?'POD original too large; private link only':'POD original unavailable; private link only');
+  if (sent.status === 202) await mark('accepted',arrival?null:Array.isArray(job.stop_documents)?'Office packet attached '+(message.attachments?.length||0)+' of '+job.stop_documents.length:original?.file?'POD original attached':original?.status==='too_large'?'POD original too large; private link only':'POD original unavailable; private link only');
   else if (sent.status === 403) {
     await mark('review', 'resend_forbidden_403');
     return false;

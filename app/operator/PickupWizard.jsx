@@ -1,5 +1,7 @@
 'use client';
 
+import StopBrokerTeam from './StopBrokerTeam.jsx';
+
 import React,{useCallback,useEffect,useRef,useState} from 'react';
 import {pickupOffice,pickupPacketMessage} from '../../supabase/functions/rr-pickup-packet/message.js';
 import {pickupDraft,pickupFiles,pickupKinds,pickupMailStatus,pickupReceiptCoverage,pickupReceiptSelection,
@@ -176,7 +178,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   const queued=mail.status==='queued';
   const partial=!sent && mail.sentParts>0;
   const frozen=partial || queued ? (mail.documentIds || []) : null;
-  const packet=selectedPacket(docs,excluded,frozen);
+  const packet=selectedPacket(docs,excluded,frozen,sent||queued||partial);
   const {complete:covered,uncovered:unsentExtras}=pickupReceiptCoverage(packet.files,mail);
   const receiptComplete=covered && packet.hasBol && !packet.issue;
   const receiptSelection=sent && !receiptComplete ? pickupReceiptSelection(docs,mail) : null;
@@ -468,7 +470,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   const reviewFiles=<section className={ui.review} aria-label="Email attachments">
     <strong>{packet.files.length} selected · {packet.bytes<100000?Math.ceil(packet.bytes/1000)+' KB':(packet.bytes/1000000).toFixed(2)+' MB'}</strong>
     {partial ? <small className={ui.hint} role="status">{mail.sentParts} of {mail.parts} emails submitted. Only the remaining parts will go out.</small>
-      : packet.parts>1 && <small className={ui.multipart}>One tap sends all files in {packet.parts} numbered emails. Keep this screen open.</small>}
+      : packet.parts>1 && <small className={ui.multipart}>Existing selection · {packet.parts} emails</small>}
     <div className={ui.reviewRows}>{(partial?packet.files:docs).map(doc=><div key={doc.id}>
       <input type="checkbox" checked={partial || !excluded.has(doc.id)} disabled={blocked || stale || partial || sent || queued || step===4}
         aria-label={'Include '+doc.file_name} onChange={()=>toggle(doc.id)}/>
@@ -499,6 +501,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       <StopWizardSteps number={stop.number} label={compact?'Pickup':label} step={step} blocked={blocked} onStep={go} completedSteps={workflow.completedSteps}
         compact={compact} place={stop.place||stop.address} loadNumber={load.load_number}/>
       {!compact&&<StopWorkflowStatus workflow={workflow}/>}
+      {!demo && <StopBrokerTeam client={client} loadId={load.id} stop={stop} event={step===1?'arrival':'finish'}/>}
       {step===1 && <>
         {stop.arrivedAt && <small className={compact?ui.confirmed:undefined}>✓ Arrival saved · {stopArrivalTime(stop.arrivedAt,stop.zone)}</small>}
         {arrivalNotice==='submitted'&&compact&&<small className={ui.confirmed}>✓ Broker arrival email submitted</small>}

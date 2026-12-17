@@ -1,5 +1,7 @@
 'use client';
 
+import StopBrokerTeam from './StopBrokerTeam.jsx';
+
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {flushSync} from 'react-dom';
 import {driverSharedDocuments} from './portalData.js';
@@ -9,7 +11,7 @@ import {confirmedAssignedPod,podUploadMessage,uploadAssignedPod} from './podUplo
 import {trackPodUpload} from './operatorUpdate.js';
 import {prepareWizardFiles} from './pickupBol.js';
 import {reviewMailRequest} from './stopDocumentReview.js';
-import {deliveryDraft,rememberDelivery,deliveryReviewKey,deliveryPacket,deliveryPacketStatus,submitDeliveryPacket,oneTapDeliverySelection,deliveryFileStatus,deliveryMailForSelection} from './deliveryWizard.js';
+import {deliveryDraft,deliveryPacketVersion,savedDeliveryVersion,rememberDelivery,deliveryReviewKey,deliveryPacket,deliveryPacketStatus,submitDeliveryPacket,oneTapDeliverySelection,deliveryFileStatus,deliveryMailForSelection} from './deliveryWizard.js';
 import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocumentRecovery,readStopDocumentRecovery,stopDocumentLocallyReady} from './pendingStopDocuments.js';
 import {workflowFor,queueStopDocument,localStopDocuments,mergeStopDocuments,activeDeliveryFiles,verifyDeliveryOriginals,queueStopMail,queuedStopMail} from './operatorWorkflowDocuments.js';
 import {scannerLaunchVisible} from './scannerLaunchVisibility.js';
@@ -48,7 +50,8 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const progress={...immediate.terminalProgress,...Object.fromEntries(Object.entries(stop.terminalProgress||{}).filter(([,value])=>value))};
   const completion=useStopFinish(workflowFor(client),load,stop);
   const done=!completion.waiting && !!(stop.doneAt || immediate.doneAt || completion.confirmed);
-  const lumper=useDeliveryLumper(client,load,stop,done);
+  const [status,setStatus]=useState('checking');
+  const lumper=useDeliveryLumper(client,load,stop,done,status);
   const [summary,setSummary]=useState(done || completion.waiting);
   const [step,setStep]=useState(stop.doneAt?4:stop.terminalProgress?.handledAt?2:1);
   const originals=(stop.pods||[]).filter(doc=>doc.original===true && !doc.rejected && doc.is_current!==false);
@@ -60,13 +63,12 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const [draft]=useState(()=>deliveryDraft(draftKey));
   const [excluded,setExcluded]=useState(()=>new Set(draft.excluded));
   const [reviewedIds,setReviewedIds]=useState(draft.reviewed);
-  const [packetVersion,setPacketVersion]=useState(draft.reviewed&&draft.packetVersion!==2?1:2);
+  const [packetVersion,setPacketVersion]=useState(draft.reviewed?savedDeliveryVersion(draft.packetVersion):deliveryPacketVersion);
   const [reviewSignature,setReviewSignature]=useState(draft.reviewKey||'');
   const recipient=brokerEmail(load);
   const [acceptedMail,setAcceptedMail]=useState(null);
   const knownAccepted=acceptedMail && acceptedMail.recipient===recipient ? acceptedMail.ids : new Set();
   const manuallySent=stop.terminalProgress?.manuallySentAt ? stop.terminalProgress?.manuallySentDocumentId : null;
-  const [status,setStatus]=useState('checking');
   const [revision,setRevision]=useState(0);
   const [busy,setBusy]=useState('');
   const [checkingDocument,setCheckingDocument]=useState(false);
@@ -99,7 +101,10 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   const selectionMissing=!!reviewedIds && reviewedIds.length!==selected.length;
   const outsideReview=reviewedIds?oneTap.pending.filter(doc=>!reviewedIds.includes(doc.id)):[];
   const packet=deliveryPacket(selected,packetVersion);
-  const oneTapPacket=deliveryPacket(oneTap.pending);
+  // Only the exact existing direct-send selection may resume a legacy split.
+  const selectionVersion=pending=>!workflowFor(client)&&reviewedIds?.length===pending.length&&
+    reviewedIds.every((id,i)=>id===pending[i].id)?packetVersion:deliveryPacketVersion;
+  const oneTapPacket=deliveryPacket(oneTap.pending,selectionVersion(oneTap.pending));
   const tooLarge=!!packet.issue;
   const reviewKey=deliveryReviewKey(recipient,selected.length?selected:chosen);
   const blocked=!!(busy || checkingDocument || uploading || staging || failed.length || Scanner || preview || restoring || lumper.preparing);
@@ -227,7 +232,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       setAcceptedMail({recipient,ids:sent});
       const refreshed=oneTapDeliverySelection(docs,excluded,sent,manuallySent);
       const pending=reviewedIds ? selected : refreshed.pending;
-      const result=pending.length ? await deliveryPacketStatus(pending,(group,statusOnly)=>reviewMailRequest({client,loadId:load.id,stop,recipient,files:group.map(doc=>({id:doc.serverId||doc.id,stopKey:stop.key})),statusOnly}),reviewedIds?packetVersion:2) : {status:refreshed.status,sentParts:0,parts:0};
+      const result=pending.length ? await deliveryPacketStatus(pending,(group,statusOnly)=>reviewMailRequest({client,loadId:load.id,stop,recipient,files:group.map(doc=>({id:doc.serverId||doc.id,stopKey:stop.key})),statusOnly}),reviewedIds?packetVersion:deliveryPacketVersion) : {status:refreshed.status,sentParts:0,parts:0};
       if(alive.current && version===statusVersion.current){
         if(result.status==='accepted'){
           const confirmed=new Set([...sent,...pending.map(doc=>doc.serverId||doc.id)]);
@@ -291,7 +296,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
   // strand a newly filed POD on the final step.
   async function sendAndFinish(){
     const packetNow=oneTapDeliverySelection(docs,excluded,knownAccepted,manuallySent);
-    if((!progress.handledAt&&!done) || !packetNow.chosen.length || scanDraftCount || fileState!=='ready' || !recipient || deliveryPacket(packetNow.pending).issue || !lumper.ready)return;
+    if((!progress.handledAt&&!done) || !packetNow.chosen.length || scanDraftCount || fileState!=='ready' || !recipient || deliveryPacket(packetNow.pending,selectionVersion(packetNow.pending)).issue || !lumper.ready)return;
     if(emailWaived){await act('Finishing delivery…',()=>finish(false));return;}
     await act('Sending POD & finishing delivery…',async()=>{
       await verifyRecoveryComplete();
@@ -311,8 +316,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       }else{
         const pending=packetNow.pending,ids=pending.map(doc=>doc.id);
         const signature=deliveryReviewKey(recipient,pending);
-        const sameReview=reviewedIds?.length===ids.length&&reviewedIds.every((id,index)=>id===ids[index]);
-        const version=!workflowFor(client)&&sameReview?packetVersion:2;
+        const version=selectionVersion(pending);
         if(!rememberDelivery(draftKey,excluded,ids,signature,version)&&!workflowFor(client))
           throw Error('The email retry details could not be saved on this phone. Your POD remains safely filed.');
         setReviewedIds(ids);setReviewSignature(signature);setPacketVersion(version);
@@ -558,6 +562,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       <StopWizardSteps number={stop.number} label="Delivery" step={step} blocked={blocked} onStep={go} completedSteps={workflow.completedSteps}
         compact place={stop.place||stop.address} loadNumber={load.load_number}/>
       {error && <div className={ui.warn} role="alert">{error}</div>}
+      <StopBrokerTeam client={client} loadId={load.id} stop={stop} event={step===1?'arrival':'finish'}/>
       {step===1 && <>
         {stop.arrivedAt && <small className={ui.confirmed}>✓ Arrival saved · {stopArrivalTime(stop.arrivedAt,stop.zone)}</small>}
         {stop.brokerArrivalNotice==='submitted'&&<small className={ui.confirmed}>✓ Broker arrival email submitted</small>}

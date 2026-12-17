@@ -75,7 +75,7 @@ export async function handleBrokerWatch(req,deps){
         // service must not interrupt deterministic FirstLine checks.
         await runIntakeLearning({call,lease,adapter,intake});
         // One new original per wake. Import failures leave it available to the office.
-        try{await runAutoRateImport({call,lease,intake,request:deps.aiRequest||deps.request});}catch{/* The mailbox cursor is independent. */}
+        try{await runAutoRateImport({call,lease,intake,adapter,request:deps.aiRequest||deps.request});}catch{/* The mailbox cursor is independent. */}
       }
       // Future-only owner consent and exact reviewed billing evidence are
       // rechecked by the queue. Unknown submissions are never repeated.

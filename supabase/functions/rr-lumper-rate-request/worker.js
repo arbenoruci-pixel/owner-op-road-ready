@@ -1,3 +1,4 @@
+import {automaticBrokerMail} from '../_shared/broker-thread-route.js';
 import {portal,project,rpc} from '../_shared/operator-outlook.js';
 import {nartaSender,submitNartaMail} from '../_shared/domain-mail.js';
 import {boundedBytes,originalMailAttachment} from '../_shared/original-mail-attachment.js';
@@ -44,7 +45,7 @@ export async function handleLumperRateRequest(req,deps){
   let message,sender;
   try{
     const attachment=await originalMailAttachment(job.document,job.load_id,job.document.id,2900000,'Lumper receipt',deps);
-    message=lumperRequestMessage(job,attachment);
+    message=await automaticBrokerMail(call,lumperRequestMessage(job,attachment),{loadId:job.load_id,jobId:job.id,event:'pod',recipient:job.recipient},deps);
     sender=await nartaSender(call);
   }catch{return finish('retry');}
   let sent;

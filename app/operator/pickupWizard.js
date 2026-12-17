@@ -53,7 +53,12 @@ function indexPickupIds(files) {
   return index;
 }
 
-export function selectedPacket(docs,excluded,lockedIds=null) {
+export function pickupBatchIssue(files){
+  return files.length>pickupMailMaxFiles||files.reduce((sum,d)=>sum+Number(d.byte_size||0),0)>pickupMailMaxBytes
+    ? 'One email can hold up to 25 pickup files and 18 MB. Ask dispatch to review the saved files.' : '';
+}
+
+export function selectedPacket(docs,excluded,lockedIds=null,existing=!!lockedIds) {
   const byId=lockedIds && indexPickupIds(docs);
   const selected=lockedIds ? (Array.isArray(lockedIds)?lockedIds:[]).map(id=>byId.get(id)).filter(doc=>{
     if (!doc || byId.get(doc.id)!==doc) return false;
@@ -72,8 +77,8 @@ export function selectedPacket(docs,excluded,lockedIds=null) {
   const bytes=files.reduce((n,d)=>n+Number(d.byte_size||0),0);
   const hasBol=files.some(d=>d.kind==='bol');
   const issue=lockedIds && (!Array.isArray(lockedIds) || files.length!==lockedIds.length) ? 'Original pickup files changed. Check with dispatch.' :
-    !hasBol ? 'Select a BOL to email the broker.' : '';
-  return {files,hasBol,bytes,issue,parts:pickupParts(files).length,duplicates:selected.length-files.length};
+    !hasBol ? 'Select a BOL to email the broker.' : existing?'':pickupBatchIssue(files);
+  return {files,hasBol,bytes,issue,parts:issue?0:pickupParts(files).length,duplicates:selected.length-files.length};
 }
 
 // Original document bytes live in the existing scoped durable document store.
@@ -284,6 +289,7 @@ async function sendPickupParts(client,loadId,stopKey,review,files,progress=()=>{
   const newParts=pickupParts(files).length,legacyParts=pickupParts(files,2_900_000).length;
   const validParts=new Set([newParts,legacyParts]);
   const sent=review?.sentParts||0;
+  if(!sent&&pickupBatchIssue(files))return {status:'attachment_limit',reason:pickupBatchIssue(files)};
   // Frozen multipart receipts retain their original server boundaries.
   let parts=sent>0?review.parts:newParts;
   if (!['ready','retry'].includes(review?.status) || !review.recipient || !review.cc || !files.some(d=>d.kind==='bol') ||

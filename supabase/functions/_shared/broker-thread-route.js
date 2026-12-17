@@ -4,7 +4,7 @@ import {chooseAutomaticThread,routedBrokerMail} from './broker-thread.js';
 
 export async function refreshBrokerThread(call,adapter,context){
   let route;
-  try{route=chooseAutomaticThread(await adapter.threadOptions(context.loadNumber,context.brokerEmail,context.notBefore));}
+  try{route=adapter.booking?await adapter.booking(context):chooseAutomaticThread(await adapter.threadOptions(context.loadNumber,context.brokerEmail,context.notBefore));}
   catch{route={mode:'broker',reason:'mailbox_unavailable'};}
   const saved=await call('rr_broker_mail_route_store',{
     p_load_id:context.loadId,p_broker:context.brokerEmail,p_load_number:context.loadNumber,

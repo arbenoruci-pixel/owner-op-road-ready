@@ -47,10 +47,22 @@ async function mailBody(job, input, deps) {
     const name='POD-'+(index+1)+'-'+(doc.name||'original');
     attachments.push(await originalMailAttachment({...doc,name},input.loadId,doc.id,maxRaw,'POD',deps));
   }
+  let note='';
+  if(job.lumper){
+    const fee=job.lumper;
+    if(!review||fee.stopKey!==input.stopKey||!uuid.test(fee.id)||input.documentIds.includes(fee.id)||
+      !Number.isSafeInteger(fee.amountCents)||fee.amountCents<1||fee.amountCents>10000000||
+      !['carrier','broker'].includes(fee.payer)||(fee.payer==='carrier'&&!uuid.test(fee.requestId)))throw Error('Invalid receipt');
+    if(docs.reduce((n,d)=>n+d.size,0)+fee.size>maxRaw)return null;
+    attachments.push(await originalMailAttachment({...fee,name:'Lumper receipt'},input.loadId,fee.id,2900000,'Lumper receipt',deps));
+    note=fee.payer==='carrier'
+      ? '\n\nOur driver paid $'+(fee.amountCents/100).toFixed(2)+' for the lumper at this delivery. The receipt is attached. Please send a revised rate confirmation including the reimbursement.'
+      : '\n\nThe broker-paid lumper receipt is attached for your records.';
+  }
   const {subject,body} = review
     ? documentReviewMessage('pod',job.loadNumber,job.label)
     : arrivalMessage(job.loadNumber,job.stop,job.label,job.arrivedAt);
-  return {message:{subject,body:{contentType:'Text',content:review ? body : arrivalBodyWithPods(body,docs)},
+  return {message:{subject,body:{contentType:'Text',content:review ? body+note : arrivalBodyWithPods(body,docs)},
     toRecipients:[{emailAddress:{address:job.recipient}}],attachments,
     internetMessageHeaders:[{name:review ? 'X-RoadReady-Delivery-Review-Reference' : 'X-RoadReady-Arrival-Reference',value:job.jobId}],
   },saveToSentItems:true};
@@ -81,7 +93,7 @@ export async function handleArrivalPodMail(req, deps) {
     actor = (await identity.json()).id;
     if (!uuid.test(actor)) return reply({},401);
   } catch { return reply({},503); }
-  if (input.documentIds.length > 16) return reply({status:'attachment_limit',recipient:input.recipient});
+  if (input.documentIds.length > (input.purpose==='delivery_review'?29:16)) return reply({status:'attachment_limit',recipient:input.recipient});
   let job;
   try {
     job = await call('rr_claim_arrival_pod_mail',{p_actor:actor,p_load_id:input.loadId,p_stop_key:input.stopKey,
@@ -96,10 +108,11 @@ export async function handleArrivalPodMail(req, deps) {
   const result = status => reply({status,recipient:job.recipient});
   if (input.statusOnly || job.status !== 'preparing' || !job.claim) return result(job.status);
   if (!uuid.test(job.claim) || !uuid.test(job.jobId)) return reply({},503);
-  const mark = status => call('rr_advance_arrival_pod_mail',{p_job:job.jobId,p_claim:job.claim,p_status:status});
+  const mark = (status,provider=null) => call('rr_advance_arrival_pod_mail',{p_job:job.jobId,p_claim:job.claim,p_status:status,
+    ...(job.packetMode?{p_provider_id:provider}:{})});
   const checkStatus = () => reply({error:'Check the arrival email status with dispatch before sending again.'},503);
-  async function record(status, display = status) {
-    try { if (await mark(status)) return result(display); } catch { /* This attempt may already be recorded. */ }
+  async function record(status, display = status,provider=null) {
+    try { if (await mark(status,provider)) return result(display); } catch { /* This attempt may already be recorded. */ }
     return checkStatus();
   }
   let mail, sender;
@@ -120,7 +133,7 @@ export async function handleArrivalPodMail(req, deps) {
   try {
     sent = await submitNartaMail(mail,sender,deps.request,'rr-pod-'+job.jobId);
   } catch { return record('review'); } // The transport may have delivered the message.
-  if (sent.status === 202) return record('accepted');
+  if (sent.status === 202) return record('accepted','accepted',sent.providerMessageId);
   if (sent.status === 413) return record('retry','attachment_limit');
   if ([401,403,429].includes(sent.status)) return record('retry');
   return record('review');

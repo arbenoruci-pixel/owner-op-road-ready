@@ -1,6 +1,7 @@
+import {resolveBooking,rateContact} from './broker-booking.js';
 import {brokerScope,senderMatches,validLoadNumber,subjectMatches} from './broker-identity.js';
 export {brokerScope,senderMatches,validLoadNumber,subjectMatches};
-import {threadFromMessage,threadKey,chooseAutomaticThread} from './broker-thread.js';
+import {threadFromMessage,threadKey} from './broker-thread.js';
 import {rateCandidate} from './rate-mail-intake.js';
 import {FIRSTLINE_RECEIPT_SENDER,firstlineMetadata,firstlineEvidence,firstlineSubmission,isFirstlineMail} from './intake-learning.js';
 export const officeMailbox='nartaexpress@hotmail.com';
@@ -137,9 +138,7 @@ export function createBrokerMailbox({token,request}){
     if(!validLoadNumber(loadNumber)||!brokerScope(brokerEmail))throw Error('load_identity');
     const page=await subjectHeaders(loadNumber,includeRoute?threadFields:fields+',webLink',includeRoute);
     let incomplete=page.incomplete;
-    const routeCandidate=includeRoute?chooseAutomaticThread({incomplete,candidates:page.value
-      .filter(message=>Date.parse(message.receivedDateTime)>=Date.now()-7*86400000)
-      .map(message=>threadFromMessage(message,loadNumber,brokerEmail)).filter(Boolean)}):undefined;
+    const routeCandidate=includeRoute?await bookingPage(page,loadNumber,brokerEmail,new Date(Date.now()-7*86400000).toISOString()):undefined;
     const exact=page.value.filter(m=>!m.isDraft&&subjectMatches(m.subject,loadNumber)&&m.from?.emailAddress?.address?.toLowerCase()!==officeMailbox&&
       !isFirstlineMail(clean(m.from?.emailAddress?.address,320).toLowerCase(),m.subject));
     const matched=exact.filter(m=>senderMatches(m.from?.emailAddress?.address,brokerEmail));
@@ -163,6 +162,27 @@ export function createBrokerMailbox({token,request}){
     return {sources,incomplete,unmatchedSenders:unmatchedMessages.length,unmatchedMessages,searchScope:'Exact load number in subject and matching broker sender',...(includeRoute?{routeCandidate}:{})};
   }
   const threadFields=fields+',internetMessageId,conversationId,replyTo,toRecipients,ccRecipients,webLink';
+  async function bookingPage(page,number,assigned,since,prior=[]){
+    if(page.incomplete)return {mode:'broker',reason:'incomplete_mailbox'};
+    return resolveBooking(page.value,number,assigned.toLowerCase(),since,async meta=>{
+      const m=await get(base+'/'+encodeURIComponent(meta.id)+'?'+new URLSearchParams({'$select':threadFields+',uniqueBody'}),true);
+      if(m.id!==meta.id||m.isDraft!==false||m.subject!==meta.subject||m.internetMessageId!==meta.internetMessageId||
+        m.from?.emailAddress?.address!==meta.from?.emailAddress?.address||
+        m.uniqueBody?.contentType?.toLowerCase()!=='text'||typeof m.uniqueBody.content!=='string'||m.uniqueBody.content.length>24000)
+        throw Error('booking_changed');
+      return m.uniqueBody.content;
+    },prior);
+  }
+  async function booking(context){
+    const {loadNumber,brokerEmail,notBefore,priorArrivals}=context;
+    if(!validLoadNumber(loadNumber)||!brokerScope(brokerEmail))throw Error('load_identity');
+    return bookingPage(await subjectHeaders(loadNumber,threadFields,true),loadNumber,brokerEmail,notBefore,priorArrivals);
+  }
+  async function originalContact(file,number){
+    if(!validLoadNumber(number)||!file.messageId||/[\s/]/.test(file.messageId)||file.messageId==='.'||file.messageId==='..')return '';
+    const m=await get(base+'/'+encodeURIComponent(file.messageId)+'?'+new URLSearchParams({'$select':threadFields}));
+    return m.id===file.messageId&&m.hasAttachments===true?rateContact(m,number):'';
+  }
   async function threadOptions(loadNumber,brokerEmail,notBefore){
     if(!validLoadNumber(loadNumber)||!brokerScope(brokerEmail))throw Error('load_identity');
     const page=await subjectHeaders(loadNumber,threadFields,true);
@@ -209,5 +229,5 @@ export function createBrokerMailbox({token,request}){
     const submission=await firstlineSubmission(evidence,m.toRecipients[0],{token,request}).catch(()=>null);
     return {...evidence,submission};
   }
-  return {recent,recentScan,operationalSource,verifyFollowup,requirements,threadOptions,thread,firstlineWindow,firstlineSource};
+  return {booking,originalContact,recent,recentScan,operationalSource,verifyFollowup,requirements,threadOptions,thread,firstlineWindow,firstlineSource};
 }

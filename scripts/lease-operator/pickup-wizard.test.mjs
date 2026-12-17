@@ -21,7 +21,7 @@ test('Only pickup materials from this load appear. One copy of each selected fil
   assert.equal(large.issue,'');
   assert.equal(large.parts,1);
   const pages=selectedPacket(Array.from({length:106},(_,i)=>({...bol,id:'page'+i,sha256:String(i),byte_size:115000})),new Set());
-  assert.equal(pages.issue,'');
+  assert.match(pages.issue,/One email/);
   assert.deepEqual(pickupParts(pages.files).map(f=>f.length),[25,25,25,25,6]);
 });
 test('No preview, stale, recipient-less or photo-only state can trigger an email',async()=>{
@@ -53,24 +53,30 @@ test('Uncertain send only reconciles against the server and never replays',async
   assert.equal((await pickupMailStatus({},'load','key')).status,'unknown');
 });
 
-test('One tap sends 123 files without repetition, with the same reviewed IDs and progress on each part',async()=>{
+test('Fresh pickups never start a split mailing. Existing partial submissions resume in order.',async()=>{
+  for(const [n,byte_size] of [[26,1000],[10,2_000_000],[123,580000]]){
+    const files=Array.from({length:n},(_,i)=>({...bol,id:'pg'+i,sha256:String(i),byte_size}));
+    const selection=selectedPacket(files,new Set());
+    assert.match(selection.issue,/One email/);
+    let calls=0;
+    const result=await submitPickup({functions:{invoke:async()=>{calls++;}}},'load','key',review,files);
+    assert.equal(result.status,'attachment_limit');
+    assert.equal(calls,0);
+  }
   const rows=Array.from({length:123},(_,i)=>({...bol,id:'pg'+i,sha256:String(i),byte_size:580000}));
-  const {files,parts}=selectedPacket(rows,new Set());
   const documentIds=rows.map(f=>f.id);
-  assert.equal(parts,5);
-  const seen=[],progress=[];
-  let part=0;
+  const {files,parts,issue}=selectedPacket(rows,new Set(),documentIds);
+  assert.equal(issue,'');assert.equal(parts,5);
+  const progress=[];
+  let part=1;
   const client={functions:{invoke:async(name,{body})=>{
     assert.deepEqual(body.documentIds,documentIds);
-    seen.push(...body.documentIds.slice(part*25,part*25+25));
     part++;
     return {data:{...review,documentIds,parts,sentParts:part,status:part===parts?'accepted':'continue'}};
   }}};
-  const sent=await submitPickup(client,'load','key',review,files,(i,n)=>progress.push([i,n]));
+  const sent=await submitPickup(client,'load','key',{...review,status:'retry',documentIds,parts,sentParts:1},files,(i,n)=>progress.push([i,n]));
   assert.equal(sent.status,'accepted');
-  assert.equal(progress.length,5);
-  assert.deepEqual(progress.at(-1),[5,5]);
-  assert.deepEqual(seen,documentIds);
+  assert.deepEqual(progress,[[2,5],[3,5],[4,5],[5,5]]);
 });
 
 test('After a disconnect resume only frozen files, decline replay on ambiguous status or invalid progress',async()=>{

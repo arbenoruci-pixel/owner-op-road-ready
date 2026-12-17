@@ -12,13 +12,15 @@ test('review evidence follows exact document membership and recipient rather tha
   assert.notEqual(first,deliveryReviewKey('broker@example.test',[file('a'),file('c')]));
 });
 
-test('delivery packet partitions one immutable review into disjoint size-safe groups',()=>{
+test('legacy v2 delivery keeps immutable review groups',()=>{
   const files=Array.from({length:34},(_,i)=>file('page-'+i));
-  const copy=structuredClone(files),packet=deliveryPacket(files);
+  const copy=structuredClone(files),packet=deliveryPacket(files,2);
+  assert.equal(deliveryPacket(files).groups.length,0);
+  assert.match(deliveryPacket(files).issue,/One email/);
   assert.deepEqual(packet.groups.map(group=>group.length),[16,16,2]);
   assert.deepEqual(packet.groups.flat(),files);assert.deepEqual(files,copy);
   assert.equal(new Set(packet.groups.flat().map(row=>row.id)).size,34);
-  const sized=deliveryPacket([file('a',deliveryMailMaxBytes-10),file('b',20),file('c',30)]);
+  const sized=deliveryPacket([file('a',deliveryMailMaxBytes-10),file('b',20),file('c',30)],2);
   assert.deepEqual(sized.groups.map(group=>group.map(row=>row.id)),[['a'],['b','c']]);
   assert.match(deliveryPacket([file('huge',deliveryMailMaxBytes+1)]).issue,/too large/);
   assert.match(deliveryPacket([file('a'),file('a')]).issue,/selection changed/);
@@ -29,7 +31,7 @@ test('status inspection never sends and reports the remaining part after accepta
   const calls=[];
   const result=await deliveryPacketStatus(files,async(group,statusOnly)=>{
     calls.push([group.map(row=>row.id),statusOnly]);return group[0].id==='a'?'accepted':'ready';
-  });
+  },2);
   assert.deepEqual(result,{status:'retry',sentParts:1,parts:2});
   assert.deepEqual(calls,[[['a'],true],[['b'],true]]);
 });
@@ -40,7 +42,7 @@ test('resuming a delivery checks each exact group and submits only confirmed uns
   const result=await submitDeliveryPacket(files,async(group,statusOnly)=>{
     calls.push([group.map(row=>row.id),statusOnly]);
     return group[0].id==='a'?'accepted':statusOnly?'retry':'accepted';
-  },(part,parts)=>progress.push([part,parts]));
+  },(part,parts)=>progress.push([part,parts]),2);
   assert.deepEqual(result,{status:'accepted',sentParts:2,parts:2});
   assert.deepEqual(calls,[[['a'],true],[['b'],true],[['b'],false]]);
   assert.deepEqual(progress,[[2,2]]);
@@ -61,7 +63,7 @@ test('unknown or overlapping email results stop the packet without sending anoth
     const calls=[];
     const result=await submitDeliveryPacket(files,async(group,statusOnly)=>{
       calls.push([group[0].id,statusOnly]);return status;
-    });
+    },undefined,2);
     assert.equal(result.status,status);assert.deepEqual(calls,[['a',true]]);
   }
 });
@@ -71,7 +73,7 @@ test('partial packet rejection retains acknowledged parts and does not silently 
   const result=await submitDeliveryPacket(files,async(group,statusOnly)=>{
     if(group[0].id==='a')return 'accepted';
     return statusOnly?'ready':'retry';
-  });
+  },undefined,2);
   assert.deepEqual(result,{status:'retry',sentParts:1,parts:2});
 });
 
@@ -97,7 +99,8 @@ test('new POD packets group large multi-page attachments, old packet version sta
   const files=Array.from({length:6},(_,i)=>file('part'+i,2_900_000));
   assert.equal(deliveryPacket(files).groups.length,1);
   assert.equal(deliveryPacket(files,1).groups.length,6);
-  assert.equal(deliveryPacket([...files,file('extra',2_900_000)]).groups.length,2);
+  assert.equal(deliveryPacket([...files,file('extra',2_900_000)],2).groups.length,2);
+  assert.match(deliveryPacket([...files,file('extra',2_900_000)]).issue,/One email/);
 });
 test('the stop-scoped POD receipt remains operationally valid while its billing rate awaits review',()=>{
   const receipt={documentId:'pod',loadId:'load',stopKey:'delivery',review_status:'PENDING',orphan:true,verified_for_billing:false};

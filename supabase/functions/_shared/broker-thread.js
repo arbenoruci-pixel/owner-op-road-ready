@@ -1,5 +1,5 @@
 // Reply routing is deterministic and automatic for a verified booking thread. Never parse recipients from email
-// body text, reuse a prior shipment's addresses, or copy a hidden BCC recipient.
+// arbitrary text, reuse a prior shipment's addresses, or copy a hidden BCC recipient.
 import {senderMatches,subjectMatches} from './broker-identity.js';
 export const routingEvents=Object.freeze(['pickup_arrival','pickup_documents','delivery_arrival','pod']);
 const own=new Set(['nartaexpress@hotmail.com','docs@nartaexpress.com']);
@@ -11,13 +11,14 @@ function list(values){
   if(!Array.isArray(values))return [];
   return values.map(v=>normalizedAddress(v?.emailAddress?.address)).filter(Boolean);
 }
+export const operationalAddress=a=>!!normalizedAddress(a)&&!/^(?:do[._-]?not[._-]?reply|no[._-]?reply|postmaster|mailer-daemon|accounting|billing|payments?|invoic(?:es?|ing)|claims|collections|tracking|support|remittance|unsubscribe|notifications?|automated)(?:[+._-][^@]*)?@/i.test(a);
 const unique=values=>[...new Set(values)];
 export function threadFromMessage(message,loadNumber,assignedBroker){
   if(!message||message.isDraft===true||!message.id||message.id.length>2048||
      !subjectMatches(message.subject,loadNumber)||!safeSubject(message.subject)||
      !validMessageId(message.internetMessageId))return null;
   const sender=normalizedAddress(message.from?.emailAddress?.address);
-  if(!sender||own.has(sender)||!senderMatches(sender,assignedBroker))return null;
+  if(!operationalAddress(sender)||own.has(sender)||!senderMatches(sender,assignedBroker))return null;
   const groups=[message.replyTo,message.toRecipients,message.ccRecipients];
   if(groups.some(g=>g!=null&&(!Array.isArray(g)||g.some(r=>!normalizedAddress(r?.emailAddress?.address)))))return null;
   // A broker message must actually have been addressed to this office.
@@ -25,8 +26,8 @@ export function threadFromMessage(message,loadNumber,assignedBroker){
   if(typeof message.conversationId!=='string'||!message.conversationId||message.conversationId.length>2048||
      !Number.isFinite(Date.parse(message.receivedDateTime)))return null;
   const replies=list(message.replyTo);
-  const to=unique([...(replies.length?replies:[sender]),...list(message.toRecipients)]).filter(a=>!own.has(a));
-  const cc=unique(list(message.ccRecipients)).filter(a=>!own.has(a)&&!to.includes(a));
+  const to=unique([...replies,sender,...list(message.toRecipients)]).filter(a=>!own.has(a)&&operationalAddress(a));
+  const cc=unique(list(message.ccRecipients)).filter(a=>!own.has(a)&&operationalAddress(a)&&!to.includes(a));
   if(!to.length||to.length+cc.length>7)return null;
   // Third-party or other broker domains need office verification. Never
   // automatically send documents to them, even if a message lists them.
@@ -84,7 +85,14 @@ export function chooseAutomaticThread({candidates=[],incomplete=false}={}){
   const ordered=group.slice().sort((a,b)=>Date.parse(b.receivedAt)-Date.parse(a.receivedAt)||a.messageId.localeCompare(b.messageId));
   const chosen=ordered.find(t=>t.to.length+t.cc.length>1)||ordered[0];
   if(chosen.unverifiedRecipients?.length)return {mode:'broker',reason:'unverified_team'};
-  const {messageId,internetMessageId,conversationId,receivedAt,subject,to,cc,sender}=chosen;
+  const {messageId,internetMessageId,conversationId,receivedAt,subject,sender}=chosen;
+  // Keep team members from earlier To/Cc lines in this verified conversation.
+  // Ignore lists that included third parties. Never union separately matched shipments.
+  const other=ordered.filter(t=>t.conversationId===conversationId&&!t.unverifiedRecipients?.length&&
+    t.sender&&senderMatches(t.sender,sender));
+  const to=[...chosen.to],cc=unique([...chosen.cc,...other.flatMap(t=>[...t.to,...t.cc])])
+    .filter(a=>!to.includes(a)&&operationalAddress(a)&&senderMatches(a,sender));
+  if(to.length+cc.length>7)return {mode:'broker',reason:'unverified_team'};
   return {mode:'thread',thread:{messageId,internetMessageId,conversationId,receivedAt,subject,to,cc,sender}};
 }
 // Only service-worker callers can attach the database-pinned routing snapshot.

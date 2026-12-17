@@ -10,7 +10,7 @@ export function deliveryDraft(key){
   return {version:1,excluded:[],reviewed:null};
 }
 
-export function rememberDelivery(key,excluded,reviewed,reviewKey='',packetVersion=2){
+export function rememberDelivery(key,excluded,reviewed,reviewKey='',packetVersion=deliveryPacketVersion){
   try{
     localStorage.setItem(key,JSON.stringify({version:1,excluded:[...excluded],reviewed,packetVersion,...(reviewKey?{reviewKey}:{})}));
     return true;
@@ -21,13 +21,18 @@ export function deliveryReviewKey(recipient,files){
   return JSON.stringify([String(recipient||'').trim().toLowerCase(),files.map(file=>file.id).sort()]);
 }
 
-export const deliveryMailMaxFiles=16;
+export const deliveryPacketVersion=3;
+export const deliveryMailMaxFiles=29; // Reserve attachment 30 for a same-stop lumper receipt.
+const previousMaxFiles=16;
+export const savedDeliveryVersion=value=>value===deliveryPacketVersion?deliveryPacketVersion:value===2?2:1;
 export const deliveryMailMaxBytes=18_000_000;
 export const deliveryLegacyMailMaxBytes=3*1024*1024;
 
-// Every group keeps its exact reviewed membership. Existing server claims
-// protect each disjoint group from replay across devices and lost responses.
-export function deliveryPacket(files,packetVersion=2){
+// New Finish packets are all-or-nothing. Legacy retries retain the exact
+// 16-file boundaries used by their existing immutable server claims.
+export function deliveryPacket(files,packetVersion=deliveryPacketVersion){
+  const legacy=packetVersion===1||packetVersion===2;
+  const maxFiles=legacy?previousMaxFiles:deliveryMailMaxFiles;
   const maxBytes=packetVersion===1?deliveryLegacyMailMaxBytes:deliveryMailMaxBytes;
   const groups=[];
   let bytes=0,totalBytes=0;
@@ -38,7 +43,9 @@ export function deliveryPacket(files,packetVersion=2){
     const size=Number(file.byte_size||0);
     if(!Number.isFinite(size) || size<0 || size>maxBytes)
       return {groups:[],bytes:totalBytes,issue:'A saved original is too large for broker email. Ask dispatch to send that original.'};
-    if(!groups.length || groups.at(-1).length>=deliveryMailMaxFiles || bytes+size>maxBytes){groups.push([]);bytes=0;}
+    if(!legacy&&(seen.size>maxFiles||totalBytes+size>maxBytes))
+      return {groups:[],bytes:totalBytes+size,issue:'One email can hold up to 29 POD files and 18 MB including the receipt. Ask dispatch to review the saved files.'};
+    if(!groups.length || groups.at(-1).length>=maxFiles || bytes+size>maxBytes){groups.push([]);bytes=0;}
     groups.at(-1).push(file);bytes+=size;totalBytes+=size;
   }
   return {groups,bytes:totalBytes,issue:''};
@@ -58,7 +65,7 @@ async function checkPart(request,group,statusOnly){
   catch{return 'unknown';}
 }
 
-export async function deliveryPacketStatus(files,request,packetVersion=2){
+export async function deliveryPacketStatus(files,request,packetVersion=deliveryPacketVersion){
   const packet=deliveryPacket(files,packetVersion),parts=packet.groups.length;
   if(packet.issue)return {status:'attachment_limit',sentParts:0,parts:0};
   if(!parts)return {status:'missing',sentParts:0,parts:0};
@@ -69,7 +76,7 @@ export async function deliveryPacketStatus(files,request,packetVersion=2){
   return packetResult(states,parts);
 }
 
-export async function submitDeliveryPacket(files,request,onProgress=()=>{},packetVersion=2){
+export async function submitDeliveryPacket(files,request,onProgress=()=>{},packetVersion=deliveryPacketVersion){
   // A direct send must wait for the entire packet, even when only a later
   // group is offline. The durable queue resolves upload dependencies first.
   if(files.some(file=>file?.pendingSync || file?.localOnly || (file?.localId && !file.serverId)))
@@ -118,8 +125,11 @@ export function deliveryMailForSelection(mail,recipient,selection){
   if(!Array.isArray(ids)||!ids.length||!ids.every(presentId)||
      (aliases!=null&&(!Array.isArray(aliases)||aliases.length!==ids.length||!aliases.every(presentId))))return hold;
   if(status==='queued'&&!presentId(current.requestId))return hold;
-  if(status==='accepted'&&(parts!=null||sentParts!=null||ids.length>deliveryMailMaxFiles)&&
-      (!Number.isSafeInteger(parts)||parts<Math.ceil(ids.length/deliveryMailMaxFiles)||sentParts!==parts))return hold;
+  const currentPacket=current.mailPacketVersion===deliveryPacketVersion;
+  const maxFiles=currentPacket?deliveryMailMaxFiles:previousMaxFiles;
+  if(status==='accepted'&&(parts!=null||sentParts!=null||ids.length>maxFiles||currentPacket)&&
+      (!Number.isSafeInteger(parts)||parts<Math.ceil(ids.length/maxFiles)||sentParts!==parts||
+       (currentPacket&&parts!==1)))return hold;
   const slots=new Map(),matched=new Set();
   for(const [i,id] of ids.entries()){
     for(const key of new Set([id,aliases?.[i]].filter(presentId))){

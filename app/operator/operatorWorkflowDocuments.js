@@ -4,8 +4,8 @@ import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocume
 import {sha256} from './driverRecordUpload.js';
 import {filePickupAttachment} from './pickupBol.js';
 import {uploadAssignedPod,confirmedAssignedPod} from './podUpload.js';
-import {pickupMailStatus,pickupReceiptCoverage,submitPickup} from './pickupWizard.js';
-import {submitDeliveryPacket} from './deliveryWizard.js';
+import {pickupMailStatus,pickupReceiptCoverage,submitPickup,pickupBatchIssue} from './pickupWizard.js';
+import {submitDeliveryPacket,deliveryPacket,deliveryPacketVersion,savedDeliveryVersion} from './deliveryWizard.js';
 import {reviewMailRequest} from './stopDocumentReview.js';
 
 const hashPattern=/^[0-9a-f]{64}$/i;
@@ -187,9 +187,12 @@ export async function queueStopMail(client,{load,stop,purpose,files,review={},re
     if(sameIds(current.documentIds,manifest.map(file=>file.id)) && normalized(current.recipient)===normalized(recipient) && normalized(current.cc)===normalized(cc))return current;
     throw reviewError('A reviewed email is already saved for this stop. Keep its original file selection while its status is checked.');
   }
+  const issue=purpose==='delivery'?deliveryPacket(files).issue:
+    purpose==='pickup'&&!review.sentParts?pickupBatchIssue(files):'';
+  if(issue)throw reviewError(issue);
   await queue.enqueue({kind:'send',loadId:load.id,stopKey:stop.key,
     dedupeKey:JSON.stringify(['send',load.id,stop.key,purpose]),
-    payload:{purpose,recipient,cc:cc||'',files:manifest,mailPacketVersion:2,review:{...review,documentIds:undefined},
+    payload:{purpose,recipient,cc:cc||'',files:manifest,mailPacketVersion:purpose==='delivery'?deliveryPacketVersion:2,review:{...review,documentIds:undefined},
       stop:{key:stop.key,kind:stop.kind,terminalRules:stop.terminalRules||{}},loadNumber:load.load_number},
     dependencies:manifest.map(file=>file.documentRequestId).filter(Boolean)});
   return queuedStopMail(client,load.id,stop.key,purpose);
@@ -345,12 +348,13 @@ export function installOperatorDocumentExecutors(queue,{client,requestApi}) {
     if(body.purpose!=='delivery')throw reviewError('Unknown saved email purpose.');
     await verifyDeliveryOriginals(client,operation.loadId,operation.stopKey,files,context);
     const receipt=await submitDeliveryPacket(files,(group,statusOnly)=>reviewMailRequest({client:sendingClient,loadId:operation.loadId,
-      stop:body.stop,recipient:body.recipient,files:group.map(file=>({id:file.id,stopKey:operation.stopKey})),statusOnly}),undefined,body.mailPacketVersion===2?2:1);
+      stop:body.stop,recipient:body.recipient,files:group.map(file=>({id:file.id,stopKey:operation.stopKey})),statusOnly}),undefined,savedDeliveryVersion(body.mailPacketVersion));
     if(receipt.status!=='accepted') {
       if(['review','stale','unavailable','attachment_limit'].includes(receipt.status))throw reviewError('The delivery email needs review before it can be submitted.');
       throw Error('Waiting for the delivery email acknowledgement.');
     }
-    return {...receipt,recipient:body.recipient,documentIds:logicalIds,serverDocumentIds:serverIds};
+    return {...receipt,mailPacketVersion:savedDeliveryVersion(body.mailPacketVersion),
+      recipient:body.recipient,documentIds:logicalIds,serverDocumentIds:serverIds};
   });
   return ()=>{unregisterDocument?.();unregisterSend?.();unregisterLumper?.();};
 }

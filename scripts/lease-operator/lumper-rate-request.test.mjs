@@ -19,11 +19,13 @@ test('untrusted origin cannot trigger any broker email',async()=>{
  const r=await handleLumperRateRequest(new Request('https://example.com',{method:'POST',headers:{origin:'https://example.com'}}),{request:()=>assert.fail('No network')});
  assert.equal(r.status,403);
 });
-test('persist report before request, hold invoice pending approval, attach revised PDF',()=>{
+test('saving or reopening the receipt cannot send mail. Preserve invoice approval and revised PDF',()=>{
  const d=readFileSync(new URL('../../app/operator/DeliveryLumper.jsx',import.meta.url),'utf8');
  const w=readFileSync(new URL('../../app/operator/InvoiceWizard.jsx',import.meta.url),'utf8');
  const p=readFileSync(new URL('../../supabase/functions/_shared/invoice-packet-core.js',import.meta.url),'utf8');
- assert.ok(d.indexOf('const report=await saveDeliveryLumper')<d.indexOf('await sendRateRequest(report)'));
+ assert.match(d,/await saveDeliveryLumper\(/);
+ assert.match(d,/readLumperRate\(/);
+ assert.doesNotMatch(d,/requestLumperRate|sendRateRequest|rr-lumper-rate-request/);
  assert.ok(w.includes('approvalDoc&&reportedRowsValid'));
  assert.ok(w.includes('freightCents+extra===rateApproval.total_cents'));
  assert.ok(p.includes('selected.push(revised)'));

@@ -64,13 +64,25 @@ async function extract(file, intake, request) {
 
 // Only the scheduled, authenticated Broker Watch lease can claim an original.
 // Queue state and idempotency belong to Postgres. Never replay a request inline.
-export async function runAutoRateImport({call,lease,intake,request}) {
+export async function runAutoRateImport({call,lease,intake,request,adapter}) {
   const file = await call('rr_rate_auto_claim',{p_lease:lease});
   if (file === null) return;
   if (!record(file) || typeof file.id !== 'string' || !uuid.test(file.id) ||
       typeof file.ticket !== 'string' || !digest.test(file.ticket))
     throw Error('rate_auto_claim');
   const {result=null,encoded=null,error=null} = await extract(file,intake,request);
+  // The PDF reader can miss a team visible only in Outlook. Resolve against the
+  // exact original used for this claim. No guessed contact, no load-number search.
+  if(result&&!result.brokerEmail&&adapter?.originalContact){
+    const verified=await adapter.originalContact(file,result.loadNumber).catch(()=>'');
+    if(verified){
+      result.brokerEmail=verified;
+      const steps=result.fields.steps;
+      const contact=steps.find(s=>s.title==='Broker contact');
+      if(contact){contact.brokerEmail=verified;contact.detail=[verified,result.brokerPhone].filter(Boolean).join(' · ');}
+      else steps.push({title:'Broker contact',detail:verified,brokerEmail:verified});
+    }
+  }
   const saved = await call('rr_rate_auto_result',{
     p_lease:lease,p_id:file.id,p_ticket:file.ticket,p_result:result,p_base64:encoded,p_error:error
   });

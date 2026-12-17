@@ -1,3 +1,4 @@
+import {automaticBrokerMail} from '../_shared/broker-thread-route.js';
 import {officePodAttachment} from './attachment.js';
 import {nartaEnvelope,nartaFrom,nartaOffice,submitNartaMail} from '../_shared/domain-mail.js';
 import {needsArrivalTemperaturePhoto} from '../_shared/reefer-request.js';
@@ -31,7 +32,7 @@ export async function processReeferPhoto(call,getSender,deps) {
     sender=await getSender();
   }catch{return advance('retry');}
   const file=original.file;
-  const mail={message:{
+  let mail={message:{
     subject:'Reefer temperature at pickup | Load #'+load_number,
     body:{contentType:'Text',content:[
       'Hello,','',
@@ -42,7 +43,10 @@ export async function processReeferPhoto(call,getSender,deps) {
     internetMessageHeaders:[{name:'X-RoadReady-Pickup-Reference',value:document_id}],
     attachments:[{...file,name:'Reefer-temperature.'+extensions[file.contentType]}]
   }};
-  try{nartaEnvelope(mail);}catch{return advance('review');}
+  try{
+    mail=await automaticBrokerMail(call,mail,{loadId:job.load_id,jobId:document_id,event:'pickup_documents',recipient},deps);
+    nartaEnvelope(mail);
+  }catch{return advance('review');}
   // Commit the send boundary before contacting the provider. A timeout past
   // this boundary is never an instruction to send another copy.
   if(await advance('start')!==true)return;
