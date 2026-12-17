@@ -1,4 +1,5 @@
 'use client';
+import {FinishWarning} from './StopSyncAlerts.jsx';
 
 import React,{useEffect,useMemo,useRef,useState,useSyncExternalStore} from 'react';
 import {PortalSession,usePortalClient} from './PortalSession.jsx';
@@ -220,7 +221,7 @@ export default function OperatorLocalWorkspace(props){
     };
   },[runtime,scope,network]);
   return <PortalSession.Provider value={runtime.client}>
-    <Step3Workspace {...props} saveStatus={runtime.queue?(openLoad,showDismissed)=><WorkflowSaveStatus showDismissed={showDismissed}
-      key={'saved-steps:'+scope.userId+':'+scope.operatorId} queue={runtime.queue} driver={props.operator.driver_name||props.operator.company_name} onOpenLoad={openLoad}/>:null}/>
+    <Step3Workspace {...props} saveStatus={runtime.queue?(openLoad,showDismissed)=><><FinishWarning queue={runtime.queue}/><WorkflowSaveStatus showDismissed={showDismissed}
+      key={'saved-steps:'+scope.userId+':'+scope.operatorId} queue={runtime.queue} driver={props.operator.driver_name||props.operator.company_name} onOpenLoad={openLoad}/></>:null}/>
   </PortalSession.Provider>;
 }

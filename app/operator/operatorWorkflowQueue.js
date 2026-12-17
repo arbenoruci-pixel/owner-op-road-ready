@@ -96,7 +96,8 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
   const listeners=new Set(),executors=new Map(),maintenance=new Set();
   const owner=makeRequestId()||String(now())+'-owner';
   let active=false,grant=null,loading=null,running=null,recovering=null,checking=null,appendChain=Promise.resolve(),timer=null,cleanupEvents=null;
-  let lastMaintenance=0;
+  let lastMaintenance=0, wakePending=false;
+  const urgent=()=>view.entries.some(r=>['pending','sending'].includes(r.state)&&(r.kind==='send'||r.action==='complete'));
   let view=Object.freeze({entries:[],ready:false,busy:false,error:''});
   function publish(changes){
     if(changes.entries&&changes.entries!==view.entries&&JSON.stringify(changes.entries)===JSON.stringify(view.entries))changes={...changes,entries:view.entries};
@@ -405,7 +406,15 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
       return checking;
     },
     retry(options={}){
-      if(!running)running=replay(options).catch(error=>{publish({error:error?.message||'Saved steps will retry automatically.'});}).finally(()=>{running=null;});
+      // Coalesce a reconnect or new submission during a pass without concurrent sends.
+      if(running&&active&&options.force&&!options.verifyOnly&&!options.checkReview)wakePending=true;
+      if(!running)running=replay(options).catch(error=>{publish({error:error?.message||'Saved steps will retry automatically.'});}).finally(()=>{
+        running=null;
+        if(wakePending){
+          wakePending=false;
+          if(active&&online()&&urgent())void queue.retry();
+        }
+      });
       return running;
     },
     start(){
@@ -413,10 +422,14 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
       active=true;
       const target=typeof events==='function'?events():events;
       const page=typeof document==='function'?document():document;
-      const retry=()=>{if(!page?.hidden)void queue.retry({force:true});};
+      const retry=()=>{if(!page?.hidden||urgent())void queue.retry({force:true});};
+      const resume=()=>{if(active&&online()&&urgent())void queue.retry({force:true});};
+      target?.addEventListener?.('focus',resume);
+      target?.addEventListener?.('pagehide',resume);
+      const fast=setInterval(()=>{if(active&&online()&&urgent())void queue.retry();},4000);
       target?.addEventListener?.('online',retry);target?.addEventListener?.('pageshow',retry);
       target?.addEventListener?.('storage',retry);page?.addEventListener?.('visibilitychange',retry);
-      cleanupEvents=()=>{target?.removeEventListener?.('online',retry);target?.removeEventListener?.('pageshow',retry);target?.removeEventListener?.('storage',retry);page?.removeEventListener?.('visibilitychange',retry);};
+      cleanupEvents=()=>{clearInterval(fast);target?.removeEventListener?.('focus',resume);target?.removeEventListener?.('pagehide',resume);target?.removeEventListener?.('online',retry);target?.removeEventListener?.('pageshow',retry);target?.removeEventListener?.('storage',retry);page?.removeEventListener?.('visibilitychange',retry);};
       timer=setInterval(()=>{if(!page?.hidden)void queue.retry();},15000);
       void restore().then(()=>queue.retry()).catch(()=>{});
     },
