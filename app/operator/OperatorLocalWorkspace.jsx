@@ -159,7 +159,9 @@ export function WorkflowSaveStatus({queue,driver,onOpenLoad,showDismissed}){
         </div>
       </div>
     </aside>:!held.length&&<div role="status" aria-label="Saved steps" data-workflow-pending={pending.length} className={styles.sync}>
-      {status.busy?'Saved · updating…':'Saved on this phone · Keep MyLoad open until sync finishes'}
+      {pending.some(row=>row.kind==='workflow' && row.action==='complete') ?
+        'Saved on this phone · Server confirmation pending. Keep MyLoad open. No need to scan again.' :
+        status.busy?'Saved · updating…':'Saved on this phone · Keep MyLoad open until sync finishes'}
     </div>}
     {showDismissed&&dismissed.length>0&&<details className={styles.dismissed}>
       <summary>Dismissed alerts · {dismissed.length}</summary>

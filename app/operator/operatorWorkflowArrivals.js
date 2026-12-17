@@ -94,6 +94,25 @@ export function workflowArrivalQueue(workflow,{storage=()=>globalThis.localStora
     start(){active=true;unsubscribe=workflow.subscribe(refresh);refresh();void migrate();},
     stop(){active=false;unsubscribe?.();},
     retry:async()=>{await migrate();return workflow.retry({force:true});},
+    // Only an explicit combined tap may check in. If the second write fails,
+    // keep the durable arrival and let the existing check-in action resume it.
+    async captureWithCheckIn(loadId,stopKey,notifyBroker,basis){
+      if(!active || basis?.key!==stopKey || basis.arrivedAt || basis.doneAt || basis.arrivalNeedsReview ||
+         !basis.arrivalTimeEnabled || basis.arrivalEnabled===false || !basis.workflowRouteVersion ||
+         !basis.workflowDriverVersion || basis.terminalProgress?.checkedInAt)
+        throw Error('Refresh the stop before checking in.');
+      const arrived=await workflow.arrive(loadId,stopKey,{notifyBroker,basis});
+      refresh();
+      if(!active || !arrived?.localRequestId || arrived.key!==stopKey || !arrived.arrivedAt ||
+         entries[lookup(loadId,stopKey)]?.state==='review')
+        throw Error('Review the saved arrival before checking in.');
+      if(arrived.terminalProgress?.checkedInAt)return arrived;
+      const checked=await workflow.record(loadId,stopKey,'check_in',{
+        basis:arrived, occurredAt:arrived.arrivedAt, dependencies:[arrived.localRequestId],
+      });
+      if(!checked?.terminalProgress?.checkedInAt)throw Error('Check in separately to continue.');
+      return checked;
+    },
     async capture(loadId,stopKey,notifyBroker=false,basis){
       const result=await workflow.arrive(loadId,stopKey,{notifyBroker,basis});refresh();return result;
     },

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {workflowArrivalQueue} from '../../app/operator/operatorWorkflowArrivals.js';
 import {createOperatorWorkflowQueue,overlayOperatorWorkflowRoute,bindOperatorWorkflowQueue,getOperatorWorkflowQueue,unbindOperatorWorkflowQueue} from '../../app/operator/operatorWorkflowQueue.js';
 import {createOperatorWorkflowStore,workflowJson} from '../../app/operator/operatorWorkflowStore.js';
 import {driverLoadProgress} from '../../app/operator/driverLoadProgress.js';
@@ -575,4 +576,55 @@ test('offline Broker paid survives restart behind one pending POD and before mai
   assert.equal(lumperAnswerCommand(reopened,load,delivery).result.payer,'broker');
   assert.equal(lumperAnswerCommand(reopened,load,{...delivery,workflowDriverVersion:'reassigned'}),null);
   assert.ok(reopened.overlayRoute(load.id,[delivery])[0].doneAt);
+});
+
+function arrivalControls(t,queue){
+  const arrivals=workflowArrivalQueue(queue,{storage:()=>({length:0})});
+  arrivals.start();t.after(()=>arrivals.stop());
+  return arrivals;
+}
+const gate={key:'pickup',kind:'pickup',arrivedAt:null,arrivalTimeEnabled:true,arrivalEnabled:true,
+  workflowRouteVersion:'route-a',workflowDriverVersion:'driver-a',terminalRules:{},terminalProgress:{}};
+
+test('one combined tap saves arrival then check-in offline, replaying the same time once in order',async t=>{
+  const {queue,create,state}=fixture(t);
+  const arrivals=arrivalControls(t,queue);
+  const checked=await arrivals.captureWithCheckIn('load-a','pickup',false,gate);
+  const [arrival,checkIn]=queue.entries();
+  assert.equal(checked.arrivedAt,checked.terminalProgress.checkedInAt);
+  assert.equal(checkIn.occurredAt,arrival.occurredAt);
+  assert.deepEqual(checkIn.dependencies,[arrival.requestId]);
+  assert.equal(arrival.payload.notifyBroker,false);
+  assert.equal(state.calls.length,0);
+  const reopened=create();t.after(()=>reopened.stop());
+  state.now+=120000;state.online=true;
+  await replay(reopened);
+  assert.deepEqual(state.calls.map(row=>row.p_action),['arrive','check_in']);
+  assert.deepEqual(state.calls.map(row=>row.p_occurred_at),[arrival.occurredAt,arrival.occurredAt]);
+});
+
+test('waiting at a gate never creates an automatic check-in',async t=>{
+  const {queue,state}=fixture(t);
+  const arrivals=arrivalControls(t,queue);
+  const atGate=await arrivals.capture('load-a','pickup',false,gate);
+  assert.deepEqual(queue.entries().map(row=>row.action),['arrive']);
+  state.now+=60000;
+  await queue.record('load-a','pickup','check_in',{basis:atGate});
+  assert.notEqual(queue.entries()[0].occurredAt,queue.entries()[1].occurredAt);
+  assert.equal(state.calls.length,0);
+});
+
+test('combined arrival rejects an ineligible stop and can recover after failure saving check-in',async t=>{
+  const {queue,store}=fixture(t);
+  const arrivals=arrivalControls(t,queue);
+  for(const patch of [{key:'other'},{workflowRouteVersion:null},{arrivalNeedsReview:true},{arrivalEnabled:false},{doneAt:'already'}])
+    await assert.rejects(arrivals.captureWithCheckIn('load-a','pickup',false,{...gate,...patch}),/Refresh/);
+  assert.equal(queue.entries().length,0);
+  const append=store.append.bind(store);
+  store.append=async(...args)=>{const result=await append(...args);store.failAppend=true;return result;};
+  await assert.rejects(arrivals.captureWithCheckIn('load-a','pickup',false,gate),/Storage full/);
+  assert.deepEqual(queue.entries().map(row=>row.action),['arrive']);
+  store.failAppend=false;
+  await queue.record('load-a','pickup','check_in',{basis:queue.overlayRoute('load-a',[gate])[0]});
+  assert.deepEqual(queue.entries().map(row=>row.action),['arrive','check_in']);
 });

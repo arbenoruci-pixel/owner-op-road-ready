@@ -147,6 +147,35 @@ const pageArea = corners => Math.abs(corners.reduce((area,p,i) => {
   return area + p.x*q.y - q.x*p.y;
 }, 0))/2;
 
+// A hand tremor moves the four corners together. Measure that translation
+// separately from a changing crop, tilt or zoom. Reject a sustained pan
+// even when its individual steps are small.
+function handheldMatch(steady, frame, corners, size, sample) {
+  if (Math.abs(size/steady.size-1) > .035 || cornerDrift(steady.prev,corners) > .04) return false;
+  let dx = 0, dy = 0;
+  for (let i=0;i<4;i++) {
+    dx += (corners[i].x-steady.corners[i].x)/4;
+    dy += (corners[i].y-steady.corners[i].y)/4;
+  }
+  const distance = Math.hypot(dx,dy);
+  if (distance > .035 || corners.some((p,i) =>
+    Math.hypot(p.x-steady.corners[i].x-dx,p.y-steady.corners[i].y-dy) > .022)) return false;
+  const vx = dx-steady.dx, vy = dy-steady.dy;
+  const aligned = vx*steady.panX+vy*steady.panY >
+    .84*Math.hypot(vx,vy)*Math.hypot(steady.panX,steady.panY);
+  steady.panX = aligned ? steady.panX+vx : vx;
+  steady.panY = aligned ? steady.panY+vy : vy;
+  steady.dx = dx;
+  steady.dy = dy;
+  if (aligned && Math.hypot(steady.panX,steady.panY)>.016) return false;
+  // With a dark background the page edge crossing one probe cell can
+  // change the scene signature. Confirm the print in page coordinates.
+  if (!sceneChanged(steady.signature,frame.signature)) return true;
+  if (distance < .008) return false;
+  steady.print ??= samplePrint(steady.sample,steady.corners);
+  return !printChanged(steady.print,samplePrint(sample,corners));
+}
+
 export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture, previousCameraScene, assistCapture = false, holdDurationMs} = {}) {
   const small = document.createElement('canvas'), probe = document.createElement('canvas');
   probe.width = probeWidth; probe.height = probeHeight;
@@ -157,13 +186,16 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
   let previousPage = previousCameraScene, awaySince = null;
   let firstVideoAt, lastExposure;
   const requestedHold = Number(holdDurationMs);
-  const holdMs = Number.isFinite(requestedHold) && requestedHold > 0 ? Math.max(700, Math.min(2400, requestedHold)) : previousCameraScene ? 700 : 900;
+  const customHold = Number.isFinite(requestedHold) && requestedHold > 0;
+  const handheld = assistCapture && customHold && requestedHold < 700;
+  const holdMs = customHold ? Math.max(handheld ? 450 : 700, Math.min(2400, requestedHold)) : previousCameraScene ? 700 : 900;
   // Fast MyLoad paperwork still requires three fresh, sharp, stable frames.
   // Only the explicitly requested short hold gets a shorter startup floor.
-  const quickPaperwork = Number.isFinite(requestedHold) && requestedHold > 0 && requestedHold <= 800;
+  const quickPaperwork = customHold && requestedHold <= 800;
+  const firstHoldMs = handheld ? Math.max(700,holdMs+250) : Math.max(1100,holdMs+350);
   const warmupMs = quickPaperwork
-    ? (previousCameraScene ? holdMs : Math.max(1100,holdMs+350))
-    : Math.max(previousCameraScene ? 650 : 1600, Number.isFinite(requestedHold) && requestedHold > 0 ? holdMs + 800 : 0);
+    ? (previousCameraScene ? holdMs : firstHoldMs)
+    : Math.max(previousCameraScene ? 650 : 1600, customHold ? holdMs + 800 : 0);
   let presented = 0, frameCallback;
   if (video.requestVideoFrameCallback) {
     const advanceFrame = () => {
@@ -212,7 +244,7 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
 
   // The driver's first steady hold overlaps camera startup. Compare both
   // recent corners and the initial shape so a slow zoom restarts the hold.
-  function assistedShutter(frame, corners, sharp) {
+  function assistedShutter(frame, corners, sharp, sample) {
     const exposure = frame.serial ?? frame.time;
     if (!sharp || !Number.isFinite(exposure)) { steady = null; return false; }
     if (lastExposure === exposure) {
@@ -222,9 +254,11 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
     lastExposure = exposure;
     const size = pageArea(corners);
     if (!steady || frame.at-steady.last > maxAge+cadence ||
-        sceneChanged(steady.signature,frame.signature) || cornerDrift(steady.corners,corners) > .024 ||
-        cornerDrift(steady.prev,corners) > .017 || Math.abs(size/steady.size-1) > .05) {
+        (handheld ? !handheldMatch(steady,frame,corners,size,sample) :
+          sceneChanged(steady.signature,frame.signature) || cornerDrift(steady.corners,corners) > .024 ||
+          cornerDrift(steady.prev,corners) > .017 || Math.abs(size/steady.size-1) > .05)) {
       steady = {corners, prev:corners, size, signature:frame.signature, start:frame.at, last:frame.at, count:1};
+      if (handheld) Object.assign(steady,{sample,dx:0,dy:0,panX:0,panY:0});
     } else {
       steady.prev = corners;
       steady.last = frame.at;
@@ -303,7 +337,7 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
       try { sharp = isSharp?.(sample, corners); } catch { /* Keep the outline and manual shutter available. */ }
       let ready = false;
       if (!triggered && onAutoCapture) {
-        ready = assistCapture ? assistedShutter(frame,result.corners,sharp) : readyForShutter(frame,result.corners,sharp);
+        ready = assistCapture ? assistedShutter(frame,result.corners,sharp,sample) : readyForShutter(frame,result.corners,sharp);
         if (assistCapture && ready) {
           // A slow prediction can finish after focus was lost. Verify the
           // current video pixels once more just before freezing the shutter.
@@ -341,12 +375,21 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
       if (document.hidden || !width || !height || video.readyState < 2 || video.paused) { invalidate(); return; }
       const at = performance.now(), sig = signature(video);
       firstVideoAt ??= at;
-      if (displayed && !matches(displayed, width, height, sig)) clear();
+      if (displayed && !matches(displayed, width, height, sig)) {
+        // Avoid flashing the outline off for each small shake. Give one
+        // measurement a chance to verify the page. The shutter independently
+        // rejects mismatched pixels even during this short visual grace.
+        if (!handheld || !steady || displayed.width!==width || displayed.height!==height) clear();
+        else if (pending || at-displayed.at > cadence*2) hideOutline();
+      }
       // The old outline can expire while a slow inference is processing. A
       // matching fresh observation still belongs to the same stability window.
       if (displayed && at - displayed.at > maxAge) hideOutline();
       if (pending) {
-        if (!matches(pending, width, height, sig)) pending.invalid = true;
+        if (!matches(pending, width, height, sig)) {
+          pending.invalid = true;
+          if (handheld) clear();
+        }
         return;
       }
       const scale = Math.min(1, 448 / Math.max(width, height));

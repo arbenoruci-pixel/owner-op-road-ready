@@ -141,3 +141,32 @@
 .stopBody details.pickupLocation summary {cursor:pointer;padding:12px 0;min-height:44px;font-size:.93rem;color:#a6bdd8}
 .progress:has(.pickupReceipt) {flex-wrap:wrap}
 .progress .pickupReceipt {flex:1 0 100%;color:#62e2b7;font-size:.91rem;line-height:1.35}
+
+/* The active stop keeps the full phone width. History and queued trips retain their compact cards. */
+.card[data-focused][open] > .summary {padding:4px 26px 5px 0;min-height:36px;align-content:center}
+.card[data-focused][open] > .summary .route {display:none}
+.card[data-focused][open] .loadLine {align-items:center;font-size:.875rem;font-weight:650}
+.card[data-focused][open] .track {width:clamp(46px,18vw,100px);margin-left:auto}
+.card[data-focused][open] .track span {height:4px}
+.card[data-focused][open] .status {color:var(--muted);font-size:.78rem}
+.card[data-focused] .progress {flex-wrap:wrap}
+.card[data-focused] .progress:empty {display:none}
+.stop[data-focus] > .stopDetails > .stopSummary {grid-template-columns:minmax(0,1fr) 10px;gap:4px;padding:5px 4px 6px 0}
+.stop[data-focus] .stopIcon {display:none}
+.stop[data-focus] .stopHeading {display:flex;flex-direction:column;gap:4px;align-items:stretch}
+.stop[data-focus] .stopLocation {font-size:clamp(1.28rem,5.45vw,1.65rem);letter-spacing:-.025em}
+.stop[data-focus] .stopHeading time {order:1;text-align:left;color:var(--muted);font-size:.87rem;font-weight:550}
+.stop[data-focus] .stopBody {margin:0;padding:0;gap:6px}
+.stop[data-focus] .placeRow {padding:6px 10px;background:var(--surface-inset);border-radius:12px}
+.stop[data-focus] .placeRow .maps .address {font-size:1rem;line-height:1.35}
+.card .otherStops,.card .stopContacts {border-top:1px solid var(--line)}
+.card .otherStops > summary,.card .stopContacts > summary {display:flex;gap:7px;align-items:center;min-height:46px;cursor:pointer;font-size:.91rem;font-weight:650;list-style:none}
+.card :is(.otherStops,.stopContacts)>summary::-webkit-details-marker {display:none}
+.card :is(.otherStops,.stopContacts)>summary::after {content:'';width:7px;height:7px;flex:none;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 6px 3px 3px}
+.card :is(.otherStops,.stopContacts)[open]>summary::after {transform:rotate(225deg)}
+.card :is(.otherStops,.stopContacts)>summary small {margin-left:auto;font-size:.8rem;font-weight:500;text-align:right;color:var(--muted)}
+.card .stopContacts[open] > :not(summary) {margin-bottom:8px}
+.card .stop[data-focus] .stopBody button[data-primary-stop-action] {min-height:54px;border-radius:13px;font-size:1.02rem;font-weight:750;line-height:1.3}
+.stopBody .nextPlace {display:flex;gap:10px;justify-content:space-between;color:var(--muted);font-size:.9rem;line-height:1.3;padding:6px 0}
+.nextPlace b {text-align:right;color:var(--fg);overflow-wrap:anywhere}
+.otherStops .officeReport {font-size:.87rem;color:var(--muted);line-height:1.45;margin:6px 0}

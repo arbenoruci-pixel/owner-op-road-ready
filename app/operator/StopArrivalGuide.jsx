@@ -6,6 +6,7 @@ import StopTerminalProgress from './StopTerminalProgress.jsx';
 import {arrivalEmail, brokerEmail, facilityEmail, guideStorageKey, requestsBrokerBol, stepPhones, stopArrivalTime, stopGuideItems} from './stopGuide.js';
 import {usePendingStop} from './PendingStopArrivals.jsx';
 import DetentionReminder from './DetentionReminder.jsx';
+import BrokerEmail from './BrokerEmail.jsx';
 import ArrivalPodEmail from './ArrivalPodEmail.jsx';
 import {arrivalPods} from './arrivalPods.js';
 import css from './stopArrivalGuide.module.css';
@@ -238,7 +239,7 @@ function ArrivalEmailSheet({client, load, route, stop, label, at, synced, open, 
   </dialog>;
 }
 
-export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ratecon, load, route, stop, label, canArrive, isExpected, beforeArrival, recordArrival, onRecorded, completionAction, quickTools, openPaperwork, canFile, readOnly=false}) {
+export default function StopArrivalGuide({focused=false,pickupWizard,pickupContacts,client, ratecon, load, route, stop, label, canArrive, isExpected, beforeArrival, recordArrival, onRecorded, completionAction, quickTools, openPaperwork, canFile, readOnly=false}) {
   const items = stopGuideItems(load, stop);
   const timed = items.find(item => /\b(?:ahead|in advance|before arriv\w*|prior to arriv\w*|before check[ -]?in|en route|before pickup|before delivery|minutes? (?:out|away|prior)|hours? (?:out|away|prior))\b/i.test(item.body));
   const localRule = items.find(item => /^(At this stop|Pickup instruction|Delivery instruction|Reefer instructions)$/i.test(item.label) || /\b(check[ -]?in|dock|gate|appointment|pickup|delivery|temperature|seal|lumpers?)\b/i.test(item.label));
@@ -266,7 +267,10 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
   const facility = stop.kind === 'pickup' ? 'shipper' : 'receiver';
   const available = canArrive && !stop.doneAt && !stop.pods?.length && !stop.arrivalNeedsReview && stop.arrivalEnabled !== false &&
     Object.hasOwn(stop, 'arrivedAt');
-  async function arrive() {
+  const combined=Boolean(focused && !readOnly && isExpected && !beforeArrival &&
+    stop.arrivalTimeEnabled && stop.workflowRouteVersion && stop.workflowDriverVersion &&
+    stop.terminalRules && !stop.terminalProgress?.checkedInAt && queue?.captureWithCheckIn);
+  async function arrive(withCheckIn=false) {
     if (readOnly || !available || reportedAt || lock.current) return;
     lock.current = true;
     setBusy(true);
@@ -274,7 +278,14 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
     try {
       if (beforeArrival && !await beforeArrival()) return;
       if (queue && stop.arrivalTimeEnabled) {
-        await queue.capture(load.id, stop.key, stop.autoBrokerArrivalEnabled === true,stop);
+        if(withCheckIn===true && combined) {
+          try {
+            await queue.captureWithCheckIn(load.id, stop.key, stop.autoBrokerArrivalEnabled===true,stop);
+          } catch(failure) {
+            onRecorded?.();
+            throw failure;
+          }
+        } else await queue.capture(load.id, stop.key, stop.autoBrokerArrivalEnabled === true,stop);
         onRecorded?.();
       } else {
         const result = await recordArrival();
@@ -309,7 +320,20 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
     requestAnimationFrame(() => launcher.current?.focus({preventScroll:true}));
   }
   const finish = !arrivalHeld && completionAction?.(Boolean(!arrivedAt && ['local','checking'].includes(pending?.state)));
-  const essentials=stopEssentials(items,stop);
+  const checkedIn=stop.terminalProgress?.checkedInAt;
+  const essentials=stopEssentials(focused&&checkedIn?items.filter(item=>
+    !/\b(before|prior to) (?:arriv\w*|check[ -]?in)\b/i.test(item.body) ||
+    /\b(seal|temperature|reefer|must not|do not|prohibited|clearance|before leaving)\b/i.test(item.body)):items,stop);
+  const highlight=essentials.length?essentials:!reportedAt&&priority?[{text:priority.body,label:priority.label}]:[];
+  const showOffice=focused && readOnly && !stop.doneAt;
+  const hasPaper=stop.kind==='pickup'?stop.bolFiles?.length:stop.pods?.some(p=>!p.rejected);
+  const officeStep=!reportedAt?'Waiting for arrival':!checkedIn?'Waiting for check-in':
+    !stop.terminalProgress?.handledAt?(stop.kind==='pickup'?'Loading':'Unloading'):
+    !hasPaper?(stop.kind==='pickup'?'Waiting for BOL':'Waiting for signed POD'):
+    stop.terminalRules?.awaitBrokerOk&&!stop.terminalProgress?.brokerOkAt?'Waiting for broker clearance':'Paperwork saved';
+  const nextAction=!reportedAt?'Report arrival':!checkedIn?'Confirm check-in':
+    !stop.terminalProgress?.handledAt?(stop.kind==='pickup'?'Confirm loading':'Confirm unloading')+(hasPaper?'':' & scan '+(stop.kind==='pickup'?'BOL':'POD')):
+    !hasPaper?'Scan '+(stop.kind==='pickup'?'BOL':'signed POD'):stop.terminalRules?.awaitBrokerOk&&!stop.terminalProgress?.brokerOkAt?'Verify broker approval':'Review & finish';
   const useTerminal = Boolean(Object.hasOwn(stop,'terminalRules') && !stop.arrivalNeedsReview && (reportedAt || available));
   const brokerNotice = stop.brokerArrivalNotice || saved?.brokerArrivalNotice || pending?.brokerArrivalNotice;
   const brokerStatus = ({queued:'Broker arrival email queued.',submitted:'Broker arrival email submitted.',review:'Broker arrival email needs office review.',missing:brokerEmail(load)?'Broker email was missing at arrival. A contact is now available.':'Broker email missing · ask dispatch.'})[brokerNotice];
@@ -318,15 +342,15 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
   // Current arrivals use the server queue. Keep the manual draft for older office-only receipts.
   const manualArrival = arrivalReady && !brokerNotice && !facilityNotice && !pending?.autoBrokerArrival && !stop.autoBrokerArrivalEnabled;
   const arrivalDetails=<>
-    {manualArrival && <>
+    {manualArrival && !readOnly && <>
       <button type="button" className={css.emailAction} ref={mailLauncher} disabled={readOnly} aria-haspopup="dialog" onClick={() => setMailOpen(true)}>
         <ActionIcon mail/> Email arrival update
       </button>
       {!readOnly && <ArrivalEmailSheet client={client} load={load} route={route} stop={stop} label={label}
         at={reportedAt} synced={Boolean(arrivedAt)&&!stop.localOnly&&(!pending||pending.state==='confirmed')} open={mailOpen} close={closeEmail} status={officeStatus}/>}
     </>}
-    {pickupWizard ? pickupContacts : quickTools}
-    {reportedAt && !useTerminal && finish}
+    {pickupWizard ? <>{pickupContacts}{focused && <BrokerEmail load={load} stop={stop} label={label}/>}</> : quickTools}
+    {reportedAt && !focused && !useTerminal && finish}
     {reportedAt && <div className={css.recorded} role="status">
       <strong>{arrivedAt ? 'Arrived' : 'Arrival reported'} · {stopArrivalTime(reportedAt, stop.zone)}</strong>
       {officeStatus && <small>{officeStatus}</small>}
@@ -335,10 +359,26 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
     </div>}
   </>;
   if (!reportedAt && !available && !items.length && !stop.arrivalNeedsReview) return <>{quickTools}{finish}</>;
-  return <div className={css.arrival} data-operator-update-pending={busy || open || mailOpen || confirm ? 'true' : undefined}>
+  return <div className={css.arrival} data-focused={focused||undefined} data-operator-update-pending={busy || open || mailOpen || confirm ? 'true' : undefined}>
     {stop.arrivalNeedsReview && !arrivedAt && <small role="status">Route changed. Dispatch needs to confirm the earlier arrival.</small>}
     {pickupWizard && pending?.state==='review' && <small role="alert">{officeStatus}</small>}
-    {!reportedAt && available && (confirm ? <section className={css.confirm}>
+    {focused && !stop.doneAt && highlight.length>0 && <div className={css.stopBrief} aria-label="Important at this stop">
+      {highlight.map(item=><p key={item.text}>{item.text.length<=190?item.text:
+        <button type="button" onClick={()=>setOpen(true)}>Read {item.label.toLowerCase()} before continuing</button>}</p>)}
+    </div>}
+    {showOffice && <section className={css.officeStep} aria-label="Driver progress">
+      <small>Dispatch · View only</small>
+      <strong>{arrivalHeld?'Arrival needs review':officeStep}</strong>
+      {reportedAt && <span>{checkedIn?'Checked in':'Arrived'} · {stopArrivalTime(checkedIn||reportedAt,stop.zone)}</span>}
+      {stop.terminalProgress?.handledAt && <span>{stop.kind==='pickup'?'Loaded':'Unloaded'} · {stopArrivalTime(stop.terminalProgress.handledAt,stop.zone)}</span>}
+      {!arrivalHeld && <p>Next driver action · {nextAction}</p>}
+    </section>}
+    {!reportedAt && available && !readOnly && (combined ? <div className={css.arrivalOptions}>
+      <button type="button" disabled={busy} onClick={()=>arrive()}>Arrived · Waiting to check in</button>
+      <button type="button" disabled={busy} data-primary-stop-action="" onClick={()=>arrive(true)}>
+        {busy?'Saving…':'Arrived & checked in'}
+      </button>
+    </div> : confirm ? <section className={css.confirm}>
       <strong>Are you at {label.toLowerCase()}{stop.place ? ' · ' + stop.place : ''}?</strong>
       {stop.address && <small>{stop.address}</small>}
       <div className={css.actions}>
@@ -350,24 +390,29 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
         <ActionIcon/>{busy ? 'Saving arrival…' : 'Arrive at ' + facility}
       </button>)}
     {error && <p role="alert">{error}</p>}
-    {!stop.doneAt&&essentials.length>0&&<section className={css.essentials} aria-label="Important at this stop">
+    {!focused&&!stop.doneAt&&essentials.length>0&&<section className={css.essentials} aria-label="Important at this stop">
       <strong>{stop.terminalProgress?.handledAt?'Before finishing '+(stop.kind==='pickup'?'pickup':'delivery'):'Important at this stop'}</strong>
       {stop.at&&<small>Appointment · {stopArrivalTime(stop.at,stop.zone)}{stop.zone?' · Facility time':' · Verify facility time zone'}</small>}
       {essentials.map(item=><div key={item.text}><b>{item.label}</b><p>{item.text.length<=280?item.text:'Open the full '+item.label.toLowerCase()+' instruction before continuing.'}</p></div>)}
       <button type="button" onClick={()=>setOpen(true)}>Read all stop instructions</button>
     </section>}
-    {pickupWizard ? React.cloneElement(pickupWizard,{detentionCheckIn}) : useTerminal && reportedAt && <StopTerminalProgress client={client} load={load} route={route} stop={stop} label={label}
+    {showOffice ? (pickupWizard && <details className={css.pickupArrival}><summary>Pickup files</summary>{pickupWizard}</details>)
+      : (busy && combined) ? <small role="status">Saving arrival…</small>
+      : pickupWizard ? React.cloneElement(pickupWizard,{detentionCheckIn}) : useTerminal && reportedAt && <StopTerminalProgress client={client} load={load} route={route} stop={stop} label={label}
       synced={Boolean(arrivedAt)&&!stop.localOnly&&(!pending||pending.state==='confirmed')} readOnly={readOnly} onChanged={onRecorded} openPaperwork={openPaperwork} canFile={canFile} detentionCheckIn={detentionCheckIn}/>}
-    {pickupWizard && <details className={css.pickupArrival}><summary>Arrival &amp; contacts</summary>
+    {focused && !arrivalHeld && (brokerNotice==='review' || facilityNotice==='review' || notice==='review' || brokerNotice==='missing') &&
+      <small role="status">Arrival notice needs dispatch review.</small>}
+    {focused && !pickupWizard && reportedAt && !useTerminal && !readOnly && finish}
+    {(pickupWizard || focused) && <details className={css.pickupArrival}><summary>{focused?(reportedAt?'Arrival & messages':'Contacts & tools'):'Arrival & contacts'}</summary>
       {arrivalDetails}
     </details>}
-    {!pickupWizard && arrivalDetails}
+    {!pickupWizard && !focused && arrivalDetails}
       {items.length > 0 && !open && <button type="button" className={css.ruleLauncher} aria-haspopup="dialog" ref={launcher} onClick={() => setOpen(true)}>
         <span aria-hidden="true">≡</span> Driver instructions <small>({items.length})</small>
       </button>}
       {open && items.length > 0 && <Instructions key={(reportedAt ? 'arrived' : 'preview') + guideStorageKey(load.id, stop.key, items)}
         client={client} ratecon={ratecon} items={items} load={load} stop={stop} label={label} arrived={Boolean(reportedAt) && !readOnly} readOnly={readOnly} close={closeGuide}/>}
-    {!reportedAt && !open && priority && <section className={css.guide} aria-label={label + ' special instructions'} data-priority="true">
+    {!focused && !reportedAt && !open && priority && <section className={css.guide} aria-label={label + ' special instructions'} data-priority="true">
       <h4>{timed ? 'Before arrival' : label + ' instructions'}</h4>
       <p className={css.instruction}>{priority.body}</p>
       <InstructionActions item={priority} load={load} stop={stop} readOnly={readOnly}/>

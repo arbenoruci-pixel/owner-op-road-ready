@@ -9,6 +9,7 @@ import {preparePickupFiles} from './pickupBol.js';
 import {decimal} from './invoiceWizard.js';
 import {requestText,readLumperRate} from './lumperRate.js';
 import ui from './pickupWizard.module.css';
+import driverUI from './driverActions.module.css';
 import css from './invoiceWizard.module.css';
 
 const emptySnapshot=()=>null,noop=()=>()=>{};
@@ -155,7 +156,7 @@ export default function DeliveryLumper({model,disabled=false}){
       {model.requestStatus!=='accepted'&&<button type="button" disabled={disabled} onClick={model.refreshRequest}>Refresh request status</button>}</>}</div>;
   const locked=disabled||preparing||!['ready','local','offline'].includes(status);
   const pick=e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';void select(file);};
-  return <section className={css.wrap+' '+ui.stopLumper} aria-label="Delivery lumper">
+  return <section className={css.wrap+' '+ui.stopLumper+' '+driverUI.payment} aria-label="Delivery lumper">
     <strong>Lumper</strong>
     <div className={css.lumperChoices} role="group" aria-label="Lumper payment">
       <button type="button" disabled={locked} aria-pressed={form.payer==='none'} onClick={()=>update({hasLumper:'no',payer:'none',amount:'',file:null})}>No fee</button>
@@ -166,7 +167,7 @@ export default function DeliveryLumper({model,disabled=false}){
     {status==='offline'&&<small role="status">Offline · Saves on this phone</small>}
     {status==='error'&&<button type="button" disabled={disabled} onClick={retry}>Retry checking lumper</button>}
     {form.hasLumper==='yes'&&<>
-      {form.payer==='broker'&&<small>Broker paid · No amount or receipt needed.</small>}
+      {form.payer==='broker'&&<small>Broker paid · No amount or receipt needed. If requested, include it with the signed POD scan.</small>}
       {form.payer==='carrier'&&<>
       <label>Receipt amount ($)<input inputMode="decimal" disabled={locked} value={form.amount} placeholder="0.00" onChange={e=>update({amount:e.target.value})}/></label>
       <b>Lumper receipt · Required</b>

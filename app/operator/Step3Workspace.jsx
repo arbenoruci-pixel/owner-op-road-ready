@@ -1,5 +1,6 @@
 'use client';
-import {DispatchWarnings} from './StopSyncAlerts.jsx';
+import {DispatchWarnings,DeliveryReceipt} from './StopSyncAlerts.jsx';
+import {completedPaperwork} from './stopSync.js';
 import React,{useEffect,useState,useRef} from 'react';
 import dynamic from 'next/dynamic';
 import {flushSync} from 'react-dom';
@@ -396,11 +397,13 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
      revision:load.updated_at || load, finished:progress.finished, finishedAt:progress.finishedAt, day:finishDay,
      activity:stopActivity(stops), issues:progress.issues.join(' · '),
      openTerminal:stops.some(stop=>stop.terminalWorkflow && !stop.doneAt),
-     savedPod:deliveries.length>0 && (documented===deliveries.length || (deliveries.length===1 && podStatus==='POD received')),
+     ...(progress.finished && {loadNumber:load.load_number,
+       stopSummary:stops.filter(stop=>!stopStillOpen(stop,stops,load.status)).length+' of '+stops.length+' stops',
+       ...completedPaperwork(deliveries,podStatus==='POD received')}),
    });
  }, [onProgress, stops, load, progress, deliveries.length, documented, podStatus]);
  const routePodStatus = deliveries.length > 1 ? (documented ? 'PODs received · ' + documented + '/' + deliveries.length : '') : podStatus;
- function stopControls(stop,label,phoneTools) {
+ function stopControls(stop,label,phoneTools,focused=false) {
    const guide = personalLayout && (staged || arrivalActive || stop.arrivedAt);
    const pickup = stop.kind === 'pickup';
    const hasDocumentTool = personalLayout && (pickup ? staged || activeFreight : deliveryPaperwork);
@@ -410,17 +413,17 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
    const pickupDocs=pickup && hasDocumentTool && deliveryPaperwork && deliveries.length>0;
    const quickTools = personalLayout && <div className={css.stopTools} data-pickup-docs={pickupDocs || undefined} role="group" aria-label={label + ' tools'}>
      <BrokerEmail load={load} stop={stop} label={label}/>
-     {hasDocumentTool && <button type="button" disabled={!canAdd} aria-controls={staged || !canAdd ? undefined : panelId} onClick={()=>showPaperwork(stop)}>
+     {canAdd && <button type="button" disabled={!canAdd} aria-controls={staged || !canAdd ? undefined : panelId} onClick={()=>showPaperwork(stop)}>
        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M14 3H5v18h14V8zM14 3v6h5M8 14h7m-3.5-3.5v7"/></svg>
        {pickup ? 'Add BOL' : 'Add POD'}
      </button>}
-     {pickupDocs && <button type="button" disabled={driverPreview} aria-haspopup="dialog"
+     {pickupDocs && !driverPreview && <button type="button" disabled={driverPreview} aria-haspopup="dialog"
        onClick={()=>setChooseDelivery(true)}><span aria-hidden="true">＋</span> Add POD</button>}
      {phoneTools}
    </div>;
    const canComplete = personalLayout && activeFreight && stopStillOpen(stop,route.value,load.status) &&
      (!completed || (pickup && progress.issueStopKeys.has(stop.key)));
-   const completion = (waiting=false) => canComplete && <Action className={css.stopDone} disabled={waiting} run={async () => {
+   const completion = (waiting=false) => canComplete && !driverPreview && <Action className={css.stopDone} disabled={waiting} run={async () => {
        const saved = await rpc(c,'rr_lease_driver_stop_done',{p_load_id:load.id,p_stop_key:stop.key});
        if (saved !== true) throw Error('Completion could not be confirmed. Refresh this load and try again.');
      }} done={() => setRouteVersion(v => v+1)}>{waiting ? 'Waiting for arrival to sync…' : 'Complete ' + label.toLowerCase()}</Action>;
@@ -443,7 +446,7 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
    return <div className={css.stack} id={'rr-detention-'+load.id+'-'+stop.key}>
      {arrivalActive&&!stop.doneAt&&load.id!==trainingCardLoadId&&<DriverBrokerRequirements client={c} loadId={load.id} stopKey={stop.key} phase={stop.kind} refreshKey={refresh+':'+routeVersion}/>}
      {stop.pickupReopened && pickupPanelView}
-     {guide && <StopArrivalGuide pickupWizard={pickupWizard || deliveryWizard} pickupContacts={phoneTools} ratecon={ratecon} key={load.id + ':' + stop.key} readOnly={driverPreview} client={c} route={stops}
+     {guide && <StopArrivalGuide focused={focused} pickupWizard={pickupWizard || deliveryWizard} pickupContacts={phoneTools} ratecon={ratecon} key={load.id + ':' + stop.key} readOnly={driverPreview} client={c} route={stops}
        load={load} stop={{...stop,address:stopPresentation(load,stop,stops).address}} label={label} quickTools={quickTools} completionAction={completion} canFile={hasDocumentTool} openPaperwork={options=>showPaperwork(stop,options)} canArrive={!completed && (arrivalActive || staged) && stopStillOpen(stop,route.value,load.status)} isExpected={expectedStop?.key === stop.key}
        beforeArrival={staged ? ()=>confirmStart('record your arrival at '+label.toLowerCase()+' · '+(stop.place || stop.address || 'this stop')) : undefined}
        recordArrival={() => rpc(c, stop.autoBrokerArrivalEnabled ? 'rr_driver_stop_arrive_notify' : 'rr_lease_driver_stop_arrive', {p_load_id:load.id, p_stop_key:stop.key})}
@@ -618,7 +621,9 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
    terminalError && <p key="terminal-error" role="alert">{terminalError}</p>,
    receipt?.finished && <aside key="receipt" className={css.tripReceipt} role="status">
      <span aria-hidden="true">✓</span><strong>Delivery complete</strong>
-     {receipt.savedPod && <span className={css.receiptDocument}>POD saved</span>}
+     <span className={css.receiptDocument}>#{receipt.loadNumber} · {receipt.stopSummary}</span>
+     <span className={css.receiptDocument}>On server · {receipt.podSummary}</span>
+     <span className={css.receiptDocument}><DeliveryReceipt client={c} loadId={recentCompletion.id} receipt={receipt} refresh={refresh}/></span>
      {receipt.issues && <small>{receipt.issues}</small>}
    </aside>,
    current && <h2 key="active-title" className={css.screenReaderOnly}>Active loads</h2>,
@@ -773,7 +778,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  </nav>
  {(driverView || (driverPreview && tab!=='company')) && <>
    <div ref={setNoticeTarget} />
-   <DriverNotices key={operator.id} operatorId={operator.id} hideWhenEmpty={tab==='pay'} driverPreview={driverPreview} openNotice={workspaceFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>
+   <DriverNotices key={operator.id} operatorId={operator.id} hideWhenEmpty={tab==='pay'||tab==='load'} driverPreview={driverPreview} openNotice={workspaceFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>
  </>}
  </>;
 
@@ -790,7 +795,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    <DriverNotices key={noticeWorkspace.id} operatorId={noticeWorkspace.id} driverPreview={noticeWorkspace.workspace_kind==='leased' && noticeWorkspace.driver_user_id!==session.user.id} openNotice={openNotice} onNoticeOpened={onNoticeOpened}/>
  </aside>}
  <div className={css.content}>{!personalLayout&&<div className={css.bar}><small>{tab==='company'?'Private carrier controls':operator.company_name}</small><button type="button" onClick={reload}>Refresh</button></div>}
- {company&&<DispatchWarnings key={session.user.id} client={arrivalClient.networkClient||arrivalClient} operators={operators} owner={session.user.id}/>}
+ {company && inCompany && <DispatchWarnings key={session.user.id} client={arrivalClient.networkClient||arrivalClient} operators={operators} owner={session.user.id}/>}
  {typeof saveStatus==='function'?saveStatus(openSavedLoad,tab==='load'):saveStatus}
  <PendingArrivalStatus/>
  {receipt && <aside className={css.podReceipt} aria-label="POD upload receipt">
@@ -803,6 +808,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  </section>:<Loads transportFile={transportFile} onFilePicked={()=>setTransportFile(null)} operator={operator} driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={received=>{setReceipt(received);reload()}}
    savedLoad={savedLoad?.userId===session.user.id?savedLoad:null} onCloseSavedLoad={()=>selectTab('load')}
    onOpenInvoice={own?loadId=>{setDirectInvoice({operatorId:operator.id,loadId});window.scrollTo(0,0);}:undefined}/>)}
+ {company && driverPreview && tab==='load' && <DispatchWarnings key={operator.id} client={arrivalClient.networkClient||arrivalClient} operators={[operator]} owner={session.user.id}/>}
  {own && tab==='load' && directInvoice?.operatorId!==operator.id && <LegacyHistory key={session.user.id+':'+operator.id} accountId={session.user.id} operatorId={operator.id} refresh={refresh}/>}
  {tab==='pay'&&(own?<OwnPay key={session.user.id+':'+operator.id} viewerId={session.user.id} operator={operator} refresh={refresh}/>:<DriverPay key={session.user.id+':'+operator.id} viewerId={session.user.id} operator={operator} refresh={refresh} driverPreview={driverPreview}/>)}
  {tab==='docs' && (driverView || driverPreview ? <>

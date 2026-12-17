@@ -304,6 +304,56 @@ test('MyLoad waits for visible, focused, steady camera frames without delaying m
     nearShutterBlur=false;
     await hold(9);
     assert.equal(shots.length,8,'a fresh sharp hold captures after focus recovers');
+
+    const handheld={holdDurationMs:450};
+    const move=(x,y=0)=>({corners:points.map(p=>({x:p.x+x,y:p.y+y}))});
+    const tremor=async n=>{
+      for(let i=0;i<n;i++){
+        reading=move(i%2 ? -.012 : .012,i%2 ? -.006 : .006);
+        await step();
+      }
+    };
+    await start(undefined,handheld);
+    const started=now;
+    await tremor(5);
+    assert.equal(shots.length,8,'first shot still waits for the lens to settle');
+    await tremor(9);
+    assert.deepEqual(shots.slice(8),[started+780],'small shared corner jitter captures once');
+    await start(undefined,handheld);
+    for(let i=0;i<16;i++){
+      reading=move(i%2 ? -.035 : .035);
+      await step();
+    }
+    for(let i=0;i<16;i++){
+      reading=move(-.05+i*.006);
+      await step();
+    }
+    for(let i=0;i<16;i++){
+      reading={corners:points.map(p=>({x:.5+(p.x-.5)*(1-i*.006),y:.5+(p.y-.5)*(1-i*.006)}))};
+      await step();
+    }
+    assert.equal(shots.length,9,'a swing, directional pan or gradual zoom must settle');
+    for(const scene of [{multipleSheets:true},{corners:points,clipped:true},move(-.089),null]){
+      reading=scene;
+      await hold(10);
+    }
+    assert.equal(shots.length,9,'rejects ambiguous, clipped and missing outlines');
+    nearShutterBlur=true;
+    await tremor(12);
+    assert.equal(shots.length,9,'the shutter checks current focus despite accepted jitter');
+    nearShutterBlur=false;
+    await tremor(6);
+    assert.equal(shots.length,10,'a sharp page recovers');
+    await start(new Uint8Array(24*32).fill(185),handheld);
+    await tremor(12);
+    assert.equal(shots.length,10,'a locked previous sheet is not captured twice');
+    await start(undefined,handheld);
+    for(let i=0;i<12;i++) await step(130,false);
+    assert.equal(shots.length,10,'frozen video cannot finish the shorter hold');
+    await start(undefined,{...handheld,onAutoCapture:undefined});
+    await tremor(12);
+    assert.equal(shots.length,10,'manual mode does not fire');
+    assert.equal(preview.cornersFor({width:120,height:160})?.length,4);
   } finally {
     preview?.stop();
     t.mock.timers.reset();

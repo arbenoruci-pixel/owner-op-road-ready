@@ -176,3 +176,20 @@
 .arrival details.pickupArrival {border:0;background:transparent;padding:0}
 .arrival .pickupArrival summary {cursor:pointer;min-height:44px;padding:12px 4px;color:#a6bdd8;font-size:.95rem}
 .arrival .pickupArrival[open] {display:grid;gap:8px}
+
+.arrival[data-focused] {margin:0;gap:8px;grid-template-columns:minmax(0,1fr)}
+.arrival[data-focused] .stopBrief {background:color-mix(in srgb,var(--trip-signal) 12%,var(--canvas));border-radius:11px;padding:10px 12px;display:grid;gap:5px}
+.arrival[data-focused] .stopBrief p {color:var(--warn);font-weight:650;font-size:.9rem;line-height:1.42;margin:0;white-space:pre-line}
+.arrival[data-focused] .stopBrief button {color:inherit;padding:0;background:transparent;text-align:left;border:none;text-decoration:underline}
+.arrival[data-focused] .arrivalOptions {display:grid;gap:10px;padding:6px 0}
+.arrival[data-focused] .arrivalOptions button {min-height:48px;border-radius:12px}
+.arrival[data-focused] .arrivalOptions button:not([data-primary-stop-action]) {background:var(--surface-inset);font-size:.93rem}
+.arrival[data-focused] .officeStep {display:grid;gap:7px;min-width:0;border:1px solid var(--line);background:var(--surface-inset);border-radius:14px;padding:14px}
+.arrival[data-focused] .officeStep small {color:var(--accent);font-weight:650}
+.arrival[data-focused] .officeStep strong {font-size:1.25rem;line-height:1.3}
+.arrival[data-focused] .officeStep span {color:var(--valid);font-size:.9rem;font-weight:650}
+.arrival[data-focused] .officeStep p {font-size:.9rem;color:var(--fg);margin:0;border-top:1px solid var(--line);padding-top:8px}
+.arrival[data-focused] .pickupArrival {padding:0;border:0;border-top:1px solid var(--line);border-radius:0;margin:0}
+.arrival[data-focused] .pickupArrival summary,.arrival[data-focused] button.ruleLauncher {min-height:44px;padding:5px 0;justify-content:flex-start;text-align:left;font-size:.9rem;color:var(--fg);font-weight:650;background:transparent;border:none}
+.arrival[data-focused] button.ruleLauncher {border-top:1px solid var(--line);border-radius:0}
+.arrival[data-focused] .recorded {border:0;background:var(--surface-inset);font-size:.9rem}
