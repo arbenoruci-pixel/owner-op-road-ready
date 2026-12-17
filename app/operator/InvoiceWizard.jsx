@@ -38,6 +38,7 @@ function useReading(client,doc,load,kind){
 function Evidence({result,amount}){
   if(!result)return <small role="status">Reading document…</small>;
   if(!result.cents)return <small data-tone="amber">{result.reason||'Check the amount on the original.'}</small>;
+  if(result.source==='approval')return <small data-tone="green">Approved revised rate · {usd(result.cents)} · View receipt to check</small>;
   if(result.source==='driver')return <small data-tone="green">Driver reported · {usd(result.cents)} · View receipt to check</small>;
   return <small data-tone={amount&&amount!==result.cents?'amber':'green'}>
     {result.source==='ocr'?'Scan':'PDF'} · Page {result.page} · {result.label} · {usd(result.cents)}
@@ -65,7 +66,7 @@ function Receipt({client,load,row,update,remove,open,locked,rateApproval}){
   useEffect(()=>{
     if(result&&!read)update({read:result,amount:decimal(result.cents),reference:result.receiptReference||''});
   },[result,read]);
-  const fixed=row.reported==='carrier'&&Boolean(rateApproval);
+  const fixed=Boolean(rateApproval&&(row.reported==='carrier'||rateApproval.other_receipts?.some(r=>r.docId===doc.id)));
   const included=fixed?rateApproval.mode==='included':locked||row.included;
   return <div className={css.receipt}>
     <div className={css.row}>
@@ -154,12 +155,21 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
     if(!canStart(result))return;
     let live=true;
     setDriverLumper({state:'loading',reports:[],complete:false});
-    Promise.all([readDeliveryLumpers(client,load.id),readLumperRate(client,load.id)]).then(([reports,rateState])=>{
+    Promise.all([readDeliveryLumpers(client,load.id),readLumperRate(client,load.id)]).then(async ([reports,rateState])=>{
       if(!live)return;
       const pref=driverLumperPrefill(reports,eligible,draft.deliveries.total);
+      const approvedExtra=await Promise.all((rateState.approval?.other_receipts||[]).map(async receipt=>{
+        const doc=eligible.find(d=>d.id===receipt.docId&&d.sha256===receipt.sha256);
+        if(!doc)throw Error('Approved receipt changed.');
+        const {data,error}=await client.rpc('rr_company_scan_read',{p_document_id:doc.id});
+        if(error||!Number.isSafeInteger(data?.revision))throw Error('Could not check approved receipt.');
+        return {...blank(doc),payer:'carrier',amount:decimal(receipt.cents),
+          read:{source:'approval',cents:receipt.cents,revision:data.revision}};
+      }));
+      if(!live)return;
       const extra=eligible.filter(attachedReceipt).filter(doc=>doc.id!==rateState.approval?.document_id&&
-        !/^Revised-RateCon-/i.test(doc.file_name||'')&&!pref.rows.some(row=>row.doc.id===doc.id));
-      set([...pref.rows,...extra.map(blank)]);
+        !/^Revised-RateCon-/i.test(doc.file_name||'')&&!pref.rows.some(row=>row.doc.id===doc.id)&&!approvedExtra.some(row=>row.doc.id===doc.id));
+      set([...pref.rows,...approvedExtra,...extra.map(blank)]);
       setLumperDecision(pref.decision==='none'&&extra.length?'':pref.decision);
       setRateStatus(rateState);
       setDriverLumper({state:'ready',reports,complete:pref.complete});
