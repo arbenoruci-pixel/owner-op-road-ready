@@ -161,8 +161,24 @@ export function createBrokerMailbox({token,request}){
     }));
     return {sources,incomplete,unmatchedSenders:unmatchedMessages.length,unmatchedMessages,searchScope:'Exact load number in subject and matching broker sender',...(includeRoute?{routeCandidate}:{})};
   }
-  const threadFields=fields+',internetMessageId,conversationId,replyTo,toRecipients,ccRecipients,webLink';
-  async function bookingPage(page,number,assigned,since,prior=[]){
+  const threadFields=fields+',internetMessageId,conversationId,replyTo,toRecipients,ccRecipients,webLink,sender';
+  async function verifyExchange(meta){
+    // Fetch headers for a selected reply only. Bulk Graph searches stay small.
+    const q=new URLSearchParams({'$select':threadFields+',internetMessageHeaders'});
+    const m=await get(base+'/'+encodeURIComponent(meta.id)+'?'+q);
+    const recipients=items=>(items||[]).map(r=>r.emailAddress?.address?.toLowerCase());
+    if(m.isDraft!==false||['id','internetMessageId','subject','conversationId','receivedDateTime'].some(k=>m[k]!==meta[k])||
+      m.from?.emailAddress?.address!==meta.from?.emailAddress?.address||
+      m.sender?.emailAddress?.address!==meta.sender?.emailAddress?.address||
+      ['replyTo','toRecipients','ccRecipients'].some(k=>JSON.stringify(recipients(m[k]))!==JSON.stringify(recipients(meta[k])))||
+      !Array.isArray(m.internetMessageHeaders))return false;
+    const values=name=>m.internetMessageHeaders.filter(h=>h.name?.toLowerCase()===name).map(h=>String(h.value||'').trim());
+    return !values('auto-submitted').some(v=>!/^no(?:;|$)/i.test(v))&&
+      !values('precedence').some(v=>/^(bulk|list|junk)$/i.test(v))&&
+      !values('authentication-results').some(v=>/\b(?:dmarc|compauth)\s*=\s*fail\b/i.test(v))&&
+      !values('x-autoreply').length&&!values('x-autorespond').length;
+  }
+  async function bookingPage(page,number,assigned,since,prior=[],driverEmail=''){
     if(page.incomplete)return {mode:'broker',reason:'incomplete_mailbox'};
     return resolveBooking(page.value,number,assigned.toLowerCase(),since,async meta=>{
       const m=await get(base+'/'+encodeURIComponent(meta.id)+'?'+new URLSearchParams({'$select':threadFields+',uniqueBody'}),true);
@@ -171,12 +187,12 @@ export function createBrokerMailbox({token,request}){
         m.uniqueBody?.contentType?.toLowerCase()!=='text'||typeof m.uniqueBody.content!=='string'||m.uniqueBody.content.length>24000)
         throw Error('booking_changed');
       return m.uniqueBody.content;
-    },prior);
+    },prior,driverEmail,verifyExchange);
   }
   async function booking(context){
-    const {loadNumber,brokerEmail,notBefore,priorArrivals}=context;
+    const {loadNumber,brokerEmail,notBefore,priorArrivals,driverEmail}=context;
     if(!validLoadNumber(loadNumber)||!brokerScope(brokerEmail))throw Error('load_identity');
-    return bookingPage(await subjectHeaders(loadNumber,threadFields,true),loadNumber,brokerEmail,notBefore,priorArrivals);
+    return bookingPage(await subjectHeaders(loadNumber,threadFields,true),loadNumber,brokerEmail,notBefore,priorArrivals,driverEmail);
   }
   async function originalContact(file,number){
     if(!validLoadNumber(number)||!file.messageId||/[\s/]/.test(file.messageId)||file.messageId==='.'||file.messageId==='..')return '';
