@@ -178,7 +178,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   const queued=mail.status==='queued';
   const partial=!sent && mail.sentParts>0;
   const frozen=partial || queued ? (mail.documentIds || []) : null;
-  const packet=selectedPacket(docs,excluded,frozen,sent||queued||partial);
+  const packet=selectedPacket(docs,excluded,frozen,demo||sent||queued||partial);
   const {complete:covered,uncovered:unsentExtras}=pickupReceiptCoverage(packet.files,mail);
   const receiptComplete=covered && packet.hasBol && !packet.issue;
   const receiptSelection=sent && !receiptComplete ? pickupReceiptSelection(docs,mail) : null;

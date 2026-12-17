@@ -6,7 +6,7 @@ const office='nartaexpress@hotmail.com',docs='docs@nartaexpress.com',iel='do-not
 const addr=v=>normalizedAddress(v?.emailAddress?.address);
 const headers=m=>[...(m.toRecipients||[]),...(m.ccRecipients||[])].map(addr);
 const unique=a=>[...new Set(a)];
-const booking=/\b(?:rate[\s_-]*(?:con\b|confirm(?:ation)?\b)|load\s+tender|carrier\s+(?:confirmation|tender))\b/i;
+const booking=/\b(?:e?rate[\s_-]*(?:con\b|confirm(?:ation)?\b)|load\s+tender|carrier\s+(?:confirmation|tender))\b/i;
 function ielKind(m,number){
   if(!/^\d{5,12}$/.test(number)||addr(m.from)!==iel||m.isDraft!==false||!headers(m).includes(office)||
     !/^<[a-z0-9._+-]+@intxlog\.io>$/i.test(m.internetMessageId||''))return '';
@@ -61,6 +61,20 @@ export async function resolveBooking(rows,number,assigned,notBefore,read,prior=[
     subjectMatches(m.subject,number)&&Date.parse(m.receivedDateTime)>=since&&Date.parse(m.receivedDateTime)<=Date.now()+300000);
   const human=exact.map(m=>threadFromMessage(m,number,assigned)).filter(Boolean);
   const normal=chooseAutomaticThread({candidates:human});
+  // Some carriers receive both a portal link and an attached eRate, each
+  // with a different Conversation-ID. An assigned sender's actual document
+  // is decisive only if every other booking's contacts are already covered.
+  if(!normal.thread&&normal.reason==='ambiguous_thread'){
+    const tenders=human.filter(t=>booking.test(t.subject));
+    const originals=tenders.filter(t=>t.sender===assigned&&
+      exact.some(m=>m.id===t.messageId&&m.hasAttachments===true));
+    const candidate=originals[0];
+    if(candidate&&new Set(originals.map(t=>t.conversationId)).size===1&&
+       !tenders.some(t=>t.unverifiedRecipients?.length||[...t.to,...t.cc].some(a=>![...candidate.to,...candidate.cc].includes(a)))){
+      const selected=chooseAutomaticThread({candidates:human.filter(t=>t.conversationId===candidate.conversationId)});
+      if(selected.thread)return selected;
+    }
+  }
   const signed=exact.filter(m=>ielKind(m,number)==='signed'&&rateContact(m,number)===assigned);
   // A real reply on the booking is stronger than an unattended rate system.
   if(normal.thread&&booking.test(normal.thread.subject))return normal;

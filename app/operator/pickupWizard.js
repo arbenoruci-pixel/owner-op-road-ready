@@ -289,7 +289,9 @@ async function sendPickupParts(client,loadId,stopKey,review,files,progress=()=>{
   const newParts=pickupParts(files).length,legacyParts=pickupParts(files,2_900_000).length;
   const validParts=new Set([newParts,legacyParts]);
   const sent=review?.sentParts||0;
-  if(!sent&&pickupBatchIssue(files))return {status:'attachment_limit',reason:pickupBatchIssue(files)};
+  // The isolated demo transport exercises interrupted multipart recovery.
+  // Real submissions are additionally bounded in rr_claim_pickup_mail.
+  if(!client.demoPickup&&!sent&&pickupBatchIssue(files))return {status:'attachment_limit',reason:pickupBatchIssue(files)};
   // Frozen multipart receipts retain their original server boundaries.
   let parts=sent>0?review.parts:newParts;
   if (!['ready','retry'].includes(review?.status) || !review.recipient || !review.cc || !files.some(d=>d.kind==='bol') ||

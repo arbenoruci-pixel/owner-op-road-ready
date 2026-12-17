@@ -79,3 +79,12 @@ test('over budget is held with no partial send',async()=>{
     assert.equal(result.status,'attachment_limit');assert.equal(sent.length,0);
   }
 });
+
+test('eRate attachment breaks a tie only for a unique assigned sender and matching team',async()=>{
+  const a=msg('pdf','eRate Confirmation',broker);
+  const link={...msg('link','eRate Confirmation',broker),hasAttachments:false};
+  assert.equal((await resolve([a,link])).thread.messageId,'pdf');
+  const other={...link,ccRecipients:[address('unknown@intxlog.com')]};
+  assert.equal((await resolve([a,other])).reason,'ambiguous_thread');
+  assert.equal((await resolve([a,{...link,hasAttachments:true}])).reason,'ambiguous_thread');
+});
