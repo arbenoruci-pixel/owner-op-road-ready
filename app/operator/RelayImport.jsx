@@ -83,7 +83,7 @@ export function SavedRelayLoads({operatorId,period}) {
   </>}</div>;
 }
 
-export default function RelayImport({operator,onSaved}) {
+export default function RelayImport({operator,onSaved,rows=[],openWeek}) {
   const client = usePortalClient();
   const input = useRef(null), lock = useRef(false), section = useRef(null);
   const [busy,setBusy] = useState(''), [error,setError] = useState('');
@@ -107,6 +107,7 @@ export default function RelayImport({operator,onSaved}) {
         section.current?.scrollIntoView({block:'start'});
       } else {
         setModel(result);setFile(next);
+        if (result.status==='existing') onSaved();
         section.current?.scrollIntoView({block:'start'});
       }
     } catch (err) {
@@ -114,10 +115,12 @@ export default function RelayImport({operator,onSaved}) {
     } finally { lock.current=false;setBusy(''); }
   }
   const draft = model?.status==='preview';
+  const savedRow = model?.reportId && rows.find(row=>row.periods?.some(period=>
+    period.report.id===model.reportId && period.draft?.id===model.draftId));
   return <section ref={section} className={css.box} aria-label="Amazon Relay import">
     <input type="file" hidden ref={input} accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
       aria-label="Amazon Relay workbook" onChange={event=>{const next=event.target.files?.[0];event.target.value='';run(next);}}/>
-    <button type="button" disabled={!!busy} className={css.primary} onClick={()=>input.current.click()}>{model?'Choose another report':'Import Amazon'}</button>
+    <button type="button" disabled={!!busy} className={model?css.secondary:css.primary} onClick={()=>input.current.click()}>{model?'Choose another report':'Import Amazon'}</button>
     {!model && !busy && <small>Relay payment report (.xlsx) · Sunday to Saturday</small>}
     {busy && <strong role="status">{busy}</strong>}
     {model && <>
@@ -126,21 +129,18 @@ export default function RelayImport({operator,onSaved}) {
       {model.status==='review' && <strong role="alert">Save paused · {model.message || 'Check this week in Pay before importing again.'}</strong>}
       <header><strong>{date(model.periodStart)} – {date(model.periodEnd)}</strong>
         <small>{model.invoiceId}</small></header>
-      {draft && <div>
-        <strong>{operator.driver_name} · {money(model.netCents)} estimated net</strong>
-        <small>Check the loads below before sharing this draft.</small>
-        <button type="button" className={css.primary} disabled={!!busy} onClick={()=>{
-          controls.current?.focus({preventScroll:true});
-          controls.current?.scrollIntoView({block:'center'});
-        }}>Review &amp; save to Pay</button>
-      </div>}
-      {model.status==='saved' && <small>The driver can open the settlement and Amazon report in Pay.</small>}
+      {file && <small>Selected file · {file.name}</small>}
+      {(model.status==='saved' || model.status==='existing') && <>
+        <small>The driver can open the settlement and Amazon report now in Pay → Settlements.</small>
+        {savedRow && openWeek && <button type="button" className={css.primary}
+          onClick={()=>openWeek(savedRow)}>Open saved settlement</button>}
+      </>}
       {model.draftId && <PayPdfViewer documentId={model.draftId} operatorId={operator.id} className={css.secondary} label="Open settlement PDF"/>}
       {model.reportId && <PayPdfViewer documentId={model.reportId} operatorId={operator.id} className={css.secondary} label="Open Amazon report" heading="Amazon report"/>}
       {model.status==='existing' && <small>Showing the selected file below. Open the saved statement above to compare.</small>}
-      <Loads model={model}/>
       {(draft || model.status==='saved') && <>
         <div>
+          <Row label="Gross" cents={model.grossCents}/>
           <Row label={'Carrier fee · '+model.feeBps/100+'%'} cents={-model.feeCents}/>
           <Row label="Insurance" cents={-model.insuranceCents}/>
           <Row label="ELD" cents={-model.eldCents}/>
@@ -158,13 +158,19 @@ export default function RelayImport({operator,onSaved}) {
             <span>I verified that every load and charge belongs to {operator.driver_name}.</span></label>
           {needsRecovery && <label><input type="checkbox" disabled={!!busy} checked={recovery} onChange={e=>setRecovery(e.target.checked)}/>
             <span>I verified the outstanding balance. No returned or voided payment needs credit.</span></label>}
-          <small>{!confirmed || (needsRecovery && !recovery) ? 'Check the required boxes to enable saving. ' : ''}The driver will see both the draft and Amazon report in Pay. No payment or email is sent.</small>
+          <small>{!confirmed || (needsRecovery && !recovery) ? 'Check the required boxes to enable saving. ' : ''}The driver can see the draft immediately in Pay. Saving sends no money or email.</small>
+          {error && <p role="alert">{error}</p>}
           <button type="button" className={css.primary} disabled={!!busy || !confirmed || (needsRecovery && !recovery)}
             onClick={()=>run(file,true)}>{busy?'Saving…':'Save to driver Pay'}</button>
         </div>}
       </>}
+      <Loads model={model}/>
+      {draft && <button type="button" className={css.primary} disabled={!!busy} onClick={()=>{
+          controls.current?.focus({preventScroll:true});
+          controls.current?.scrollIntoView({block:'center'});
+        }}>Review &amp; save to Pay</button>}
       <button type="button" disabled={!!busy} className={css.secondary} onClick={reset}>{draft?'Cancel':'Close'}</button>
     </>}
-    {error && <p role="alert">{error}</p>}
+    {!draft && error && <p role="alert">{error}</p>}
   </section>;
 }

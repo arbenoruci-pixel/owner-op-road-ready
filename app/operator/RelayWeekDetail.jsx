@@ -1,5 +1,6 @@
 'use client';
 
+import {RelayReview} from './RelayReview.jsx';
 import React, {useEffect, useState} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
 import {SavedRelayLoads} from './RelayImport.jsx';
@@ -10,7 +11,7 @@ import {readRelayDraft} from './relayDraftBreakdown.js';
 import RelayDraftCosts from './RelayDraftCosts.jsx';
 import css from './relayWeekDetail.module.css';
 
-function RelayDetail({period,operatorId,companyCosts=false,driverName,editCosts=false,onCostsSaved}) {
+function RelayDetail({period,operatorId,review,companyCosts=false,driverName,editCosts=false,onCostsSaved}) {
   const {draft,report,invoiceId,grossCents,netCents} = period;
   const client = usePortalClient();
   const documentId = draft?.id;
@@ -49,6 +50,7 @@ function RelayDetail({period,operatorId,companyCosts=false,driverName,editCosts=
     {rows.length > 0 && <dl className={css.breakdown}>{rows.map(([label, amount],index) =>
       <div key={label+'-'+index}><dt>{label}</dt><dd>{money(amount).replace(/^-/, '−')}</dd></div>
     )}</dl>}
+    {draft && review && <RelayReview review={review} net={net} driverName={driverName} company={companyCosts}/>}
     {companyCosts && draft && <RelayDraftCosts operatorId={operatorId} reportId={report.id} driverName={driverName}
       open={editCosts || editFromPdf} onSaved={onCostsSaved}/>}
     {draft && <PayPdfViewer operatorId={operatorId} documentId={draft.id} cachedBlob={blob} className={css.primary}

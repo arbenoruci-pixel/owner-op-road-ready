@@ -15,6 +15,7 @@ import detailCss from './relayWeekDetail.module.css';
 import {PayInboxRows, usePayInboxNavigation, useRelayPayPeriods} from './PayInboxNavigation.jsx';
 import {settlementInbox} from './payInbox.js';
 import RelayImport from './RelayImport.jsx';
+import {useRelayReviews} from './RelayReview.jsx';
 import RelayWeekDetail from './RelayWeekDetail.jsx';
 import {WalletProof} from './OperatorWallet.jsx';
 import css from './payWallet.module.css';
@@ -195,6 +196,9 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
   }, [client, operator.id, refresh, company]);
   const rows = settlementInbox(relayReports.value?.periods || [],weeks.value || [],work.value || [],payments.value || [],
     relayReports.value?.originals || [],(receipts.value||[]).filter(r=>r.operator_id===operator.id));
+  const reviews=useRelayReviews(client,operator.id,
+    !!relayReports.value?.periods.some(p=>p.draft && p.periodStart>='2026-12-06' && p.netCents!=null),
+    refresh+'-'+importRevision);
   const active = rows.find(row => row.key === selectedWeek);
   const loading = (!work.value && !work.error) || (!weeks.value && !weeks.error) || (!relayReports.value && !relayReports.error) ||
     (!receipts.value && !receipts.error) || (!payments.value && !payments.error);
@@ -234,7 +238,7 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
       </details>}
     </> : <WalletWeekFiles rows={active?.walletStatements} operatorId={operator.id}/>}
     {active?.periods.map(period => <RelayWeekDetail key={period.report.id} period={period} operatorId={operator.id}
-      companyCosts={companyCosts} driverName={operator.driver_name} editCosts={editReport===period.report.id} onCostsSaved={costsSaved}/>)}
+      review={reviews.find(period)} companyCosts={companyCosts} driverName={operator.driver_name} editCosts={editReport===period.report.id} onCostsSaved={costsSaved}/>)}
     {active?.statements.map(statement => <Settlement key={statement.settlement_id} operator={operator} statement={statement}
       refresh={refresh} driverPreview={driverPreview} reader={document?.statementId === statement.settlement_id ? reader : null}/>)}
     {!loading && !active?.officePayment && active?.activity && !active.periods.length && !active.statements.length && !active.walletStatements?.length &&
@@ -246,8 +250,8 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
   return <div className={css.screen}>{!company && <h2 className={css.inboxTitle}>Weekly pay</h2>}
     {company && viewerId && viewerId===operator.carrier_user_id && operator.workspace_kind==='leased' &&
       (relayReports.value?.periods.length>0 || importRevision>0) &&
-      <RelayImport key={operator.id} operator={operator} onSaved={bumpImport}/>}
-    <section><PayInboxRows showCount={company && !loading && !weeks.error && !relayReports.error} rows={loading ? [] : rows} seen={seen} openWeek={openWeek}>{errors}
+      <RelayImport key={operator.id} operator={operator} onSaved={bumpImport} rows={rows} openWeek={openWeek}/>}
+    <section><PayInboxRows showCount={company && !loading && !weeks.error && !relayReports.error} rows={loading ? [] : rows.map(reviews.inbox)} seen={seen} openWeek={openWeek}>{errors}
       {loading && <p role="status">Loading pay…</p>}
       {!loading && !rows.length && !work.error && !weeks.error && !relayReports.error && <p>No settlements yet.</p>}
       </PayInboxRows>
