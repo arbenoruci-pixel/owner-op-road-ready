@@ -172,10 +172,10 @@ async function addInvoice(pdf,load,number,date,{freightCents,extraCents,totalCen
     if(continuation){
       page=pdf.addPage([612,792]);
       write('NARTA EXPRESS LLC',48,730,16,bold);
-      y=split('Invoice '+number+' / Lumper detail',48,704,516,bold,12)-25;
+      y=split('Invoice '+number+' / Expense detail',48,704,516,bold,12)-25;
     }
     if(!index||continuation){
-      write('LUMPER RECEIPTS',48,y,10,bold,blue);
+      write('EXPENSE RECEIPTS',48,y,10,bold,blue);
       write('PAID',402,y,9,bold,subtle);
       write('ADDED',516,y,9,bold,subtle);
       divider(y-10);
@@ -238,7 +238,7 @@ export async function buildCompanyInvoicePacketCore(input,{addPhoto}={}){
       if(typeof addPhoto!=='function')throw Error('Review this image and save a PDF before automatic invoicing.');
       await addPhoto(pdf,file);
     }
-    const label=doc.id===input.charges?.revisedRateId?'Revised rate confirmation':doc.kind==='ratecon'?'Rate confirmation':doc.kind==='pod'?'Signed POD '+(++proofIndex):'Lumper receipt '+(++receiptIndex);
+    const label=doc.id===input.charges?.revisedRateId?'Revised rate confirmation':doc.kind==='ratecon'?'Rate confirmation':doc.kind==='pod'?'Delivery proof '+(++proofIndex):'Expense receipt '+(++receiptIndex);
     const extension={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp'}[file.type];
     if(!extension)throw Error('Choose a supported document file.');
     const name=number+'-'+label.replaceAll(' ','-')+'.'+extension;
