@@ -213,3 +213,18 @@ test('an already held queue item does not hide the next eligible job in the same
   assert.equal(h.calls.filter(([name])=>name==='rr_company_auto_invoice_ready').length,1);
   assert.equal(h.finishes[0].p_status,'ready');
 });
+
+test('approved revised PDF and separate expense survive automatic invoice generation',async()=>{
+ const job=await fixture();
+ async function add(n,label){
+  const pdf=await PDFDocument.create();pdf.addPage().drawText(label,{x:20,y:500});const bytes=await pdf.save();
+  const record={id:id(n),load_id:job.input.load.id,kind:'supporting',mime_type:'application/pdf',byte_size:bytes.length,sha256:sha(bytes),is_current:true,is_ready:true};
+  job.input.documents.push(record);job.files.push({id:record.id,revision:0,corrected:false,backend:'inline',mime:record.mime_type,size:bytes.length,sha256:record.sha256,bytes:Buffer.from(bytes).toString('base64')});
+  return record.id;
+ }
+ const receipt=await add(80,'Reviewed gate receipt'),revised=await add(81,'Signed revised broker rate');
+ Object.assign(job.input.charges,{lumperDecision:'carrier',revisedRateId:revised,receipts:[{docId:receipt,payer:'carrier',cents:3000,treatment:'reimburse'}]});
+ const result=await buildAutomaticInvoice(job);
+ assert.equal(result.totalCents,203000);assert.equal(result.sources.filter(x=>x.id===revised).length,1);
+ job.files.pop();await assert.rejects(buildAutomaticInvoice(job),/source_changed/);
+});

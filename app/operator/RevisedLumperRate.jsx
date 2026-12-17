@@ -5,12 +5,13 @@ import {usd} from './portalData.js';
 import {requestLumperRate,requestText,revisedMode,saveRevisedRate} from './lumperRate.js';
 import CompanyDocumentViewer from './CompanyDocumentViewer.jsx';
 import css from './invoiceWizard.module.css';
-export default function RevisedLumperRate({client,load,status,owner,onRefresh,reload,approvalDoc,onView}){
+export default function RevisedLumperRate({client,load,status,owner,onRefresh,reload,approvalDoc,onView,otherReceipts=[]}){
   const [busy,setBusy]=useState(''),[problem,setProblem]=useState(''),[file,setFile]=useState(null),[amount,setAmount]=useState('');
   const [read,setRead]=useState(null),[preview,setPreview]=useState(false),[viewed,setViewed]=useState(false),[confirmed,confirm]=useState(false);
   const picker=useRef(null),lock=useRef(false);
   if(!status?.paid_cents)return null;
-  const approval=status.approval,mode=revisedMode(invoiceCents(amount),status.base_cents,status.paid_cents);
+  const other=otherReceipts.reduce((sum,r)=>sum+r.cents,0);
+  const approval=status.approval,mode=revisedMode(invoiceCents(amount),status.base_cents,status.paid_cents,other);
   async function retry(r){
     if(lock.current)return;lock.current=true;setBusy('Requesting revised RateCon…');setProblem('');
     try{const result=await requestLumperRate(client,load.id,r.stop_key);if(result!=='accepted')setProblem(requestText[result]||'Check request status.');reload();}
@@ -34,13 +35,14 @@ export default function RevisedLumperRate({client,load,status,owner,onRefresh,re
   async function save(){
     if(lock.current||!file||!viewed||!confirmed||!mode||!owner)return;
     lock.current=true;setBusy('Saving revised rate…');setProblem('');
-    try{await saveRevisedRate(client,load.id,file,amount,mode);onRefresh?.();}
+    try{await saveRevisedRate(client,load.id,file,amount,mode,otherReceipts);onRefresh?.();}
     catch(e){setProblem(e.message||'Could not confirm revised rate.');}
     finally{lock.current=false;setBusy('');}
   }
   return <div className={css.receipt} aria-label="Revised lumper rate confirmation">
     <b>{approval&&approvalDoc?'✓ Revised rate verified':'Waiting for revised RateCon'}</b>
     <small>Driver-paid lumper · {usd(status.paid_cents)}</small>
+    {other>0&&<small>Other reviewed reimbursements · {usd(other)}</small>}
     {status.requests.map(r=><div key={r.stop_key}>
       <small>{usd(r.amount_cents)} · {requestText[r.status]||'Check request'}{r.recipient?' · '+r.recipient:''}</small>
       {owner&&['pending','retry'].includes(r.status)&&<button type="button" disabled={!!busy} onClick={()=>retry(r)}>Request revised RateCon</button>}
@@ -50,7 +52,7 @@ export default function RevisedLumperRate({client,load,status,owner,onRefresh,re
       <small>{approval.mode==='added'?'Lumper reimbursed separately; freight/settlement unchanged.':'Lumper already included; no additional charge.'}</small>
       <button type="button" onClick={()=>onView(approvalDoc)}>View revised RateCon</button>
     </>:<>
-      <small>Import the broker's revised PDF before billing FirstLine. Expected total with reimbursement: {usd(status.base_cents+status.paid_cents)}.</small>
+      <small>Import the broker's revised PDF before billing FirstLine. Expected total with reimbursement: {usd(status.base_cents+status.paid_cents+other)}.</small>
       {owner&&<>
         <input type="file" hidden ref={picker} accept="application/pdf,.pdf" onChange={select}/>
         <button type="button" disabled={!!busy} onClick={()=>picker.current?.click()}>{busy|| (file?'Choose another PDF':'Add revised RateCon')}</button>
@@ -58,9 +60,9 @@ export default function RevisedLumperRate({client,load,status,owner,onRefresh,re
           <small>{file.name}</small><button type="button" disabled={!!busy} onClick={()=>setPreview(true)}>Preview revised RateCon</button>
           <label>Broker revised total ($)<input inputMode="decimal" value={amount} disabled={!!busy||Boolean(read?.cents)} onChange={e=>{setAmount(e.target.value);confirm(false);}}/></label>
           {mode?<small data-tone="green">{mode==='added'?'Lumper added once as reimbursement.':'Revised total equals freight; only approve if all lumper is already included.'}</small>:
-            <small data-tone="amber">Total must match the freight plus reported lumper, or the freight if already included.</small>}
+            <small data-tone="amber">Review the other expense receipts below. Total must match freight, reported lumper and those reimbursements.</small>}
           <label className={css.check}><input type="checkbox" checked={confirmed} disabled={!viewed||!!busy||!mode} onChange={e=>confirm(e.target.checked)}/>
-            I verified the load, broker, revised total and lumper on this PDF.</label>
+            I verified the load, broker, revised total, lumper and other reimbursements on this PDF.</label>
           <button type="button" className={css.primary} disabled={!!busy||!viewed||!confirmed||!mode} onClick={save}>Approve revised RateCon</button>
         </>}
       </>}

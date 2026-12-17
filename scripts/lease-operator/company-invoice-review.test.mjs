@@ -99,5 +99,29 @@ try{
   await run("insert into rr_lease_private.current_company_billing values('"+trip+"','invoiced')");
   await as(owner);
   await bad(rateCall(),/Billing changed/);await bad(pod(p1,1),/Billing changed/);
+  await run(`reset role;
+    delete from rr_lease_private.current_company_billing;
+    alter table public.rr_lease_loads add column actual_delivery_date date,add column updated_at timestamptz default now();
+    alter table public.rr_lease_operators add column driver_name text;
+    alter table public.rr_lease_factoring add column invoice_no text,add column amount_cents bigint,add column status text;
+    alter table public.rr_lease_documents add column file_name text default 'Original.pdf',add column created_at timestamptz default now();
+    alter table rr_lease_private.pod_invoice_drafts add column id uuid default gen_random_uuid(),add column received_at timestamptz default now();
+    alter table rr_lease_private.pod_mail_outbox add column status text default 'accepted',add column received_at timestamptz default now(),add column reason text,add column changed_at timestamptz default now();
+    create table rr_lease_private.pod_addenda(document_id uuid,load_id uuid,file_name text,sha256 text);
+  `);
+  await run(await read('20261217220100_office_pod_invoice_review'));
+  const officePod=randomUUID();
+  await run(`insert into public.rr_lease_documents(id,load_id,kind,is_ready,is_current,sha256)
+    values('${officePod}','${trip}','pod',true,true,repeat('e',64))`);
+  const officeCall=(sha='e',previous=p1)=>`select public.rr_company_confirm_office_pod('${trip}','${officePod}',repeat('${sha}',64),1,2,'${previous}')`;
+  for(const actor of [driver,outsider]){await as(actor);await bad(officeCall(),/carrier/i);}
+  await as(owner);await bad(officeCall('a'),/original/);await bad(officeCall('e',p2),/changed/);
+  await run('reset role');await check(`select count(*)=0 from public.rr_lease_mail_events where document_id='${officePod}'`);
+  await as(owner);await check(officeCall());
+  await run('reset role');
+  const view=await value(`select rr_lease_private.packet_draft('${owner}',null,1,'${trip}')`);
+  assert.equal(view[0].notifications.filter(n=>n.document_id===officePod).length,1);
+  assert.equal(view[0].notifications.find(n=>n.document_id===officePod).review_status,'APPROVED');
+  await check(`select count(*)=0 from rr_lease_private.pod_mail_outbox where document_id='${officePod}'`);
   console.log('Passed invoice owner, provenance, stop, stale, atomic rollback, replay and billing checks.');
 }finally{await pg.close();}

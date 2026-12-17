@@ -27,7 +27,7 @@ export async function buildAutomaticInvoice(job){
   if(job?.status!=='claimed'||!uuid.test(job.job_id||'')||!uuid.test(input?.load?.id||'')||
     !input.charges||input.charges.freightCents!==input.load.gross_cents||
     !['none','broker','carrier'].includes(input.charges.lumperDecision)||typeof input.charges.lumperIncluded!=='boolean'||
-    !Array.isArray(input.charges.receipts)||input.charges.revisedRateId||Object.hasOwn(input,'testOnly')||
+    !Array.isArray(input.charges.receipts)||(input.charges.revisedRateId!=null&&!uuid.test(input.charges.revisedRateId))||Object.hasOwn(input,'testOnly')||
     input.draft?.packet_status!=null&&input.draft.packet_status!=='none'||
     !Array.isArray(job.files)||job.files.length<2||job.files.length>20)throw Error('invalid_packet');
   const files=new Map(),used=new Set(),sources=[];

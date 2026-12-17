@@ -78,7 +78,7 @@ function Receipt({client,load,row,update,remove,open,locked,rateApproval}){
     <label>Receipt total ($)<input inputMode="decimal" autoComplete="off" placeholder="0.00" value={row.amount}
       disabled={!read||fixed} onChange={e=>update({amount:e.target.value})}/></label>
     {row.reference&&<small>Receipt #{row.reference}</small>}
-    <b>Who paid the lumper?</b>
+    <b>Who paid this expense?</b>
     <div className={css.choices}>
       <button type="button" disabled={!priced(row)||fixed} aria-pressed={payer==='broker'} onClick={()=>update({payer:'broker',included:false})}>Broker paid</button>
       <button type="button" disabled={!priced(row)||fixed} aria-pressed={payer==='carrier'} onClick={()=>update({payer:'carrier'})}>We paid</button>
@@ -292,7 +292,7 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
       <button type="button" className={css.primary} disabled={!rateReady} onClick={()=>move(2)}>Next</button>
     </>}
     {step===2&&<>
-      <h4>Who paid the lumper?</h4>
+      <h4>Lumper and other expenses</h4>
       {driverLumper.state==='loading'&&<small role="status">Checking driver delivery reports…</small>}
       {driverLumper.state==='error'&&<div role="alert">Could not verify delivery reports. <button type="button" onClick={()=>retryLumper(n=>n+1)}>Retry</button></div>}
       {driverLumper.state==='ready'&&driverLumper.reports.length>0&&<small data-tone={driverLumper.complete?'green':'amber'}>{driverLumper.complete?'Driver reported all deliveries.':'Some deliveries have no driver report.'} {driverLumper.reports.filter(r=>r.payer==='broker').length} broker paid · {driverLumper.reports.filter(r=>r.payer==='carrier').length} we paid. Check the receipts below.</small>}
@@ -304,7 +304,7 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
       {lumperDecision==='broker'&&<small data-tone="green">Broker paid · $0.00 added. A receipt already inside the signed POD is included automatically. Add a separate receipt only if needed.</small>}
       {lumperDecision==='carrier'&&!items.length&&<small data-tone="amber">Select the receipt from the POD or add the receipt you paid.</small>}
       {rate.lumperIncluded&&!rateApproval&&lumperDecision&&!noLumper&&<small data-tone="amber">Lumper found in rate. Attach for records only.</small>}
-      {carrierReported&&<RevisedLumperRate client={client} load={load} status={rateStatus} owner={result.owner===true} approvalDoc={approvalDoc}
+      {carrierReported&&<RevisedLumperRate otherReceipts={items.filter(r=>!r.reported&&!r.doc.localFile&&reviewed(r)&&r.payer==='carrier'&&!r.included&&!rate?.lumperIncluded).map(r=>({docId:r.doc.id,sha256:r.doc.sha256,cents:invoiceCents(r.amount)}))} client={client} load={load} status={rateStatus} owner={result.owner===true} approvalDoc={approvalDoc}
         onRefresh={onRefresh} reload={()=>retryLumper(n=>n+1)} onView={async doc=>{try{view((await invoiceSource(client,doc)).file);}catch{error('Could not open revised rate.');}}}/>}
       {lumperDecision&&!noLumper&&items.map(row=><Receipt key={row.doc.id} {...{client,load,row}} locked={rateApproval?rateApproval.mode==='included':rate.lumperIncluded} rateApproval={rateApproval}
         update={changes=>updateReceipt(row,changes)}

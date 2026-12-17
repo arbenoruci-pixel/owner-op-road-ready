@@ -138,7 +138,7 @@ test('a broker-paid lumper goes to the factor for records at zero extra cost',as
   const lines=invoiceText(pdf);
   assert.ok(lines.includes('Broker paid / Records only\n$147.15\n$0.00\nReceipt attached / AB-123'));
   assert.ok(lines.includes('TOTAL DUE  /  USD\n$3,250.00'));
-  assert.ok(!lines.includes('Lumper reimbursement'));
+  assert.ok(!lines.includes('Expense reimbursement'));
 });
 
 test('adds carrier-paid amount once, includes complete receipt file and does not re-attach a POD',async()=>{
@@ -149,7 +149,7 @@ test('adds carrier-paid amount once, includes complete receipt file and does not
   assert.deepEqual(await widths(out),[612,400,401,510,520,530,531,550,551,560]);
   const pdf=await PDFDocument.load(await out.file.arrayBuffer());
   const lines=invoiceText(pdf);
-  assert.ok(lines.includes('Lumper reimbursement\n$295.00\nTOTAL DUE  /  USD\n$3,545.00'));
+  assert.ok(lines.includes('Expense reimbursement\n$295.00\nTOTAL DUE  /  USD\n$3,545.00'));
   assert.ok(lines.includes('Carrier paid / Included in freight\n$55.00\n$0.00\nIn signed POD'));
   assert.deepEqual([input.load.gross_cents,input.draft.gross_cents],[325000,325000]);
 });

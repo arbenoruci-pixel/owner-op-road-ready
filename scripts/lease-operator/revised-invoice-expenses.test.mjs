@@ -1,0 +1,56 @@
+import {readFile} from 'node:fs/promises';
+import {randomUUID,createHash} from 'node:crypto';
+import assert from 'node:assert/strict';
+import {PGlite} from '@electric-sql/pglite';
+const pg=new PGlite();
+const [owner,other,operator,load,receipt,lumper]=Array.from({length:6},()=>randomUUID());
+const pdf=Buffer.from('%PDF-1.4\nSynthetic revised rate fixture\n%%EOF');
+const sha=createHash('sha256').update(pdf).digest('hex');
+try {
+ await pg.exec(`create schema auth; create schema rr_lease_private; create role authenticated; create role anon; create role service_role;
+ create function auth.uid() returns uuid language sql as $$select nullif(current_setting('app.uid',true),'')::uuid$$;
+ create table public.rr_lease_operators(id uuid primary key,carrier_user_id uuid,company_archived_at timestamptz);
+ create table public.rr_lease_loads(id uuid primary key,operator_id uuid,status text,cancelled_at timestamptz,load_type text,billing_channel text,gross_cents bigint);
+ create table public.rr_lease_documents(id uuid primary key,load_id uuid,kind text,file_name text,mime_type text,byte_size int,sha256 text,storage_backend text,storage_path text,is_ready boolean,is_current boolean,operator_visible boolean,chunk_count int generated always as ((byte_size+49151)/49152) stored);
+ create table public.rr_lease_mail_events(document_id uuid,verified_for_billing boolean,rejected_at timestamptz,sha256 text);
+ create table public.rr_lease_factoring(load_id uuid);
+ create table rr_lease_private.company_packet_attempts(load_id uuid,status text);
+ create table rr_lease_private.current_company_billing(load_id uuid,status text);
+ create table rr_lease_private.document_chunks(document_id uuid,chunk_index int,bytes bytea);
+ create table rr_lease_private.delivery_lumper_reports(load_id uuid,document_id uuid,payer text,amount_cents bigint);
+ create table rr_lease_private.lumper_rate_requests(load_id uuid,original_rate_id uuid);
+ create table rr_lease_private.company_scan_versions(document_id uuid,load_id uuid,carrier_user_id uuid,original_sha256 text,revision int);
+ create table rr_lease_private.lumper_rate_approvals(load_id uuid,document_id uuid,actor uuid,base_cents bigint,paid_cents bigint,total_cents bigint,manifest text,mode text,approved_at timestamptz default now(),primary key(load_id,document_id,manifest),constraint lumper_rate_approvals_check check(total_cents=base_cents+paid_cents));
+ create function rr_lease_private.step2c_lock_carrier(uuid) returns void language sql as $$ select $$;
+ create function public.rr_lease_original_ready(uuid) returns boolean language sql as $$select exists(select from public.rr_lease_documents where id=$1 and is_ready)$$;
+ create function rr_lease_private.lumper_rate_snapshot(uuid) returns jsonb language sql as $$select jsonb_build_object('paid_cents',38000,'manifest','fixture')$$;
+ create function public.rr_lumper_rate_status(uuid) returns jsonb language sql as $$select jsonb_build_object('load_id',$1)$$;
+ create function rr_lease_private.company_auto_invoice_evidence(p_load_id uuid,p_sources jsonb,p_charges jsonb) returns jsonb language plpgsql as $$declare trip public.rr_lease_loads; begin if p_charges is null or nullif(p_charges->>'revisedRateId','') is not null then return '{}';end if;return '{}';end;$$;
+ insert into public.rr_lease_operators values('${operator}','${owner}',null);
+ insert into public.rr_lease_loads values('${load}','${operator}','assigned',null,'FREIGHT','FIRSTLINE_FACTORED',550000);
+ insert into public.rr_lease_documents(id,load_id,kind,file_name,mime_type,byte_size,sha256,is_ready,is_current) values
+ ('${receipt}','${load}','supporting','Gate.pdf','application/pdf',100,repeat('a',64),true,true),
+ ('${lumper}','${load}','supporting','Lumper.pdf','application/pdf',100,repeat('b',64),true,true);
+ insert into rr_lease_private.delivery_lumper_reports values('${load}','${lumper}','carrier',38000);
+ set app.uid='${owner}';`);
+ await pg.exec(await readFile(new URL('../../supabase/migrations/20261217220000_revised_invoice_expenses.sql',import.meta.url),'utf8'));
+ const extra=[{docId:receipt,cents:3000,sha256:'a'.repeat(64)}];
+ const call=(total,items=extra)=>pg.query('select public.rr_lumper_revised_rate_save($1,$2,false,$3,$4,$5,$6)',[load,total,'Revised.pdf',sha,pdf.toString('base64'),JSON.stringify(items)]);
+ await assert.rejects(call(591000,[]),/exactly once/);
+ await assert.rejects(call(626000),/exactly once/);
+ await assert.rejects(call(594000,[...extra,...extra]),/duplicate/);
+ await assert.rejects(call(591000,[{...extra[0],sha256:'f'.repeat(64)}]),/current receipt/);
+ await assert.rejects(call(626000,[{docId:lumper,cents:38000,sha256:'b'.repeat(64)}]),/distinct/);
+ await pg.exec(`set app.uid='${other}'`);await assert.rejects(call(591000),/Carrier owner/);
+ await pg.exec(`set app.uid='${owner}'`);await call(591000);await call(591000);
+ const a=(await pg.query('select rr_lease_private.lumper_current_approval($1) a',[load])).rows[0].a;
+ assert.equal(a.total_cents,591000);assert.equal(a.other_cents,3000);assert.deepEqual(a.other_receipts,extra);
+ assert.equal((await pg.query('select count(*)::int n from rr_lease_private.lumper_rate_approvals')).rows[0].n,1);
+ const packet={freightCents:550000,totalCents:591000,sources:[{id:a.document_id,sha256:a.sha256,revision:0}],receipts:[{docId:lumper,cents:38000,payer:'carrier',treatment:'reimburse'},{docId:receipt,cents:3000,payer:'carrier',treatment:'reimburse'}]};
+ const valid=async p=>(await pg.query('select rr_lease_private.lumper_packet_ok(l,$2) ok from public.rr_lease_loads l where id=$1',[load,JSON.stringify(p)])).rows[0].ok;
+ assert.equal(await valid(packet),true);
+ assert.equal(await valid({...packet,receipts:[packet.receipts[0]]}),false);
+ await pg.exec(`update public.rr_lease_documents set is_current=false where id='${receipt}'`);
+ assert.equal(await valid(packet),false);
+ console.log('PASS revised expenses: exact total, receipt identity, duplicate/foreign owner protection, replay and changed evidence');
+} catch(e) {console.error(e.message,e.where||'');process.exitCode=1;} finally {await pg.close();}

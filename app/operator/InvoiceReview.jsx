@@ -66,11 +66,11 @@ function FileDecision({doc,group,model,draft,busy,save,completion}){
       <div className={css.actions}>
         <button type="button" className={css.approve} disabled={busy||!slot||!doc.sha256||(needsReplace&&!replace)}
           onClick={()=>save(async client=>{
-            const linked=await rpc(client,'rr_company_confirm_pod',{p_load_id:draft.load_id,p_document_id:doc.document_id,
+            const linked=await rpc(client,doc.source_kind==='office_file'?'rr_company_confirm_office_pod':'rr_company_confirm_pod',{p_load_id:draft.load_id,p_document_id:doc.document_id,
               p_sha256:doc.sha256,p_delivery:Number(slot),p_total:model.total,p_previous_document_id:existing?.document_id||null});
             if(linked!==true)throw Error('Refresh to confirm the delivery.');
           },finish?{delivery:Number(slot),id:doc.document_id}:null)}>{busy?'Saving…':(final?'Approve final POD':'Approve POD '+slot)}</button>
-        <button type="button" className={css.reject} disabled={busy} onClick={()=>setReject(true)}>Reject</button>
+        {doc.source_kind!=='office_file'&&<button type="button" className={css.reject} disabled={busy} onClick={()=>setReject(true)}>Reject</button>}
       </div>
     </>}
   </div>;
@@ -165,7 +165,8 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     opener.current=e.currentTarget;
     lock.current=true;setBusy(true);setError('');
     try{
-      const blob=isRate?await loadOriginal(client,doc):await onOpenOriginal(id);
+      const saved=documents.find(d=>d.id===id);
+      const blob=isRate?await loadOriginal(client,doc):doc.source_kind==='office_file'||doc.source_kind==='owner_upload'?await loadOriginal(client,saved):await onOpenOriginal(id);
       const original=namedOriginal(blob,doc.file_name);
       const viewer=preview||originalOnly?{file:original}:await companyDocument(client,{id,kind:isRate?'ratecon':'pod'},original);
       setFile({...viewer,shownId:id});
@@ -337,6 +338,21 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
         <small>{g.place||(!g.files.length?(g.verified?'Verified':recorded?'See files below':'POD missing'):g.files.length>1?g.files.length+' files':'')}</small></div>
         <strong data-tone={g.verified?'green':recorded?'blue':'amber'}>{recorded?(g.files.length?'Filed':'') :g.verified?'Verified':g.files.length?'Review':'Missing'}</strong>
       </div>
+      {work&&!g.verified&&g.delivery&&!g.final&&draft.deliveries.covered.length>0&&<details>
+        <summary>One POD covers this delivery too</summary>
+        <small>Open the verified original and confirm it proves this delivery before linking it.</small>
+        {[...new Set(draft.deliveries.covered.map(x=>x.document_id))].map(id=>{
+          const doc=draft.notifications.find(x=>x.document_id===id&&x.verified_for_billing);
+          if(!doc)return null;
+          return <div key={id}>
+            <button type="button" disabled={busy} onClick={e=>show(e,doc)}>View {doc.file_name}</button>
+            <button type="button" disabled={busy||!seen.has(id)} onClick={()=>save(c=>rpc(c,'rr_lease_pod_cover_delivery',{
+              p_load_id:draft.load_id,p_delivery:g.delivery,p_total:total,p_document_id:id,
+              p_previous_document_id:draft.deliveries.assignments?.find(x=>x.delivery===g.delivery)?.document_id||null
+            }))}>Confirm this POD also covers delivery {g.delivery}</button>
+          </div>;
+        })}
+      </details>}
       {g.files.map((doc,i)=>{
         const id=doc.document_id,open=selected===id;
         const pending=doc.review_status==='PENDING'&&!doc.addendum;

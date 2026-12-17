@@ -30,3 +30,11 @@ test('saving or reopening the receipt cannot send mail. Preserve invoice approva
  assert.ok(w.includes('freightCents+extra===rateApproval.total_cents'));
  assert.ok(p.includes('selected.push(revised)'));
 });
+
+test('revised total includes each reviewed additional reimbursement and excludes an unsupported increase',()=>{
+ assert.equal(revisedMode(591000,550000,38000,3000),'added');
+ assert.equal(revisedMode(591000,550000,38000),null);
+ assert.equal(revisedMode(626000,550000,38000,3000),null);
+ assert.equal(revisedMode(591000,550000,38000,-3000),null);
+ assert.equal(revisedMode(553000,550000,38000,3000),null);
+});

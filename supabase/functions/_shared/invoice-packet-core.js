@@ -156,7 +156,7 @@ async function addInvoice(pdf,load,number,date,{freightCents,extraCents,totalCen
   amount(freightCents,550,y-24,11,bold);
   if(extraCents){
     y-=20;
-    write('Lumper reimbursement',62,y-24,11);
+    write('Expense reimbursement',62,y-24,11);
     amount(extraCents,550,y-24,11,bold);
   }
   page.drawRectangle({x:48,y:y-102,width:516,height:48,color:rgb(.93,.96,1)});
