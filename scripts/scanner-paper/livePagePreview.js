@@ -163,17 +163,23 @@ function handheldMatch(steady, frame, corners, size, sample) {
   const vx = dx-steady.dx, vy = dy-steady.dy;
   const aligned = vx*steady.panX+vy*steady.panY >
     .84*Math.hypot(vx,vy)*Math.hypot(steady.panX,steady.panY);
+  // A short shake can include two steps in one direction before reversing.
+  // Require continued movement before classifying it as a deliberate pan.
+  steady.panSteps = aligned ? steady.panSteps+1 : 1;
   steady.panX = aligned ? steady.panX+vx : vx;
   steady.panY = aligned ? steady.panY+vy : vy;
   steady.dx = dx;
   steady.dy = dy;
-  if (aligned && Math.hypot(steady.panX,steady.panY)>.016) return false;
+  if (steady.panSteps>=3 && Math.hypot(steady.panX,steady.panY)>.016) return false;
   // With a dark background the page edge crossing one probe cell can
   // change the scene signature. Confirm the print in page coordinates.
   if (!sceneChanged(steady.signature,frame.signature)) return true;
-  if (distance < .008) return false;
   steady.print ??= samplePrint(steady.sample,steady.corners);
-  return !printChanged(steady.print,samplePrint(sample,corners));
+  const current = samplePrint(sample,corners);
+  // Fine table lines can cross probe cells even on sub-percent movement.
+  // Require a matching page layout, not just similar brightness, in that case.
+  if (distance < .008 && !samePrintLayout(steady.print,current)) return false;
+  return !printChanged(steady.print,current);
 }
 
 export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture, previousCameraScene, assistCapture = false, holdDurationMs} = {}) {
@@ -258,7 +264,7 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
           sceneChanged(steady.signature,frame.signature) || cornerDrift(steady.corners,corners) > .024 ||
           cornerDrift(steady.prev,corners) > .017 || Math.abs(size/steady.size-1) > .05)) {
       steady = {corners, prev:corners, size, signature:frame.signature, start:frame.at, last:frame.at, count:1};
-      if (handheld) Object.assign(steady,{sample,dx:0,dy:0,panX:0,panY:0});
+      if (handheld) Object.assign(steady,{sample,dx:0,dy:0,panX:0,panY:0,panSteps:0});
     } else {
       steady.prev = corners;
       steady.last = frame.at;

@@ -191,10 +191,23 @@ test('live corners follow the current sheet, clear on motion and bind only to ma
 test('MyLoad waits for visible, focused, steady camera frames without delaying manual review', async t => {
   let now = 0, sharp = true, nearShutterBlur = false, reading;
   const points = [{x:.1,y:.1},{x:.9,y:.1},{x:.9,y:.9},{x:.1,y:.9}];
+  let grid=false, coarseDark=false, changedPage=false;
+  function pixels(width,height){
+    const data=new Uint8ClampedArray(width*height*4).fill(185);
+    if(grid && width===24 && coarseDark)data.fill(149);
+    if(grid && width!==24){
+      const end=changedPage?103:62;
+      for(let y=26;y<136;y+=10)for(let x=22;x<end;x++){
+        const off=4*(y*width+x);
+        data.fill(14,off,off+3);
+      }
+    }
+    return {width,height,data};
+  }
   const doc = Object.assign(new EventTarget(), {hidden:false,createElement:() => ({
     getContext:() => ({
       drawImage() {},
-      getImageData:(x,y,width,height) => ({width,height,data:new Uint8ClampedArray(width*height*4).fill(185)}),
+      getImageData:(x,y,width,height) => pixels(width,height),
     }),
   })});
   const video = Object.assign(new EventTarget(), {videoWidth:120,videoHeight:160,readyState:3,paused:false,currentTime:0});
@@ -354,6 +367,30 @@ test('MyLoad waits for visible, focused, steady camera frames without delaying m
     await tremor(12);
     assert.equal(shots.length,10,'manual mode does not fire');
     assert.equal(preview.cornersFor({width:120,height:160})?.length,4);
+    // A ruled form can alias on a 24x32 scene probe while its page-relative
+    // text stays put. A real change to that text must still restart the hold.
+    grid=true;
+    const sheet=async change=>{
+      for(let i=0;i<14;i++){
+        reading=move(i%2 ? -.001 : .001);
+        coarseDark=i%2===1;
+        changedPage=change && coarseDark;
+        await step();
+      }
+    };
+    await start(undefined,handheld);
+    await sheet(true);
+    assert.equal(shots.length,10,'different printed pages never build a shared hold');
+    await start(undefined,handheld);
+    await sheet(false);
+    assert.equal(shots.length,11,'matching fine lines survive sub-percent probe jitter');
+    grid=false;
+    await start(undefined,handheld);
+    for(let i=0;i<14;i++){
+      reading=move([0,.009,0,-.009][i%4]);
+      await step();
+    }
+    assert.equal(shots.length,12,'two steps before reversing direction are not a sustained pan');
   } finally {
     preview?.stop();
     t.mock.timers.reset();
