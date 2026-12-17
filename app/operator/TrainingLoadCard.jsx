@@ -3,7 +3,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {appointment} from './portalData.js';
 import {pickupCompleteForTransit} from './driverLoadProgress.js';
-import {stopStillOpen} from './stopGuide.js';
+import {stopStillOpen,nextAfterCompletedDelivery} from './stopGuide.js';
 import {stopPresentation} from './stopPresentation.js';
 import {useArrivalSnapshot} from './PendingStopArrivals.jsx';
 import LoadTripMetrics from './LoadTripMetrics.jsx';
@@ -152,11 +152,13 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
     if (entry?.state !== 'review' && !stop.arrivalNeedsReview) return entry?.arrivedAt || entry?.reportedAt;
   }
   const openStops = active ? stops.filter(stop => stopStillOpen(stop, stops, load.status)) : [];
-  const expected = openStops[0];
+  const nextDelivery = active && !queued ? nextAfterCompletedDelivery(stops,openStops,reportedAt) : null;
+  const expected = nextDelivery || openStops[0];
   // A previous stop can still be open when the driver checks in at the next one.
   let atStop = null;
   let latestArrival = -Infinity;
   for (const stop of openStops) {
+    if (nextDelivery) break;
     const time = Date.parse(reportedAt(stop));
     if (time >= latestArrival) {
       latestArrival = time;
@@ -288,6 +290,7 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
           {stops.map(stop => <span key={stopKey(stop)} data-stage={isFinished(stop) ? 'done' : stop === first ? 'current' : undefined}/>)}
         </div>
         <small>{finishedCount} of {stops.length} stops complete</small>
+        {nextDelivery && <small>Earlier delivery paperwork still open</small>}
         {pickupReceipt && <strong role="status" className={css.pickupReceipt}>✓ {pickupReceipt.label} · {pickupReceipt.receipt}</strong>}
       </div>}
       {!stops.length && <p role="status">Loading route…</p>}

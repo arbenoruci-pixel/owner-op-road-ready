@@ -97,7 +97,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
   const owner=makeRequestId()||String(now())+'-owner';
   let active=false,grant=null,loading=null,running=null,recovering=null,checking=null,appendChain=Promise.resolve(),timer=null,cleanupEvents=null;
   let lastMaintenance=0, wakePending=false;
-  const urgent=()=>view.entries.some(r=>['pending','sending'].includes(r.state)&&(r.kind==='send'||r.action==='complete'));
+  const urgent=()=>view.entries.some(r=>['pending','sending'].includes(r.state)&&(r.kind==='send'||r.kind==='lumper_broker'||(r.kind==='document'&&r.payload?.purpose==='delivery')||r.action==='complete'));
   let view=Object.freeze({entries:[],ready:false,busy:false,error:''});
   function publish(changes){
     if(changes.entries&&changes.entries!==view.entries&&JSON.stringify(changes.entries)===JSON.stringify(view.entries))changes={...changes,entries:view.entries};
@@ -320,7 +320,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
       // membership persistence, hashing, or a restored queue to finish.
       const capturedAt=input?.occurredAt||new Date(now()).toISOString();
       const operation=async()=>{
-        if(!safeId(input?.loadId)||!safeId(input?.stopKey)||!['workflow','document','send','lumper_none'].includes(input?.kind))throw Error('Open the assigned load and stop before saving this step.');
+        if(!safeId(input?.loadId)||!safeId(input?.stopKey)||!['workflow','document','send','lumper_none','lumper_broker'].includes(input?.kind))throw Error('Open the assigned load and stop before saving this step.');
         if(input.userId&&input.userId!==scope.userId||input.operatorId&&input.operatorId!==scope.operatorId)throw Error('This step belongs to a different workspace.');
         if(!await restore()||!await valid())throw Error('Open your signed-in workspace before saving this step.');
         const requestId=input.requestId||makeRequestId();

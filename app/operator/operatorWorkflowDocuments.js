@@ -1,4 +1,4 @@
-import {replayNoLumper} from './operatorNoLumper.js';
+import {replayNoLumper,replayBrokerPaid} from './operatorNoLumper.js';
 import {getOperatorWorkflowQueue} from './operatorWorkflowQueue.js';
 import {documentQueueScope,verifyDocumentQueueScope,stopDocumentStore,stopDocumentLocallyReady} from './pendingStopDocuments.js';
 import {sha256} from './driverRecordUpload.js';
@@ -273,6 +273,7 @@ export async function verifyDeliveryOriginals(client,loadId,stopKey,files,contex
 
 export function installOperatorDocumentExecutors(queue,{client,requestApi}) {
   const unregisterLumper=queue.register('lumper_none',replayNoLumper);
+  const unregisterBroker=queue.register('lumper_broker',replayBrokerPaid);
   const unregisterDocument=queue.register('document',async(operation,context)=>{
     const {scope,id,mode,category}=operation.payload;
     if(scope.loadId!==operation.loadId||scope.stopKey!==operation.stopKey)throw reviewError('The saved document scope changed.');
@@ -356,5 +357,5 @@ export function installOperatorDocumentExecutors(queue,{client,requestApi}) {
     return {...receipt,mailPacketVersion:savedDeliveryVersion(body.mailPacketVersion),
       recipient:body.recipient,documentIds:logicalIds,serverDocumentIds:serverIds};
   });
-  return ()=>{unregisterDocument?.();unregisterSend?.();unregisterLumper?.();};
+  return ()=>{unregisterDocument?.();unregisterSend?.();unregisterLumper?.();unregisterBroker?.();};
 }

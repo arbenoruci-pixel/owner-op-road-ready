@@ -5,7 +5,7 @@ import {createOperatorWorkflowQueue,overlayOperatorWorkflowRoute,bindOperatorWor
 import {createOperatorWorkflowStore,workflowJson} from '../../app/operator/operatorWorkflowStore.js';
 import {driverLoadProgress} from '../../app/operator/driverLoadProgress.js';
 import {stepAlerts} from '../../app/operator/operatorWorkflowIssues.js';
-import {noLumperCommand,queueNoLumper,replayNoLumper,lumperConnectionLost} from '../../app/operator/operatorNoLumper.js';
+import {noLumperCommand,queueNoLumper,replayNoLumper,lumperConnectionLost,lumperAnswerCommand,queueBrokerPaid,replayBrokerPaid} from '../../app/operator/operatorNoLumper.js';
 import {queueStopMail} from '../../app/operator/operatorWorkflowDocuments.js';
 import {stopDocumentStore} from '../../app/operator/pendingStopDocuments.js';
 import {finishHold,pendingStopFinish} from '../../app/operator/stopFinish.js';
@@ -536,4 +536,43 @@ test('only transport failures enable offline lumper fallback',()=>{
   assert.equal(lumperConnectionLost({code:'23505',status:409}),false);
   assert.equal(lumperConnectionLost({status:0}),true);
   assert.equal(lumperConnectionLost({code:'OPERATOR_REQUEST_UNCONFIRMED'}),true);
+});
+
+test('offline Broker paid survives restart behind one pending POD and before mail and Finish',async t=>{
+  const {queue,scope,state,client,create}=fixture(t);
+  const load={id:'load-a',operator_id:scope.operatorId};
+  const form={hasLumper:'yes',payer:'broker',amount:'693.45',file:{size:200}};
+  await assert.rejects(queueBrokerPaid(queue,load,delivery,{...form,payer:'carrier'}),/Confirm/);
+  await assert.rejects(queueBrokerPaid(queue,load,{...delivery,doneAt:'closed'},form),/Confirm/);
+  const pod=await queue.enqueue({kind:'document',loadId:load.id,stopKey:delivery.key,payload:{purpose:'delivery'}});
+  const answer=await queueBrokerPaid(queue,load,delivery,form);
+  assert.equal(answer.kind,'lumper_broker');
+  assert.deepEqual(answer.dependencies,[pod.requestId]);
+  assert.equal(noLumperCommand(queue,load,delivery),null);
+  assert.equal((await queueBrokerPaid(queue,load,delivery,form)).requestId,answer.requestId);
+  assert.deepEqual(answer.payload,{routeVersion:'route-a',driverVersion:'driver-a'});
+  await assert.rejects(queueNoLumper(queue,load,delivery,none),/different/);
+  const mail=await queue.enqueue({kind:'send',loadId:load.id,stopKey:delivery.key});
+  assert.deepEqual(mail.dependencies,[answer.requestId]);
+  await queue.record(load.id,delivery.key,'complete',{basis:delivery});
+  const events=[],original=client.rpc;
+  client.rpc=async(name,args)=>{
+    if(name==='rr_lease_driver_route')return {data:[delivery]};
+    if(name==='rr_driver_delivery_lumper_save'){
+      events.push('broker');
+      assert.equal(args.p_amount_cents,0);assert.equal(args.p_payer,'broker');assert.equal(args.p_base64,null);
+      return {data:{load_id:load.id,stop_key:delivery.key,payer:'broker',amount_cents:0,document_id:null}};
+    }
+    if(name==='rr_driver_workflow_apply')events.push(args.p_action);
+    return original(name,args);
+  };
+  const reopened=create();t.after(()=>reopened.stop());
+  reopened.register('document',async()=>{events.push('pod');return {id:'pod'};});
+  reopened.register('lumper_broker',replayBrokerPaid);
+  reopened.register('send',async()=>{events.push('mail');return {status:'accepted'};});
+  state.online=true;await replay(reopened);
+  assert.deepEqual(events,['pod','broker','mail','complete']);
+  assert.equal(lumperAnswerCommand(reopened,load,delivery).result.payer,'broker');
+  assert.equal(lumperAnswerCommand(reopened,load,{...delivery,workflowDriverVersion:'reassigned'}),null);
+  assert.ok(reopened.overlayRoute(load.id,[delivery])[0].doneAt);
 });

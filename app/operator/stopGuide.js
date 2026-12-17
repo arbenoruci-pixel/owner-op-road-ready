@@ -219,3 +219,18 @@ export function guideStorageKey(loadId, stopKey, items) {
   for (const char of JSON.stringify(items)) hash = Math.imul(hash ^ char.charCodeAt(0), 16777619);
   return 'rr:stop-guide:' + loadId + ':' + stopKey + ':' + (hash >>> 0).toString(16);
 }
+
+// Only move the card focus. Earlier arrivals remain open for missing paperwork,
+// and the driver's actual arrival at the next receiver still needs confirmation.
+export function nextAfterCompletedDelivery(stops,openStops,reportedAt) {
+  const index=stops.findLastIndex(s=>s.kind==='delivery'&&s.doneAt&&s.arrivedAt);
+  if(index<1)return null;
+  const prior=openStops.filter(s=>stops.indexOf(s)<index);
+  const arrived=Date.parse(stops[index].arrivedAt);
+  if(!prior.length||!prior.every(s=>s.kind==='delivery'&&!s.arrivalNeedsReview&&
+    !s.finishPending&&Date.parse(reportedAt(s))<arrived))return null;
+  const next=openStops.find(s=>stops.indexOf(s)>index);
+  if(!next||next.kind!=='delivery'||next.arrivalNeedsReview||
+     openStops.some(s=>stops.indexOf(s)>index&&reportedAt(s)))return null;
+  return next;
+}
