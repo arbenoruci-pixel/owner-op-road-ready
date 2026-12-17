@@ -338,7 +338,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
         const saved=await store.append(scope,grant.epoch,record);
         if(!await valid())throw Error('The account changed before this step could be saved.');
         replace(saved);
-        if(active)void queue.retry({force:true});
+        if(active)void queue.retry({force:true,wake:true});
         return saved;
       };
       const task=appendChain.catch(()=>{}).then(()=>withWorkflowStorageLock(scope,operation));
@@ -407,7 +407,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
     },
     retry(options={}){
       // Coalesce a reconnect or new submission during a pass without concurrent sends.
-      if(running&&active&&options.force&&!options.verifyOnly&&!options.checkReview)wakePending=true;
+      if(running&&active&&options.wake&&!options.verifyOnly&&!options.checkReview)wakePending=true;
       if(!running)running=replay(options).catch(error=>{publish({error:error?.message||'Saved steps will retry automatically.'});}).finally(()=>{
         running=null;
         if(wakePending){
@@ -422,8 +422,8 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
       active=true;
       const target=typeof events==='function'?events():events;
       const page=typeof document==='function'?document():document;
-      const retry=()=>{if(!page?.hidden||urgent())void queue.retry({force:true});};
-      const resume=()=>{if(active&&online()&&urgent())void queue.retry({force:true});};
+      const retry=()=>{if(!page?.hidden||urgent())void queue.retry({force:true,wake:true});};
+      const resume=()=>{if(active&&online()&&urgent())void queue.retry({force:true,wake:true});};
       target?.addEventListener?.('focus',resume);
       target?.addEventListener?.('pagehide',resume);
       const fast=setInterval(()=>{if(active&&online()&&urgent())void queue.retry();},4000);

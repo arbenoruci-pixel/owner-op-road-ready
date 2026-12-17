@@ -35,7 +35,7 @@ export default function StopFinishStatus({finish,refresh,disabled,label}) {
   }
   return <div className={ui.finishStatus} data-held={!!issue} role="alert" style={{background:"#fff1f2",color:"#991b1b",border:"2px solid #b91c1c"}}>
     <div><span aria-hidden="true">{issue?'!':'↻'}</span>
-      <strong>{issue?label+' needs attention':'Finish saved on phone · Server confirmation pending'}</strong>
+      <strong>{issue?label+' needs attention':'Finish saved · Sync pending'}</strong>
     </div>
     <small>{issue?issue.reason:label+' is saved on this phone. Keep MyLoad open with a connection until sync finishes.'}</small>
     <small>{issue?issue.next:'No need to tap Finish again.'}</small>
