@@ -1,3 +1,15 @@
+import {nextAfterCompletedDelivery,stopStillOpen,syncingFinish} from './stopGuide.js';
+
+// The next receiver may be expected even while an earlier visit has paperwork
+// outstanding. Only a completed intervening visit waives out-of-order confirmation.
+export function expectedArrivalStop(stops,status,{activeDriver=false,pendingAt=()=>null}={}){
+  if(!activeDriver)return stops.find(stop=>stopStillOpen(stop,stops,status));
+  const remaining=stops.filter(stop=>(stopStillOpen(stop,stops,status)||stop.finishPending&&!stop.doneAt)&&!syncingFinish(stop));
+  if(stops.some(stop=>stop.arrivalNeedsReview||pendingAt(stop)?.state==='review'))return remaining[0];
+  const reportedAt=stop=>stop.arrivedAt||pendingAt(stop)?.arrivedAt||pendingAt(stop)?.reportedAt;
+  return nextAfterCompletedDelivery(stops,remaining,reportedAt)||remaining[0];
+}
+
 // Compatibility facade for the established Arrive control. Every new tap goes
 // through the same durable outbox as the subsequent check-in/photos/finish.
 export function workflowArrivalQueue(workflow,{storage=()=>globalThis.localStorage}={}){
@@ -39,6 +51,45 @@ export function workflowArrivalQueue(workflow,{storage=()=>globalThis.localStora
     return migration;
   }
   return {localFirst:true,lookup,snapshot:()=>entries,
+    // Bridge the short gap between a committed arrival and a refreshed route.
+    // Only the driver's queued paperwork wizard may use this local timestamp.
+    wizardStop(load,stop){
+      if(!active||load.operator_id!==operatorId||load.load_type!=='FREIGHT'||load.cancelled_at||
+        !['assigned','picked_up'].includes(load.status)||!['pickup','delivery'].includes(stop.kind)||
+        !Object.hasOwn(stop,'arrivedAt')||stop.arrivedAt||stop.doneAt||stop.arrivalNeedsReview||
+        stop.arrivalEnabled===false||!stop.arrivalTimeEnabled||stop.pods?.length||stop.finishPending||
+        !stop.workflowRouteVersion||!stop.workflowDriverVersion)return stop;
+      const pending=entries[lookup(load.id,stop.key)];
+      if(!pending?.durable||pending.state==='review')return stop;
+      const state=workflow.snapshot();
+      if(!state.ready||state.error)return stop;
+      const saved=state.entries.findLast(row=>row.kind==='workflow'&&row.action==='arrive'&&
+        row.loadId===load.id&&row.stopKey===stop.key);
+      if(!saved?.epoch||!saved.requestId||saved.userId!==userId||saved.operatorId!==operatorId||
+        saved.occurredAt!==pending.reportedAt||saved.reviewRequired||
+        saved.payload?.routeVersion!==stop.workflowRouteVersion||
+        saved.payload?.driverVersion!==stop.workflowDriverVersion)return stop;
+      if(saved.state==='confirmed'){
+        const receipt=saved.result;
+        return receipt?.key===stop.key&&receipt.arrivedAt&&!receipt.arrivalNeedsReview&&!receipt.doneAt
+          ?{...stop,arrivedAt:receipt.arrivedAt}:stop;
+      }
+      if(!['pending','sending'].includes(saved.state)||!Number.isFinite(Date.parse(saved.occurredAt)))return stop;
+      // Earlier steps may still be sending. A missing or held dependency
+      // cannot unlock a later stop, even if its reminder was dismissed.
+      const needed=new Set(saved.dependencies);
+      for(let i=state.entries.length-1;i>=0&&needed.size;i--){
+        const row=state.entries[i];
+        if(!needed.delete(row.requestId))continue;
+        if(row.epoch!==saved.epoch||row.userId!==userId||row.operatorId!==operatorId||
+          row.loadId!==load.id||row.reviewRequired)return stop;
+        if(row.state==='confirmed')continue;
+        if(!['pending','sending'].includes(row.state))return stop;
+        for(const id of row.dependencies||[])needed.add(id);
+      }
+      return needed.size?stop:{...stop,arrivedAt:saved.occurredAt,localOnly:true,pendingSync:true,
+        localRequestIds:[...new Set([...(stop.localRequestIds||[]),saved.requestId])]};
+    },
     subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn);},
     start(){active=true;unsubscribe=workflow.subscribe(refresh);refresh();void migrate();},
     stop(){active=false;unsubscribe?.();},
@@ -48,4 +99,39 @@ export function workflowArrivalQueue(workflow,{storage=()=>globalThis.localStora
     },
     dismiss(){/* Saved commands remain available until the server acknowledges them. */},
   };
+}
+
+// A fresh route owns the assignment and all confirmed timestamps. Only use a
+// local step while its exact request and any unsent predecessors remain valid.
+export function deliveryProgress(queue,loadId,stop,receipt){
+  const scopeKey=JSON.stringify([loadId,stop.key,stop.workflowRouteVersion,stop.workflowDriverVersion]);
+  const immediate=receipt?.scopeKey===scopeKey&&receipt.data?.key===stop.key?receipt.data:{};
+  const live=stop.terminalProgress||{};
+  const progress={...immediate.terminalProgress,...Object.fromEntries(Object.entries(live).filter(([,v])=>v))};
+  const ids=new Set([...(stop.localRequestIds||[]),...(immediate.localRequestIds||[])]);
+  let held=!!stop.arrivalNeedsReview;
+  if(queue&&ids.size){
+    const rows=queue.forStop(loadId,stop.key);
+    const index=new Map((queue.snapshot?.().entries||rows).filter(row=>row.loadId===loadId).map(row=>[row.requestId,row]));
+    const visit={arrive:stop.arrivedAt,check_in:progress.checkedInAt,handled:progress.handledAt};
+    for(const id of ids){
+      const row=index.get(id);
+      if(!row){held=true;break;}
+      if(row.kind!=='workflow'||!Object.hasOwn(visit,row.action)||visit[row.action]!==row.occurredAt)continue;
+      if(row.stopKey!==stop.key||row.payload?.routeVersion!==(stop.workflowRouteVersion||'initial')||
+         row.payload?.driverVersion!==(stop.workflowDriverVersion||'initial')){held=true;break;}
+      const needed=[row],seen=new Set();
+      while(needed.length){
+        const item=needed.pop();
+        if(!item||item.reviewRequired||item.epoch!==row.epoch||item.userId!==queue.scope?.userId||
+          item.operatorId!==queue.scope?.operatorId||!['pending','sending','confirmed'].includes(item.state)){
+          held=true;break;
+        }
+        if(item.state==='confirmed'||seen.has(item.requestId))continue;
+        seen.add(item.requestId);
+        for(const dep of item.dependencies||[])needed.push(index.get(dep));
+      }
+    }
+  }
+  return {scopeKey,progress,held,doneAt:immediate.doneAt};
 }

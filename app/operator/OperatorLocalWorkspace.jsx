@@ -200,6 +200,7 @@ export default function OperatorLocalWorkspace(props){
     let previous='',confirmed='',needsRefresh=false,refreshTimer;
     const unsubscribe=queue?.subscribe(()=>{
       const state=queue.snapshot();
+      client.operatorLocalFirst.observePodReceipts(state);
       const fingerprint=JSON.stringify(state.entries.map(row=>[row.requestId,row.state,row.result,row.lastError]));
       const acknowledgements=JSON.stringify(state.entries.filter(row=>row.state==='confirmed').map(row=>[row.requestId,row.result]));
       if(confirmed!==acknowledgements){confirmed=acknowledgements;needsRefresh=true;}

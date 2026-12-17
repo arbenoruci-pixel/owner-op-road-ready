@@ -16,12 +16,13 @@ import {DeliveryPicker,StartLoadDialog,openStopPaperwork} from './StopToolDialog
 import PickupBol from './PickupBol.jsx';
 import PickupWizard from './PickupWizard.jsx';
 import DeliveryWizard from './DeliveryWizard.jsx';
-import {stopStillOpen,syncingFinish} from './stopGuide.js';
+import {stopStillOpen} from './stopGuide.js';
+import {expectedArrivalStop} from './operatorWorkflowArrivals.js';
 import {driverLoadProgress} from './driverLoadProgress.js';
 import {previousDeliveries} from './tripMileage.js';
 import {driverItinerary,stopActivity} from './driverItinerary.js';
 import {stopPresentation} from './stopPresentation.js';
-import {PendingArrivalProvider, PendingArrivalStatus} from './PendingStopArrivals.jsx';
+import {PendingArrivalProvider, PendingArrivalStatus, useArrivalSnapshot} from './PendingStopArrivals.jsx';
 import {InboxRefresh} from './CompanyInbox.jsx';
 import {isTestLoad,isRetiredTestLoad} from './loadIdentity.js';
 import {canOpenFreightInvoice} from './officeInvoices.js';
@@ -339,6 +340,7 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
    return rows(query.eq('load_id',load.id).order('is_current',{ascending:false}).order('id'));
  },[c,load.id,refresh,driverPreview],{enabled:readDetails,keepWhileRefreshing:true,offlineKey:'docs:'+load.id});
  const [routeVersion,setRouteVersion]=useState(0);
+ const {queue:arrivals,entries:arrivalEntries}=useArrivalSnapshot();
  // Route evidence keeps missing-paperwork and unfinished-stop badges truthful,
  // even while a completed card is collapsed. Only its documents are deferred.
  const route=useRead(()=>rpc(c,'rr_lease_driver_route',{p_load_id:load.id}),[c,load.id,refresh,routeVersion],{keepWhileRefreshing:true,offlineKey:'route:'+load.id});
@@ -379,8 +381,10 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
  const documented = deliveries.filter(stop=>stop.pods.some(p=>!p.rejected)).length;
  const arrivalActive = personalLayout && load.load_type === 'FREIGHT' && ['assigned', 'picked_up'].includes(load.status);
  // Keep out-of-order confirmation when earlier paperwork is genuinely open.
- const expectedStop = route.value?.find(stop => arrivalActive && !driverPreview && stop.finishPending && !stop.doneAt
-   ? !syncingFinish(stop) : stopStillOpen(stop,route.value,load.status));
+ const expectedStop = expectedArrivalStop(route.value||[],load.status,{
+   activeDriver:arrivalActive && !driverPreview && !['featured-next','upcoming','planned'].includes(displayMode),
+   pendingAt:stop=>arrivals && arrivalEntries[arrivals.lookup(load.id,stop.key)],
+ });
  const stops = route.value;
  const progress = React.useMemo(() => driverLoadProgress(load, stops, {received:pending || approved, rejected}),
    [load, stops, pending, approved, rejected]);
@@ -420,15 +424,18 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
        const saved = await rpc(c,'rr_lease_driver_stop_done',{p_load_id:load.id,p_stop_key:stop.key});
        if (saved !== true) throw Error('Completion could not be confirmed. Refresh this load and try again.');
      }} done={() => setRouteVersion(v => v+1)}>{waiting ? 'Waiting for arrival to sync…' : 'Complete ' + label.toLowerCase()}</Action>;
+   // Keep the official route for direct actions, including ad hoc uploads.
+   const wizardStop=guide && arrivalActive && !completed && !driverPreview && stopStillOpen(stop,stops,load.status)
+     ? arrivals?.wizardStop?.(load,stop) || stop : stop;
    const pickupWizard=guide && pickupUpload && !stop.arrivalNeedsReview &&
-     (stop.arrivedAt || stop.terminalProgress?.checkedInAt || stop.pickupReopened) && <PickupWizard key={load.id+':'+stop.key} client={c}
-       load={load} stop={stop} label={label} office={driverPreview} refreshKey={refresh+':'+routeVersion} transportFile={driverPreview?null:transportFile}
+     (wizardStop.arrivedAt || stop.terminalProgress?.checkedInAt || stop.pickupReopened) && <PickupWizard key={load.id+':'+stop.key} client={c}
+       load={load} stop={wizardStop} label={label} office={driverPreview} refreshKey={refresh+':'+routeVersion} transportFile={driverPreview?null:transportFile}
        onFilePicked={onFilePicked} onChanged={()=>setRouteVersion(v=>v+1)}
        onReceipt={receipt=>setPickupReceipt({loadId:load.id,label,receipt})}/>;
    const needsPodCorrection=stop.pods.some(p=>p.rejected) && !stop.pods.some(p=>!p.rejected);
    const deliveryWizard=guide && !pickup && !driverPreview && canUpload && !acceptsAddendum && !needsPodCorrection &&
-     stop.arrivedAt && !stop.arrivalNeedsReview && <DeliveryWizard key={load.id+':'+stop.key} client={c} requestApi={api}
-       load={load} stop={stop} label={label} refreshKey={refresh+':'+routeVersion} onChanged={()=>setRouteVersion(v=>v+1)}
+     wizardStop.arrivedAt && !stop.arrivalNeedsReview && <DeliveryWizard key={load.id+':'+stop.key} client={c} requestApi={api}
+       load={load} stop={wizardStop} label={label} refreshKey={refresh+':'+routeVersion} onChanged={()=>setRouteVersion(v=>v+1)}
        onReceipt={message=>done({message,loadNumber:load.load_number})}/>;
    const pickupPanelView = !pickupWizard && pickupUpload && <PickupBol key={'bol-'+load.id+'-'+stop.key} office={driverPreview}
        autoOpen={Boolean(stop.pickupReopened || pickupPanel===stop.key)}

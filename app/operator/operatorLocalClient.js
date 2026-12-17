@@ -189,6 +189,48 @@ export function createOperatorLocalClient({client,scope:input,session=()=>null,s
     })().finally(()=>running.delete(key));
     running.set(key,task);return task;
   }
+  // A POD acknowledgement can precede the next route snapshot by several
+  // queued uploads. Refresh only this load, without expiring unrelated reads.
+  const podTimers=new Map();
+  let waitingPods=new Map();
+  function clearPodRefreshes(){
+    for(const timer of podTimers.values())clearTimeout(timer);
+    podTimers.clear();
+  }
+  function schedulePodRoute(loadId,epoch){
+    clearTimeout(podTimers.get(loadId));
+    const timer=setTimeout(async()=>{
+      try{
+        if(!current()||!online())return;
+        const grant=await permission();
+        if(!grant||grant.epoch!==epoch||!await ownsLoad(loadId))return;
+        const name='rr_lease_driver_route',args={p_load_id:loadId};
+        const key=await signatureKey(operatorReadSignature('rpc',name,args,[]));
+        // A read started before the upload can return an older file list.
+        // Follow it with one new read instead of joining that stale request.
+        if(running.has(key))await running.get(key);
+        if(!await valid(grant)||!online()||podTimers.get(loadId)!==timer)return;
+        await refresh(key,'rpc',name,args,[],grant);
+      }catch{/* The normal idle refresh and reconnect path remain available. */}
+      finally{if(podTimers.get(loadId)===timer)podTimers.delete(loadId);}
+    },120);
+    podTimers.set(loadId,timer);
+  }
+  function observePodReceipts({entries,ready,busy}){
+    if(!busy||!ready)clearPodRefreshes();
+    const waiting=new Map();
+    if(ready&&!closed)for(const row of entries){
+      if(row.kind!=='document'||row.payload?.purpose!=='delivery'||row.payload.mode||
+        row.userId!==scope.userId||row.operatorId!==scope.operatorId||!row.epoch||!row.loadId)continue;
+      // Only an observed transition counts. Initial hydration can contain
+      // hundreds of previously acknowledged originals.
+      if(row.state!=='confirmed'){waiting.set(row.requestId,row.epoch);continue;}
+      const doc=row.result;
+      if(busy&&waitingPods.get(row.requestId)===row.epoch&&doc?.id&&doc.load_id===row.loadId&&
+        doc.kind==='pod'&&doc.is_ready===true&&doc.operator_visible===true)schedulePodRoute(row.loadId,row.epoch);
+    }
+    waitingPods=waiting;
+  }
   async function project(name,args,response){
     if(name==='rr_lease_driver_route'&&Array.isArray(response?.data))return {...response,data:await projectRoute(args.p_load_id,clone(response.data))};
     return clone(response);
@@ -221,7 +263,7 @@ export function createOperatorLocalClient({client,scope:input,session=()=>null,s
       return (...values)=>query(type,name,args,[...calls,[key,values]]);
     }});
   }
-  const local={scope,ownsLoad,subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn);},notify:emit,
+  const local={scope,ownsLoad,observePodReceipts,subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn);},notify:emit,
     setRouteProjector(projector){projectRoute=projector;},
     waitForRefresh(){return Promise.allSettled([...running.values()]);},
     async identity(){
@@ -231,7 +273,7 @@ export function createOperatorLocalClient({client,scope:input,session=()=>null,s
       return !closed&&currentSession()?.user?.id===scope.userId?{...scope}:null;
     },
     invalidate(){attempted.clear();emit();},
-    start(){closed=false;},stop(){closed=true;clearTimeout(notification);notification=null;listeners.clear();},
+    start(){closed=false;},stop(){closed=true;clearPodRefreshes();waitingPods.clear();clearTimeout(notification);notification=null;listeners.clear();},
     async session(){
       const remembered=currentSession();
       if(closed||remembered?.user?.id!==scope.userId)return {data:{session:null},error:{message:'Workspace account changed.',code:'42501'}};

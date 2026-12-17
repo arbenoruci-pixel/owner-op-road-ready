@@ -257,8 +257,10 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
   const arrivedAt = stop.arrivedAt || pending?.arrivedAt || saved?.arrivedAt;
   const notice = stop.officeNotice || pending?.officeNotice || saved?.officeNotice;
   const reportedAt = arrivedAt || pending?.reportedAt;
-  const arrivalReady = Boolean(reportedAt && !stop.arrivalNeedsReview && pending?.state !== 'review');
-  const officeStatus = queue?.localFirst&&pending?.state!=='confirmed'&&pending?'Saved · updates send automatically':arrivedAt ? noticeStatus[notice] : pending?.state === 'review' ? pending.reason :
+  const arrivalHeld = stop.arrivalNeedsReview || pending?.state==='review';
+  const arrivalReady = Boolean(reportedAt && !arrivalHeld);
+  const officeStatus = arrivalHeld ? pending?.reason || 'Check the saved arrival with dispatch.' :
+    queue?.localFirst&&pending?.state!=='confirmed'&&pending?'Saved · updates send automatically':arrivedAt ? noticeStatus[notice] :
     pending?.durable === false ? 'Keep RoadReady open. This phone could not save the arrival for later sync.' :
       pending?.state === 'local' ? 'Saved on this phone · dispatch not yet notified.' : 'Saved on this phone · dispatch confirmation pending.';
   const facility = stop.kind === 'pickup' ? 'shipper' : 'receiver';
@@ -306,7 +308,7 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
     setOpen(false);
     requestAnimationFrame(() => launcher.current?.focus({preventScroll:true}));
   }
-  const finish = completionAction?.(Boolean(!arrivedAt && ['local','checking'].includes(pending?.state)));
+  const finish = !arrivalHeld && completionAction?.(Boolean(!arrivedAt && ['local','checking'].includes(pending?.state)));
   const essentials=stopEssentials(items,stop);
   const useTerminal = Boolean(Object.hasOwn(stop,'terminalRules') && !stop.arrivalNeedsReview && (reportedAt || available));
   const brokerNotice = stop.brokerArrivalNotice || saved?.brokerArrivalNotice || pending?.brokerArrivalNotice;
@@ -335,6 +337,7 @@ export default function StopArrivalGuide({pickupWizard,pickupContacts,client, ra
   if (!reportedAt && !available && !items.length && !stop.arrivalNeedsReview) return <>{quickTools}{finish}</>;
   return <div className={css.arrival} data-operator-update-pending={busy || open || mailOpen || confirm ? 'true' : undefined}>
     {stop.arrivalNeedsReview && !arrivedAt && <small role="status">Route changed. Dispatch needs to confirm the earlier arrival.</small>}
+    {pickupWizard && pending?.state==='review' && <small role="alert">{officeStatus}</small>}
     {!reportedAt && available && (confirm ? <section className={css.confirm}>
       <strong>Are you at {label.toLowerCase()}{stop.place ? ' · ' + stop.place : ''}?</strong>
       {stop.address && <small>{stop.address}</small>}

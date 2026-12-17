@@ -156,20 +156,16 @@ export default function DeliveryLumper({model,disabled=false}){
   const locked=disabled||preparing||!['ready','local','offline'].includes(status);
   const pick=e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';void select(file);};
   return <section className={css.wrap+' '+ui.stopLumper} aria-label="Delivery lumper">
-    <h4>Any lumper fee?</h4>
-    {status==='loading'&&<small role="status">Checking delivery report…</small>}
-    {status==='offline'&&<small role="status">Offline · Your answer and any required receipt will sync when connected.
-      <button type="button" disabled={disabled} onClick={retry}>Check connection</button></small>}
-    {status==='error'&&<button type="button" disabled={disabled} onClick={retry}>Retry checking lumper</button>}
-    <div className={css.choices}>
-      <button type="button" disabled={locked} aria-pressed={form.hasLumper==='no'} onClick={()=>update({hasLumper:'no',payer:'none',amount:'',file:null})}>No</button>
-      <button type="button" disabled={locked} aria-pressed={form.hasLumper==='yes'} onClick={()=>update({hasLumper:'yes',payer:form.payer==='none'?'':form.payer})}>Yes</button>
+    <strong>Lumper</strong>
+    <div className={css.lumperChoices} role="group" aria-label="Lumper payment">
+      <button type="button" disabled={locked} aria-pressed={form.payer==='none'} onClick={()=>update({hasLumper:'no',payer:'none',amount:'',file:null})}>No fee</button>
+      <button type="button" disabled={locked} aria-pressed={form.payer==='broker'} onClick={()=>update({hasLumper:'yes',payer:'broker'})}>Broker paid</button>
+      <button type="button" disabled={locked} aria-pressed={form.payer==='carrier'} onClick={()=>update({hasLumper:'yes',payer:'carrier'})}>We paid</button>
     </div>
+    {status==='loading'&&<small role="status">Opening saved answer…</small>}
+    {status==='offline'&&<small role="status">Offline · Saves on this phone</small>}
+    {status==='error'&&<button type="button" disabled={disabled} onClick={retry}>Retry checking lumper</button>}
     {form.hasLumper==='yes'&&<>
-      <b>Who paid?</b><div className={css.choices}>
-        <button type="button" disabled={locked} aria-pressed={form.payer==='broker'} onClick={()=>update({payer:'broker'})}>Broker paid</button>
-        <button type="button" disabled={locked} aria-pressed={form.payer==='carrier'} onClick={()=>update({payer:'carrier'})}>We paid</button>
-      </div>
       {form.payer==='broker'&&<small>Broker paid · No amount or receipt needed.</small>}
       {form.payer==='carrier'&&<>
       <label>Receipt amount ($)<input inputMode="decimal" disabled={locked} value={form.amount} placeholder="0.00" onChange={e=>update({amount:e.target.value})}/></label>
@@ -183,11 +179,12 @@ export default function DeliveryLumper({model,disabled=false}){
       {preparing&&<small role="status">Preparing receipt…</small>}
       {form.file&&<div className={css.receipt}><b>{form.file.name}</b>{preview&&<img src={preview} alt="Selected lumper receipt" style={{maxWidth:'100%',maxHeight:200,objectFit:'contain'}}/>}
         <button type="button" disabled={locked} onClick={()=>update({file:null})}>Remove receipt</button></div>}
-      <small>Finish includes this receipt and the revised RateCon request with the POD. Saving here only stores the receipt.</small>
-      <button type="button" className={css.primary} disabled={locked||!deliveryLumperReady(form)} onClick={model.saveEarly}>Save receipt</button>
+      <small>Finish includes the receipt and reimbursement request.</small>
+      <details><summary>Save receipt separately</summary>
+        <button type="button" disabled={locked||!deliveryLumperReady(form)} onClick={model.saveEarly}>Save receipt</button>
+      </details>
       </>}
     </>}
     {problem&&<small role="alert" data-tone="amber">{problem}</small>}
-    {!model.ready&&status==='ready'&&<small data-tone="amber">Complete this question before Finish.</small>}
   </section>;
 }

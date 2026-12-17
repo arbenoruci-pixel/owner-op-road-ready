@@ -26,16 +26,12 @@ export function FinishWarning({queue}){
     const timer=setTimeout(release,300000);
     return()=>{clearTimeout(timer);release();};
   },[waiting]);
-  if(!rows.length)return null;
-  const held=rows.some(row=>finishHold(status.entries,row));
-  if(!held&&waiting)return <aside role="status" style={{...warning,background:'#154362'}}>
-    <strong>Finish saved · Sync pending ({rows.length})</strong><br/>
-    Continue in MyLoad. Keep it open until files sync. No need to resend.
-  </aside>;
+  // WorkflowSaveStatus already shows normal progress. Interrupt only for a hold.
+  const held=rows.filter(row=>finishHold(status.entries,row));
+  if(!held.length)return null;
   return <aside role="alert" style={warning}>
-    <strong>Finish not confirmed by server ({rows.length})</strong><br/>
-    Keep MyLoad open until confirmed. Do not resend documents.
-    {waiting?' Sync retries automatically when connected.':' Review saved steps or contact dispatch.'}
+    <strong>Finish not confirmed by server ({held.length})</strong><br/>
+    Review saved steps with dispatch. Do not resend documents.
   </aside>;
 }
 
