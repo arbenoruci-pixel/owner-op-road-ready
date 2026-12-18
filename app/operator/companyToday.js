@@ -45,6 +45,17 @@ const bolReasons={
 const bolText=value=>typeof value==='string'?value.replace(/\s+/g,' ').trim().slice(0,180):'';
 const bolPage=n=>Number.isInteger(n)&&n>0?' p. '+n:'';
 const needsVerification=item=>item?.field==='pallets_handwritten'||item?.field==='weight_check';
+function bolNextAction(row){
+  if(row.status==='missing_rate')return 'Locate the rate confirmation and check the BOL';
+  const fields=new Set(array(row.issues).map(item=>item?.field));
+  const tasks=[];
+  if(fields.has('pallets_handwritten')||fields.has('pallets'))tasks.push('Check the signed pallet count against the total for all stops');
+  if(fields.has('weight_check')||fields.has('weight'))tasks.push('Compare net and gross weights in the same units');
+  if(fields.has('delivery_date')||fields.has('ship_date'))tasks.push('Check the appointment against the latest broker confirmation');
+  if(fields.has('pickup')||fields.has('delivery'))tasks.push('Verify the stop address and appointment before dispatch');
+  return tasks.length?tasks.join('. ')+'.':'Open both originals and verify the shipment';
+}
+
 function bolRateIssues(load,name,stops,rows){
   if(load.status==='staging')return [];
   const result=[],seen=new Set();
@@ -69,12 +80,12 @@ function bolRateIssues(load,name,stops,rows){
     }));
     const detail=review?(differences.join(' · ')||'Check the BOL against the rate confirmation.'):bolReasons[row.status];
     result.push({
-      id:load.id+':bol-rate:'+row.id,kind:'bol-rate',target:'documents',tone:review?'urgent':'warning',
+      id:load.id+':bol-rate:'+row.id,kind:'bol-rate',target:'documents',tone:review&&(!differences.length||!row.issues.every(needsVerification))?'urgent':'warning',
       operatorId:load.operator_id,driverName:name,loadId:load.id,loadNumber:load.load_number,stopKey:row.stopKey,
       title:!review?'BOL check incomplete':differences.length&&row.issues.every(needsVerification)?'Verify BOL details':'Possible BOL mismatch',
       detail:heading+detail,receivedAt:Number.isFinite(Date.parse(row.createdAt))?row.createdAt:null,
-      summary:review&&differences.length>1?heading+differences[0]+' · '+(differences.length-1)+' more':null,
-      action:row.status==='missing_rate'?'Locate the rate confirmation and check the BOL':'Open both originals and verify the shipment',
+      summary:review&&differences.length>1&&!row.issues.every(needsVerification)?heading+differences[0]+' · '+(differences.length-1)+' more':null,
+      action:bolNextAction(row),
     });
   }
   return result;
