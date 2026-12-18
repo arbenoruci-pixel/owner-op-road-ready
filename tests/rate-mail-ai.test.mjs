@@ -149,3 +149,33 @@ test('provider refusals, malformed completions and uncertain outcomes never trig
     assert.doesNotMatch(await r.text(),/do not disclose|fake|sk-/);
   }
 });
+
+const payRow=(rateType,lineTotalUSD,billingNotes='-')=>({rateType,lineTotalUSD,billingNotes});
+test('signed rate reader keeps the net total and distinguishes layover from offset advances',async()=>{
+  const ielPayLines=[payRow('Flat Rate','2,400.05'),payRow('Layover','$200'),
+    payRow('Lumper Fee','120.30'),payRow('Lumper Fee','27.05'),
+    payRow('Advance','-$27.05','Lumper'),payRow('Advance','-120.30','Lumper')];
+  for(const document of ['rate_confirmation','revision']){
+    const {handler}=mock({content:JSON.stringify({...fixture(),document,broker:'Integrity Express Logistics',ielPayLines})});
+    const response=await handler(request());
+    assert.equal(response.status,200);
+    const result=await response.json();
+    assert.deepEqual(result.layoverEvidence,{flatCents:240005,layoverCents:20000,offsetPairs:2});
+    assert.equal(result.fields.gross_cents,260005);
+    assert.equal(Boolean(result.revision),document==='revision');
+  }
+});
+test('ambiguous revisions stay out of dispatch, including an unpaired fee or conflicting pay table',async()=>{
+  const valid=[payRow('Flat Rate','2400.05'),payRow('Layover','200.00')];
+  for(const ielPayLines of [[],valid.slice(0,1),[...valid,payRow('Lumper Fee','10')],
+    [...valid,payRow('Advance','-10','Lumper')],[...valid,payRow('Layover','45')],
+    [valid[0],payRow('Layover','300')],[...valid,payRow('Other','20')],
+    [...valid,payRow('Lumper Fee','55'),payRow('Advance','-55','Fuel')]]){
+    const {handler}=mock({content:JSON.stringify({...fixture(),document:'revision',ielPayLines})});
+    assert.equal((await handler(request())).status,422);
+  }
+  for(const document of ['cancelled','offer','other','uncertain']){
+    const {handler}=mock({content:JSON.stringify({...fixture(),document,ielPayLines:valid})});
+    assert.equal((await handler(request())).status,422);
+  }
+});
