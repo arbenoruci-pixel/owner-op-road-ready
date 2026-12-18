@@ -91,7 +91,7 @@ function Trip({reset,dialog,openOffice}) {
         <section className={css.intro}>
           <small className={css.eyebrow}>LOAD #DEMO-001</small>
           <h2>Practice a load</h2>
-          <p>Scan a page or practice with sample documents. Files stay in this demo.</p>
+          <p>Tap a scanned page to compare it with the original. Files stay in this demo.</p>
           <Route stage={stage}/>
         </section>
         <button type="button" className={css.start} disabled={scanning} onClick={()=>setScanning(true)}>Test scanner</button>

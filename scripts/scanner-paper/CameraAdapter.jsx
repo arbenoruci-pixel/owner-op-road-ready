@@ -2,7 +2,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {trackBoundary} from './documentBoundaryV110329.js';
 import {canvasToFileV3} from './imageUtilsV3.js';
-import {prepareDocumentCamera,sharperVideoExposure,takeDocumentStill} from './documentStill.js';
+import {prepareDocumentCamera,sharperVideoExposure,takeDocumentStill,selectPaperExposure} from './documentStill.js';
 import {captureRank,sameCapturePage,canAutoDeliver} from './captureQualityV1104101.js';
 import {updateCaptureWindow,LIVE_ANALYSIS_INTERVAL_MS} from './captureWindowV110331.js';
 import {lockCapturedPage,observePageTransition} from './pageTransitionV110333.js';
@@ -38,7 +38,7 @@ function frameCanvas(video,maxSide=4096){const s=Math.min(1,maxSide/Math.max(vid
 function timeout(promise,ms){let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Camera took too long')),ms);})]).finally(()=>clearTimeout(timer));}
 async function nextFrame(video){await new Promise(resolve=>{let id;const finish=()=>{clearTimeout(timer);if(id!=null)video.cancelVideoFrameCallback?.(id);resolve();};const timer=setTimeout(finish,120);if(video.requestVideoFrameCallback)id=video.requestVideoFrameCallback(finish);});}
 
-export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,previousCameraScene,assistCapture=false,pageCount=0,showCaptureMode=false,initialCaptureMode='auto',onCaptureModeChange,holdDurationMs,maxPages=20,lastPage=null,profile}){
+export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,previousCameraScene,assistCapture=false,paperBurst=false,pageCount=0,showCaptureMode=false,initialCaptureMode='auto',onCaptureModeChange,holdDurationMs,maxPages=20,lastPage=null,profile}){
   const podMode=profile==='pod';
   const guided=typeof findLivePageCorners==='function';
   const assisted=guided && assistCapture;
@@ -257,13 +257,15 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
       setCorners(guided&&automatic ? livePageCorners : null);
       setCapturing(true);setReady(false);setOptions(false);setError('');setGuidance('Capturing…');
       if(guided){
-        const epoch=cameraEpoch.current;
-        const isCurrent=()=>alive.current && epoch===cameraEpoch.current && !finishRequested.current && !document.hidden;
-        const nextFrameDeadline=performance.now()+100;
-        const still=await takeDocumentStill(streamRef.current?.getVideoTracks()[0],best,livePageCorners,isCurrent);
+        const epoch=cameraEpoch.current,source=video.srcObject;
+        const burst=paperBurst && assisted && automatic && podMode;
+        const isCurrent=()=>alive.current && epoch===cameraEpoch.current && !finishRequested.current && !document.hidden && (!burst || source===video.srcObject);
+        const nextFrameDeadline=performance.now()+(burst?210:100);
+        const still=await takeDocumentStill(streamRef.current?.getVideoTracks()[0],best,livePageCorners,isCurrent,burst);
         if(!isCurrent())return false;
         if(!still && automatic){
-          const next=await sharperVideoExposure(video,best,livePageCorners,nextFrameDeadline,isCurrent);
+          const select=burst?selectPaperExposure:sharperVideoExposure;
+          const next=await select(video,best,livePageCorners,nextFrameDeadline,isCurrent);
           if(next)livePageCorners=next;
         }
         if(!isCurrent())return false;

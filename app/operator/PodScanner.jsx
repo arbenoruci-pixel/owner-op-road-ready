@@ -44,6 +44,19 @@ function PagePhoto({file, alt = ''}) {
   return url ? <img src={url} alt={alt}/> : null;
 }
 
+function PageZoom({current, documentLabel, selected, training}) {
+  const [original,setOriginal]=useState(false);
+  return <>
+    {training && <div className={css.compare} role="group" aria-label="Compare this page">
+      <button type="button" aria-pressed={!original} onClick={()=>setOriginal(false)}>Scan</button>
+      <button type="button" aria-pressed={original} onClick={()=>setOriginal(true)}>Original</button>
+    </div>}
+    <div className={css.zoom} tabIndex={0} aria-label="Enlarged page, scroll to inspect">
+      <PagePhoto file={original?current.original:current.preview} alt={(original?'Original ':'Enlarged ') + documentLabel + ' page ' + (selected + 1)}/>
+    </div>
+  </>;
+}
+
 function checkPage(page) {
   return Boolean(page.needsReview || page.partialPage || page.hasSuggestedCrop || page.smallPrintReview || page.issue);
 }
@@ -58,7 +71,9 @@ function scannedPage(original, result, corners, rotation, smallPrintReview) {
       ['docaligner-review', 'paper-contour-review', 'partial-page-review'].includes(captureGeometry),
     partialPage: captureGeometry === 'partial-page-review',
     suggestedCorners, smallPrintReview: Boolean(smallPrintReview),
-    issue: result.metadata.documentQualityV11036?.issues?.[0] || '',
+    softPrint: Boolean(result.metadata.softPrint),
+    issue: result.metadata.softPrint ? 'Fine print looks blurred. Retake this page in better light.' :
+      result.metadata.documentQualityV11036?.issues?.[0] || '',
   };
 }
 
@@ -293,12 +308,13 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
       const next = base.slice();
       const at = replacing ? replaceIndex : next.length;
       next.splice(at, replacing ? 1 : 0, ...added);
+      const reviewAt = at + Math.max(0, added.findIndex(page=>page.softPrint));
       if (recoverable) {
-        try {await persistDraft(next,importing?files.slice(batch.length):[],at,null,null);} catch { /* Originals remain in the current scanner if phone storage fails. */ }
+        try {await persistDraft(next,importing?files.slice(batch.length):[],reviewAt,null,null);} catch { /* Originals remain in the current scanner if phone storage fails. */ }
       }
       lastCameraScene.current = cameraScene;
       setPages(next);
-      setSelected(at);
+      setSelected(reviewAt);
       setReplaceIndex(null);
     });
     if ((importing || recoverable) && mounted.current) {
@@ -457,13 +473,13 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     current?.partialPage ? 'Part of the page is outside the photo. Retake to include it, or adjust the visible edges.' :
     current?.hasSuggestedCrop ? (receipt ? 'Check that all items and the total fit inside the outline.' : 'Check the outline and signature. The full photo is kept until you use these edges.') :
       current?.needsReview && (receipt ? 'Full photo kept. Check that every item and the total are visible.' : 'Full photo kept. Check the edges and signature.'),
-    current?.smallPrintReview ? 'Check small print before using this PDF.' : current?.issue,
+    current?.smallPrintReview && !current?.softPrint ? 'Check small print before using this PDF.' : current?.issue,
   ].filter(Boolean).join(' ');
 
   return <dialog ref={dialog} className={css.dialog} aria-label={scanLabel}
     onCancel={event => { event.preventDefault(); leave(); }}>
     {view === 'camera' ? <div className={css.cameraStage} data-live-document>
-      <CameraAdapterV3 profile="pod" onCancel={leave} assistCapture={!receipt}
+      <CameraAdapterV3 profile="pod" onCancel={leave} assistCapture={!receipt} paperBurst={bol || purpose === 'pod'}
         showCaptureMode={assisted} initialCaptureMode={captureMode} holdDurationMs={assisted ? 450 : undefined}
         onCaptureModeChange={mode=>setCaptureMode(training?mode:rememberScannerCaptureMode(mode))}
         previousCameraScene={pages.length && !replacing ? lastCameraScene.current : null}
@@ -529,9 +545,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
         </button>)}</div>
         <button type="button" className={css.primary} onClick={()=>setView('pages')}>Return to page review</button>
       </section>
-      : view === 'zoom' ? <div className={css.zoom} tabIndex={0} aria-label="Enlarged page, scroll to inspect">
-        <PagePhoto file={current.preview} alt={'Enlarged ' + documentLabel + ' page ' + (selected + 1)}/>
-      </div>
+      : view === 'zoom' ? <PageZoom current={current} documentLabel={documentLabel} selected={selected} training={training}/>
       : <>
         <main className={review ? css.reviewBody : css.body}>
           {review ? <section className={css.review} aria-label="Page review">
@@ -550,11 +564,11 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
               onClick={() => applyCorners(current.suggestedCorners, {originalFile:current.original, rotation:current.rotation})}>
               Use detected edges
             </button>}
-            {reviewNote && <p className={css.note}>{reviewNote}</p>}
+            {reviewNote && <p className={current.softPrint?css.error:css.note} role={current.softPrint?'status':undefined}>{reviewNote}</p>}
             {flagged.length > 0 && nextFlag !== selected &&
               <button type="button" className={css.checkPage} disabled={Boolean(busy)}
                 onClick={() => { setError(''); setSelected(nextFlag); }}>
-                Check page {nextFlag + 1}{flagged.length > 1 ? ' · ' + flagged.length + ' pages flagged' : ''}
+                {pages[nextFlag]?.softPrint?'Blurred text · Check page ':'Check page '}{nextFlag + 1}{flagged.length > 1 ? ' · ' + flagged.length + ' pages flagged' : ''}
               </button>}
             {(pages.length > 1 || assisted) && <div className={css.pages} aria-label="Scanned pages">
               {pages.map((page, i) => <button type="button" key={i} data-check={flagged.includes(i)||undefined}

@@ -67,10 +67,11 @@ export async function readLiveFileBoundary(file, capture, purpose = 'document') 
 }
 
 export async function processPodPage(file, source, capture = null, purpose = null) {
+  const enhance = purpose === 'pod' || purpose === 'bol';
   if (source === 'camera' && capture?.method === 'live-page-frame') {
     const boundary = await readLiveFileBoundary(file, capture, purpose);
     const corners = boundary.confirmed || null;
-    const page = await runJob({operation:'live-frame', file, corners}, () => renderLiveFrame(file, corners));
+    const page = await runJob({operation:'live-frame', file, corners, enhance}, () => renderLiveFrame(file, corners, enhance));
     if (boundary.suggested) {
       const review = page.result.metadata.captureManifest.boundary;
       review.suggestedCorners = boundary.suggested;
@@ -88,6 +89,7 @@ export async function processPodPage(file, source, capture = null, purpose = nul
 export function finalizePodCrop(session, corners, purpose = null) {
   const {originalFile: file, rotation, workingImage} = session;
   const aspectFromEdges = Boolean(purpose);
-  return runJob({operation: 'crop', file, rotation, corners, aspectFromEdges},
-    () => renderCrop(file, rotation, corners, workingImage, aspectFromEdges));
+  const enhance = purpose === 'pod' || purpose === 'bol';
+  return runJob({operation: 'crop', file, rotation, corners, aspectFromEdges, enhance},
+    () => renderCrop(file, rotation, corners, workingImage, aspectFromEdges, enhance));
 }

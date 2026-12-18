@@ -1,3 +1,4 @@
+import {finishDocumentPaper} from './documentFinish.js';
 import {recoverPageBoundary} from './podPageBoundary.js';
 import {reviewPhotoContour} from './podCornerSuggestion.js';
 import {findDocumentContour, findPaperContour, hasMultipleSheets} from './fastPaperCorners.js';
@@ -23,7 +24,7 @@ function rotatePoints(points, degrees) {
 
 // The PDF embeds this color JPEG. Keep the scanner's resolution, geometry and
 // ink-preserving lighting settings, and encode only the image the driver uses.
-async function renderPage(source, corners, allowAutoRotation, preserveExposure = false, aspectFromEdges = false) {
+async function renderPage(source, corners, allowAutoRotation, preserveExposure = false, aspectFromEdges = false, enhance = false) {
   const quality = assessDocumentQuality(source, {corners});
   let page = preserveExposure ? source : warpPerspectiveV10934(source, corners, {
     maxDimension: aspectFromEdges ? scannerEngineV3.maxFinalInputDimension : scannerEngineV3.maxOutputDimension,
@@ -42,12 +43,16 @@ async function renderPage(source, corners, allowAutoRotation, preserveExposure =
     page = oriented.image;
   }
 
-  const pixels = preserveExposure ? page : aspectFromEdges ? cleanupDocumentPaper(page,{interpolateGains:true}) : normalizePaperLighting(page);
-  const displayFile = await imageDataToFileV3(pixels, 'pod-page.jpg', .985);
+  // The original remains available for retakes and manual crops. Never
+  // clean an uncertain boundary or apply the freight filter to receipts.
+  const finished = enhance ? finishDocumentPaper(page, {confirmed:!preserveExposure}) : null;
+  const pixels = finished ? finished.image : preserveExposure ? page :
+    aspectFromEdges ? cleanupDocumentPaper(page,{interpolateGains:true}) : normalizePaperLighting(page);
+  const displayFile = await imageDataToFileV3(pixels, 'pod-page.jpg', finished && !preserveExposure ? .86 : .985);
   return {
     displayFile,
     metadata: {
-      documentQualityV11036: quality,
+      documentQualityV11036: quality, softPrint: finished?.soft === true,
       captureManifest: {autoRotation: rotation, perspective: {width: page.width, height: page.height}, boundary: {}},
     },
   };
@@ -71,7 +76,7 @@ export async function processPhoto(file, source, capture, aspectFromEdges = fals
   const tilt = Math.min(degrees % 90, 90 - degrees % 90);
   const pageSource = geometry.reason === 'pod-confirmed-paper' && !geometry.review
     ? cleanPodExterior(image, session.detection.outerSheet) : image;
-  const result = await renderPage(pageSource, corners, tilt >= 12, geometry.review, aspectFromEdges);
+  const result = await renderPage(pageSource, corners, tilt >= 12, geometry.review, aspectFromEdges, aspectFromEdges && !receiptShape);
   const manifest = result.metadata.captureManifest;
   const rotation = manifest.autoRotation;
   manifest.boundary = {needsReview: geometry.review, captureGeometry: geometry.reason};
@@ -79,17 +84,17 @@ export async function processPhoto(file, source, capture, aspectFromEdges = fals
   return {result, corners: rotatePoints(corners, rotation), rotation};
 }
 
-export async function renderLiveFrame(file, confirmed) {
+export async function renderLiveFrame(file, confirmed, enhance = false) {
   const image = await decodeImageFileV3(file, {maxDimension:scannerEngineV3.maxFinalInputDimension});
   const corners = confirmed || [{x:0,y:0},{x:1,y:0},{x:1,y:1},{x:0,y:1}];
-  const result = await renderPage(image, corners, false, !confirmed, true);
+  const result = await renderPage(image, corners, false, !confirmed, true, enhance);
   result.metadata.captureManifest.boundary = {
     needsReview: !confirmed, captureGeometry: confirmed ? 'live-page-confirmed' : 'live-page-full',
   };
   return {result, corners, rotation:0};
 }
 
-export async function renderCrop(file, rotation, corners, previewOnDecodeFailure, aspectFromEdges = false) {
+export async function renderCrop(file, rotation, corners, previewOnDecodeFailure, aspectFromEdges = false, enhance = false) {
   let image;
   try {
     image = await decodeImageFileV3(file, {maxDimension: scannerEngineV3.maxFinalInputDimension});
@@ -98,7 +103,7 @@ export async function renderCrop(file, rotation, corners, previewOnDecodeFailure
     if (!previewOnDecodeFailure) throw error;
     image = previewOnDecodeFailure; // Already oriented by the manual editor.
   }
-  return renderPage(image, preserveCornerOrderV3(corners), false, false, aspectFromEdges);
+  return renderPage(image, preserveCornerOrderV3(corners), false, false, aspectFromEdges, enhance);
 }
 
 export async function preparePodCrop(file, rotation, corners, suggestedCorners) {
