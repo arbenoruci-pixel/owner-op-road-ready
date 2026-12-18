@@ -10,7 +10,7 @@ import BrokerEmail from './BrokerEmail.jsx';
 import ArrivalPodEmail from './ArrivalPodEmail.jsx';
 import {arrivalPods} from './arrivalPods.js';
 import css from './stopArrivalGuide.module.css';
-import {stopEssentials} from './stopEssentials.js';
+import {stopEssentials,stopPreviewItems} from './stopEssentials.js';
 
 function readPosition(key, count) {
   try {
@@ -241,9 +241,10 @@ function ArrivalEmailSheet({client, load, route, stop, label, at, synced, open, 
 
 export default function StopArrivalGuide({focused=false,pickupWizard,pickupContacts,client, ratecon, load, route, stop, label, canArrive, isExpected, beforeArrival, recordArrival, onRecorded, completionAction, quickTools, openPaperwork, canFile, readOnly=false}) {
   const items = stopGuideItems(load, stop);
-  const timed = items.find(item => /\b(?:ahead|in advance|before arriv\w*|prior to arriv\w*|before check[ -]?in|en route|before pickup|before delivery|minutes? (?:out|away|prior)|hours? (?:out|away|prior))\b/i.test(item.body));
-  const localRule = items.find(item => /^(At this stop|Pickup instruction|Delivery instruction|Reefer instructions)$/i.test(item.label) || /\b(check[ -]?in|dock|gate|appointment|pickup|delivery|temperature|seal|lumpers?)\b/i.test(item.label));
-  const priority = timed || localRule || items[0];
+  const preview = stopPreviewItems(items);
+  const timed = preview.find(item => /\b(?:ahead|in advance|before arriv\w*|prior to arriv\w*|before check[ -]?in|en route|before pickup|before delivery|minutes? (?:out|away|prior)|hours? (?:out|away|prior))\b/i.test(item.body));
+  const localRule = preview.find(item => /^(At this stop|Pickup instruction|Delivery instruction|Reefer instructions)$/i.test(item.label) || /\b(check[ -]?in|dock|gate|appointment|pickup|delivery|temperature|seal|lumpers?)\b/i.test(item.label));
+  const priority = timed || localRule || preview[0];
   const {queue, pending} = usePendingStop(load.id, stop.key);
   const [saved, setSaved] = useState(null);
   const [detentionCheckIn,setDetentionCheckIn]=useState(null);
@@ -321,9 +322,9 @@ export default function StopArrivalGuide({focused=false,pickupWizard,pickupConta
   }
   const finish = !arrivalHeld && completionAction?.(Boolean(!arrivedAt && ['local','checking'].includes(pending?.state)));
   const checkedIn=stop.terminalProgress?.checkedInAt;
-  const essentials=stopEssentials(focused&&checkedIn?items.filter(item=>
+  const essentials=stopEssentials(focused&&checkedIn?preview.filter(item=>
     !/\b(before|prior to) (?:arriv\w*|check[ -]?in)\b/i.test(item.body) ||
-    /\b(seal|temperature|reefer|must not|do not|prohibited|clearance|before leaving)\b/i.test(item.body)):items,stop);
+    /\b(seal|temperature|reefer|must not|do not|prohibited|clearance|before leaving)\b/i.test(item.body)):preview,stop);
   const highlight=essentials.length?essentials:!reportedAt&&priority?[{text:priority.body,label:priority.label}]:[];
   const showOffice=focused && readOnly && !stop.doneAt;
   const hasPaper=stop.kind==='pickup'?stop.bolFiles?.length:stop.pods?.some(p=>!p.rejected);

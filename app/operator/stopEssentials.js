@@ -1,3 +1,11 @@
+// Keep routine seal reminders in the full reader. Match the entire sentence
+// so a numbered seal, exception, photo, or release condition still surfaces.
+const routineSeal = /^(?:[-•*]\s*)?(?:do\s+not|don['’]t|never)\s+break\s+(?:the\s+)?seal\s*[.!;]*$/i;
+
+export function stopPreviewItems(items){
+  return items.filter(item=>!routineSeal.test(item.body.trim()));
+}
+
 // Surface existing stop-scoped instructions. Never infer an appointment,
 // temperature, release permission, or required document from another stop.
 export function stopEssentials(items,stop){
