@@ -5,7 +5,7 @@ import {receiptsCoverWeek} from './companyPayOverview.js';
 import {deliveryState,isBilled,readCompanyBilling} from './companyBilling.js';
 import {isTestLoad} from './loadIdentity.js';
 import {stopStillOpen} from './stopGuide.js';
-import {cityIndex,previousDeliveries,ratePerMile,tripMileage} from './tripMileage.js';
+import {loadMileageIndex,needsMileageIndex,previousDeliveries,ratePerMile,tripMileage} from './tripMileage.js';
 import {deriveStopWorkflow} from './stopWorkflow.js';
 import {stopEmailCoverage} from './stopEmailCoverage.js';
 
@@ -20,7 +20,6 @@ const freight=load=>load?.id && load.load_type==='FREIGHT' && !load.cancelled_at
 // state always wins, including a corrected or still-unsent invoice.
 const recorded=draft=>draft?.status==='factoring_recorded'||
   (draft?.status==='correction_review'&&Boolean(draft.invoice_number?.trim()));
-let places;
 
 // Poll only the owner's saved results. Opening the inbox never initiates an AI read.
 export async function readBolRateAlerts(client,ownerId,viewerId){
@@ -219,10 +218,9 @@ export async function readCompanyToday(client,operators){
   result.documents=array(documents).filter(d=>selectedIds.includes(d.load_id));
   result.filesUnavailable=!documents||documents.length>300;
   if(documents?.length>300)warn('Document checks are incomplete.');
-  if(live.some(l=>result.routes[l.id]?.length&&!l.broker_rules?.tripMileage?.loaded)){
-    // Reuse the same local city estimates as the driver's trip card.
-    places??=import('../../scripts/v110421/censusPlaces.js').then(m=>cityIndex(m.default)).catch(()=>{places=null;return null;});
-    result.places=await places;
+  const previous=previousDeliveries(result.loads);
+  if(selected.some(l=>needsMileageIndex(l,result.routes[l.id],previous.get(l.id)))){
+    result.places=await loadMileageIndex();
   }
   return result;
 }

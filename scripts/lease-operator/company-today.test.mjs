@@ -482,3 +482,18 @@ test('an invoiced trip with a POD asks for its missing date once, never a new in
     assert.equal(rows.some(i=>i.kind==='delivery-reconcile'),false);
   }
 });
+
+test('office route reads replace a stale mileage override with the same ZIP estimate as the driver',async()=>{
+  const route=[{...pickup,address:'Unknown, NJ 07202'}, {...drop(1),address:'CT 06410'},
+    {...drop(2),address:'CT 06067'}, {...drop(3),address:'MA 01085'}];
+  const rows=[{...load,gross_cents:290000,broker_rules:{tripMileage:{loaded:25,stops:['old','route']}}}];
+  const client=mock({rows});
+  const rpc=client.rpc;
+  client.rpc=(name,args)=>name==='rr_lease_driver_route'?{data:route}:rpc(name,args);
+  const snapshot=await readCompanyToday(client,operators);
+  const {mileage}=companyToday(snapshot,now).drivers[0];
+  assert.equal(mileage.miles,170);
+  assert.equal(mileage.rate,'$17.06');
+  assert.equal(mileage.basis,'loaded');
+  assert.equal(mileage.cityEstimate,true);
+});
