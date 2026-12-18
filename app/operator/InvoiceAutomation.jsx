@@ -38,8 +38,8 @@ export default function InvoiceAutomation({client,openInvoice}){
   return <details className={d.fold} onToggle={e=>{if(e.currentTarget.open&&!state&&!busy)void refresh();}}>
     <summary><span>Automatic invoices</span><small>{state?(state.enabled?'ON':'OFF'):'Settings'}</small></summary>
     <div className={d.settingBody}>
-      <p className={d.muted}>Prepare and send eligible invoices to FirstLine after delivery. Review the signed documents and charges on each invoice to allow its automatic submission.</p>
-      <small>Checked with Broker Watch every 15 minutes while its mailbox monitoring is active.</small>
+      <p className={d.muted}>After Finish, each load with a POD waits one hour from the last change. Adding files or editing the load restarts the hour. An open product return keeps invoicing on hold until resolved.</p>
+      <small>Eligible invoices go to FirstLine on the next automatic check once document and charge checks pass. Broker Watch checks every 15 minutes while mailbox monitoring is active.</small>
       {error&&<p role="alert" className={d.warning}>{error}</p>}
       {state&&<>
         <label className={d.toggle}><input type="checkbox" checked={state.enabled} disabled={busy} onChange={e=>void refresh(e.target.checked)}/><span>Automatically send reviewed invoices to FirstLine</span></label>
@@ -56,3 +56,4 @@ export default function InvoiceAutomation({client,openInvoice}){
     </div>
   </details>;
 }
+
