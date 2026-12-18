@@ -23,7 +23,7 @@ export async function invoiceSource(client,doc){
   if(doc.localFile)return {file:doc.localFile,revision:0,corrected:false};
   const source=await loadOriginal(client,doc);
   const original=new File([source],doc.file_name,{type:source.type});
-  if(doc.kind==='expense')return {file:original,revision:0,corrected:false};
+  if(doc.kind==='expense'||doc.invoice_supplement===true)return {file:original,revision:0,corrected:false};
   return getCompanyScan(client,doc,original);
 }
 
@@ -31,6 +31,14 @@ export async function packetStatus(client,id){
   const {data,error}=await client.rpc('rr_company_packet_status',{p_load_id:id});
   if(error||!['none','sending','accepted','review','retry','denied'].includes(data?.status))
     throw Error('Could not check earlier sends. Refresh before sending.');
+  if(data.owner===true&&['sending','review'].includes(data.status)){
+    // Finalize a stored provider receipt on the existing status refresh. This
+    // checks the archived claim only and never sends mail or unlocks a retry.
+    try{
+      const checked=await client.rpc('rr_company_packet_verify_submission',{p_load_id:id});
+      if(!checked.error&&checked.data?.status==='accepted')return checked.data;
+    }catch{/* Preserve the original hold if verification is unavailable. */}
+  }
   return data;
 }
 export function canStart(status){return ['none','retry'].includes(status?.status);}

@@ -16,6 +16,18 @@ export function mailLabel(row){
   return 'Broker email pending';
 }
 
+// Do not clear a hold until every selected original is confirmed on the server.
+// The server validates same-load ownership, ready bytes and the recorded document category.
+export async function resolveReturnWithEvidence({client,id,note,documents,reviewed}){
+  if(!reviewed||!note?.trim()||!documents?.length||documents.length>8||new Set(documents).size!==documents.length)
+    throw Error('Review the return receipt and confirm the resolution first.');
+  const result=await returnRpc(client,'rr_resolve_product_return_with_evidence',{
+    p_id:id,p_resolution:note.trim(),p_documents:documents,
+  });
+  if(result!==true)throw Error('Resolution unconfirmed. Refresh and check the existing return before retrying.');
+  return true;
+}
+
 // Confirm the server-side hold before the first (potentially slow) image upload.
 export async function reportReturn({client,loadId,stopKey,note,files,requestId,upload,onHold}){
   const row=await returnRpc(client,'rr_report_product_return',{

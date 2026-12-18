@@ -40,18 +40,30 @@ export async function submitFactoringInvoice(message,credentials,number,claimId,
 }
 
 async function submitPayload(payload,credentials,idempotencyKey,request){
-  let response;
-  try{response=await request(api,{method:'POST',redirect:'error',
-    headers:{Authorization:'Bearer '+credentials.key,'Content-Type':'application/json',
-      'Idempotency-Key':idempotencyKey},
-    body:JSON.stringify(payload)});}
-  catch{throw Error('uncertain_submission');}
-  if(response.status!==200&&response.status!==201)
-    throw Error('provider_rejected');
-  let data;
-  try{data=await response.json();}catch{throw Error('uncertain_submission');}
-  if(!providerId.test(data?.id||''))throw Error('uncertain_submission');
-  return data.id;
+  // Resend retains the result for the same key AND body for 24 hours.
+  // Recover one lost response immediately, using identical serialized bytes.
+  // This is scoped to this invocation; a later request never reopens a claim.
+  // https://resend.com/docs/dashboard/emails/idempotency-keys
+  const body=JSON.stringify(payload),started=Date.now();
+  for(let attempt=0;attempt<2;attempt++){
+    if(attempt&&Date.now()-started>60000)throw Error('uncertain_submission');
+    let response;
+    try{response=await request(api,{method:'POST',redirect:'error',
+      headers:{Authorization:'Bearer '+credentials.key,'Content-Type':'application/json',
+        'Idempotency-Key':idempotencyKey},body});}
+    catch{if(!attempt)continue;throw Error('uncertain_submission');}
+    if(response.status!==200&&response.status!==201){
+      // No immediate retry on auth, validation, conflict or throttling errors.
+      // Respect Retry-After instead of shortening the provider's backoff.
+      if(!attempt&&response.status>=500&&!response.headers?.get('Retry-After'))continue;
+      const error=Error('provider_rejected');error.providerStatus=response.status;throw error;
+    }
+    let data;
+    try{data=await response.json();}catch{if(!attempt)continue;throw Error('uncertain_submission');}
+    if(providerId.test(data?.id||''))return data.id;
+    if(attempt)throw Error('uncertain_submission');
+  }
+  throw Error('uncertain_submission');
 }
 
 // Separate idempotency namespace for a verified recovery of an already filed invoice.

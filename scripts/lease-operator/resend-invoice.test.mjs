@@ -41,6 +41,7 @@ function harness(opts={}){
      if(url===project+'/rest/v1/rpc/rr_company_packet_store')return Response.json(true);
      if(url===project+'/rest/v1/rpc/rr_company_resend_invoice_record'){
        records.push(JSON.parse(init.body));
+       if(opts.lostReceiptResponse&&records.length===1)throw Error('response lost after receipt saved');
        return Response.json(opts.storeReceipt!==false);
      }
      if(url===project+'/rest/v1/rpc/rr_company_packet_finish'){
@@ -80,6 +81,14 @@ test('disabled/unapproved configuration prevents any invoice claim or send',asyn
  const res=await handlePacketSend(requestBody(v),h.deps);
  assert.equal((await res.json()).status,'retry');assert.equal(h.claims.length,0);assert.equal(h.messages.length,0);
 });
+test('a lost receipt-upsert response is recovered without replaying the accepted email',async()=>{
+ const h=harness({lostReceiptResponse:true}),v=await invoice();
+ const response=await handlePacketSend(requestBody(v),h.deps);
+ assert.equal((await response.json()).status,'accepted');
+ assert.equal(h.messages.length,1);assert.equal(h.claims.length,1);
+ assert.equal(h.records.length,2);assert.deepEqual(h.records[0],h.records[1]);
+ assert.deepEqual(h.finished,['accepted']);
+});
 test('previous submission lock prevents duplicate invoice',async()=>{
  const h=harness({claim:{status:'accepted'}}),v=await invoice();
  const response=await handlePacketSend(requestBody(v),h.deps);
@@ -92,7 +101,7 @@ test('failed provider handoff is held for review rather than blind retry',async(
    const res=await handlePacketSend(requestBody(v),h.deps);
    assert.equal((await res.json()).status,'review');
    assert.deepEqual(h.finished,['review']);
-   assert.equal(h.messages.length,1);
+   assert.equal(h.messages.length,opts.disconnect?2:1);
  }
 });
 test('unauthorized actor cannot obtain invoice grant or send from company identity',async()=>{
@@ -163,7 +172,7 @@ test('saved recovery cannot override recipient, attach unverified bytes, or retr
     const res=await handlePacketSend(requestBody(input),deps);
     assert.equal((await res.json()).status,scenario==='tamper'?'invalid':scenario==='denied'?'denied':'review');
     if(scenario==='disconnect'){await handlePacketSend(requestBody(body),deps);assert.deepEqual(finished,['review']);}
-    assert.equal(sent,scenario==='disconnect'?1:0);
+    assert.equal(sent,scenario==='disconnect'?2:0);
     if(['tamper','denied'].includes(scenario))assert.equal(claimed,0);
   }
 });

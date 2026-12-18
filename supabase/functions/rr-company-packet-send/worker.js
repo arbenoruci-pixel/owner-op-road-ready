@@ -152,18 +152,25 @@ export async function submitPreparedCompanyInvoice(v,deps,{claim}={}){
       p_claim_id:job.claim_id,p_pdf:pdf});
     if(stored!==true)return finish('retry');
   }catch{return finish('retry');}
-  // Never retry after an ambiguous transport result: the provider may have
-  // accepted the invoice even if its response was lost. The DB claim blocks
-  // a second automatic send for the same load and invoice number.
+  // The transport can recover one lost response with the same key and bytes.
+  // Any remaining ambiguity keeps this claim locked; no new send is created.
   let receipt;
   try{receipt=await submitFactoringInvoice(message(v),transport,v.number,job.claim_id,deps.request);}
-  catch{return finish('review');}
+  catch(error){
+    // Safe diagnostics only: no address, key, payload or document contents.
+    try{console.info(JSON.stringify({event:'roadready_invoice_submission',provider:'resend',
+      claim_id:job.claim_id,outcome:'review',reason:['provider_rejected','sender_not_ready','uncertain_submission'].includes(error?.message)?error.message:'submission_error',
+      http_status:Number.isInteger(error?.providerStatus)?error.providerStatus:null}));}catch{}
+    return finish('review');
+  }
   // Archive the provider identifier before marking the invoice submitted.
   // A missing receipt stays in review; no duplicate retry is made.
-  try{
-    const saved=await call('rr_company_resend_invoice_record',{
-      p_load_id:loadId,p_claim_id:job.claim_id,p_provider_message_id:receipt.messageId});
-    if(saved!==true)return finish('review');
-  }catch{return finish('review');}
+  let recorded=false;
+  for(let attempt=0;attempt<2&&!recorded;attempt++){
+    try{recorded=await call('rr_company_resend_invoice_record',{
+      p_load_id:loadId,p_claim_id:job.claim_id,p_provider_message_id:receipt.messageId})===true;}
+    catch{/* Same immutable receipt upsert; this never resends an email. */}
+  }
+  if(!recorded)return finish('review');
   return finish('accepted',{provider:'resend',deliveryStatus:'submitted'});
 }

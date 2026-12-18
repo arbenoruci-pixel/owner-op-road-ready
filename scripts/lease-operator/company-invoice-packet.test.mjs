@@ -199,3 +199,41 @@ test('keeps the total on the first sheet and paginates long lists of receipts',a
   assert.ok(invoiceText(pdf,coverCount-1).includes('Receipt attached / R-24'));
   assert.deepEqual((await widths(out)).slice(coverCount),[400,401,510,520,530,531,...rows.map(row=>row[2])]);
 });
+
+test('includes complete additional paperwork automatically without changing totals or signed POD coverage',async()=>{
+  const input=await fixture([['S','supporting',590,2],['photo','supporting',595]]);
+  Object.assign(input.documents.find(d=>d.id==='S'),{invoice_supplement:true,is_current:false});
+  const out=await build(input);
+  assert.deepEqual(await widths(out),[612,400,401,510,520,530,531,590,591]);
+  assert.deepEqual([out.totalCents,out.extraCents,out.podCount],[325000,0,3]);
+  const attachment=out.attachments.find(a=>a.id==='S');
+  assert.equal(attachment.label,'Additional paperwork 1');
+  assert.equal(attachment.required,true);
+  assert.equal(attachment.sha256,input.documents.find(d=>d.id==='S').sha256);
+  assert.equal(out.attachments.some(a=>a.id==='photo'),false);
+});
+
+test('includes supplemental evidence once when it also documents a recorded charge',async()=>{
+  const input=await fixture([['B','supporting',590]]);
+  Object.assign(input.documents.find(d=>d.id==='B'),{invoice_supplement:true,is_current:false});
+  const out=await build({...input,charges:charges([broker])});
+  assert.equal(out.attachments.filter(a=>a.id==='B').length,1);
+  assert.equal(out.attachments.find(a=>a.id==='B').required,true);
+  assert.equal(out.totalCents,325000);
+});
+
+test('additional paperwork cannot replace signed proof or admit invalid files',async()=>{
+  for(const change of [
+    i=>i.documents.at(-1).load_id='L2',i=>i.documents.at(-1).is_ready=false,
+    i=>i.documents.at(-1).kind='pod',i=>i.documents.at(-1).sha256='invalid',
+    i=>i.documents.at(-1).byte_size=0,i=>i.documents.at(-1).sha256=i.ratecon.sha256,
+    i=>i.draft.deliveries.covered.pop(),i=>i.draft.notifications[1].verified_for_billing=false,
+  ]){
+    const input=await fixture([['S','supporting',590]]);
+    Object.assign(input.documents.at(-1),{invoice_supplement:true,is_current:false});
+    change(input);
+    let reads=0;
+    await assert.rejects(build({...input,readFile:()=>{reads++;throw Error();}}),String(change));
+    assert.equal(reads,0,String(change));
+  }
+});

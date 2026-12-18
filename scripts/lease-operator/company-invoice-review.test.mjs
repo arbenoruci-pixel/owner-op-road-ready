@@ -123,5 +123,46 @@ try{
   assert.equal(view[0].notifications.filter(n=>n.document_id===officePod).length,1);
   assert.equal(view[0].notifications.find(n=>n.document_id===officePod).review_status,'APPROVED');
   await check(`select count(*)=0 from rr_lease_private.pod_mail_outbox where document_id='${officePod}'`);
+  await run(`alter table public.rr_lease_documents add column mime_type text default 'application/pdf';
+    alter table public.rr_lease_mail_events add column rejected_by uuid,add column rejection_reason text;`);
+  await run(await extract('20261126173000_rr_phase1_step2a_driver_pod_replacement','public.rr_lease_reject_driver_pod'));
+  await run(await read('20261218162755_office_pod_supporting_photos'));
+  // The existing owner-upload provenance previously chose the driver-only RPC.
+  const imported=randomUUID(), photo=randomUUID();
+  await run(`insert into public.rr_lease_documents(id,load_id,kind,is_ready,is_current,sha256,mime_type)
+    values('${imported}','${trip}','pod',true,true,repeat('f',64),'application/pdf'),
+      ('${photo}','${trip}','pod',true,true,repeat('1',64),'image/jpeg');
+    insert into public.rr_lease_mail_events(load_id,carrier_user_id,document_id,sha256,source_kind,evidence,message_id)
+      values('${trip}','${owner}','${imported}',repeat('f',64),'owner_upload','Original office evidence','owner:original'),
+        ('${trip}','${owner}','${photo}',repeat('1',64),'driver_upload','Original cargo image','phone:original');
+    insert into rr_lease_private.pod_mail_outbox(load_id,carrier_user_id,document_id,addendum,assigned_upload)
+      values('${trip}','${owner}','${photo}',false,true);`);
+  const importedCall=(hash='f',previous=officePod)=>`select public.rr_company_confirm_office_pod('${trip}','${imported}',repeat('${hash}',64),1,2,'${previous}')`;
+  for(const actor of [driver,outsider]){await as(actor);await bad(importedCall(),/carrier/i);}
+  await as(owner);await bad(importedCall('a'),/original/);await bad(importedCall('f',p2),/changed/);
+  await run('reset role');await check(`select not verified_for_billing from public.rr_lease_mail_events where document_id='${imported}'`);
+  await as(owner);await check(importedCall());await check(importedCall('f',imported));
+  await bad(`select public.rr_company_confirm_office_pod('${trip}','${p3}',repeat('d',64),1,2,'${imported}')`,/evidence review/);
+  await run('reset role');
+  await check(`select count(*)=1 and bool_and(message_id='owner:original' and source_kind='owner_upload' and verified_for_billing)
+    from public.rr_lease_mail_events where document_id='${imported}'`);
+  await check(`select evidence='Original office evidence' from public.rr_lease_mail_events where document_id='${imported}'`);
+  await check(`select count(*)=0 from rr_lease_private.pod_mail_outbox where document_id='${imported}'`);
+  const keep=(id=photo,hash='1')=>`select public.rr_company_file_supporting_photo('${trip}','${id}',repeat('${hash}',64),2)`;
+  for(const actor of [driver,outsider]){await as(actor);await bad(keep(),/carrier/i);}
+  await as(owner);await bad(keep(photo,'2'),/original photo/);
+  await bad(keep(imported,'f'),/original photo/);
+  await run(`reset role; update public.rr_lease_documents set mime_type='image/jpeg' where id='${p2}'`);
+  await as(owner);await bad(keep(p2,'c'),/signed delivery proof/);
+  await check(keep());await check(keep());
+  await run('reset role');
+  await check(`select not is_current and sha256=repeat('1',64) from public.rr_lease_documents where id='${photo}'`);
+  await check(`select decision='REJECT' and not set_as_final from rr_lease_private.step2b_pod_decisions where document_id='${photo}'`);
+  const photoView=(await value(`select rr_lease_private.packet_draft('${owner}',null,1,'${trip}')`))[0];
+  const retained=photoView.notifications.find(n=>n.document_id===photo);
+  assert.equal(retained.supporting_photo,true);assert.equal(retained.review_status,'REJECTED');assert.equal(retained.mime_type,'image/jpeg');
+  assert.equal(photoView.deliveries.covered.some(p=>p.document_id===photo),false);
+  await check("select not has_function_privilege('anon','public.rr_company_file_supporting_photo(uuid,uuid,text,integer)','execute')");
+  await check("select not has_function_privilege('authenticated','rr_lease_private.packet_draft_before_supporting_photos(uuid,uuid,integer,uuid)','execute')");
   console.log('Passed invoice owner, provenance, stop, stale, atomic rollback, replay and billing checks.');
 }finally{await pg.close();}

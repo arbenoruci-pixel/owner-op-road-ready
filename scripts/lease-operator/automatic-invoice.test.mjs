@@ -171,11 +171,12 @@ test('a failed archive after reserving the invoice stays in review without email
   assert.equal(h.finishes[0].p_reason,'document_unavailable');
 });
 
-test('unknown provider result or lost receipt remains locked in review and is never retried',async()=>{
+test('uncertain submission remains locked after bounded same-key recovery and cannot send on a later wake',async()=>{
   for(const options of [{lost:true},{receipt:false},{finish:false}]){
     const job=await fixture(),h=harness([job],options);
     await runAutomaticInvoices({...h,lease});
-    assert.equal(h.sends.length,1);
+    assert.equal(h.sends.length,options.lost?2:1);
+    if(options.lost)assert.deepEqual(h.sends[0],h.sends[1]);
     assert.equal(h.finishes[0].p_status,'review');
     // Even if a queue bug resurfaces the same job, the existing invoice claim
     // answers review and cannot produce another mail submission.
@@ -184,7 +185,7 @@ test('unknown provider result or lost receipt remains locked in review and is ne
     h.call=async(name,args)=>name==='rr_company_auto_invoice_next'&&!repeated
       ?(repeated=true,job):previous(name,args);
     await runAutomaticInvoices({...h,lease});
-    assert.equal(h.sends.length,1);
+    assert.equal(h.sends.length,options.lost?2:1);
   }
 });
 

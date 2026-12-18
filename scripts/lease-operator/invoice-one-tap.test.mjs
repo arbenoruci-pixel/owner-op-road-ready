@@ -43,7 +43,7 @@ test('approval runs only on a user click and retains exact server validations',(
  const source=fs.readFileSync(new URL('../../app/operator/InvoiceReview.jsx',import.meta.url),'utf8');
  assert.match(source,/reviewAction=/);
  assert.match(source,/onClick=\{approveOneTapPod\}/);
- assert.match(source,/rr_company_confirm_pod/);
+ assert.match(source,/rpc\(client,podApprovalRpc\(doc\)/);
  assert.match(source,/finishApproved\(approval\)/);
  assert.match(source,/sameSource\(now\)/);
  assert.match(source,/POD approval was not confirmed/);

@@ -165,11 +165,11 @@ test('only the authenticated owner may use the verified mailbox, and stale or al
     if(options.actor)assert.equal(f.claims.length,0);
   }
 });
-test('a lost mail response, ambiguous provider failure or missing final audit is never retried',async()=>{
+test('uncertain provider results or missing final audit stay locked after bounded same-key recovery',async()=>{
   const body=await example();
   for(const [options,status] of [[{dropped:true},'review'],[{lost:true},'review'],[{code:503},'review'],[{code:429},'review']]){
     const f=setup(options);
-    assert.equal(await f.send(body),status);assert.equal(f.messages.length,1);
+    assert.equal(await f.send(body),status);assert.equal(f.messages.length,options.dropped||options.code===503?2:1);
     assert.deepEqual(f.finishes,[options.lost?'accepted':status]);
   }
 });

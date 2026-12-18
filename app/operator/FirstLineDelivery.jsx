@@ -52,7 +52,7 @@ function DeliveryEvidence({billing,onRefresh}){
 
 export default function FirstLineDelivery({billing,state=deliveryState(billing),onRefresh,showTitle=true,resendOptions=false}){
   const info=reconciliationInfo(billing);
-  const title=state==='review'?'Check Outlook submission':state==='sending'?'Invoice submission in progress':
+  const title=state==='review'?'Check invoice submission':state==='sending'?'Invoice submission in progress':
     state==='invoiced'?'Invoice on file':['pending','failed','received'].includes(state)?
       billingLabel({status:'invoiced',firstlineDelivery:state}):'Could not verify prior submissions';
   const canRecord=billing?.status==='invoiced'&&billing.canConfirmDelivery===true&&onRefresh&&
@@ -71,7 +71,7 @@ export default function FirstLineDelivery({billing,state=deliveryState(billing),
         <span>Check for a later FirstLine receipt before sending another copy.</span>
         <a href={mobile} target="_blank" rel="noopener noreferrer">Open FirstLine Mobile instructions</a>
       </>:<>
-        {state==='pending'&&<span>Sent Items confirms submission only.</span>}
+        {state==='pending'&&<span>Email submission confirmed. Waiting for FirstLine's receipt.</span>}
         <span>Check the provider's submission evidence and office replies for a FirstLine receipt or an undeliverable notice.</span>
         {state==='pending'&&billing&&<span>Review the existing submission before another attempt.</span>}
       </>}

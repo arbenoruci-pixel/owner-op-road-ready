@@ -18,6 +18,7 @@ import {stampRateSignature} from './rateInvoiceSignature.js';
 import {invoiceReview,withOfficeBilling} from './officeInvoices.js';
 import {invoiceSteps,invoiceDay,completedDeliveryDay,finalProofsMatch,oneTapInvoiceReady} from './invoiceSteps.js';
 import css from './invoiceReview.module.css';
+import {podApprovalRpc,canFileSupportingPhoto} from './podReview.js';
 
 const detailFields='id,operator_id,status,gross_cents,broker_name,load_number,billing_channel,load_type,actual_delivery_date,final_pod_id,pickup_address,delivery_address,cancelled_at';
 const routeKey=route=>JSON.stringify(route.map(s=>[s.key,s.kind,s.number,s.address,s.terminalWorkflow,s.doneAt,s.zone,s.pods?.map(p=>p.id)]));
@@ -38,7 +39,7 @@ function Marker({checked,children}){
   return <span className={css.marker} data-checked={checked?'yes':'no'} aria-hidden="true">{checked?'✓':children}</span>;
 }
 function FileDecision({doc,group,model,draft,busy,save,completion}){
-  const [reject,setReject]=useState(false);
+  const [reject,setReject]=useState(false),[supporting,setSupporting]=useState(false);
   const [reason,setReason]=useState('');
   const [slot,choose]=useState(group.delivery||'');
   const existing=draft.deliveries?.assignments?.find(x=>x.delivery===Number(slot));
@@ -47,7 +48,16 @@ function FileDecision({doc,group,model,draft,busy,save,completion}){
   const final=Number(slot)===model.total;
   const finish=completion&&slot&&!existing;
   return <div className={css.decision}>
-    {reject?<><label>Why is this file unsuitable?
+    {supporting?<>
+      <p>Keep this image as a supporting photo. It will stay on the load and will not count as a signed POD.</p>
+      <div className={css.actions}>
+        <button type="button" disabled={busy} onClick={()=>save(async client=>{
+          const kept=await rpc(client,'rr_company_file_supporting_photo',{p_load_id:draft.load_id,p_document_id:doc.document_id,p_sha256:doc.sha256,p_total:model.total});
+          if(kept!==true)throw Error('Refresh to check the photo classification.');
+        })}>Confirm supporting photo</button>
+        <button type="button" disabled={busy} onClick={()=>setSupporting(false)}>Cancel</button>
+      </div>
+    </>:reject?<><label>Why is this file unsuitable?
       <select value={reason} onChange={e=>setReason(e.target.value)}>
         <option value="">Choose a reason</option>
         {['Receipt only','Duplicate file','Wrong load','Missing signature','Unreadable scan','Other'].map(v=><option key={v}>{v}</option>)}
@@ -66,11 +76,12 @@ function FileDecision({doc,group,model,draft,busy,save,completion}){
       <div className={css.actions}>
         <button type="button" className={css.approve} disabled={busy||!slot||!doc.sha256||(needsReplace&&!replace)}
           onClick={()=>save(async client=>{
-            const linked=await rpc(client,doc.source_kind==='office_file'?'rr_company_confirm_office_pod':'rr_company_confirm_pod',{p_load_id:draft.load_id,p_document_id:doc.document_id,
+            const linked=await rpc(client,podApprovalRpc(doc),{p_load_id:draft.load_id,p_document_id:doc.document_id,
               p_sha256:doc.sha256,p_delivery:Number(slot),p_total:model.total,p_previous_document_id:existing?.document_id||null});
             if(linked!==true)throw Error('Refresh to confirm the delivery.');
           },finish?{delivery:Number(slot),id:doc.document_id}:null)}>{busy?'Saving…':(final?'Approve final POD':'Approve POD '+slot)}</button>
-        {doc.source_kind!=='office_file'&&<button type="button" className={css.reject} disabled={busy} onClick={()=>setReject(true)}>Reject</button>}
+        {canFileSupportingPhoto(doc)&&<button type="button" disabled={busy} onClick={()=>setSupporting(true)}>Keep as supporting photo</button>}
+        {doc.source_kind==='driver_upload'&&<button type="button" className={css.reject} disabled={busy} onClick={()=>setReject(true)}>Reject</button>}
       </div>
     </>}
   </div>;
@@ -166,9 +177,10 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     lock.current=true;setBusy(true);setError('');
     try{
       const saved=documents.find(d=>d.id===id);
+      if(!isRate&&['office_file','owner_upload'].includes(doc.source_kind)&&(!saved||saved.sha256!==doc.sha256))throw Error('This original changed. Refresh the load before opening it.');
       const blob=isRate?await loadOriginal(client,doc):doc.source_kind==='office_file'||doc.source_kind==='owner_upload'?await loadOriginal(client,saved):await onOpenOriginal(id);
       const original=namedOriginal(blob,doc.file_name);
-      const viewer=preview||originalOnly?{file:original}:await companyDocument(client,{id,kind:isRate?'ratecon':'pod'},original);
+      const viewer=preview||originalOnly||doc.supporting_photo?{file:original}:await companyDocument(client,{id,kind:isRate?'ratecon':'pod'},original);
       setFile({...viewer,shownId:id});
       select(id);
       if(!viewer.corrected)setSeen(old=>new Set([...old,isRate?id+'|'+doc.sha256:id]));
@@ -251,7 +263,7 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
     // The server independently checks its hash and the carrier's authority.
     setFile(null);
     return save(async c=>{
-      const linked=await rpc(c,'rr_company_confirm_pod',{p_load_id:load.id,p_document_id:doc.document_id,
+      const linked=await rpc(c,podApprovalRpc(doc),{p_load_id:load.id,p_document_id:doc.document_id,
         p_sha256:doc.sha256,p_delivery:1,p_total:1,p_previous_document_id:null});
       if(linked!==true)throw Error('The POD approval was not confirmed. Refresh this load and check the original.');
     },{delivery:1,id:doc.document_id},'Signed POD approved. Delivery confirmed. Invoice ready to prepare.');
@@ -332,11 +344,11 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
         total?verifiedCount+' of '+total+' verified':'Check delivery count'}</small></div>
     {!recorded&&total>0&&<div className={css.track} aria-hidden="true">{groups.filter(g=>g.delivery).map(g=><i key={g.delivery} data-ok={g.verified}/>)}</div>}
     {!recorded&&!filed&&model.pending>0&&<small data-tone="amber">{completeWithPod?'Open the signed POD, check the signature, then approve it inside the preview.':`${model.pending} ${model.pending===1?'file needs':'files need'} review before sending. Open each POD, then approve or reject it.`}</small>}
-    {groups.map(g=><div key={g.delivery||'unfiled'} className={css.group}>
+    {groups.map(g=><div key={g.supporting?'supporting':g.delivery||'unfiled'} className={css.group}>
       <div className={css.line}><Marker checked={g.verified&&!recorded}>{g.delivery||'?'}</Marker>
-        <div><b>{g.delivery?'Delivery '+g.delivery:'Unassigned files'}{g.final&&total>1?' · Final':''}</b>
+        <div><b>{g.supporting?'Supporting photos':g.delivery?'Delivery '+g.delivery:'Unassigned files'}{g.final&&total>1?' · Final':''}</b>
         <small>{g.place||(!g.files.length?(g.verified?'Verified':recorded?'See files below':'POD missing'):g.files.length>1?g.files.length+' files':'')}</small></div>
-        <strong data-tone={g.verified?'green':recorded?'blue':'amber'}>{recorded?(g.files.length?'Filed':'') :g.verified?'Verified':g.files.length?'Review':'Missing'}</strong>
+        <strong data-tone={g.verified?'green':recorded?'blue':'amber'}>{g.supporting?'Retained':recorded?(g.files.length?'Filed':'') :g.verified?'Verified':g.files.length?'Review':'Missing'}</strong>
       </div>
       {work&&!g.verified&&g.delivery&&!g.final&&draft.deliveries.covered.length>0&&<details>
         <summary>One POD covers this delivery too</summary>
@@ -358,11 +370,11 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
         const pending=doc.review_status==='PENDING'&&!doc.addendum;
         const dateText=doc.received_at?appointment(doc.received_at,'America/Chicago'):'';
         return <div key={id} className={css.file}>
-          {onOpenOriginal&&<button type="button" ref={doc===model.nextFile?nextPod:null} disabled={busy} aria-label={'Open POD file '+(i+1)+' for '+(g.delivery?'delivery '+g.delivery:'review')}
+          {onOpenOriginal&&<button type="button" ref={doc===model.nextFile?nextPod:null} disabled={busy} aria-label={g.supporting?'Open supporting photo '+(i+1):'Open POD file '+(i+1)+' for '+(g.delivery?'delivery '+g.delivery:'review')}
             onClick={e=>show(e,doc)}>
-            <span>{g.files.length>1?'File '+(i+1):'View POD'}{dateText&&<small>{dateText}</small>}</span>
+            <span>{g.supporting?'View photo':g.files.length>1?'File '+(i+1):'View POD'}{dateText&&<small>{dateText}</small>}</span>
             {pending&&<small data-tone="amber">Needs review</small>}
-            <span>{doc.addendum?'Correction':doc.review_status==='REJECTED'?'Rejected':open?'Reopen':'Open'} ›</span>
+            <span>{doc.supporting_photo?'Supporting photo':doc.addendum?'Correction':doc.review_status==='REJECTED'?'Rejected':open?'Reopen':'Open'} ›</span>
           </button>}
           {open&&<small className={css.filename}>{doc.file_name}</small>}
           {work&&open&&pending&&(oneTapPod?.document_id===id
@@ -402,6 +414,13 @@ export default function InvoiceReview({draft,onOpenOriginal,onRefresh,mailAction
               <button type="button" disabled={busy||!date||date>maxDay} onClick={approveOneTapPod}>
                 {busy?'Confirming POD…':'Approve signed POD & prepare invoice'}
               </button>
+              {canFileSupportingPhoto(oneTapPod)&&<button type="button" disabled={busy} onClick={()=>{
+                setFile(null);
+                return save(async c=>{
+                  if(await rpc(c,'rr_company_file_supporting_photo',{p_load_id:load.id,p_document_id:oneTapPod.document_id,p_sha256:oneTapPod.sha256,p_total:model.total})!==true)
+                    throw Error('Refresh to check the photo classification.');
+                });
+              }}>Keep image as supporting photo · not a signed POD</button>}
             </div>:null:null}</>}
       onChange={()=>setDirty(true)} onClose={()=>{
       setFile(null);if(dirty){bump(v=>v+1);setDirty(false);}

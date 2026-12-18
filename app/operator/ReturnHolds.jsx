@@ -1,35 +1,91 @@
 'use client';
-import {useState,useEffect} from 'react';
-import {returnRpc,mailLabel} from './productReturns.js';
+import {useRef,useState,useEffect} from 'react';
+import {returnRpc,mailLabel,resolveReturnWithEvidence} from './productReturns.js';
+import {addLoadSupplement} from './loadSupplement.js';
 import CompanyOriginalLink from './CompanyOriginalLink.jsx';
 import css from './productReturn.module.css';
 
-function Hold({client,row,done}){
+function Hold({client,row,done,onReview}){
   const [note,setNote]=useState(''),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
-  async function resolve(){
-    setBusy(true);
+  const [documents,setDocuments]=useState([]),[selected,setSelected]=useState([]),[reviewed,setReviewed]=useState(false);
+  const [opened,setOpened]=useState(false),[loaded,setLoaded]=useState(false),[resolved,setResolved]=useState(false);
+  const input=useRef(null),lock=useRef(false);
+  async function refresh(){
     try{
-      if(!await returnRpc(client,'rr_resolve_product_return',{p_id:row.id,p_resolution:note.trim()}))throw Error();
-      done();
-    }catch{setMessage('Could not confirm resolution. Refresh before retrying.');}
-    finally{setBusy(false);}
+      const value=await returnRpc(client,'rr_product_return_resolution_documents',{p_id:row.id});
+      setDocuments(value);setLoaded(true);return value;
+    }catch{setMessage('Could not check saved return receipts. Try opening this return again.');return null;}
   }
-  return <details className={css.box}>
-    <summary>Invoice hold · #{row.load_number}{row.delivery?' · Delivery '+row.delivery:''} · {row.state==='review'?'Check broker email':'Product return'}</summary>
-    <div className={css.stack}>
-      <strong>{mailLabel(row)}</strong>
-      <span>{new Date(row.reported_at).toLocaleString()} · {row.note||'Driver reported a product return.'}</span>
-      {row.photos.map((id,i)=><CompanyOriginalLink key={id} id={id} label={'Return photo '+(i+1)}/>)}
-      {row.photos.length<row.expected&&<small>Some photos are pending or missing.</small>}
-      <small>Check for any prior invoice submission. This hold stops new submissions only. Once resolved, normal billing checks apply. Review changed paperwork before sending.</small>
-      <label>Confirmed resolution<textarea value={note} maxLength={500} disabled={busy} onChange={e=>setNote(e.target.value)}/></label>
-      <button type="button" disabled={busy||!note.trim()} onClick={resolve}>Resolve return &amp; release this hold</button>
-      {message&&<span role="alert">{message}</span>}
+  useEffect(()=>{if(opened&&!loaded)void refresh();},[opened]);
+  async function upload(event){
+    const files=Array.from(event.target.files||[]);event.target.value='';
+    if(lock.current||!files.length)return;
+    if(files.length+selected.length>8){setMessage('Choose up to 8 resolution documents.');return;}
+    lock.current=true;setBusy(true);setReviewed(false);setMessage('Saving return receipt… Keep this screen open.');
+    let saved=0;
+    try{
+      for(const file of files){
+        const ids=await addLoadSupplement(client,row.load_id,'pod',file);
+        setSelected(value=>[...new Set([...value,...ids])]);saved++;
+      }
+      await refresh();setMessage('Receipt saved. Open it and confirm the resolution below.');
+    }catch(error){
+      await refresh();setMessage((saved?saved+' files saved. ':'')+(error?.message||'Upload unconfirmed. Check the saved files before retrying.'));
+    }finally{lock.current=false;setBusy(false);}
+  }
+  async function resolve(){
+    if(lock.current)return;
+    lock.current=true;setBusy(true);setMessage('');
+    try{
+      await resolveReturnWithEvidence({client,id:row.id,note:note.trim()||'Goods returned to receiver; reviewed receipt attached.',documents:selected,reviewed});
+      setResolved(true);setMessage('Return resolved. Check the invoice amount and documents before sending.');
+    }catch(error){setMessage(error?.message||'Could not confirm resolution. Refresh before retrying.');}
+    finally{lock.current=false;setBusy(false);}
+  }
+  function toggle(id,checked){
+    setSelected(value=>checked?[...new Set([...value,id])]:value.filter(x=>x!==id));setReviewed(false);
+  }
+  return <details className={css.box} onToggle={event=>setOpened(event.currentTarget.open)}>
+    <summary>{resolved?'Return resolved':'Invoice hold'} · #{row.load_number}{row.delivery?' · Delivery '+row.delivery:''}</summary>
+    <div className={css.stack} data-operator-update-pending={busy||undefined}>
+      {resolved?<>
+        <strong>Goods returned / issue resolved</strong>
+        <span role="status">{message}</span>
+        <small>Other holds and normal billing checks still apply. Existing invoices are kept.</small>
+        <button type="button" className={css.confirm} onClick={()=>{done();onReview?.(row.load_id);}}>Review invoice</button>
+      </>:<>
+        <strong>{mailLabel(row)}</strong>
+        <span>{new Date(row.reported_at).toLocaleString()} · {row.note||'Driver reported a product return.'}</span>
+        <details><summary>Original return photos</summary>
+          {(row.photos||[]).map((id,i)=><CompanyOriginalLink key={id} id={id} label={'Return photo '+(i+1)}/>)}
+          {(row.photos||[]).length<row.expected&&<small>Some photos are pending or missing.</small>}
+        </details>
+        <strong>Goods returned / issue resolved</strong>
+        <input hidden ref={input} type="file" multiple accept="image/*,application/pdf,.pdf" onChange={upload}/>
+        <button type="button" disabled={busy} onClick={()=>input.current.click()}>Add return receipt / POD</button>
+        {!loaded&&<button type="button" disabled={busy} onClick={refresh}>Check saved receipts</button>}
+        {documents.map(doc=><div key={doc.id}>
+          <label><input type="checkbox" disabled={busy} checked={selected.includes(doc.id)}
+            onChange={event=>toggle(doc.id,event.target.checked)}/>Use {doc.file_name}</label>
+          <CompanyOriginalLink id={doc.id} label={'Open '+doc.file_name}/>
+        </div>)}
+        <label>Resolution note (optional)<textarea value={note} maxLength={500} disabled={busy}
+          placeholder="Goods returned to receiver; signed receipt attached. Add details for a different resolution."
+          onChange={event=>{setNote(event.target.value);setReviewed(false);}}/></label>
+        <label><input type="checkbox" disabled={busy||!selected.length} checked={reviewed} onChange={event=>setReviewed(event.target.checked)}/>
+          {note.trim()?'I reviewed these documents and confirm the resolution above.':'I reviewed the receipt and confirm the goods were returned to the receiver.'}
+        </label>
+        <small>The receipt stays with this load and its next invoice packet. Resolving this return releases only this hold. It sends no broker email.</small>
+        <button type="button" className={css.confirm} disabled={busy||!selected.length||!reviewed} onClick={resolve}>
+          {busy?'Saving…':'Confirm return resolved'}
+        </button>
+        {message&&<span role="status">{message}</span>}
+      </>}
     </div>
   </details>;
 }
 
-export default function ReturnHolds({client,refresh,done}){
+export default function ReturnHolds({client,refresh,done,onReview}){
   const [rows,setRows]=useState([]),[failed,setFailed]=useState(false),[tick,reload]=useState(0);
   useEffect(()=>{
     let live=true;
@@ -40,6 +96,6 @@ export default function ReturnHolds({client,refresh,done}){
   },[client,refresh,tick]);
   return <>
     {failed&&<button type="button" onClick={()=>reload(n=>n+1)}>Retry checking product returns</button>}
-    {rows.map(row=><Hold key={row.id} row={row} client={client} done={()=>{reload(n=>n+1);done?.();}}/>)}
+    {rows.map(row=><Hold key={row.id} row={row} client={client} onReview={onReview} done={()=>{reload(n=>n+1);done?.();}}/>)}
   </>;
 }

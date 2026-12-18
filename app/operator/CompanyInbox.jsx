@@ -340,7 +340,8 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
           onClick={()=>{setEmailsOpen(true);window.scrollTo(0,0);}}><Icon name="mail" size={17}/>Emails</button>}
       </CompanyRateImport>
     </div>
-    <ReturnHolds client={client} refresh={refresh} done={done}/>
+    <ReturnHolds client={client} refresh={refresh} done={done}
+      onReview={loadId=>open('return-invoice:'+loadId,{loadId,focus:'invoice',operatorId:data?.loads.find(l=>l.id===loadId)?.operator_id})}/>
     {page!=='pay'&&<div className={s.search}><Icon name="search"/><input type="search" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck="false"
       aria-label="Search driver, load number, broker or city" placeholder={page==='invoices'?'Search invoice, load #, broker or driver…':'Search driver, load #, broker or city…'} value={query} onChange={e=>setQuery(e.target.value)}/></div>}
     {!overview&&(waiting?<p role="status" className={s.note}>Checking records…</p>:snapshot.error&&

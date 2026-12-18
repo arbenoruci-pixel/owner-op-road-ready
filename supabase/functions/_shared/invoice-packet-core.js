@@ -98,10 +98,13 @@ function selectEvidence({draft,load,billing,ratecon,documents,date,charges}){
     if(!revised)throw Error('The approved revised rate confirmation is missing.');
     selected.push(revised);
   }
+  const supplements=documents.filter(d=>d.invoice_supplement===true);
+  if(supplements.some(d=>d.kind!=='supporting'))throw Error('Additional paperwork must be a supporting document. Refresh the load.');
+  for(const doc of supplements)if(!selected.some(d=>d.id===doc.id))selected.push(doc);
   const ids=new Set(),hashes=new Set();
   for(const doc of selected){
     if(!doc.id||ids.has(doc.id)||doc.load_id!==load.id||!Number.isSafeInteger(doc.byte_size)||
-      doc.byte_size<1||doc.is_current!==true||doc.is_ready!==true||!/^[a-f0-9]{64}$/.test(doc.sha256)||
+      doc.byte_size<1||(doc.is_current!==true&&!(doc.kind==='supporting'&&doc.invoice_supplement===true))||doc.is_ready!==true||!/^[a-f0-9]{64}$/.test(doc.sha256)||
       hashes.has(doc.sha256))throw Error('A document is missing, duplicated or out of date. Refresh the load.');
     ids.add(doc.id);
     hashes.add(doc.sha256);
@@ -215,7 +218,7 @@ export async function buildCompanyInvoicePacketCore(input,{addPhoto}={}){
   const attachments=[{id:'invoice',kind:'invoice',label:'Invoice',required:true,file:invoiceFile,
     pageCount:pdf.getPageCount(),sha256:await sha256(await invoiceFile.arrayBuffer())}];
   const included=new Set(),correctedIds=[];
-  let proofIndex=0,receiptIndex=0;
+  let proofIndex=0,receiptIndex=0,supplementIndex=0;
   for(const doc of selected){
     const {file,corrected,revision}=await readFile(doc);
     if(!file?.size||typeof corrected!=='boolean'||!Number.isSafeInteger(revision)||revision<0||
@@ -238,12 +241,12 @@ export async function buildCompanyInvoicePacketCore(input,{addPhoto}={}){
       if(typeof addPhoto!=='function')throw Error('Review this image and save a PDF before automatic invoicing.');
       await addPhoto(pdf,file);
     }
-    const label=doc.id===input.charges?.revisedRateId?'Revised rate confirmation':doc.kind==='ratecon'?'Rate confirmation':doc.kind==='pod'?'Delivery proof '+(++proofIndex):'Expense receipt '+(++receiptIndex);
+    const label=doc.invoice_supplement===true?'Additional paperwork '+(++supplementIndex):doc.id===input.charges?.revisedRateId?'Revised rate confirmation':doc.kind==='ratecon'?'Rate confirmation':doc.kind==='pod'?'Delivery proof '+(++proofIndex):'Expense receipt '+(++receiptIndex);
     const extension={'application/pdf':'pdf','image/jpeg':'jpg','image/png':'png','image/webp':'webp'}[file.type];
     if(!extension)throw Error('Choose a supported document file.');
     const name=number+'-'+label.replaceAll(' ','-')+'.'+extension;
     attachments.push({id:doc.id,kind:doc.kind,label,pageCount,sha256:hash,
-      file:new File([bytes],name,{type:file.type}),required:doc.id===input.charges?.revisedRateId});
+      file:new File([bytes],name,{type:file.type}),required:doc.invoice_supplement===true||doc.id===input.charges?.revisedRateId});
   }
   const file=new File([await pdf.save()],number+'.pdf',{type:'application/pdf'});
   return {file,number,pageCount:pdf.getPageCount(),subject,recipient,correctedIds,attachments,

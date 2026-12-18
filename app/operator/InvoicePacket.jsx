@@ -13,6 +13,7 @@ import CompanyBilling from './CompanyBilling.jsx';
 import FirstLineDelivery from './FirstLineDelivery.jsx';
 import {automaticInvoiceState,readAutomaticInvoice,automaticInvoiceReasons,automaticInvoiceHold} from './invoiceAutomationReview.js';
 import css from './invoicePacket.module.css';
+import {readInvoiceSupplements,mergeInvoiceSupplements} from './invoiceSupplements.js';
 
 const fields=['id','status','gross_cents','broker_name','load_number','billing_channel','load_type',
   'actual_delivery_date','final_pod_id','pickup_address','delivery_address','cancelled_at'];
@@ -28,13 +29,16 @@ async function checkCurrent(client,load,draft,packet,requireAutomatic=false){
   const id=load.id;
   const automation=await readAutomaticInvoice(client,id);
   if(automation?.manual_allowed===false||(requireAutomatic&&!automation))throw Error(automaticInvoiceHold);
-  const [[billing],fresh,trip,available]=await Promise.all([
+  const [[billing],fresh,trip,currentDocs,supplements]=await Promise.all([
     readBillingIds(client,[id]),
     client.rpc('rr_lease_pod_invoice_drafts',{p_after_load_id:null,p_limit:1,p_load_id:id}),
     client.from('rr_lease_loads').select(fields.join(',')).eq('id',id).single(),
     rows(client.from('rr_lease_documents').select('id,load_id,kind,sha256,byte_size,mime_type,is_ready,is_current')
       .eq('load_id',id).eq('is_current',true).in('kind',['ratecon','pod','invoice','supporting','expense'])),
+    readInvoiceSupplements(client,id),
   ]);
+  const available=mergeInvoiceSupplements(currentDocs,supplements);
+  if(!same(supplements.map(d=>d.id).sort(),packet.sources.filter(s=>s.doc.invoice_supplement).map(s=>s.doc.id).sort()))throw Error(changed);
   const next=fresh.data?.[0];
   const prior=await packetStatus(client,id);
   if(!canStart(prior))throw Error(changed);
@@ -48,7 +52,7 @@ async function checkCurrent(client,load,draft,packet,requireAutomatic=false){
       if(doc.localFile)return;
       const current=available.find(d=>d.id===doc.id);
       if(!current||!same(identity(current),identity(doc)))throw Error(changed);
-      if(doc.kind==='expense')return;
+      if(doc.kind==='expense'||doc.invoice_supplement===true)return;
       const answer=await client.rpc('rr_company_scan_read',{p_document_id:doc.id});
       if(answer.error||answer.data?.revision!==revision)throw Error(changed);
     }));
@@ -114,7 +118,9 @@ function Packet({client,draft,load,ratecon,documents,onRefresh,charges,checked,o
     async function prepare(){
       const {buildCompanyInvoicePacket}=await import('./companyInvoicePacket.js');
       const sources=[],date=chicagoDay();
-      const result=await buildCompanyInvoicePacket({load,draft,billing:draft.officeBilling,ratecon,documents,date,charges,
+      const supplements=await readInvoiceSupplements(client,load.id);
+      const packetDocuments=mergeInvoiceSupplements(documents,supplements);
+      const result=await buildCompanyInvoicePacket({load,draft,billing:draft.officeBilling,ratecon,documents:packetDocuments,date,charges,
         readFile:async doc=>{
           if(!active)throw Error('Closed');
           const current=await invoiceSource(client,doc);

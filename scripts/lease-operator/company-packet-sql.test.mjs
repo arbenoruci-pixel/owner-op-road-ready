@@ -89,7 +89,7 @@ try{
   `);
   const documentSql=await read('20261126073000_leased_operator_workspace');
   const originalStart=documentSql.indexOf('create function public.rr_lease_put_chunk(');
-  await exec(documentSql.slice(originalStart,documentSql.indexOf('create function public.rr_lease_original_ready(',originalStart)));
+  await exec(documentSql.slice(originalStart,documentSql.indexOf('create function public.rr_lease_download_chunk(',originalStart)));
   const draft=await read('20261127012000_pod_invoice_workflow');
   const start=draft.indexOf('create function public.rr_lease_pod_invoice_drafts(');
   await exec(draft.slice(start,draft.indexOf('$$;',start)+3).replace('o.carrier_user_id=auth.uid()',
@@ -101,6 +101,7 @@ try{
   await exec(await read('20261210215923_company_invoice_resend'));
   await exec(await read('20261212085000_company_resend_invoice_transport'));
   await exec(await read('20261214015813_company_packet_receipt_guard'));
+  await exec(await read('20261218162751_invoice_submission_receipt_recovery'));
   const report=(outcome,rev=1,ref='Hotmail delivery report 10:17')=>
     value('public.rr_company_confirm_delivery($1,$2,$3,$4)',[load,rev,outcome,ref]);
   const reopen=(rev=1,ref='Owner reports this invoice was not received')=>
@@ -150,6 +151,7 @@ try{
   assert.equal(await value("encode(sha256(string_agg(bytes,''::bytea order by chunk_index)),'hex') from rr_lease_private.document_chunks where document_id=$1",[savedId]),originalHash);
   assert.equal(await value("count(*)::int from public.rr_lease_documents where load_id=$1 and kind='invoice'",[load]),1);
   await exec(await readFile(new URL('./company-packet-receipt-guard-contract.sql',import.meta.url),'utf8'));
+  await exec(await readFile(new URL('./invoice-submission-recovery-contract.sql',import.meta.url),'utf8'));
   await user(owner);
   await assert.rejects(()=>archive(first.claim_id),/permission denied/);
   await exec('reset role; set role anon');

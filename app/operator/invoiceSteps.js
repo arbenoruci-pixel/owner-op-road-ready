@@ -20,8 +20,9 @@ export function invoiceSteps(draft,route=[]){
       verified.set(link.document_id,[...(verified.get(link.document_id)||[]),link.delivery]);
     }
   }
-  const loose=[];
+  const loose=[],supporting=[];
   for(const doc of draft.notifications||[]){
+    if(doc.supporting_photo&&doc.review_status==='REJECTED'){supporting.push(doc);continue;}
     const assigned=verified.get(doc.document_id);
     const linked=drops.filter(s=>s.pods?.some(p=>p.id===doc.document_id));
     const hinted=Number(doc.file_name?.match(/(?:^|[ _-])delivery[ _-]*(\d{1,3})(?=\D|$)/i)?.[1]);
@@ -32,6 +33,7 @@ export function invoiceSteps(draft,route=[]){
     else loose.push(entry);
   }
   if(loose.length)groups.push({delivery:null,files:loose,place:'',verified:false});
+  if(supporting.length)groups.push({delivery:null,supporting:true,files:supporting,place:'Kept with the load; not signed PODs.',verified:false});
   const verifiedCount=groups.filter(g=>g.verified).length;
   const needsReview=d=>!d.addendum&&d.review_status==='PENDING';
   const pending=(draft.notifications||[]).filter(needsReview).length;
