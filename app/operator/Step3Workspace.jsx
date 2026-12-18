@@ -754,7 +754,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round">
            <path d="m2 9 10-5 10 5-10 5zM6 11v5c3 3 9 3 12 0v-5M22 9v7"/>
          </svg>
-         <span>Training Demo<small>{demoState==='opening'?'Opening…':'Practice pickup and delivery'}</small></span>
+         <span>Training Demo<small>{demoState==='opening'?'Opening…':'Test scanner · Pickup & delivery'}</small></span>
        </button>
        {demoState==='error' && <small role="alert">Could not open the demo. Check your connection and try again.</small>}
        {workspacePicker}

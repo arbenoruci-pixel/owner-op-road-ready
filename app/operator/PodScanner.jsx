@@ -62,10 +62,12 @@ function scannedPage(original, result, corners, rotation, smallPrintReview) {
   };
 }
 
-export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel, purpose = 'pod', continuousBol = false, brokerRecipient = '', draftScope = null}) {
+export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel, purpose = 'pod', continuousBol = false, brokerRecipient = '', draftScope = null, training = false}) {
   const receipt = purpose === 'maintenance';
-  const recoverable = Boolean(draftScope) && !receipt;
-  const [captureMode,setCaptureMode] = useState(readScannerCaptureMode);
+  // Practice uses the same capture and review controls without a durable draft or a saved mode.
+  const recoverable = !training && Boolean(draftScope) && !receipt;
+  const assisted = recoverable || (training && !receipt);
+  const [captureMode,setCaptureMode] = useState(()=>training?'auto':readScannerCaptureMode());
   const [draftReady,setDraftReady] = useState(!recoverable);
   const [draftState,setDraftState] = useState(recoverable?'loading':'off');
   const [draftError,setDraftError] = useState('');
@@ -73,12 +75,12 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   const draftClosing = useRef(false), draftSequence = useRef(0);
   const bol = purpose === 'bol';
   const continuous = bol && continuousBol;
-  const continuousPod = purpose === 'pod' && continuousBol && recoverable;
+  const continuousPod = purpose === 'pod' && continuousBol && assisted;
   const pageLimit = receipt || bol ? MAX_PHOTO_PAGES : MAX_POD_PHOTO_PAGES;
   const selectionLimits = receipt ? undefined : {maxPages: pageLimit, maxBytes: MAX_POD_SOURCE_BYTES};
   const documentLabel = receipt ? 'receipt' : bol ? 'BOL' : 'POD';
   const scanLabel = receipt ? 'Receipt scanner' : documentLabel + ' scanner';
-  const submitStatus = receipt ? 'Preparing receipt…' : bol ? 'Saving BOL…' : 'Uploading POD…';
+  const submitStatus = training ? 'Saving practice scan…' : receipt ? 'Preparing receipt…' : bol ? 'Saving BOL…' : 'Uploading POD…';
   const dialog = useRef(null);
   const photos = useRef(null);
   const pageOptions = useRef(null);
@@ -414,7 +416,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
               uploadBatch.current.parts[0].id=nextId;await persistDraft();
             }};
           }
-          return bol ? onUpload(file,continueScanning,options) : recoverable ? onUpload(file,continuousPod && continueScanning,options) : onUpload(file);
+          return bol ? onUpload(file,continueScanning,options) : assisted ? onUpload(file,continuousPod && continueScanning,options) : onUpload(file);
         },
         );
         if (recoverable) {acknowledgedUpload.current=true;setServerAcked(true);}
@@ -446,7 +448,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
 
   const review = view === 'pages' && current;
   const uploading = busy === submitStatus;
-  const flagged = (recoverable || purpose === 'pod' && pages.length > 1)
+  const flagged = (assisted || purpose === 'pod' && pages.length > 1)
     ? pages.flatMap((page, i) => checkPage(page) ? [i] : []) : [];
   const nextFlag = flagged.find(i=>i>selected) ?? flagged[0];
   const canAdd = !hasWaiting && pages.length < pageLimit;
@@ -462,8 +464,8 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     onCancel={event => { event.preventDefault(); leave(); }}>
     {view === 'camera' ? <div className={css.cameraStage} data-live-document>
       <CameraAdapterV3 profile="pod" onCancel={leave} assistCapture={!receipt}
-        showCaptureMode={recoverable} initialCaptureMode={captureMode} holdDurationMs={recoverable ? 450 : undefined}
-        onCaptureModeChange={mode=>setCaptureMode(rememberScannerCaptureMode(mode))}
+        showCaptureMode={assisted} initialCaptureMode={captureMode} holdDurationMs={assisted ? 450 : undefined}
+        onCaptureModeChange={mode=>setCaptureMode(training?mode:rememberScannerCaptureMode(mode))}
         previousCameraScene={pages.length && !replacing ? lastCameraScene.current : null}
         pageCount={pages.length - (replacing ? 1 : 0)}
         maxPages={pageLimit}
@@ -533,7 +535,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
       : <>
         <main className={review ? css.reviewBody : css.body}>
           {review ? <section className={css.review} aria-label="Page review">
-            {recoverable && <div className={css.pageTools}>
+            {assisted && <div className={css.pageTools}>
               <strong>{pages.length} {pages.length===1?'page':'pages'}</strong>
               <button type="button" disabled={Boolean(busy)} onClick={()=>setView('contact')}>Review all</button>
               <button type="button" disabled={Boolean(busy) || hasWaiting} onClick={()=>openCamera(true)}>Retake page {selected+1}</button>
@@ -554,7 +556,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
                 onClick={() => { setError(''); setSelected(nextFlag); }}>
                 Check page {nextFlag + 1}{flagged.length > 1 ? ' · ' + flagged.length + ' pages flagged' : ''}
               </button>}
-            {(pages.length > 1 || recoverable) && <div className={css.pages} aria-label="Scanned pages">
+            {(pages.length > 1 || assisted) && <div className={css.pages} aria-label="Scanned pages">
               {pages.map((page, i) => <button type="button" key={i} data-check={flagged.includes(i)||undefined}
                 aria-label={'Select page ' + (i + 1) + (flagged.includes(i) ? ' · Check scan' : '')} aria-pressed={selected === i} disabled={Boolean(busy)} onClick={() => { setError(''); setSelected(i); }}>
                 <PagePhoto file={page.preview}/><span>{i + 1}</span>
@@ -584,10 +586,10 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
           <p className={css.note} style={{overflowWrap:'anywhere'}}>Email {documentLabel} to <strong>{brokerRecipient}</strong></p>}
         {review && !failedPhoto && <footer className={css.footer}>
           <button type="button" disabled={Boolean(busy)} onClick={adjust}><ScanIcon name="frame"/>Adjust edges</button>
-          {canAdd && <button type="button" className={recoverable?undefined:css.primary} disabled={Boolean(busy)} onClick={() => openCamera()}><ScanIcon name="camera"/>Add more</button>}
+          {canAdd && <button type="button" className={assisted?undefined:css.primary} disabled={Boolean(busy)} onClick={() => openCamera()}><ScanIcon name="camera"/>Add more</button>}
           {hasWaiting && <button type="button" className={css.primary} disabled={Boolean(busy)} onClick={()=>upload(true)}>Save &amp; review next</button>}
           {(bol || continuousPod) && !canAdd && !hasWaiting && <button type="button" disabled={Boolean(busy)} onClick={() => upload(true)}>Save &amp; scan more</button>}
-          {!hasWaiting && <button type="button" disabled={Boolean(busy)} className={recoverable || !canAdd || brokerRecipient ? css.primary : undefined} onClick={() => upload()}>{receipt ? (uploading ? 'Preparing…' : 'Use receipt') : brokerRecipient ? (uploading ? 'Uploading…' : 'Upload & email broker') : bol ? (uploading ? 'Saving…' : 'Save BOL') : (uploading ? 'Uploading…' : 'Upload POD')}</button>}
+          {!hasWaiting && <button type="button" disabled={Boolean(busy)} className={assisted || !canAdd || brokerRecipient ? css.primary : undefined} onClick={() => upload()}>{training ? (uploading ? 'Saving…' : 'Save '+documentLabel) : receipt ? (uploading ? 'Preparing…' : 'Use receipt') : brokerRecipient ? (uploading ? 'Uploading…' : 'Upload & email broker') : bol ? (uploading ? 'Saving…' : 'Save BOL') : (uploading ? 'Uploading…' : 'Upload POD')}</button>}
         </footer>}
       </>}
     </div>}

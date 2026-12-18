@@ -10,7 +10,6 @@ import BrokerEmail from './BrokerEmail.jsx';
 import ArrivalPodEmail from './ArrivalPodEmail.jsx';
 import {arrivalPods} from './arrivalPods.js';
 import css from './stopArrivalGuide.module.css';
-import {stopEssentials,stopPreviewItems} from './stopEssentials.js';
 
 function readPosition(key, count) {
   try {
@@ -241,10 +240,6 @@ function ArrivalEmailSheet({client, load, route, stop, label, at, synced, open, 
 
 export default function StopArrivalGuide({focused=false,pickupWizard,pickupContacts,client, ratecon, load, route, stop, label, canArrive, isExpected, beforeArrival, recordArrival, onRecorded, completionAction, quickTools, openPaperwork, canFile, readOnly=false}) {
   const items = stopGuideItems(load, stop);
-  const preview = stopPreviewItems(items);
-  const timed = preview.find(item => /\b(?:ahead|in advance|before arriv\w*|prior to arriv\w*|before check[ -]?in|en route|before pickup|before delivery|minutes? (?:out|away|prior)|hours? (?:out|away|prior))\b/i.test(item.body));
-  const localRule = preview.find(item => /^(At this stop|Pickup instruction|Delivery instruction|Reefer instructions)$/i.test(item.label) || /\b(check[ -]?in|dock|gate|appointment|pickup|delivery|temperature|seal|lumpers?)\b/i.test(item.label));
-  const priority = timed || localRule || preview[0];
   const {queue, pending} = usePendingStop(load.id, stop.key);
   const [saved, setSaved] = useState(null);
   const [detentionCheckIn,setDetentionCheckIn]=useState(null);
@@ -322,10 +317,6 @@ export default function StopArrivalGuide({focused=false,pickupWizard,pickupConta
   }
   const finish = !arrivalHeld && completionAction?.(Boolean(!arrivedAt && ['local','checking'].includes(pending?.state)));
   const checkedIn=stop.terminalProgress?.checkedInAt;
-  const essentials=stopEssentials(focused&&checkedIn?preview.filter(item=>
-    !/\b(before|prior to) (?:arriv\w*|check[ -]?in)\b/i.test(item.body) ||
-    /\b(seal|temperature|reefer|must not|do not|prohibited|clearance|before leaving)\b/i.test(item.body)):preview,stop);
-  const highlight=essentials.length?essentials:!reportedAt&&priority?[{text:priority.body,label:priority.label}]:[];
   const showOffice=focused && readOnly && !stop.doneAt;
   const hasPaper=stop.kind==='pickup'?stop.bolFiles?.length:stop.pods?.some(p=>!p.rejected);
   const officeStep=!reportedAt?'Waiting for arrival':!checkedIn?'Waiting for check-in':
@@ -363,10 +354,6 @@ export default function StopArrivalGuide({focused=false,pickupWizard,pickupConta
   return <div className={css.arrival} data-focused={focused||undefined} data-operator-update-pending={busy || open || mailOpen || confirm ? 'true' : undefined}>
     {stop.arrivalNeedsReview && !arrivedAt && <small role="status">Route changed. Dispatch needs to confirm the earlier arrival.</small>}
     {pickupWizard && pending?.state==='review' && <small role="alert">{officeStatus}</small>}
-    {focused && !stop.doneAt && highlight.length>0 && <div className={css.stopBrief} aria-label="Important at this stop">
-      {highlight.map(item=><p key={item.text}>{item.text.length<=190?item.text:
-        <button type="button" onClick={()=>setOpen(true)}>Read {item.label.toLowerCase()} before continuing</button>}</p>)}
-    </div>}
     {showOffice && <section className={css.officeStep} aria-label="Driver progress">
       <small>Dispatch · View only</small>
       <strong>{arrivalHeld?'Arrival needs review':officeStep}</strong>
@@ -391,12 +378,6 @@ export default function StopArrivalGuide({focused=false,pickupWizard,pickupConta
         <ActionIcon/>{busy ? 'Saving arrival…' : 'Arrive at ' + facility}
       </button>)}
     {error && <p role="alert">{error}</p>}
-    {!focused&&!stop.doneAt&&essentials.length>0&&<section className={css.essentials} aria-label="Important at this stop">
-      <strong>{stop.terminalProgress?.handledAt?'Before finishing '+(stop.kind==='pickup'?'pickup':'delivery'):'Important at this stop'}</strong>
-      {stop.at&&<small>Appointment · {stopArrivalTime(stop.at,stop.zone)}{stop.zone?' · Facility time':' · Verify facility time zone'}</small>}
-      {essentials.map(item=><div key={item.text}><b>{item.label}</b><p>{item.text.length<=280?item.text:'Open the full '+item.label.toLowerCase()+' instruction before continuing.'}</p></div>)}
-      <button type="button" onClick={()=>setOpen(true)}>Read all stop instructions</button>
-    </section>}
     {showOffice ? (pickupWizard && <details className={css.pickupArrival}><summary>Pickup files</summary>{pickupWizard}</details>)
       : (busy && combined) ? <small role="status">Saving arrival…</small>
       : pickupWizard ? React.cloneElement(pickupWizard,{detentionCheckIn}) : useTerminal && reportedAt && <StopTerminalProgress client={client} load={load} route={route} stop={stop} label={label}
@@ -408,16 +389,11 @@ export default function StopArrivalGuide({focused=false,pickupWizard,pickupConta
       {arrivalDetails}
     </details>}
     {!pickupWizard && !focused && arrivalDetails}
-      {items.length > 0 && !open && <button type="button" className={css.ruleLauncher} aria-haspopup="dialog" ref={launcher} onClick={() => setOpen(true)}>
+      {items.length > 0 && <button type="button" className={css.ruleLauncher} aria-expanded={open} aria-haspopup="dialog" ref={launcher} onClick={() => setOpen(true)}>
         <span aria-hidden="true">≡</span> Driver instructions <small>({items.length})</small>
       </button>}
       {open && items.length > 0 && <Instructions key={(reportedAt ? 'arrived' : 'preview') + guideStorageKey(load.id, stop.key, items)}
         client={client} ratecon={ratecon} items={items} load={load} stop={stop} label={label} arrived={Boolean(reportedAt) && !readOnly} readOnly={readOnly} close={closeGuide}/>}
-    {!focused && !reportedAt && !open && priority && <section className={css.guide} aria-label={label + ' special instructions'} data-priority="true">
-      <h4>{timed ? 'Before arrival' : label + ' instructions'}</h4>
-      <p className={css.instruction}>{priority.body}</p>
-      <InstructionActions item={priority} load={load} stop={stop} readOnly={readOnly}/>
-    </section>}
     <div className={css.stopFollowUp}>
       {arrivalReady && !readOnly && canArrive && !stop.doneAt && !stop.terminalProgress?.handledAt && !stop.pods?.length && <DetentionReminder
         load={load} stop={stop} label={label} recordedAt={stop.terminalProgress?.checkedInAt || reportedAt} synced={Boolean(arrivedAt)&&!stop.localOnly&&(!pending||pending.state==='confirmed')} onCheckInTime={setDetentionCheckIn}/>}

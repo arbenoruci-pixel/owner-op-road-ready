@@ -17,7 +17,7 @@ function podFile(file,sample=false) {
   return {id:crypto.randomUUID(),kind:'pod',file_name:file.name,mime_type:file.type,file,sample};
 }
 
-async function samplePod(load,stop,office) {
+export async function samplePod(load,stop,office) {
   const {PDFDocument,StandardFonts,rgb}=await import('pdf-lib');
   const pdf=await PDFDocument.create();
   const page=pdf.addPage([520,540]);

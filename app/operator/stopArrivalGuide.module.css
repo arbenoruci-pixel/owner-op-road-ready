@@ -3,13 +3,6 @@
   gap: 8px;
   min-width: 0;
 }
-.essentials {display:grid;gap:8px;padding:12px;border:1px solid #665535;border-radius:12px;background:#191e26;color:#e7eef8}
-.essentials > strong {color:#ffd07b;font-size:1rem}
-.essentials > small {color:#b8cbe0;font-size:.83rem}
-.essentials > div {display:grid;gap:3px}
-.essentials b {font-size:.82rem;color:#add0ff}
-.essentials p {margin:0;font-size:.91rem;line-height:1.45;white-space:pre-line}
-.essentials button {min-height:44px;text-align:left;border:0;background:transparent;color:#a8cfff;font-weight:700;padding:6px 0}
 .arrival { margin-top: 10px; }
 .guide, .confirm {
   background: var(--surface);
@@ -45,7 +38,7 @@
 .stopFollowUp { display: grid; gap: 8px; min-width: 0; }
 .stopFollowUp:empty { display: none; }
 .stopFollowUp > [data-detaining] { order: -1; }
-.arrival button.ruleLauncher { display:flex; min-height:48px; gap:8px; align-items:center; justify-content:center; border-color:var(--warn); color:var(--fg); font-size:1.05rem; font-weight:700; }
+.arrival button.ruleLauncher { display:flex; min-height:48px; gap:8px; align-items:center; justify-content:flex-start; border:0; border-top:1px solid var(--line); border-radius:0; background:transparent; color:var(--fg); font-size:1rem; font-weight:650; }
 .detentionActions { gap: 6px; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,125px),1fr)); }
 .detentionActions a, .detentionActions button { min-height: 44px; text-align: center; font-size: .85rem; line-height: 1.2; }
 .detentionActions small { grid-column: 1/-1; }
@@ -178,9 +171,6 @@
 .arrival .pickupArrival[open] {display:grid;gap:8px}
 
 .arrival[data-focused] {margin:0;gap:8px;grid-template-columns:minmax(0,1fr)}
-.arrival[data-focused] .stopBrief {background:color-mix(in srgb,var(--trip-signal) 12%,var(--canvas));border-radius:11px;padding:10px 12px;display:grid;gap:5px}
-.arrival[data-focused] .stopBrief p {color:var(--warn);font-weight:650;font-size:.9rem;line-height:1.42;margin:0;white-space:pre-line}
-.arrival[data-focused] .stopBrief button {color:inherit;padding:0;background:transparent;text-align:left;border:none;text-decoration:underline}
 .arrival[data-focused] .arrivalOptions {display:grid;gap:10px;padding:6px 0}
 .arrival[data-focused] .arrivalOptions button {min-height:48px;border-radius:12px}
 .arrival[data-focused] .arrivalOptions button:not([data-primary-stop-action]) {background:var(--surface-inset);font-size:.93rem}
@@ -193,3 +183,5 @@
 .arrival[data-focused] .pickupArrival summary,.arrival[data-focused] button.ruleLauncher {min-height:44px;padding:5px 0;justify-content:flex-start;text-align:left;font-size:.9rem;color:var(--fg);font-weight:650;background:transparent;border:none}
 .arrival[data-focused] button.ruleLauncher {border-top:1px solid var(--line);border-radius:0}
 .arrival[data-focused] .recorded {border:0;background:var(--surface-inset);font-size:.9rem}
+.arrival button.ruleLauncher::after {content:"";margin:0 4px 4px auto;width:8px;height:8px;border:solid var(--muted);border-width:0 2px 2px 0;transform:rotate(45deg)}
+.arrival button.ruleLauncher[aria-expanded="true"]::after {transform:rotate(225deg)}

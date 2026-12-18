@@ -2,16 +2,15 @@
 
 import {useEffect,useRef,useState} from 'react';
 import {PortalSession} from './PortalSession.jsx';
-import PickupWizard from './PickupWizard.jsx';
-import {createDemoPickup} from './demoPickup.js';
-import DemoDelivery from './DemoDelivery.jsx';
+import PracticeStop, {PracticeScanner} from './PracticeStop.jsx';
+import {FiledOriginalPreview} from './PickupBol.jsx';
 import DemoOfficeTrip from './DemoOfficeTrip.jsx';
 import css from './demoDriver.module.css';
 
 const load={id:'demo-load-001',load_number:'DEMO-001',broker_name:'Demo Logistics'};
 const pickup={key:'demo-pickup-1',kind:'pickup',number:1,place:'Demo Cold Storage',address:'Chicago, IL',
   reference:'PU-3105',zone:'America/Chicago',terminalRules:{sendDocument:true,awaitBrokerOk:false}};
-const delivery={key:'demo-delivery-1',kind:'delivery',number:1,place:'Demo Market',address:'Milwaukee, WI',reference:'DL-1042'};
+const delivery={key:'demo-delivery-1',kind:'delivery',number:1,place:'Demo Market',address:'Milwaukee, WI',reference:'DL-1042',zone:'America/Chicago'};
 
 // These fixtures are generated on this device. They are clearly labelled even
 // if previewed outside the simulated trip.
@@ -79,64 +78,56 @@ function Route({stage}) {
 
 function Trip({reset,dialog,openOffice}) {
   const [stage,setStage]=useState('intro');
-  const [confirm,setConfirm]=useState(false);
-  const [checkedInAt,setArrival]=useState(null);
-  const [handledAt,setLoaded]=useState(null);
-  const [receiver,setReceiver]=useState(false);
+  const [scanning,setScanning]=useState(false);
+  const [scan,setScan]=useState(null);
+  const [preview,setPreview]=useState(false);
   const [picked,setPicked]=useState(0);
   const [delivered,setDelivered]=useState(0);
-  const [client]=useState(()=>createDemoPickup({
-    loadId:load.id,stopKey:pickup.key,loadNumber:load.load_number,
-    onLoaded:setLoaded,onFiles:setPicked,onComplete:()=>setStage('delivery'),
-  }));
-  useEffect(()=>{if (dialog.current) dialog.current.scrollTop=0;},[stage,checkedInAt,dialog]);
+  useEffect(()=>{if (dialog.current) dialog.current.scrollTop=0;},[stage,dialog]);
   const stop=stage==='pickup'?pickup:delivery;
-  return <PortalSession.Provider value={client}>
+  return <PortalSession.Provider value={null}>
     <main className={css.body}>
       {stage==='intro' ? <>
         <section className={css.intro}>
           <small className={css.eyebrow}>LOAD #DEMO-001</small>
           <h2>Practice a load</h2>
-          <p>Try the full trip or jump to delivery. Use sample documents or scan your own.</p>
+          <p>Scan a page or practice with sample documents. Files stay in this demo.</p>
           <Route stage={stage}/>
         </section>
-        <button type="button" className={css.start} onClick={()=>setStage('pickup')}>Start demo load</button>
-        <button type="button" className={css.alt} onClick={()=>setStage('delivery')}>Start at delivery</button>
-        {openOffice && <button type="button" aria-label="Test Narta email" className={css.officeEntry} onClick={openOffice}>
+        <button type="button" className={css.start} disabled={scanning} onClick={()=>setScanning(true)}>Test scanner</button>
+        {scanning&&<PracticeScanner onFile={setScan} close={()=>setScanning(false)}/>}
+        {scan&&<button type="button" className={css.alt} onClick={()=>setPreview(true)}>Preview scan</button>}
+        {scan&&preview&&<FiledOriginalPreview blob={scan} name={scan.name} close={()=>setPreview(false)}/>}
+        <button type="button" className={css.alt} disabled={scanning} onClick={()=>setStage('pickup')}>Start demo load</button>
+        <button type="button" className={css.alt} disabled={scanning} onClick={()=>setStage('delivery')}>Start at delivery</button>
+        {openOffice && <details className={css.info}><summary>Separate office test</summary>
+          <button type="button" disabled={scanning} aria-label="Test Narta email" className={css.officeEntry} onClick={openOffice}>
           <span>Test Narta email</span><small>My rate con · 1 pickup · 5 deliveries</small>
-        </button>}
+          </button>
+        </details>}
         <small className={css.note}>Exiting or refreshing clears this practice load and its files.</small>
       </> : stage==='done' ? <>
         <section className={css.intro}>
           <small className={css.success}>✓ &nbsp; DELIVERY COMPLETE</small>
           <h2>Demo complete</h2>
-          <p>{checkedInAt?'You practiced pickup and delivery.':'You practiced delivery.'} No email was sent.</p>
-          <Route stage={checkedInAt?'done':'deliveryOnly'}/>
+          <p>{picked?'You practiced pickup and delivery.':'You practiced delivery.'} No email was sent.</p>
+          <Route stage={picked?'done':'deliveryOnly'}/>
           <div className={css.counts}>
-            <span>Pickup <b>{checkedInAt?picked+(picked===1?' file':' files'):'Skipped'}</b></span>
+            <span>Pickup <b>{picked?picked+(picked===1?' file':' files'):'Skipped'}</b></span>
             <span>Delivery <b>{delivered} {delivered===1?'file':'files'}</b></span>
           </div>
         </section>
       </> : <>
-        {stage==='delivery' && checkedInAt && <small className={css.success} role="status">✓ Pickup complete · Email simulated</small>}
+        {stage==='delivery' && picked>0 && <small className={css.success} role="status">✓ Pickup complete · Email simulated</small>}
         <header className={css.stop}>
           <small className={css.eyebrow}>#{load.load_number} &nbsp; / &nbsp; {stage==='pickup'?'PICKUP':'DELIVERY'}</small>
           <h2>{stop.place}</h2>
           <p>{stop.address} <b>{stop.reference}</b></p>
         </header>
-        {stage==='pickup' ? checkedInAt ?
-          <PickupWizard client={client} load={load} label="Pickup" demoSamples={samples}
-            stop={{...pickup,terminalProgress:{checkedInAt,handledAt}}}/> :
-          <section className={css.arrive}>
-            <h3>{confirm?'Check in at the gate':'Ready for pickup'}</h3>
-            <p>{confirm?'Have you checked in at Demo Cold Storage?':'Use your pickup number at the shipping office.'}</p>
-            {confirm ? <div className={css.pair}>
-              <button type="button" className={css.alt} onClick={()=>setConfirm(false)}>Back</button>
-              <button type="button" className={css.start} onClick={()=>setArrival(new Date().toISOString())}>Confirm arrival</button>
-            </div> : <button type="button" className={css.start} onClick={()=>setConfirm(true)}>Arrive at shipper</button>}
-          </section> :
-          <DemoDelivery load={load} stop={delivery} arrived={receiver} onArrive={()=>setReceiver(true)}
-            onFiles={setDelivered} onComplete={()=>setStage('done')}/>}
+        <PracticeStop key={stage} load={load} stop={stop} samples={samples} onComplete={count=>{
+          if(stage==='pickup'){setPicked(count);setStage('delivery');}
+          else {setDelivered(count);setStage('done');}
+        }}/>
       </>}
       {stage!=='intro' && <button type="button" className={stage==='done'?css.start:css.reset} onClick={reset}>Reset demo</button>}
     </main>
