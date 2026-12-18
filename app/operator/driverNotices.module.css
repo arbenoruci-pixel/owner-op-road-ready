@@ -44,3 +44,24 @@
 .alert div { min-width:0; overflow-wrap:anywhere; line-height:1.3; }
 .alert div small { display:block; color:var(--muted, GrayText); }
 .alert button { min-width:44px; min-height:44px; }
+
+/* Keep the load header compact. Unread or expanded notices keep the full width. */
+@media screen and (min-width:350px) {
+  :global([data-load-screen]) > :global([data-tab-scroll]) > .inbox:not([open]):not([data-unread]) {
+    position:sticky;
+    z-index:5;
+    top:calc(env(safe-area-inset-top,0px) + 4px);
+    width:128px;
+    margin:-48px 52px 4px auto;
+    border:none;
+    background:#0c192e;
+    border-radius:0;
+    --fg:#c9d8eb;
+  }
+  :global([data-load-screen]) > :global([data-tab-scroll]) > .inbox:not([open]):not([data-unread]) > summary {
+    padding:0 4px;
+    line-height:44px;
+    font-size:.84rem;
+    text-align:center;
+  }
+}

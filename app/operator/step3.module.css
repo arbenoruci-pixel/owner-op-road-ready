@@ -317,3 +317,15 @@
 .demoEntry svg{width:24px;height:24px;flex:none;color:var(--trip-signal)}
 .demoEntry span{min-width:0;font-weight:750}
 .demoEntry span small{font-size:.83rem;font-weight:500;margin-top:2px}
+
+.driverShell[data-load-screen] .topRow {
+  background:#0c192e;
+  border:0;
+  margin-bottom:0;
+  --trip-signal:#ffbf35;
+}
+.driverShell[data-load-screen] .wordmark {color:#fff;font-size:1.43rem}
+.driverShell[data-load-screen] .topRow > div > small {color:#c5d6e9}
+.driverShell[data-load-screen] .profile > summary {background:#203653;border-color:#375372}
+.driverShell[data-load-screen] .profile > summary::before {color:#fff}
+.driverShell[data-load-screen][data-theme='light'] .bottomTabs {background:#fff;border-color:#dce4ef;--dock-ink:#526584;--trip-signal:#0d1c35}

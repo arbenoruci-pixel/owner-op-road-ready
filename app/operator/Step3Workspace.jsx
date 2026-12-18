@@ -601,7 +601,7 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
    if (!load.actual_delivery_date && rejected && !isOperationallyFinished(load)) return true;
    return date ? date >= week && date < moveDay(week,7) : personalLayout;
  });
- const card=(load,completed=false,displayMode)=> <LoadDetails initialOpen={!completed && (displayMode==='current' || displayMode==='only-planned' || (!personalLayout && load.id===active[0]?.id))}
+ const card=(load,completed=false,displayMode)=> <LoadDetails initialOpen={!completed && (displayMode==='current' || displayMode==='featured-next' || displayMode==='only-planned' || (!personalLayout && load.id===active[0]?.id))}
    completed={completed} reviewDelivery={setPodReview} displayMode={displayMode} onProgress={personalLayout ? reportProgress : undefined}
    acceptsAddendum={corrections.value?.includes(load.id) || false} key={load.id} load={load} previous={emptyOrigins.get(load.id)}
    transportFile={transportFile} onFilePicked={onFilePicked} pods={pods.filter(p=>p.load_id===load.id)}
@@ -667,7 +667,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  useEffect(()=>{const binding=bindOperatorOfflineScope(arrivalClient,offlineScope);return()=>unbindOperatorOfflineScope(arrivalClient,binding);},[arrivalClient,offlineScope]);
  const [connected,setConnected]=useState(()=>typeof navigator==='undefined'||navigator.onLine!==false);
  useEffect(()=>{const change=()=>setConnected(navigator.onLine!==false);window.addEventListener('online',change);window.addEventListener('offline',change);return()=>{window.removeEventListener('online',change);window.removeEventListener('offline',change);};},[]);
- const [tab,setTab]=useState('load'),[refresh,setRefresh]=useState(0),[dark,setDark]=useState(true);
+ const [tab,setTab]=useState('load'),[refresh,setRefresh]=useState(0),[chosenDark,setDark]=useState(null);
  const own=operator.workspace_kind==='carrier'&&operator.carrier_user_id===session.user.id;
  const company=operators.some(o=>o.workspace_kind==='carrier'&&o.carrier_user_id===session.user.id);
  const driverView=operator.workspace_kind==='leased' && operator.driver_user_id===session.user.id;
@@ -675,6 +675,10 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  const personalLayout=own || driverView || driverPreview;
  const [podLoadId,setPodLoadId]=useState(null);
  const [directInvoice,setDirectInvoice]=useState(null);
+ const loadScreen=personalLayout && tab==='load' && directInvoice?.operatorId!==operator.id;
+ const [systemDark,setSystemDark]=useState(true);
+ useEffect(()=>{setSystemDark(!!window.matchMedia?.('(prefers-color-scheme: dark)').matches);},[]);
+ const dark=chosenDark ?? (!loadScreen || systemDark);
  const [savedLoad,setSavedLoad]=useState(null);
  useEffect(()=>{
    if (!company) return;
@@ -775,7 +779,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
        {demoState==='error' && <small role="alert">Could not open the demo. Check your connection and try again.</small>}
        {workspacePicker}
        {own && <DriverPhoneAlertSettings operatorId={operator.id} detentionOnly/>}
-       <button type="button" onClick={()=>setDark(v=>!v)}>{dark?'Light mode':'Dark mode'}</button>
+       <button type="button" onClick={()=>setDark(!dark)}>{dark?'Light mode':'Dark mode'}</button>
        <button type="button" onClick={reload}>Refresh</button>
        {offlineStatus?.ready&&<small>App ready on this phone</small>}
        {driverView && <DriverLoadAlerts key={operator.id} operatorId={operator.id} onRefresh={reload} noticeTarget={noticeTarget}/>}
@@ -792,10 +796,10 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  </>}
  </>;
 
- return <OperatorOfflineContext.Provider value={offlineScope}><PendingArrivalProvider enabled={own || driverView} client={arrivalClient} operatorId={operator.id} userId={session.user.id}>{!personalLayout && workspacePicker}<section className={(personalLayout ? css.shell+' '+css.driverShell : css.shell)+(inCompany?' '+inboxStyle.canvas:'')} data-driver-portal={personalLayout || undefined} data-tab-frame={tabFrame||undefined} data-operator-update-pending={transportFile ? 'true' : undefined} data-operator-passive-view={Boolean(personalLayout && (tab === 'load' || tab === 'pay'))} data-theme={dark?'dark':'light'}>
+ return <OperatorOfflineContext.Provider value={offlineScope}><PendingArrivalProvider enabled={own || driverView} client={arrivalClient} operatorId={operator.id} userId={session.user.id}>{!personalLayout && workspacePicker}<section className={(personalLayout ? css.shell+' '+css.driverShell : css.shell)+(inCompany?' '+inboxStyle.canvas:'')} data-load-screen={loadScreen || undefined} data-driver-portal={personalLayout || undefined} data-tab-frame={tabFrame||undefined} data-operator-update-pending={transportFile ? 'true' : undefined} data-operator-passive-view={Boolean(personalLayout && (tab === 'load' || tab === 'pay'))} data-theme={dark?'dark':'light'}>
  <div className={css.tabScroll} data-tab-scroll={tabFrame||undefined} data-reading-surface={tabFrame||undefined} ref={tabScroll}>
  {personalLayout ? driverNavigation : <>
- <header className={css.hero}><div><small>{operator.driver_name}</small><h1>{operator.company_name}</h1></div><button type="button" aria-pressed={dark} onClick={()=>setDark(v=>!v)}>{dark?'Light mode':'Dark mode'}</button></header>
+ <header className={css.hero}><div><small>{operator.driver_name}</small><h1>{operator.company_name}</h1></div><button type="button" aria-pressed={dark} onClick={()=>setDark(!dark)}>{dark?'Light mode':'Dark mode'}</button></header>
  <nav className={css.tabs} aria-label="Operator tabs" data-operator-navigation>{[['load','LOAD'],['pay','PAY'],['docs','DOCS'],['truck','TRUCK']].map(([key,label])=><button key={key} aria-pressed={tab===key} type="button" onClick={()=>{clearPodLoad();setTab(key)}}>{label}</button>)}</nav>
  {company&&<button className={css.companySwitch} type="button" aria-pressed={tab==='company'} onClick={()=>{clearPodLoad();setTab('company')}}>Company control</button>}
  </>}

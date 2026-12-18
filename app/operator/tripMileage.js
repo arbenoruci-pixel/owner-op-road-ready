@@ -1,9 +1,12 @@
 import {haversineMiles} from '../../source/src/core/gps/locationService.js';
+import {loadFreightNetwork} from './freightNetwork.js';
 
 const normalize = text => String(text ?? '').trim().toLowerCase().replace(/\./g,'').replace(/\bsaint\b/g,'st').replace(/\bfort\b/g,'ft').replace(/\s+/g,' ');
 
 // ZIP keys are five-character strings. City keys always contain a comma.
-export function cityIndex(places,zipRows='') {
+const networks=new WeakMap();
+const gridKey=(lat,lng)=>lat*1000+lng;
+export function cityIndex(places,zipRows='',network=null) {
   const index = new Map();
   for (const [lat,lng,state,city] of places) {
     const key = normalize(city) + ',' + state;
@@ -16,6 +19,7 @@ export function cityIndex(places,zipRows='') {
       index.set(zip,{lat:Number(lat),lng:Number(lng)});
     }
   }
+  if (network) networks.set(index,{network,nearest:new WeakMap(),cells:null});
   return index;
 }
 
@@ -26,10 +30,12 @@ export function loadMileageIndex() {
   mileageIndex ??= Promise.allSettled([
     import('../../scripts/v110421/censusPlaces.js'),
     import('./usZipPoints.js'),
-  ]).then(([cities,zips])=>{
-    if (cities.status==='rejected' || zips.status==='rejected') mileageIndex=null;
-    if (cities.status==='rejected' && zips.status==='rejected') return null;
-    return cityIndex(cities.value?.default || [],zips.value?.default);
+    loadFreightNetwork(),
+  ]).then(([cities,zips,roads])=>{
+    if (cities.status==='rejected' || zips.status==='rejected' ||
+        (!roads.value && typeof window!=='undefined')) mileageIndex=null;
+    if (cities.status==='rejected' && zips.status==='rejected' && !roads.value) return null;
+    return cityIndex(cities.value?.default || [],zips.value?.default,roads.value);
   });
   return mileageIndex;
 }
@@ -41,24 +47,70 @@ function addressPoint(address,index) {
   // at the front and explicit trailing reference numbers.
   const postal=/(?:^|[\s,])(?:ref(?:erence)?|po|load|dock|door|order|unit)\s*#?\s*\d+$/i.test(text)
     ? null : text.match(/(?:^|[\s,])(\d{5})(?:-\d{4})?$/);
-  const zip=postal && index.get(postal[1]);
+  const zip=postal && (index.has(postal[1]) || networks.get(index)?.network.has(postal[1])) ? postal[1] : null;
   const city=(postal ? text.slice(0,postal.index) : text).trim().replace(/,$/,'').trim()
     .match(/(?:^|[,\n])\s*([^,\n]+?)(?:,\s*|\s+)([A-Z]{2})$/i);
   const name=city && normalize(city[1])+','+city[2].toUpperCase();
-  const point=zip || (name && index.get(name));
-  return point ? {point,name,hasZip:!!zip} : null;
+  const point=zip ? index.get(zip) : (name && index.get(name));
+  return point || zip ? {point,name,zip} : null;
 }
 
-function legMiles(from,to,index) {
-  if (!from || !to) return null;
+// Only a known, unambiguous Census place can stand in for a missing ZIP.
+// Require a nearby network access area. Never treat two different addresses
+// in one ZIP as a measurement of local miles.
+function routeZip(endpoint,index,roads) {
+  const {zip,point}=endpoint;
+  if (zip) return roads.network.has(zip)?zip:null;
+  if (roads.nearest.has(point)) return roads.nearest.get(point);
+  if (!roads.cells) {
+    roads.cells=new Map();
+    for (const [key,entry] of index) {
+      if (!entry || key.length!==5 || !roads.network.has(key)) continue;
+      const box=gridKey(Math.floor(entry.lat),Math.floor(entry.lng));
+      if (!roads.cells.has(box)) roads.cells.set(box,[]);
+      roads.cells.get(box).push(key);
+    }
+  }
+  let best=8, nearest=null;
+  for (let lat=Math.floor(point.lat-0.12);lat<=point.lat+0.12;lat++) {
+    for (let lng=Math.floor(point.lng-0.25);lng<=point.lng+0.25;lng++) {
+      for (const key of roads.cells.get(gridKey(lat,lng)) || []) {
+        const distance=haversineMiles(index.get(key),point);
+        if (distance<best) {best=distance;nearest=key;}
+      }
+    }
+  }
+  roads.nearest.set(point,nearest);
+  return nearest;
+}
+
+const unknown={miles:null,source:'unknown'};
+const tenths=value=>Math.round(value*10)/10;
+
+export function estimateLegDetails(from,to,index) {
+  if (!from || !to) return unknown;
   // The very same street address can legitimately mean no repositioning.
-  if (/^\s*\d+\s+\S+/.test(from) && normalize(from)===normalize(to)) return 0;
+  if (/^\s*\d+\s+\S+/.test(from) && normalize(from)===normalize(to)) return {miles:0,source:'same'};
   const a=addressPoint(from,index), b=addressPoint(to,index);
-  if (!a || !b || a.point===b.point) return null;
-  // A city center and a ZIP center in that same city cannot measure a local leg.
-  if (a.name && a.name===b.name && !(a.hasZip && b.hasZip)) return null;
-  const miles=haversineMiles(a.point,b.point)*1.2;
-  return Number.isFinite(miles) && miles>0 ? miles : null;
+  if (!a || !b || (a.point && a.point===b.point) || (a.zip && a.zip===b.zip)) return unknown;
+  if (a.name && a.name===b.name && !(a.zip && b.zip)) return unknown;
+  const roads=networks.get(index);
+  if (roads) {
+    const start=routeZip(a,index,roads), end=routeZip(b,index,roads);
+    if (start && end) {
+      const miles=roads.network.road(start,end);
+      return miles==null ? unknown : {miles,source:'road'};
+    }
+  }
+  // Older coarse estimate only for a missing road file or outside coverage.
+  if (!a.point || !b.point) return unknown;
+  const approximate=haversineMiles(a.point,b.point)*1.2;
+  return Number.isFinite(approximate) && approximate>=0.5 ?
+    {miles:Math.round(approximate),source:'coarse'} : unknown;
+}
+
+export function estimateLeg(from,to,index) {
+  return estimateLegDetails(from,to,index).miles;
 }
 
 export function dispatchMileage(load,stops) {
@@ -96,17 +148,36 @@ export function previousDeliveries(loads) {
 
 const stopAddress=stop=>stop?.address?.trim() || stop?.place?.trim();
 
-export function tripMileage(load,stops,previous,index) {
+export function tripMileageDetails(load,stops,previous,index) {
   const saved=dispatchMileage(load,stops);
+  const sections=stops.slice(1).map((s,i)=>estimateLegDetails(stopAddress(stops[i]),stopAddress(s),index));
+  const legs=sections.map(part=>part.miles);
+  const sources=new Set();
+  const manual=saved.loaded!=null || saved.empty!=null;
+  if (manual) sources.add('dispatch');
   let loaded=saved.loaded ?? null;
-  if (loaded===null && stops.length>=2 && stops[0].kind==='pickup' && stops.at(-1).kind==='delivery') {
-    const legs=stops.slice(1).map((s,i)=>legMiles(stopAddress(stops[i]),stopAddress(s),index));
-    if (legs.every(mi=>mi!==null)) loaded=Math.round(legs.reduce((sum,mi)=>sum+mi,0)) || null;
+  if (loaded===null && stops.length>=2 && stops[0].kind==='pickup' && stops.at(-1).kind==='delivery'
+      && legs.every(mi=>mi!==null)) {
+    loaded=tenths(legs.reduce((sum,mi)=>sum+mi,0)) || null;
+    if (loaded!==null) {
+      for (const part of sections) if (part.miles>0) sources.add(part.source);
+    }
   }
-  const reposition=saved.empty ?? legMiles(previous,stopAddress(stops[0]),index);
-  const empty=reposition===null ? null : Math.round(reposition);
-  const total=loaded!==null && empty!==null ? loaded+empty : null;
-  return {loaded,empty,total,cityEstimate:(loaded!==null && saved.loaded==null) || (empty>0 && saved.empty==null)};
+  let empty=saved.empty ?? null;
+  if (empty===null) {
+    const reposition=estimateLegDetails(previous,stopAddress(stops[0]),index);
+    empty=reposition.miles;
+    if (empty>0) sources.add(reposition.source);
+  }
+  const cityEstimate=sources.has('road') || sources.has('coarse');
+  const source=sources.size>1 ? 'mixed' : sources.values().next().value || 'unknown';
+  const total=loaded!==null && empty!==null ? tenths(loaded+empty) : null;
+  return {loaded,empty,total,cityEstimate,legs,source};
+}
+
+export function tripMileage(load,stops,previous,index) {
+  const {loaded,empty,total,cityEstimate}=tripMileageDetails(load,stops,previous,index);
+  return {loaded,empty,total,cityEstimate};
 }
 
 export function ratePerMile(cents,miles) {

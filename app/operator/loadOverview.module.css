@@ -1,0 +1,88 @@
+.hero {
+  --navy:#0c192e;
+  --gold:#ffc13d;
+  container-type:inline-size;
+  background:var(--navy);
+  color:#fff;
+  font-variant-numeric:tabular-nums;
+  border-radius:15px;
+  padding:12px 0 3px;
+  margin:5px 0 12px;
+  isolation:isolate;
+}
+.hero[data-main] {
+  border-radius:0;
+  margin:0 calc(-1 * var(--right-gutter,14px)) 12px calc(-1 * var(--left-gutter,14px));
+  padding:0;
+}
+.hero .scene {
+  display:flex;
+  align-items:center;
+  aspect-ratio:430/132;
+  background:linear-gradient(180deg,var(--navy),transparent 26%),url('/miles/narta-sunset-v1.svg') center bottom/100% auto no-repeat;
+}
+.hero button.earnings,.hero button.metrics,.hero button.basis {
+  color:inherit;
+  background:none;
+  border:none;
+  border-radius:0;
+  text-align:left;
+  padding:0;
+  font-weight:400;
+  line-height:1.25;
+}
+.hero button:focus-visible,.plan button:focus-visible {outline-offset:-3px}
+.hero button.earnings {display:grid;gap:1.1cqw;padding:6px 0 6px 5%;width:41%}
+.earnings span:first-child {font-size:clamp(.64rem,2.75cqw,.91rem);color:#e2ecfa;letter-spacing:.14em;text-transform:uppercase;font-weight:700}
+.earnings strong {font-size:clamp(1.85rem,10cqw,4.7rem);line-height:1.04;letter-spacing:-.06em;font-weight:750;font-variant-numeric:proportional-nums}
+.earnings strong[data-wide] {font-size:clamp(1rem,6.35cqw,3.1rem)}
+.earnings span:last-child {color:#dce7f6;font-size:clamp(.75rem,3cqw,1rem);margin-top:3px}
+.hero button.metrics {
+  display:grid;
+  grid-template-columns:.91fr 1.08fr 1.12fr 1.03fr;
+  align-items:stretch;
+  width:100%;
+  padding:7px 3% 0;
+  font-size:clamp(.66rem,3.05cqw,.98rem);
+  color:#bfd2ea;
+}
+.metrics > span {display:flex;flex-direction:column;justify-content:space-between;gap:3px;padding-inline:2.2cqw 1cqw;min-width:0}
+.metrics > span+span {border-left:1px solid #344960}
+.metrics b {font-size:clamp(.98rem,5.25cqw,1.9rem);font-weight:700;line-height:1.15;color:#fff;letter-spacing:-.042em}
+.metrics b span {font-size:.58em;letter-spacing:-.01em}
+.metrics > span:last-child b {color:var(--gold)}
+.hero button.basis {display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:4px 5%;min-height:38px;color:#b4c7e0;font-size:.77rem}
+.basis strong {font-size:.85rem;color:var(--gold);white-space:nowrap}
+.share {padding:0 5% 12px;color:#c5d8ed;font-size:.86rem}
+.share b {color:#fff}
+.memo {
+  margin-top:12px;display:flex;align-items:center;gap:11px;
+  padding:12px;background:#ebf4fe;color:#14406e;border-radius:14px;
+  line-height:1.32;font-size:.93rem
+}
+.memo svg {flex:none;color:#2b64a3}
+.memo span {display:block;font-size:.88rem;color:#355981;margin-top:2px}
+.plan {background:#fff;color:#0c192e;border-radius:20px;padding:15px clamp(13px,4vw,22px) 10px;box-shadow:0 4px 12px #122d520b}
+.planHeading {display:flex;align-items:center;justify-content:space-between;gap:7px;margin-bottom:7px}
+.planHeading b {font-size:1.12rem;letter-spacing:-.035em}
+.planHeading span {font-size:.78rem;color:#4c6080;text-align:right}
+.plan button.drop {
+  width:100%;display:grid;grid-template-columns:25px minmax(0,1fr) minmax(0,38%) 8px;
+  align-items:center;gap:clamp(5px,2.3cqw,11px);min-height:59px;
+  color:#0c192e;background:transparent;border:0;padding:7px 0;
+  text-align:start;line-height:1.23;font-size:clamp(.91rem,4cqw,1.05rem);font-weight:650;
+}
+.plan .drop:last-child .ordinal {background:#102441;color:#fff}
+.ordinal {display:grid;place-items:center;width:25px;height:25px;border-radius:50%;background:#edf3fb;color:#2d507f;font-weight:700;font-size:.8rem}
+.plan .drop {position:relative}
+.drop:not(:last-child)::after {content:'';position:absolute;top:calc(50% + 15px);bottom:-13px;left:12px;width:2px;background:#d5e1f0}
+.drop .town span,.plan .drop time span {display:block;font-size:clamp(.75rem,3.35cqw,.9rem);font-weight:400;margin-top:3px;color:#496180}
+.plan .drop time {color:#0c192e;text-align:right;display:flex;flex-direction:column-reverse;font-variant-numeric:tabular-nums;font-size:.93em}
+.drop > span:last-child {color:#7086a5;font-weight:400;font-size:1.32rem}
+@container (max-width:345px) {
+  .planHeading span {font-size:.7rem}
+  .plan .drop {grid-template-columns:23px minmax(0,1fr) minmax(0,36%) 6px;font-size:.86rem}
+  .metrics b span {display:none}
+}
+.metrics b[data-long] {font-size:clamp(.82rem,4.1cqw,1.6rem)}
+.metrics b[data-long] span {display:none}

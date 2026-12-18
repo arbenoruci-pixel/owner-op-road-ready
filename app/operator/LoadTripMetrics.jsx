@@ -1,34 +1,94 @@
 'use client';
 
-import {useEffect,useState} from 'react';
-import {loadMileageIndex,needsMileageIndex,ratePerMile,tripMileage} from './tripMileage.js';
-import css from './trainingLoadCard.module.css';
+import {useState,useEffect} from 'react';
+import {dispatchMileage,ratePerMile} from './tripMileage.js';
+import useTripMiles from './useTripMiles.js';
+import MileageSheet from './MileageSheet.jsx';
+import css from './loadOverview.module.css';
 
-export default function LoadTripMetrics({load,stops,previous}) {
-  const [index,setIndex]=useState(null);
-  const needsIndex=needsMileageIndex(load,stops,previous);
+const tenth = n => Math.round(n*10)/10;
+const display = value => value==null ? '—' : value.toLocaleString('en-US',{maximumFractionDigits:1});
+const emptyStops = [];
+// Version the readings without storing a second copy of route addresses.
+function keyFor(stops,previous) {
+  const route=JSON.stringify([previous || '',...stops.map(s=>[s.kind,s.address||s.place])]);
+  let a=2166136261, b=5381;
+  for (let i=0;i<route.length;i++) {
+    a=Math.imul(a^route.charCodeAt(i),16777619);
+    b=Math.imul(b,33)^route.charCodeAt(i);
+  }
+  return (a>>>0).toString(36)+'-'+(b>>>0).toString(36);
+}
+
+// Values are local to one load and route. Never use logbook readings or change dispatch/settlement records.
+export function useLoadOverview(load,route,previous,enabled,readOnly) {
+  const stops=enabled && route?.length ? route : emptyStops;
+  const calculated=useTripMiles(load,stops,previous);
+  const [sheet,setSheet]=useState(false);
+  const [saved,setSaved]=useState(null);
+  const dispatched=dispatchMileage(load,stops);
+  const editable=!!(load.operator_id && load.id && stops.length>1 && !readOnly &&
+    dispatched.loaded==null && dispatched.empty==null);
+  const key=editable ? 'myload-mileage:v1:'+load.operator_id+':'+load.id : null;
+  const revision=editable?keyFor(stops,previous):null;
   useEffect(()=>{
-    if (!needsIndex) return;
-    let active=true;
-    const refresh=()=>loadMileageIndex().then(data=>{if(active && data)setIndex(data);});
-    refresh();
-    globalThis.addEventListener?.('online',refresh);
-    return ()=>{active=false;globalThis.removeEventListener?.('online',refresh);};
-  },[needsIndex]);
-  const {loaded,empty,total,cityEstimate}=tripMileage(load,stops || [],previous,index);
-  const denominator=total ?? loaded;
-  const basis=total!==null ? 'all' : 'loaded';
-  const grossRate=ratePerMile(load.gross_cents,denominator);
-  const shareRate=ratePerMile(load.operator_share_cents,denominator);
-  const missingRoute=index && stops?.length && loaded===null;
-  const miles=value=>value===null ? (missingRoute?'Unavailable':'Pending') : value.toLocaleString('en-US')+' mi';
-  return <section className={css.tripMetrics} aria-label="Trip estimate">
-    <div><small>{total!==null ? 'Est. trip miles' : 'Est. loaded miles'}</small><strong>{miles(denominator)}</strong></div>
-    <div><small>Gross / {basis} mi</small><strong>{grossRate || (missingRoute?'—':'Pending')}</strong></div>
-    {missingRoute ? <p>Check each stop’s ZIP or enter trip miles in dispatch.</p> :
-      <p>{miles(loaded)} loaded · {empty===null ? 'Empty miles unknown' : miles(empty)+' empty'}</p>}
-    {shareRate && Number(load.operator_share_cents)!==Number(load.gross_cents) &&
-      <p>Your share / {basis} mi <b>{shareRate}</b> before expenses</p>}
-    {!missingRoute && cityEstimate && <small className={css.tripBasis}>Estimated by ZIP or city, in stop order</small>}
+    if(!key)return;
+    try {
+      const item=JSON.parse(window.localStorage.getItem(key));
+      const a=item?.readings;
+      if (item?.revision===revision && Array.isArray(a) && a.length===3 &&
+        a.every(v=>Number.isFinite(v)&&v>=0) && a[0]<=a[1] && a[1]<a[2]) setSaved({...item,key});
+      else setSaved(null);
+    } catch {setSaved(null);}
+  },[key,revision]);
+  const readings=key && saved?.key===key && saved.revision===revision?saved.readings:null;
+  function apply(values) {
+    if(!key)return false;
+    const item=values?{revision,readings:values}:null;
+    try {
+      if(item)window.localStorage.setItem(key,JSON.stringify(item));
+      else window.localStorage.removeItem(key);
+      setSaved(item ? {...item,key}:null);
+      return true;
+    } catch {return false;}
+  }
+  const metrics=readings ? {...calculated, empty:tenth(readings[1]-readings[0]),loaded:tenth(readings[2]-readings[1]),
+    total:tenth(readings[2]-readings[0]),source:'odometer',cityEstimate:false,loading:false} : calculated;
+  const dialog=enabled && sheet && <MileageSheet key={load.id} load={load} stops={stops} previous={previous}
+    metrics={metrics} readings={readings} onApply={editable?apply:undefined} onClose={()=>setSheet(false)}/>;
+  return {metrics,dialog,open:()=>setSheet(true)};
+}
+
+export default function LoadTripMetrics({load,overview,gross,main,onDetails}) {
+  const {metrics,open,dialog}=overview;
+  const {empty,loaded,total,source,loading}=metrics;
+  const basis=total??loaded;
+  const rate=ratePerMile(load.gross_cents,basis);
+  const share=ratePerMile(load.operator_share_cents,basis);
+  const price=(gross||'Pending').replace(/\.00$/,'');
+  const mi=n=><b data-long={display(n).length>5||undefined}>{display(n)}{n!=null&&<> <span>mi</span></>}</b>;
+  return <section className={css.hero} data-main={main||undefined} aria-label="Trip estimate">
+    {main && <div className={css.scene}>
+      <button type="button" className={css.earnings} onClick={onDetails}>
+        <span>Load gross</span>
+        <strong data-wide={price.length>6 || undefined}>{price}</strong>
+        <span>Load details ›</span>
+      </button>
+    </div>}
+    <button className={css.metrics} type="button" aria-label="Miles · Open mileage calculator" aria-haspopup="dialog" onClick={open}>
+      <span>Empty{mi(empty)}</span>
+      <span>Loaded{mi(loaded)}</span>
+      <span>{source==='odometer'?'Actual':source==='dispatch'?'Total':'Est. total'}{mi(total)}</span>
+      <span>{total==null?'Gross / loaded mi':'Gross / mi'}<b data-long={rate?.length>6||undefined}>{rate||'—'}</b></span>
+    </button>
+    <button type="button" className={css.basis} aria-haspopup="dialog" onClick={open}>
+      <span>{loading?'Calculating…':source==='odometer'?'Odometer · This device':source==='dispatch'?'Dispatch miles':
+        loaded==null?'Mileage incomplete':source==='coarse'?'Rough city estimate':source==='mixed'?'Mixed mileage estimate':'Road estimate'}
+        {!loading && empty==null && loaded!=null?' · Empty unknown':''}</span>
+      <strong>Miles ›</strong>
+    </button>
+    {share && Number(load.operator_share_cents)!==Number(load.gross_cents) &&
+      <div className={css.share}>Your share / {total==null?'loaded':'all'} mi <b>{share}</b> before expenses</div>}
+    {dialog}
   </section>;
 }

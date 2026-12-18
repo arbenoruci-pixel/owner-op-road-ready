@@ -6,7 +6,8 @@ import {pickupCompleteForTransit} from './driverLoadProgress.js';
 import {stopStillOpen,driverStopFocus,stopArrivalTime} from './stopGuide.js';
 import {stopPresentation} from './stopPresentation.js';
 import {useArrivalSnapshot} from './PendingStopArrivals.jsx';
-import LoadTripMetrics from './LoadTripMetrics.jsx';
+import LoadTripMetrics,{useLoadOverview} from './LoadTripMetrics.jsx';
+import {Schedule,LoadMemo,RemainingStops} from './LoadOverview.jsx';
 import CompletedLoadDetail from './CompletedLoadDetail.jsx';
 import {detentionFromUrl} from './loadAlerts.js';
 import {DetentionSummaryTarget} from './DetentionReminder.jsx';
@@ -74,10 +75,12 @@ function References({rows,label}) {
   </div>;
 }
 
-function TrainingStop({label, focused, nextPlace, count, onsite, contacts, kind, place, view, at, zone, schedule, note, guided,
+function TrainingStop({label, routeKey, memo, plan, focused, nextPlace, count, onsite, contacts, kind, place, view, at, zone, schedule, note, guided,
   paperwork, expanded, current, position, total, progress, finished, onExpand, onCollapse, summaryRef, children}) {
   const {address,mapsHref,rawAddress,references} = view;
   const city = locality(address);
+  const preview=focused && !onsite;
+  const ref=references.length===1 ? references[0] : null;
   const locationDetails=<>
         <div className={css.placeRow}>
           {mapsHref ? <a className={css.maps} aria-label={'Open ' + label.toLowerCase() + ' in Google Maps: ' + address}
@@ -92,7 +95,7 @@ function TrainingStop({label, focused, nextPlace, count, onsite, contacts, kind,
         </div>
         <References rows={references} label={label}/>
   </>;
-  return <li className={css.stop} value={position} data-current={current || undefined} data-focus={focused || undefined} data-finished={finished || undefined} data-progress={progress}>
+  return <li className={css.stop} data-preview={preview||undefined} data-route-key={routeKey} value={position} data-current={current || undefined} data-focus={focused || undefined} data-finished={finished || undefined} data-progress={progress}>
     <details className={css.stopDetails} open={expanded} onToggle={event => {
       // Notification deep links can also open a stop through its native disclosure.
       if (event.currentTarget.open && !expanded) onExpand();
@@ -101,6 +104,14 @@ function TrainingStop({label, focused, nextPlace, count, onsite, contacts, kind,
         event.preventDefault();
         if (expanded) onCollapse(); else onExpand();
       }}>
+        {preview ? <span className={css.overviewHeading}>
+          <span className={css.overviewLine}>
+            <span><StopIcon kind={kind}/>{label}</span>
+            <time dateTime={at||undefined}><Schedule stop={{at,zone,schedule}} fallback={when(at,zone)}/></time>
+          </span>
+          <strong>{place || city || locality(rawAddress) || rawAddress || 'Address pending'}</strong>
+          <span className={css.visuallyHidden}>Stop {position} of {total} · {progress}</span>
+        </span> : <>
         <span className={css.stopIcon}><StopIcon kind={finished ? 'done' : kind}/></span>
         <span className={css.stopHeading}>
           <span className={css.stopLabel}>{!focused && current && progress==='Arrived' ? 'At ' : ''}{label}{focused && count>1 && ' / '+count}<span className={css.phase}>Stop {position} of {total} · {progress}</span></span>
@@ -110,9 +121,26 @@ function TrainingStop({label, focused, nextPlace, count, onsite, contacts, kind,
           {!expanded && city && place && <span className={css.locality}>{city}</span>}
         </span>
         <span className={css.chevron} aria-hidden="true"/>
+        </>}
       </summary>
       <div className={css.stopBody}>
-        {focused && onsite ? <>
+        {preview ? <>
+          <div className={css.info}>
+            <div className={css.street}>
+              {address ? <><span>{address}</span><CopyButton value={address} label={label.toLowerCase()+' address'}/></> :
+                <span>{rawAddress && place && rawAddress!==place && rawAddress+' · '}Confirm the street address with dispatch.</span>}
+            </div>
+            <div className={css.tools}>
+              {ref ? <CopyButton value={ref.value} label={label.toLowerCase()+' '+(ref.label.startsWith(kind==='pickup'?'Pickup':'Delivery')?'number':ref.label.toLowerCase())}>
+                <strong><span>{ref.label==='Pickup number'?'PU #':ref.label==='Delivery number'?'DEL #':ref.label}</span> {ref.value}</strong>
+              </CopyButton> : <References rows={references} label={label}/>}
+              {contacts}
+            </div>
+            {memo}
+          </div>
+          {plan}
+          {children}
+        </> : focused && onsite ? <>
           {children}
           <details className={css.stopContacts}><summary>Stop details <small>Directions &amp; calls</small></summary>
             {locationDetails}{contacts}
@@ -122,7 +150,7 @@ function TrainingStop({label, focused, nextPlace, count, onsite, contacts, kind,
         {children}
         {contacts}
         </>}
-        {nextPlace && <span className={css.nextPlace}>Next stop <b>{nextPlace}</b></span>}
+        {!preview && nextPlace && <span className={css.nextPlace}>Next stop <b>{nextPlace}</b></span>}
         {note && !guided && <details className={css.stopNotes}>
           <summary>{label} instructions</summary><p>{note}</p>
         </details>}
@@ -157,6 +185,9 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
   const queued = ['featured-next','upcoming','planned'].includes(displayMode);
   const category = isCompact ? 'history' : queued ? 'queued' : 'active';
   const cardOpen = cardDisclosure?.category === category ? cardDisclosure.open : !isCompact && initialOpen;
+  const showMileage=cardOpen && !cancelled && load.load_type==='FREIGHT';
+  const overview=useLoadOverview(load,route,previous,showMileage,driverPreview || rehearsal);
+  const detailsRef=useRef(null);
   function reportedAt(stop) {
     if (stop.arrivedAt || !stop.key || !queue) return stop.arrivedAt;
     const entry = entries[queue.lookup(load.id, stop.key)];
@@ -174,7 +205,7 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
   const reopened = active && !atStop && stops.find(stop=>stop.kind==='pickup' && stop.pickupReopened);
   const focus = reopened || atStop || expected || issueStop || (!active && !cancelled ? stops.at(-1) : null);
   const first = active && focus ? focus : null;
-  const focused = Boolean(first && !queued && !rehearsal && !isCompact &&
+  const focused = Boolean(first && !rehearsal && !isCompact &&
     load.load_type==='FREIGHT' && status!=='Needs your review' && route?.length);
   const displayed = first ? [first, ...stops.filter(stop => stop !== first)] : stops;
   const stopKey = stop => stop.key || stop.kind + '-' + stop.number;
@@ -197,6 +228,18 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
   const stageKey = JSON.stringify([isCompact, currentKey, stageCount, accepted]);
   const expandedKey = chosenStop?.stage === stageKey ? chosenStop.key : currentKey;
   function selectStop(key) { chooseStop({stage:stageKey, key}); }
+  function showStop(stop) {
+    if(!otherStops.current)return;
+    otherStops.current.open=true;
+    selectStop(stopKey(stop));
+    requestAnimationFrame(()=>{
+      const row=Array.from(otherStops.current?.querySelectorAll('[data-route-key]')||[])
+        .find(el=>el.dataset.routeKey===String(stopKey(stop)));
+      const heading=row?.querySelector('summary');
+      heading?.focus({preventScroll:true});
+      heading?.scrollIntoView({block:'start'});
+    });
+  }
   function reviewCompletedStop() {
     if(otherStops.current)otherStops.current.open=true;
     selectStop(stopKey(lastFinished));
@@ -267,18 +310,27 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
     const onsite=Boolean(reportedAt(stop) || stop.terminalProgress?.checkedInAt || stop.pickupReopened);
     const contactRow=phoneTools && <div className={css.contactRow} role="group" aria-label={label+' phone numbers'}>{phoneTools}</div>;
     const paperwork=Boolean(isPickup && active && (stop.terminalProgress?.checkedInAt || stop.pickupReopened) && !stop.arrivalNeedsReview);
-    return <TrainingStop paperwork={paperwork} key={stopKey(stop)} {...details}
+    return <TrainingStop paperwork={paperwork} key={stopKey(stop)} {...details} routeKey={stopKey(stop)}
+      memo={primary && <LoadMemo load={load} stop={stop}/>}
+      plan={primary && <RemainingStops stops={stops} focus={stop} legs={overview.metrics.legs} load={load}
+        isFinished={isFinished} onSelect={showStop} formatTime={when} locality={locality}/>}
       focused={primary} nextPlace={nextPlace} onsite={onsite} count={isPickup?pickups:deliveries} contacts={primary?contactRow:null} label={label} current={stop === first}
       position={stops.indexOf(stop) + 1} total={stops.length} expanded={expandedKey === stopKey(stop)}
       onExpand={() => selectStop(stopKey(stop))} onCollapse={() => selectStop(stopKey(stop) === currentKey ? null : currentKey)}
       summaryRef={stop === first ? currentHeading : stop === lastFinished ? completedHeading : undefined} finished={finished} progress={progress} view={view} guided={Boolean(stop.key && (arrivalActive || stop.arrivedAt))} place={view.place || (rehearsal ? trainingPlace : null)}>
       {!primary && !paperwork && contactRow}
-      {stop.key && stopControls ? stopControls(stop,label,!primary && paperwork?phoneTools:null,primary) : null}
+      {stop.key && stopControls ? stopControls(stop,label,!primary && paperwork?phoneTools:null,primary && !queued) : null}
       {rehearsal && !isPickup && <p className={css.note}>Check in at <b>Lot 2</b>. Wait for release before going to the plant.</p>}
     </TrainingStop>;
   }
-  const metrics=cardOpen && !cancelled && load.load_type==='FREIGHT' && <LoadTripMetrics load={load} stops={route} previous={previous}/>;
-  return <details data-focused={focused || undefined} ref={card} className={css.card} open={cardOpen} data-queue={queued ? displayMode : undefined} data-compact={isCompact || undefined} data-complete={showCheck || undefined}
+  const metrics=showMileage && <LoadTripMetrics load={load} overview={overview} main={!isCompact} gross={gross}
+    onDetails={()=>{
+      if (!detailsRef.current) return;
+      detailsRef.current.open=true;
+      detailsRef.current.querySelector('summary')?.focus({preventScroll:true});
+      detailsRef.current.scrollIntoView({block:'start'});
+    }}/>;
+  return <details data-overview={showMileage || undefined} data-focused={focused || undefined} ref={card} className={css.card} open={cardOpen} data-queue={queued ? displayMode : undefined} data-compact={isCompact || undefined} data-complete={showCheck || undefined}
     onToggle={event => {
       if(event.target===event.currentTarget)onOpenChange?.(event.currentTarget.open);
       if (event.target === event.currentTarget && event.currentTarget.open && !cardOpen) setCardDisclosure({category,open:true});
@@ -316,7 +368,7 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
     </summary>
     <div className={css.inside}>
       {isCompact && routeTitle && loadIdentity && <strong className={css.historyDetail}>{cancelled ? routeTitle : loadIdentity}</strong>}
-      {!focused && metrics}
+      {metrics}
       {active && stops.length > 0 && <div ref={progressStrip} className={css.progress} aria-label="Route progress">
         {!focused && lastFinished && <button type="button" className={css.completedShortcut} onClick={reviewCompletedStop}
           aria-label={'Review completed ' + stopLabel(lastFinished).toLowerCase()}>
@@ -356,8 +408,8 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
       </DetentionSummaryTarget.Provider>}
       {routeError && <p role="alert">Could not load the full route. Refresh to try again.</p>}
       {!focused && <div className={css.controls}>{controls}</div>}
-      <details className={css.more}><summary>Load Details</summary><div className={css.detailContent}>
-      {focused && <><strong>{routeTitle}</strong><div className={css.controls}>{controls}</div>{metrics}</>}
+      <details ref={detailsRef} className={css.more}><summary>Load Details</summary><div className={css.detailContent}>
+      {focused && <><strong>{routeTitle}</strong><div className={css.controls}>{controls}</div></>}
       {load.broker_name && <p>Broker · {load.broker_name}</p>}
       <div className={css.gross}><span>Load gross</span><b>{gross}</b></div>
       {children}</div></details>
