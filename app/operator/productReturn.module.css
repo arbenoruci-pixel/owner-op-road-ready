@@ -1,0 +1,11 @@
+.box{display:block;min-width:0;overflow-wrap:anywhere;border:1px solid #a87a36;border-radius:14px;padding:12px;margin:8px 0;background:#201d19;color:#fff3dc;font-size:15px;line-height:1.45;text-align:left}
+.box summary{cursor:pointer;font-weight:700;padding:4px;color:#ffda9d}
+.box .stack,.box label{display:grid;gap:9px;margin-top:8px;min-width:0}
+.box span,.box strong,.box small{display:block;margin:5px 0;color:inherit}
+.box input[hidden]{display:none}
+.box textarea,.box button{font:inherit;min-height:44px;border:1px solid #716049;background:#302b23;color:#fff5df;border-radius:10px;max-width:100%;padding:9px;white-space:normal;overflow-wrap:anywhere}
+.box textarea{box-sizing:border-box;width:100%;font-size:16px;background:#171512}
+.box button.confirm{background:#ffd08a;color:#23190c;font-weight:700}
+.box button:disabled{opacity:.6}
+.actions{display:flex;gap:8px;flex-wrap:wrap}
+.actions button{flex:1 1 110px}

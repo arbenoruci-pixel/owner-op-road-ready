@@ -1,4 +1,5 @@
 'use client';
+import {returnRpc} from './productReturns.js';
 
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {usd} from './portalData.js';
@@ -141,6 +142,14 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
   useEffect(()=>()=>scan.current?.abort(),[]);
   const heading=useRef(null),picker=useRef(null);
   const [tick,reload]=useState(0);
+  const [heldLoad,setHeldLoad]=useState(null);
+  useEffect(()=>{
+    let live=true;
+    returnRpc(client,'rr_product_returns',{p_load_id:load.id}).then(rows=>{
+      if(live)setHeldLoad(rows.some(row=>!row.resolved_at)?load.id:null);
+    }).catch(()=>{/* Submission is independently guarded by the server. */});
+    return ()=>{live=false;};
+  },[client,load.id,tick]);
   const rate=useReading(client,canStart(result)?ratecon:null,load,'ratecon');
   const eligible=useMemo(()=>documents.filter(d=>['supporting','expense'].includes(d.kind)||
     (d.kind==='pod'&&draft.deliveries.covered.some(p=>p.document_id===d.id))),[documents,draft]);
@@ -276,6 +285,7 @@ export default function InvoiceWizard({client,draft,load,ratecon,documents,onRef
     ...(approvalDoc&&approvalDoc.id!==ratecon.id?[{doc:approvalDoc,revision:rateApproval.scan_revision}]:[])];
   if(!result)return <p role="status">Checking previous invoices…</p>;
   if(!canStart(result))return <SubmissionStatus {...{client,load,result,onRefresh}} recheck={()=>{status(null);reload(n=>n+1);}}/>;
+  if(heldLoad===load.id)return <p role="status">Invoice on hold. Resolve the product return in Company Control. <button type="button" onClick={()=>reload(n=>n+1)}>Check again</button></p>;
   if(!step)return <p role="status">Checking the signed rate…</p>;
   return <section className={css.wrap} aria-label="Generate invoice" ref={heading} data-operator-update-pending="true">
     <Steps step={step}/>

@@ -17,6 +17,8 @@ import {DeliveryPicker,StartLoadDialog,openStopPaperwork} from './StopToolDialog
 import PickupBol from './PickupBol.jsx';
 import PickupWizard from './PickupWizard.jsx';
 import DeliveryWizard from './DeliveryWizard.jsx';
+import LoadSupplements from './LoadSupplements.jsx';
+import ProductReturn from './ProductReturn.jsx';
 import {stopStillOpen} from './stopGuide.js';
 import {expectedArrivalStop} from './operatorWorkflowArrivals.js';
 import {driverLoadProgress} from './driverLoadProgress.js';
@@ -474,12 +476,20 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
  {pods.filter(x=>x.review_status==='REJECTED').map(x=><p className={css.red} key={x.document_id}>Rejected: {x.rejection_reason}</p>)}
  </>;
  function personalCard(acceptance) {
+   const completedActions=completed && !driverPreview && load.load_type==='FREIGHT' &&
+     !load.cancelled_at && !isTestLoad(load) && load.id!==trainingCardLoadId && <>
+       <LoadSupplements client={c} load={load} onSaved={()=>done()}/>
+       <ProductReturn client={c} load={load}/>
+       {docs.value?.filter(d=>d.kind==='supporting' && d.load_id===load.id && d.is_ready &&
+         /^(Photo|Additional POD|Document|Return photo) - /.test(d.file_name)).map(d=>
+           <OriginalLink key={d.id} id={d.id} label={d.file_name}/>)}
+     </>;
    const controls = <>
      {acceptance?.control || (ratecon && <PilotRateconReview key={ratecon.id} client={c} doc={ratecon} driverPreview={driverPreview} review={review?.id===ratecon.id?review:null} onReviewed={cacheReview} label="Rate Con PDF"/>)}
      {acceptance?.issue}
      {!driverView && !deliveries.length && pod}
    </>;
-   return <><LoadCard onOpenChange={opened=>{if(opened)setOpenedHistory(true);}} pickupReceipt={pickupReceipt?.loadId===load.id?pickupReceipt:null} load={load} previous={previous} displayMode={displayMode} documents={docs.value} pods={pods} finishedAt={progress.finishedAt} driverPreview={driverPreview} completed={completed} correction={rejected} completionIssues={progress.issues} issueStopKeys={progress.issueStopKeys}
+   return <><LoadCard completedActions={completedActions} onOpenChange={opened=>{if(opened)setOpenedHistory(true);}} pickupReceipt={pickupReceipt?.loadId===load.id?pickupReceipt:null} load={load} previous={previous} displayMode={displayMode} documents={docs.value} pods={pods} finishedAt={progress.finishedAt} driverPreview={driverPreview} completed={completed} correction={rejected} completionIssues={progress.issues} issueStopKeys={progress.issueStopKeys}
      brokerAction={(stop,facilityCalls) => <BrokerCall load={load} stop={stop} facilityCalls={facilityCalls}/>} invoiceAction={inHistory&&onOpenInvoice&&canOpenFreightInvoice(load)?<button type="button" onClick={()=>onOpenInvoice(load.id)}>Invoice</button>:null} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive || staged} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen && Boolean(stops || route.error)} gross={money(load.gross_cents)}>
      {acceptance?.broker}{more}
    </LoadCard>

@@ -15,6 +15,7 @@ async function attachStopPacket(job,message,call,deps) {
     (files.length<ids.length?' Open the private RoadReady link above for the full set.':'')+
     '\nFor office review. Check the paperwork before forwarding.';
 }
+import {processProductReturn} from './productReturn.js';
 import {processReeferPhoto} from './reeferPhoto.js';
 import {officePodAttachment} from './attachment.js';
 import {portal, project, rpc} from '../_shared/operator-outlook.js';
@@ -218,6 +219,8 @@ export async function handleOfficeNotice(req, deps) {
     let session;
     const getToken = () => session ??= nartaSender(call);
     // Separate from arrival notices and the BOL packet, with its own receipt.
+    try { await processProductReturn(call,getToken,deps); }
+    catch { /* The sweep reconciles interrupted claims without resending uncertain mail. */ }
     try { await processReeferPhoto(call,getToken,deps); }
     catch { /* An interrupted claim is reconciled by the existing minute sweep. */ }
     for (let i = 0; i < 5; i++) {

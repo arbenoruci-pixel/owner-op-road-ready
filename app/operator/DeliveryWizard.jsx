@@ -1,4 +1,5 @@
 'use client';
+import ProductReturn from './ProductReturn.jsx';
 
 import StopBrokerTeam from './StopBrokerTeam.jsx';
 import HandlingActions from './HandlingActions.jsx';
@@ -683,6 +684,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
         {localDriver&&!progress.checkedInAt&&!progress.handledAt&&!done&&!visitHeld&&
           <button type="button" className={ui.secondary} disabled={blocked} onClick={()=>go(1)}>Check in to finish</button>}
         {(oneTap.chosen.length>0||lumper.dirty||lumper.saved||lumper.held)&&<DeliveryLumper model={lumper} disabled={!canAnswer}/>}
+        <ProductReturn client={client} load={load} stop={stop}/>
         {oneTap.chosen.length>0&&<small className={ui.simpleNote}>
           {mailSaved?messages[status]:recipient?oneTap.chosen.length+' POD '+(oneTap.chosen.length===1?'file':'files')+
             ((lumper.saved||lumper.form).payer==='carrier'?' + receipt':'')+' · '+recipient+' + office copy':'Broker email missing · Check with dispatch'}
@@ -704,6 +706,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       {step===4 && !(localDriver&&busy) && <>
         <h4>Delivery email</h4>
         <DeliveryLumper model={lumper} disabled={!canAnswer}/>
+        <ProductReturn client={client} load={load} stop={stop}/>
         <strong>{oneTap.chosen.length} saved POD {oneTap.chosen.length===1?'file':'files'} · {recipient || 'Broker email missing'}</strong>
         {needsClearance && (mailSaved || emailWaived) ? <>
           <p>Broker clearance is required before leaving this stop.</p>

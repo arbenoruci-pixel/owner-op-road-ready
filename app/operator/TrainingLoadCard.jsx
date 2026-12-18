@@ -133,7 +133,7 @@ function TrainingStop({label, focused, nextPlace, count, onsite, contacts, kind,
 
 export default function LoadCard({pickupReceipt,load, previous, route, routeError, stopControls, arrivalActive, status, podStatus,
   controls, initialOpen, gross, completed=false, correction=false, completionIssues=[], issueStopKeys, brokerAction, children,
-  displayMode, documents, pods, finishedAt, driverPreview=false, onOpenChange, invoiceAction}) {
+  displayMode, documents, pods, finishedAt, driverPreview=false, onOpenChange, invoiceAction, completedActions}) {
   const [detentionSummary,setDetentionSummary] = useState(null);
   const {queue, entries} = useArrivalSnapshot();
   const card = useRef(null);
@@ -331,6 +331,7 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
         {pickupReceipt && <strong role="status" className={css.pickupReceipt}>✓ {pickupReceipt.label} · {pickupReceipt.receipt}</strong>}
       </div>}
       {!stops.length && <p role="status">Loading route…</p>}
+      {cardOpen&&completed&&!cancelled&&completedActions&&<div className={css.controls}>{completedActions}</div>}
       {cardOpen&&completed&&!cancelled&&invoiceAction&&<div className={css.controls}>{invoiceAction}</div>}
       {showHistoryDetail ? cardOpen && <CompletedLoadDetail load={load} routeTitle={routeTitle} stops={stops} documents={documents} pods={pods || []}
         finishedAt={finishedAt} driverPreview={driverPreview} initialStopKey={issueStop?.key}
