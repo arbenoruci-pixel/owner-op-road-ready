@@ -138,15 +138,50 @@ export function brokerDialNumber(value) {
   return phoneLink(raw, match[1]);
 }
 
-export function brokerCallOptions(load, stop) {
+// Some rate confirmations put a representative's contact line before the
+// routine tracking instructions. A number inside a call instruction, by
+// itself, doesn't identify the broker.
+function trackingBrokerPhone(load) {
+  const tracking = text(load.broker_rules?.tracking);
+  if (!tracking || otherContact.test(tracking) ||
+      /\b(?:shipper|shipping|receiver|consignee|facility|warehouse|dock|gate|lumper|fax|text|sms)\b/i.test(tracking)) return null;
+  const matches = [...tracking.matchAll(phoneInText)];
+  if (matches.length !== 1) return null;
+  const [match] = matches;
+  const contact = tracking.slice(0,match.index).trim().replace(/\s*[:–-]$/,'').toLowerCase();
+  const tail = tracking.slice(match.index + match[0].length);
+  // Accept a standalone contact or an introduction to recurring check calls.
+  if (!/^\s*[.;]?$/.test(tail)) {
+    const instruction = /^(?:[.;]\s+|\r?\n)\s*(?:please\s+)?call\s+(.+?)\.?$/i.exec(tail)?.[1];
+    if (!instruction) return null;
+    const routine = instruction.replace(/\s+(?:by|at)\s+\d{1,2}(?::\d{2})?\s*[ap]m(?:\s+[ecmp][ds]?t)?$/i,'');
+    if (!/^(?:daily|(?:on|upon)\s+arrival\s*(?:and|&|\/)\s*departure(?:\s+at\s+(?:each|every)\s+stop)?(?:\s+and\s+daily)?)$/i.test(routine)) return null;
+  }
+  if (!/^broker\s+(?:phone|tel(?:ephone)?)$/.test(contact)) {
+    const name = /^([a-z]{2,})[ \t]+([a-z]{2,})$/.exec(contact);
+    if (!name) return null;
+    const [,first,last] = name;
+    const local = brokerEmail(load).split('@')[0];
+    if (!['','.','_','-'].some(sep => local===first[0]+sep+last || local===first+sep+last)) return null;
+  }
+  return phoneLink(match[0],match[1]);
+}
+
+export function brokerPhoneContacts(load) {
   const rules = load.broker_rules || {};
   const contacts = (Array.isArray(load.steps) ? load.steps : []).filter(step => /^broker contact$/i.test(text(step?.title)));
   const raw = [rules.brokerPhone, rules.broker_phone, rules.brokerContact?.phone, ...contacts.map(step => step.brokerPhone)].filter(value => text(value));
   const numbers = raw.map(brokerDialNumber).filter(Boolean);
-  if (raw.length) {
-    const distinct = new Set(numbers.map(number => number.href));
-    return numbers.length === raw.length && distinct.size === 1 ? {assigned:numbers[0]} : {};
-  }
+  const tracking = trackingBrokerPhone(load);
+  const distinct = new Set(numbers.map(number => number.href));
+  const conflict = numbers.length !== raw.length || distinct.size > 1;
+  return {assigned:conflict ? null : numbers[0] || tracking, conflict, known:tracking ? [...numbers,tracking] : numbers};
+}
+
+export function brokerCallOptions(load, stop) {
+  const {assigned,conflict} = brokerPhoneContacts(load);
+  if (conflict) return {};
+  if (assigned) return {assigned};
   // A stop may name a broker desk only for a particular event. Keep that
   // instruction with the number and never promote it to the assigned contact.
   const broker = text(load.broker_name).toLowerCase();

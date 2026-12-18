@@ -281,6 +281,7 @@ function mock({rows=[load],drafts=[],billing=[],fail=[],docs=[],settlements=[],r
       calls.push(name);
       if(fail.includes(name))throw Error('private detail');
       if(name==='rr_lease_pod_invoice_drafts')return {data:drafts};
+      if(name==='rr_load_empty_from_zips')return {data:[]};
       if(name==='rr_company_billing_status'){
         batches.push(args.p_load_ids);
         return {data:billing};
@@ -299,6 +300,7 @@ test('scoped, bounded reads with no driver or financial writes and no cross-comp
   const data=await readCompanyToday(client,operators);
   assert.equal(data.loads.length,60);
   assert.equal(client.calls.filter(n=>n==='rr_lease_driver_route').length,12);
+  assert.equal(client.calls.filter(n=>n==='rr_load_empty_from_zips').length,1);
   assert.deepEqual(client.batches,[rows.slice(0,60).map(l=>l.id)]);
   assert.equal(data.drafts.length,0);
   assert.ok(data.warnings.length>0);
@@ -308,7 +310,7 @@ test('scoped, bounded reads with no driver or financial writes and no cross-comp
 });
 
 test('read failures are isolated, surface safe warnings and keep driver links available',async()=>{
-  for(const failure of ['rr_lease_loads','rr_lease_documents','rr_lease_pod_invoice_drafts','rr_lease_driver_route','rr_lease_settlements','rr_lease_freight_payments','rr_company_billing_status']){
+  for(const failure of ['rr_lease_loads','rr_lease_documents','rr_lease_pod_invoice_drafts','rr_lease_driver_route','rr_lease_settlements','rr_lease_freight_payments','rr_company_billing_status','rr_load_empty_from_zips']){
     const data=await readCompanyToday(mock({fail:[failure]}),operators);
     const {warnings,drivers}=companyToday(data,now);
     assert.ok(warnings.length>0);

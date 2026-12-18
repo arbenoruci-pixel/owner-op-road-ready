@@ -86,3 +86,19 @@
 }
 .metrics b[data-long] {font-size:clamp(.82rem,4.1cqw,1.6rem)}
 .metrics b[data-long] span {display:none}
+
+.hero button.originButton {
+  width:90%;margin:12px 5% 0;padding:8px 12px;min-height:44px;
+  display:flex;align-items:center;gap:9px;
+  background:#172a45;border:1px solid #3d5471;border-radius:12px;
+  font-size:clamp(.82rem,3.6cqw,1rem);color:#eff6ff;line-height:1.22;
+}
+.originButton span {display:flex;align-items:center;gap:6px;white-space:nowrap}
+.originButton b {margin-left:auto;text-align:right;color:#ffca57}
+.originButton svg {color:#ffca57;flex:none}
+.hero .metrics b {white-space:nowrap}
+.hero .metrics b span {font-size:.54em}
+@container(max-width:390px) {
+  .hero .metrics b {font-size:4.93cqw}
+  .hero .metrics b[data-long] {font-size:4cqw}
+}

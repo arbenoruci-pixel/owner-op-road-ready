@@ -3,6 +3,7 @@
 import {useState,useEffect} from 'react';
 import {dispatchMileage,ratePerMile} from './tripMileage.js';
 import useTripMiles from './useTripMiles.js';
+import {useEmptyFrom,EmptyFromSheet} from './EmptyFrom.jsx';
 import MileageSheet from './MileageSheet.jsx';
 import css from './loadOverview.module.css';
 
@@ -23,7 +24,9 @@ function keyFor(stops,previous) {
 // Values are local to one load and route. Never use logbook readings or change dispatch/settlement records.
 export function useLoadOverview(load,route,previous,enabled,readOnly) {
   const stops=enabled && route?.length ? route : emptyStops;
-  const calculated=useTripMiles(load,stops,previous);
+  const origin=useEmptyFrom(load,stops,previous);
+  const start=origin?.zip || previous;
+  const calculated=useTripMiles(load,stops,start);
   const [sheet,setSheet]=useState(false);
   const [saved,setSaved]=useState(null);
   const dispatched=dispatchMileage(load,stops);
@@ -54,13 +57,16 @@ export function useLoadOverview(load,route,previous,enabled,readOnly) {
   }
   const metrics=readings ? {...calculated, empty:tenth(readings[1]-readings[0]),loaded:tenth(readings[2]-readings[1]),
     total:tenth(readings[2]-readings[0]),source:'odometer',cityEstimate:false,loading:false} : calculated;
-  const dialog=enabled && sheet && <MileageSheet key={load.id} load={load} stops={stops} previous={previous}
-    metrics={metrics} readings={readings} onApply={editable?apply:undefined} onClose={()=>setSheet(false)}/>;
-  return {metrics,dialog,open:()=>setSheet(true)};
+  const close=()=>setSheet(false);
+  const dialog=enabled && sheet && (sheet==='origin' && origin
+    ? <EmptyFromSheet key={load.id} {...{load,stops,previous,origin,metrics,readings,close}}/>
+    : <MileageSheet key={load.id} load={load} stops={stops} previous={start}
+        metrics={metrics} readings={readings} onApply={editable?apply:undefined} onClose={close}/>);
+  return {metrics,dialog,origin,editOrigin:()=>setSheet('origin'),open:()=>setSheet('miles')};
 }
 
 export default function LoadTripMetrics({load,overview,gross,main,onDetails}) {
-  const {metrics,open,dialog}=overview;
+  const {metrics,open,dialog,origin,editOrigin}=overview;
   const {empty,loaded,total,source,loading}=metrics;
   const basis=total??loaded;
   const rate=ratePerMile(load.gross_cents,basis);
@@ -81,6 +87,15 @@ export default function LoadTripMetrics({load,overview,gross,main,onDetails}) {
       <span>{source==='odometer'?'Actual':source==='dispatch'?'Total':'Est. total'}{mi(total)}</span>
       <span>{total==null?'Gross / loaded mi':'Gross / mi'}<b data-long={rate?.length>6||undefined}>{rate||'—'}</b></span>
     </button>
+    {origin && <button type="button" className={css.originButton} onClick={editOrigin} aria-haspopup="dialog">
+      <span><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
+        <path d="M20 10c0 5-8 11-8 11S4 15 4 10a8 8 0 1 1 16 0Z"/><circle cx="12" cy="10" r="2.7"/>
+      </svg>Empty from</span>
+      <b>{origin.failed?'Check ZIP':!origin.ready?'Loading…':origin.from}</b>
+      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
+        <path d="m4 16-1 5 5-1L21 7l-4-4L4 16Zm10-10 4 4"/>
+      </svg>
+    </button>}
     <button type="button" className={css.basis} aria-haspopup="dialog" onClick={open}>
       <span>{loading?'Calculating…':source==='odometer'?'Odometer · This device':source==='dispatch'?'Dispatch miles':
         loaded==null?'Mileage incomplete':source==='coarse'?'Rough city estimate':source==='mixed'?'Mixed mileage estimate':'Road estimate'}

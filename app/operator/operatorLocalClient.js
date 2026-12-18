@@ -6,7 +6,7 @@ import {isAccessDenied,isReadConnectionFailure,readDeadline} from './operatorRea
 const TABLES=new Set(['rr_lease_loads','rr_lease_documents','rr_lease_wallet_documents',
   'rr_lease_wallet_requirements','rr_lease_settlement_totals','rr_lease_settlements','rr_lease_freight_payments',
   'rr_lease_adjustments','rr_lease_cost_reviews','rr_lease_owner_expenses','v_driver_ledger_entries']);
-const READS=new Set(['rr_lease_driver_route','rr_lease_step3_pod_status','rr_driver_open_terminal_loads',
+const READS=new Set(['rr_load_empty_from_zips','rr_lease_driver_route','rr_lease_step3_pod_status','rr_driver_open_terminal_loads',
   'rr_lease_pod_correction_loads','rr_pickup_attachments','rr_pickup_mail_status','rr_pickup_bol_list',
   'rr_driver_stop_mail_receipts','rr_driver_bol_mail_status','rr_driver_detention_stops','rr_driver_notices',
   'rr_lease_own_pay_weeks','rr_lease_maintenance_receipt_history','rr_lease_driver_weekly_cost_rates',

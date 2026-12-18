@@ -329,3 +329,5 @@
 .driverShell[data-load-screen] .profile > summary {background:#203653;border-color:#375372}
 .driverShell[data-load-screen] .profile > summary::before {color:#fff}
 .driverShell[data-load-screen][data-theme='light'] .bottomTabs {background:#fff;border-color:#dce4ef;--dock-ink:#526584;--trip-signal:#0d1c35}
+.driverShell .callBroker > span {display:grid;gap:2px;line-height:1.2}
+.driverShell .callBroker > span > small {color:inherit;font-size:.79rem;letter-spacing:-.01em;font-weight:500}

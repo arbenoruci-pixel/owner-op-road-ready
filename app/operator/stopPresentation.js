@@ -1,4 +1,4 @@
-import {brokerDialNumber, stepPhones} from './stopGuide.js';
+import {brokerDialNumber, brokerPhoneContacts, stepPhones} from './stopGuide.js';
 
 const clean = value => typeof value === 'number' && Number.isFinite(value) ? String(value) : typeof value === 'string' ? value.trim() : '';
 const region = /\b(?:A[LKRSZ]|C[AOT]|D[CE]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[ATI]|W[AIVY]|PR|AB|BC|MB|NB|NL|NS|NT|NU|ON|PE|QC|SK|YT)\b/i;
@@ -136,7 +136,14 @@ export function stopPresentation(load, stop, stops = []) {
   const candidates = [source.street ? structured : '',stop.address,source.address,addressDetail,fallback];
   const address = candidates.map(value => streetAddress(value,place)).find(Boolean) || '';
   const notes = applicableNotes(load,stop,sameKind);
+  const calls = facilityCalls(stop,source,notes,steps,sameKind);
+  const brokers = calls.length ? brokerPhoneContacts(load).known : [];
+  // A tracking call repeated in the stop note is still a broker call. A
+  // different, explicitly specified extension can reach a separate desk.
+  const facility = calls.filter(call => !brokers.some(phone =>
+    call.href===phone.href || (!call.href.includes(';') || !phone.href.includes(';')) &&
+      call.href.split(';')[0]===phone.href.split(';')[0]));
   return {address, mapsHref:address ? 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(address) : '',
     rawAddress:clean(stop.address || source.address || structured || fallback),place,
-    references:referenceRows(stop,source,notes),facilityCalls:facilityCalls(stop,source,notes,steps,sameKind)};
+    references:referenceRows(stop,source,notes),facilityCalls:facility};
 }

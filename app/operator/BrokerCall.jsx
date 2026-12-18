@@ -14,7 +14,9 @@ function PhoneIcon() {
 function BrokerNumber({load,stop}) {
   const [number,setNumber] = useState('');
   const {assigned,directions} = brokerCallOptions(load,stop);
-  if (assigned) return <a className={css.callBroker} href={assigned.href} title={assigned.label}><PhoneIcon/> Call broker</a>;
+  if (assigned) return <a className={css.callBroker} href={assigned.href} title={assigned.label} aria-label="Call broker">
+    <PhoneIcon/><span>Call broker<small>{assigned.label}</small></span>
+  </a>;
   const entered = brokerDialNumber(number);
   return <details className={css.callOptions}>
     <summary className={css.callBroker}><PhoneIcon/> Call broker</summary>

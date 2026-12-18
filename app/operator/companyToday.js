@@ -6,6 +6,7 @@ import {deliveryState,isBilled,readCompanyBilling} from './companyBilling.js';
 import {isTestLoad} from './loadIdentity.js';
 import {stopStillOpen} from './stopGuide.js';
 import {loadMileageIndex,needsMileageIndex,previousDeliveries,ratePerMile,tripMileage} from './tripMileage.js';
+import {originForLoad} from './emptyFrom.js';
 import {deriveStopWorkflow} from './stopWorkflow.js';
 import {stopEmailCoverage} from './stopEmailCoverage.js';
 
@@ -171,6 +172,8 @@ export async function readCompanyToday(client,operators){
   if(candidates.length>selected.length)warn('Stop checks cover the first 12 active or unfinished trips. Open a load for all stops.');
   const selectedIds=selected.map(l=>l.id);
   if(!selectedIds.length){await billing;return result;}
+  const origins=read(()=>client.rpc('rr_load_empty_from_zips',{p_load_ids:selectedIds}),
+    'Starting ZIPs could not be refreshed. Mileage may use previous deliveries.');
   const docs=read(()=>client.from('rr_lease_documents').select('id,load_id,kind,is_current,is_ready')
     .in('load_id',selectedIds).in('kind',['bol','pod']).eq('is_current',true).eq('is_ready',true).limit(301),
     'Document checks are incomplete.');
@@ -214,11 +217,12 @@ export async function readCompanyToday(client,operators){
     }
   }
   await Promise.all(Array.from({length:Math.min(4,work.length)},routes));
-  const [documents]=await Promise.all([docs,billing]);
+  const [documents,,zipRows]=await Promise.all([docs,billing,origins]);
+  result.origins=array(zipRows);
   result.documents=array(documents).filter(d=>selectedIds.includes(d.load_id));
   result.filesUnavailable=!documents||documents.length>300;
   if(documents?.length>300)warn('Document checks are incomplete.');
-  const previous=previousDeliveries(result.loads);
+  const previous=tripOrigins(result.loads,result.origins);
   if(selected.some(l=>needsMileageIndex(l,result.routes[l.id],previous.get(l.id)))){
     result.places=await loadMileageIndex();
   }
@@ -338,13 +342,23 @@ function loadIssues(load,name,stops,draft,coverage,nextStop,completed,now,workfl
   return out;
 }
 
+function tripOrigins(loads,rows){
+  const previous=previousDeliveries(loads);
+  const index=new Map(array(rows).map(row=>[row.load_id,row]));
+  for(const load of loads){
+    const zip=originForLoad(index,load);
+    if(zip)previous.set(load.id,zip);
+  }
+  return previous;
+}
+
 export function companyToday(data,nowMs=Date.now(),bolAlerts=null){
   const issues=[],drivers=[];
   const drafts=new Map(array(data.drafts).map(d=>[d.load_id,d]));
   const billing=new Map(array(data.billing).map(row=>[row.load_id,row]));
   const loads=array(data.loads).filter(freight).map(l=>l.billing_channel==='FIRSTLINE_FACTORED'&&billing.has(l.id)?
     {...l,billing:billing.get(l.id)}:l);
-  const previous=previousDeliveries(loads);
+  const previous=tripOrigins(loads,data.origins);
   const seen=new Set();
   for(const operator of data.operators){
     if(!operator?.id||seen.has(operator.id))continue;

@@ -16,7 +16,7 @@ function postal(text) {
 const locationName = text => text?.match(/(?:^|[,\n])\s*([^,\n]+?),\s*[A-Z]{2}(?:[ ,]+\d{5}(?:-\d{4})?)?(?:,\s*(?:US|USA|United States))?$/i)?.[1] || text || 'Unknown';
 const dollars = cents => cents == null ? '' : (Number(cents) / 100).toFixed(2);
 
-function Totals({metrics, cents, showLoadedRate=false}) {
+export function Totals({metrics, cents, showLoadedRate=false}) {
   const {empty,loaded,total}=metrics;
   const loadedRate = showLoadedRate && total == null && loaded > 0;
   return <div className={css.totals} aria-live="polite" aria-atomic="true">

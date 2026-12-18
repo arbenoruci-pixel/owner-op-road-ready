@@ -22,6 +22,7 @@ import ProductReturn from './ProductReturn.jsx';
 import {stopStillOpen} from './stopGuide.js';
 import {expectedArrivalStop} from './operatorWorkflowArrivals.js';
 import {driverLoadProgress} from './driverLoadProgress.js';
+import {EmptyFromProvider} from './EmptyFrom.jsx';
 import {previousDeliveries} from './tripMileage.js';
 import {driverItinerary,stopActivity} from './driverItinerary.js';
 import {stopPresentation} from './stopPresentation.js';
@@ -820,9 +821,9 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  {tab==='load'&&(own&&directInvoice?.operatorId===operator.id?<section className={css.stack} aria-label="Invoice review">
    <button type="button" onClick={()=>{setDirectInvoice(null);scrollToStart();}}>‹ Completed loads</button>
    <CarrierPodInvoiceInbox key={directInvoice.loadId} loadId={directInvoice.loadId} operatorId={operator.id} refresh={refresh} done={reload}/>
- </section>:<Loads transportFile={transportFile} onFilePicked={()=>setTransportFile(null)} operator={operator} driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={received=>{setReceipt(received);reload()}}
+ </section>:<EmptyFromProvider key={session.user.id+':'+operator.id} operatorId={operator.id} refresh={refresh}><Loads transportFile={transportFile} onFilePicked={()=>setTransportFile(null)} operator={operator} driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={received=>{setReceipt(received);reload()}}
    savedLoad={savedLoad?.userId===session.user.id?savedLoad:null} onCloseSavedLoad={()=>selectTab('load')}
-   onOpenInvoice={own?loadId=>{setDirectInvoice({operatorId:operator.id,loadId});scrollToStart();}:undefined}/>)}
+   onOpenInvoice={own?loadId=>{setDirectInvoice({operatorId:operator.id,loadId});scrollToStart();}:undefined}/></EmptyFromProvider>)}
  {company && driverPreview && tab==='load' && <DispatchWarnings key={operator.id} client={arrivalClient.networkClient||arrivalClient} operators={[operator]} owner={session.user.id}/>}
  {own && tab==='load' && directInvoice?.operatorId!==operator.id && <LegacyHistory key={session.user.id+':'+operator.id} accountId={session.user.id} operatorId={operator.id} refresh={refresh}/>}
  {tab==='pay'&&(own?<OwnPay key={session.user.id+':'+operator.id} viewerId={session.user.id} operator={operator} refresh={refresh}/>:<DriverPay key={session.user.id+':'+operator.id} viewerId={session.user.id} operator={operator} refresh={refresh} driverPreview={driverPreview}/>)}
