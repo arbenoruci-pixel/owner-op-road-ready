@@ -684,6 +684,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    window.history.replaceState(window.history.state,'',url);
  }
  const profile=useRef(null);
+ const tabScroll=useRef(null);
  const [DemoDriver,setDemoDriver]=useState(null);
  const [demoState,setDemoState]=useState('');
  async function openDemo(){
@@ -723,13 +724,17 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  const [transportFile,setTransportFile]=useState(null);
  const [truckScan,setTruckScan]=useState(null);
  const reload=()=>{arrivalClient.operatorLocalFirst?.invalidate();setRefresh(n=>n+1);};
+ function scrollToStart(){
+   if(tabScroll.current) tabScroll.current.scrollTop=0;
+   window.scrollTo(0,0);
+ }
  function selectTab(key){
    setDirectInvoice(null);
    setSavedLoad(null);
    clearPodLoad();
    if (profile.current) profile.current.open=false;
    setTab(key);
-   window.scrollTo(0,0);
+   scrollToStart();
  }
  function openSavedLoad(row){
    if(!(own||driverView)||row.operatorId!==operator.id||row.userId!==session.user.id)return;
@@ -742,6 +747,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  const carrierFeedTarget = !workspaceFeedTarget && tab==='company' && company && noticeWorkspace?.workspace_kind==='carrier' && noticeWorkspace.carrier_user_id===session.user.id;
  const initials=(operator.driver_name || operator.company_name || 'Profile').trim().split(/\s+/).slice(0,2).map(word=>Array.from(word)[0]).join('').toUpperCase();
  const inCompany=tab==='company'&&company;
+ const tabFrame=personalLayout&&!inCompany;
  const driverNavigation = <>
  <header className={inCompany?css.topRow+' '+inboxStyle.mailTop:css.topRow}>
    <div><h1 className={css.wordmark}>{inCompany?'MyLoad · Inbox':'MyLoad'}</h1>
@@ -770,19 +776,14 @@ export default function Step3Workspace({operator,session,operators,workspacePick
      </div>
    </details>
  </header>
- <nav className={css.bottomTabs} aria-label="Operator tabs" data-operator-navigation>
-   {driverTabs.map(({key,label,icon})=><button key={key} type="button" aria-pressed={tab===key} onClick={()=>selectTab(key)}>
-     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">{icon}</svg>
-     <span>{label}</span>
-   </button>)}
- </nav>
  {(driverView || (driverPreview && tab!=='company')) && <>
    <div ref={setNoticeTarget} />
    <DriverNotices key={operator.id} operatorId={operator.id} hideWhenEmpty={tab==='pay'||tab==='load'} driverPreview={driverPreview} openNotice={workspaceFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>
  </>}
  </>;
 
- return <OperatorOfflineContext.Provider value={offlineScope}><PendingArrivalProvider enabled={own || driverView} client={arrivalClient} operatorId={operator.id} userId={session.user.id}>{!personalLayout && workspacePicker}<section className={(personalLayout ? css.shell+' '+css.driverShell : css.shell)+(inCompany?' '+inboxStyle.canvas:'')} data-driver-portal={personalLayout || undefined} data-operator-update-pending={transportFile ? 'true' : undefined} data-operator-passive-view={Boolean(personalLayout && (tab === 'load' || tab === 'pay'))} data-theme={dark?'dark':'light'}>
+ return <OperatorOfflineContext.Provider value={offlineScope}><PendingArrivalProvider enabled={own || driverView} client={arrivalClient} operatorId={operator.id} userId={session.user.id}>{!personalLayout && workspacePicker}<section className={(personalLayout ? css.shell+' '+css.driverShell : css.shell)+(inCompany?' '+inboxStyle.canvas:'')} data-driver-portal={personalLayout || undefined} data-tab-frame={tabFrame||undefined} data-operator-update-pending={transportFile ? 'true' : undefined} data-operator-passive-view={Boolean(personalLayout && (tab === 'load' || tab === 'pay'))} data-theme={dark?'dark':'light'}>
+ <div className={css.tabScroll} data-tab-scroll={tabFrame||undefined} data-reading-surface={tabFrame||undefined} ref={tabScroll}>
  {personalLayout ? driverNavigation : <>
  <header className={css.hero}><div><small>{operator.driver_name}</small><h1>{operator.company_name}</h1></div><button type="button" aria-pressed={dark} onClick={()=>setDark(v=>!v)}>{dark?'Light mode':'Dark mode'}</button></header>
  <nav className={css.tabs} aria-label="Operator tabs" data-operator-navigation>{[['load','LOAD'],['pay','PAY'],['docs','DOCS'],['truck','TRUCK']].map(([key,label])=><button key={key} aria-pressed={tab===key} type="button" onClick={()=>{clearPodLoad();setTab(key)}}>{label}</button>)}</nav>
@@ -803,11 +804,11 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    <button type="button" aria-label="Dismiss upload receipt" onClick={() => setReceipt(null)}>Close</button>
  </aside>}
  {tab==='load'&&(own&&directInvoice?.operatorId===operator.id?<section className={css.stack} aria-label="Invoice review">
-   <button type="button" onClick={()=>{setDirectInvoice(null);window.scrollTo(0,0);}}>‹ Completed loads</button>
+   <button type="button" onClick={()=>{setDirectInvoice(null);scrollToStart();}}>‹ Completed loads</button>
    <CarrierPodInvoiceInbox key={directInvoice.loadId} loadId={directInvoice.loadId} operatorId={operator.id} refresh={refresh} done={reload}/>
  </section>:<Loads transportFile={transportFile} onFilePicked={()=>setTransportFile(null)} operator={operator} driverView={driverView} driverPreview={driverPreview} personalLayout={personalLayout} refresh={refresh} done={received=>{setReceipt(received);reload()}}
    savedLoad={savedLoad?.userId===session.user.id?savedLoad:null} onCloseSavedLoad={()=>selectTab('load')}
-   onOpenInvoice={own?loadId=>{setDirectInvoice({operatorId:operator.id,loadId});window.scrollTo(0,0);}:undefined}/>)}
+   onOpenInvoice={own?loadId=>{setDirectInvoice({operatorId:operator.id,loadId});scrollToStart();}:undefined}/>)}
  {company && driverPreview && tab==='load' && <DispatchWarnings key={operator.id} client={arrivalClient.networkClient||arrivalClient} operators={[operator]} owner={session.user.id}/>}
  {own && tab==='load' && directInvoice?.operatorId!==operator.id && <LegacyHistory key={session.user.id+':'+operator.id} accountId={session.user.id} operatorId={operator.id} refresh={refresh}/>}
  {tab==='pay'&&(own?<OwnPay key={session.user.id+':'+operator.id} viewerId={session.user.id} operator={operator} refresh={refresh}/>:<DriverPay key={session.user.id+':'+operator.id} viewerId={session.user.id} operator={operator} refresh={refresh} driverPreview={driverPreview}/>)}
@@ -827,6 +828,13 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  {tab==='company'&&company&&<CarrierControl embedded={personalLayout} ownerId={session.user.id} canManageTeam canIssueActivationCodes operators={operators.filter(o=>o.carrier_user_id===session.user.id)} refresh={refresh} done={reload} podLoadId={podLoadId} onClearPodLoad={clearPodLoad}
    openNotice={carrierFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>}
  </div>
+ </div>
+ {personalLayout && <nav className={css.bottomTabs} aria-label="Operator tabs" data-operator-navigation>
+   {driverTabs.map(({key,label,icon})=><button key={key} type="button" aria-pressed={tab===key} onClick={()=>selectTab(key)}>
+     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">{icon}</svg>
+     <span>{label}</span>
+   </button>)}
+ </nav>}
  {DemoDriver && <DemoDriver key={operator.id} onExit={exitDemo}
    officeClient={company && !driverView && session.user.email?.toLowerCase()==='nartaexpress@hotmail.com' ? arrivalClient : null}/>}
  </section></PendingArrivalProvider></OperatorOfflineContext.Provider>;

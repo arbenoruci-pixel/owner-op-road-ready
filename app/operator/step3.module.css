@@ -127,6 +127,37 @@
   border-top:1px solid var(--line);
   background:var(--bg);
 }
+/* Give the tab bar its own row. A fixed footer can stay at the old
+   keyboard edge after an iOS viewport change. Only the first row scrolls. */
+.tabScroll {display:contents}
+@media screen and (max-width:880px), screen and (pointer:coarse), screen and (display-mode:standalone) {
+  .shell.driverShell[data-tab-frame] {
+    display:grid;
+    grid-template: minmax(0,1fr) auto / minmax(0,1fr);
+    height:100vh;
+    height:100dvh;
+    min-height:0;
+    overflow:clip;
+    padding:0;
+  }
+  .driverShell[data-tab-frame] > .tabScroll {
+    display:block;
+    min-height:0;
+    min-width:0;
+    overflow:auto;
+    overscroll-behavior-y:contain;
+    padding:0 var(--right-gutter) 20px var(--left-gutter);
+  }
+  .driverShell[data-tab-frame] > .bottomTabs {
+    position:relative;
+    inset:auto;
+    width:100%;
+    margin:0;
+  }
+  .driverShell[data-tab-frame] .tabScroll :where(input,button,summary,select,a,textarea) {
+    scroll-margin-block:calc(65px + env(safe-area-inset-top,0px)) 8px;
+  }
+}
 .shell .bottomTabs button {
   position: relative;
   display: grid;
