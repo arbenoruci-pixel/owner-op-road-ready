@@ -89,6 +89,22 @@ function Driver({d,load,onOpen,expanded,pay,grossDelivered}){
     </span>
   </button>;
 }
+function ResolveBol({item,onResolve}){
+  const [state,setState]=useState('');
+  async function resolve(){
+    if(state==='saving')return;
+    setState('saving');
+    try{await onResolve(item);setState('resolved');}
+    catch{setState('error');}
+  }
+  return <span style={{display:'block',padding:'8px 14px'}}>
+    <button type="button" className={s.back} disabled={state==='saving'||state==='resolved'} onClick={resolve}>
+      {state==='saving'?'Saving…':state==='resolved'?'Resolved':'✓ Resolve'}
+    </button>
+    {state==='error'&&<span role="alert"> Could not resolve. Refresh and try again.</span>}
+  </span>;
+}
+
 function Issue({item,open,control}){
   const icon=item.kind==='appointment'?'clock':item.kind==='settlement'?'pay':
     ['broker-email','firstline-receipt'].includes(item.kind)?'mail':item.tone==='urgent'?'warning':'file';
@@ -101,6 +117,7 @@ function Issue({item,open,control}){
       {item.lastConfirmedAt&&<small>Last confirmed · {appointment(item.lastConfirmedAt,item.zone)}</small>}
     </span><Icon name="arrow" size={15}/>
     </button>
+    {item.kind==='bol-rate'&&<ResolveBol item={item} onResolve={control.resolveBol}/>}
     <AttentionActions key={item.memoIds?.[0]} item={item} control={control}/>
   </div>;
 }
@@ -145,7 +162,17 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
   const today=useMemo(()=>data&&companyToday(data,now,bolAlerts),[data,now,bolAlerts]);
   const pay=useCompanyPayOverview(client,operators,refresh,now,snapshot.value?.value);
   const decisions=useMemo(()=>companyDecisions(today,viewerId===ownerId?brokerActions:[],now),[today,viewerId,ownerId,brokerActions,now]);
-  const controlState=useAttention({today,decisions,brokerActions,ownerId,viewerId});
+  const attentionState=useAttention({today,decisions,brokerActions,ownerId,viewerId});
+  const [resolvedBol,setResolvedBol]=useState([]);
+  async function resolveBol(item){
+    const checkId=item.id.split(':bol-rate:')[1];
+    if(!checkId||viewerId!==ownerId)throw Error('Office owner required');
+    const {data,error}=await client.rpc('rr_resolve_bol_alert',{p_check_id:checkId,p_load_id:item.loadId});
+    if(error||data!==true)throw Error('Unable to resolve');
+    setResolvedBol(ids=>[...ids,item.id]);
+    setRetry(n=>n+1);
+  }
+  const controlState={...attentionState,resolveBol,visible:attentionState.visible.filter(i=>!resolvedBol.includes(i.id))};
   // Re-check outstanding paperwork while this inbox is on screen. Leave
   // driver details and in-progress office reviews alone.
   const watchPaperwork=today?.issues.some(item=>['missing-bol','missing-pod'].includes(item.kind)||item.kind.startsWith('stop-workflow:'));
@@ -246,7 +273,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
       item.kind==='firstline-receipt'?'billing':'load';
     const draft=snapshot.value.value.drafts.find(d=>d.load_id===item.loadId);
     open(item.id,{operatorId:item.operatorId,loadId:item.loadId,stopKey:item.stopKey,focus,
-      issue:item.kind,attention:item,onCoverage:item.kind==='missing-pod'&&draft?.status==='pending_review'?
+      issue:item.kind,attention:item.kind==='bol-rate'?{...item,detail:<>{item.detail}<ResolveBol item={item} onResolve={async current=>{await resolveBol(current);back();}}/></>}:item,onCoverage:item.kind==='missing-pod'&&draft?.status==='pending_review'?
         ()=>setTarget({operatorId:item.operatorId,loadId:item.loadId,focus:'invoice'}):null});
   }
   const overview=page==='today';
