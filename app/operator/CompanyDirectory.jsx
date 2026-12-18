@@ -1,5 +1,7 @@
 'use client';
 import {isRetiredTestLoad} from './loadIdentity.js';
+import LoadSupplements from './LoadSupplements.jsx';
+import ProductReturn from './ProductReturn.jsx';
 import CompanyIssueHelp from './CompanyIssueHelp.jsx';
 import React,{useEffect,useMemo,useRef,useState} from 'react';
 import {ArrivalContactGroup} from './ArrivalContactField.jsx';
@@ -210,6 +212,17 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
   const billingFocus=focus==='billing'&&showBilling;
   const loadFocus=focus==='load'||(focus==='billing'&&!showBilling);
   const progressRoute=target&&state.value&&companyTripStops(state.value.load,state.value.route,{docs:state.value.docs,draft});
+  const fileTools=load=>viewerId&&viewerId===operator.carrier_user_id&&operator.workspace_kind==='carrier'&&
+    load.load_type==='FREIGHT'&&!load.cancelled_at&&(['delivered','closed'].includes(load.status)||
+      (['assigned','picked_up'].includes(load.status)&&trip?.completed))?
+    <div className={css.stack} key={'extra:'+load.id}>
+      <LoadSupplements client={c} load={load} onSaved={()=>{
+        c.operatorLocalFirst?.invalidate?.();
+        saved('Additional files saved to this load.');
+      }}/>
+      {(isBilled(billing)||invoiceFiles.length>0)&&<small>Added files stay on this load. A return cannot recall a sent invoice. Contact factoring separately if needed.</small>}
+      <ProductReturn client={c} load={load}/>
+    </div>:null;
   const edit=<button type="button" onClick={()=>{setNotice('');setEditing(true);}}>Edit load</button>;
   if(reviewDate)return <ReadState state={state}>{({load,docs})=><div className={css.stack}>
     <header className={jump.loadHeader}>
@@ -256,7 +269,7 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
         </details>}
       {viewerId&&viewerId===operator.carrier_user_id&&load.load_type==='FREIGHT'&&!load.cancelled_at&&['assigned','picked_up','delivered','closed'].includes(load.status)&&
         <DocumentStatus key={load.id} client={c} loadId={load.id} revision={refresh+':'+version+':'+load.updated_at}/>}
-      {target?<><h4 {...(focus==='documents'?anchor:{})}>Load documents</h4>
+      {target?<><h4 {...(focus==='documents'?anchor:{})}>Load documents</h4>{fileTools(load)}
         {focus==='documents'&&!version&&<CompanyIssueHelp item={target?.attention}/>}
         {docs.length?<div className={jump.attachments}>{docs.map(d=><DocumentButton key={d.id} doc={d} tile/>)}</div>:<p>No documents filed.</p>}</>:
         <p>{load.gross_cents!=null&&'Gross '+usd(load.gross_cents)+' · '}{stateName(load.billing_channel)}</p>}
@@ -298,7 +311,7 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
           <MovePod pod={p} stop={stop} route={route} load={load} onSaved={()=>saved('POD filed at the selected delivery.')}/></div>;})}
       </article>)}
       {load.steps.some(s=>s?.detail&&!sourceKind(s))&&<details><summary>Dispatch instructions</summary>{load.steps.map((s,i)=>s?.detail&&!sourceKind(s)&&<p key={i}><b>{s.title}</b> · {s.detail}</p>)}</details>}
-      {!target&&<><h4>Load documents</h4>{docs.length?docs.map(d=><div className={css.card} key={d.id}><small>{d.kind.toUpperCase()}{d.is_current===false?' · Prior version':''}{!d.is_ready?' · Pending':''}</small><DocumentButton doc={d}/></div>):<p>No documents filed.</p>}</>}
+      {!target&&<><h4>Load documents</h4>{fileTools(load)}{docs.length?docs.map(d=><div className={css.card} key={d.id}><small>{d.kind.toUpperCase()}{d.is_current===false?' · Prior version':''}{!d.is_ready?' · Pending':''}</small><DocumentButton doc={d}/></div>):<p>No documents filed.</p>}</>}
     </div>}</ReadState>;
 }
 function LoadInbox({loads,onOpen,refresh,summary}){
