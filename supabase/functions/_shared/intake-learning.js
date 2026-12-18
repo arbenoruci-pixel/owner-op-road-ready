@@ -62,6 +62,24 @@ const fullFooter='Please consider using our FirstLine Mobile App or desktop logi
  '877.609.6717 (toll-free) | 605.427.4591 (local) www.firstlinefundinggroup.com';
 const receiptBodies=new Set([acknowledgment,acknowledgment+' Please consider using our FirstLine Mobile App.',
  acknowledgment+' '+fullFooter].map(normalizeReceipt));
+// Allow only the office-hours bulletin between the receipt and the complete footer.
+// Unknown wording, payment instructions and exceptions still require review.
+const officeMonth='(?:January|February|March|April|May|June|July|August|September|October|November|December)';
+const officeDay='(?:[1-9]|[12][0-9]|3[01])(?:st|nd|rd|th)';
+const officeDate='(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), '+officeMonth+' '+officeDay;
+const officeTime='(?:[1-9]|1[012]):[0-5][0-9] [ap]\\.m\\.';
+const holidayHours=new RegExp('^'+officeMonth+' '+officeDay+' and '+officeDay+' ?:'+
+ ' FirstLine Funding Group will be closing at '+officeTime+' '+officeDate+'\\.'+
+ ' Invoice submission CUT OFF TIME is '+officeTime+' Central Time\\.'+
+ ' FFG will be closed '+officeDate+' for the holiday\\. We will reopen '+officeDate+' at '+officeTime+' Central Time\\.'+
+ ' We appreciate your business and cooperation in giving our staff time to spend with family and friends and apologize for any inconvenience\\.'+
+ ' Please contact your Account Manager with any questions\\.$','i');
+function verifiedReceiptBody(body){
+ const text=normalizeReceipt(body);
+ if(receiptBodies.has(text))return true;
+ if(!text.startsWith(acknowledgment.toLowerCase()+' ')||!text.endsWith(' '+fullFooter.toLowerCase()))return false;
+ return holidayHours.test(text.slice(acknowledgment.length+1,-fullFooter.length-1));
+}
 const safeLink=x=>{try{const u=new URL(x);return u.protocol==='https:'&&!u.username&&!u.password&&['outlook.live.com','outlook.office.com','outlook.office365.com'].includes(u.hostname)?u.href:null;}catch{return null;}};
 export function firstlineEvidence(m,expected){
  const metadata=firstlineMetadata(m);
@@ -69,7 +87,7 @@ export function firstlineEvidence(m,expected){
    metadata.subject!==expected.subject||Date.parse(metadata.receivedAt)!==Date.parse(expected.receivedAt)||
    !internetId(m.internetMessageId)||m.uniqueBody?.contentType?.toLowerCase()!=='text'||
    typeof m.uniqueBody.content!=='string'||m.uniqueBody.content.length>24000||
-   !receiptBodies.has(normalizeReceipt(m.uniqueBody.content)))return null;
+   !verifiedReceiptBody(m.uniqueBody.content))return null;
  const headers=Array.isArray(m.internetMessageHeaders)?m.internetMessageHeaders:[];
  const values=name=>headers.filter(h=>String(h?.name||'').toLowerCase()===name&&typeof h.value==='string'&&h.value.length<=12000).map(h=>h.value.trim());
  const parents=values('in-reply-to'),auth=values('authentication-results');
