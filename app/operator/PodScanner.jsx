@@ -1,11 +1,12 @@
 'use client';
 
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import CameraAdapterV3 from '../../source/src/modules/scan/v3/CameraAdapterV3.jsx';
 import ReviewScreenV3 from '../../source/src/modules/scan/v3/ReviewScreenV3.jsx';
 import {scannerEngineV3} from '../../source/src/modules/scan/v3/ScannerEngineV3.js';
 import {finalizePodCrop, findPodEdges, preparePodCrop, processPodPage} from './podPageClient.js';
 import {createPageFeedback} from './scannerAdaptation.js';
+import {createScanCameraSession} from './scanCameraSession.js';
 import {captureModelBucket, findLiveDocumentCorners, findLivePageCorners, releaseLivePageCorners} from './liveDocCorners.js';
 import {MAX_PHOTO_PAGES, MAX_POD_PHOTO_PAGES, MAX_POD_SOURCE_BYTES, PHOTO_ACCEPT, normalizeScanFile, validateSelection} from '../../scripts/v110328/scanIntake.js';
 import {buildPodScanPdf} from './podScanPdf.js';
@@ -91,6 +92,8 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   const [recoveryRevision,setRecoveryRevision] = useState(0);
   const draftClosing = useRef(false), draftSequence = useRef(0);
   const bol = purpose === 'bol';
+  const cameraSession = useMemo(() => bol || purpose === 'pod' ? createScanCameraSession() : null,
+    [purpose, training, draftScope?.userId, draftScope?.operatorId, draftScope?.loadId, draftScope?.stopKey]);
   const continuous = bol && continuousBol;
   const continuousPod = purpose === 'pod' && continuousBol && assisted;
   const pageLimit = receipt || bol ? MAX_PHOTO_PAGES : MAX_POD_PHOTO_PAGES;
@@ -192,6 +195,10 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     if(view==='camera')return ()=>releaseLivePageCorners(!receipt && !training);
   },[view,receipt,training]);
   useEffect(()=>()=>releaseLivePageCorners(),[]);
+  useEffect(() => () => cameraSession?.release(), [cameraSession]);
+  useEffect(() => {
+    if (view !== 'camera' && (view !== 'pages' || !current || busy || error || hasWaiting)) cameraSession?.release();
+  }, [cameraSession, view, current, busy, error, hasWaiting]);
 
   useEffect(() => {
     mounted.current = true;
@@ -262,6 +269,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   }
 
   function openCamera(retake = false) {
+    if (retake) cameraSession?.release();
     setError('');
     setReplaceIndex(retake ? selected : null);
     setView('camera');
@@ -327,7 +335,10 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
       setWaiting(addedToScan ? (importing ? files.slice(batch.length) : []) : files);
       setFailedIndex(addedToScan ? null : index);
     }
-    if (guidedShot && mounted.current) setView('pages');
+    if (guidedShot && mounted.current) {
+      if (addedToScan && base.length + (replacing ? 0 : 1) < pageLimit) cameraSession?.prepareReview();
+      setView('pages');
+    }
     return addedToScan && mounted.current;
   }
 
@@ -417,6 +428,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
 
   async function upload(continueScanning = false) {
     if (working.current) return;
+    cameraSession?.release();
     submitting.current = true;
     acknowledgedContinue.current=continueScanning;
     try {
@@ -490,6 +502,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     onCancel={event => { event.preventDefault(); leave(); }}>
     {view === 'camera' ? <div className={css.cameraStage} data-live-document>
       <CameraAdapterV3 profile="pod" onCancel={leave} assistCapture={!receipt} paperBurst={bol || purpose === 'pod'}
+        cameraSession={cameraSession}
         showCaptureMode={assisted} initialCaptureMode={captureMode} holdDurationMs={assisted ? 450 : undefined}
         onCaptureModeChange={mode=>setCaptureMode(training?mode:rememberScannerCaptureMode(mode))}
         previousCameraScene={pages.length && !replacing ? lastCameraScene.current : null}
@@ -520,7 +533,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
           <div className={css.menuItems} onClick={() => { if (pageOptions.current) pageOptions.current.open = false; }}>
             <button type="button" disabled={Boolean(busy)} onClick={() => setView('zoom')}>Zoom page</button>
             <button type="button" disabled={Boolean(busy) || hasWaiting} onClick={() => openCamera(true)}>Retake</button>
-            {canAdd && <button type="button" disabled={Boolean(busy)} onClick={() => { setReplaceIndex(null); photos.current.click(); }}>Add photos</button>}
+            {canAdd && <button type="button" disabled={Boolean(busy)} onClick={() => { cameraSession?.release(); setReplaceIndex(null); photos.current.click(); }}>Add photos</button>}
             {pages.length > 1 && <>
               <button type="button" disabled={Boolean(busy) || selected === 0} onClick={() => moveSelected(-1)}>Move earlier</button>
               <button type="button" disabled={Boolean(busy) || selected === pages.length - 1} onClick={() => moveSelected(1)}>Move later</button>

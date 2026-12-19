@@ -1,3 +1,5 @@
+import {detailWidth,detailHeight,inkMap,changedField} from './pageChange.js';
+
 // The video and shutter use the same unmirrored, upright pixels. Keep only one
 // inference in flight, and invalidate it as soon as the phone or page moves.
 const cadence = 130;
@@ -26,10 +28,11 @@ function sceneChanged(a, b) {
 // The coarse scene probe is suitable for motion, but two successive BOLs
 // can have the same brightness and margins and entirely different barcodes.
 const printWidth = 128, printHeight = 160;
-function samplePrint(image, corners) {
+function samplePrint(image, corners, detail=false) {
+  const columns=detail?detailWidth:printWidth,rows=detail?detailHeight:printHeight;
   const {width, height, data} = image;
   const [tl, tr, br, bl] = corners;
-  const values = new Uint8Array(printWidth * printHeight);
+  const values = new Uint8Array(columns*rows);
   // Map the unit square back onto the perspective of the observed paper.
   const ax = tr.x - br.x, ay = tr.y - br.y;
   const bx = bl.x - br.x, by = bl.y - br.y;
@@ -38,13 +41,21 @@ function samplePrint(image, corners) {
   const g = (cx*by - cy*bx)/determinant, h = (ax*cy - ay*cx)/determinant;
   const ux = tr.x*(1+g) - tl.x, uy = tr.y*(1+g) - tl.y;
   const vx = bl.x*(1+h) - tl.x, vy = bl.y*(1+h) - tl.y;
-  for (let y = 0; y < printHeight; y++) {
-    const v = .04 + .92*(y+.5)/printHeight;
-    for (let x = 0; x < printWidth; x++) {
-      const u = .04 + .92*(x+.5)/printWidth;
+  for (let y = 0; y < rows; y++) {
+    const v = .04 + .92*(y+.5)/rows;
+    for (let x = 0; x < columns; x++) {
+      const u = .04 + .92*(x+.5)/columns;
       const divisor = 1 + g*u + h*v;
-      const px = Math.min(width-2, Math.max(1, Math.round((tl.x+ux*u+vx*v)*(width-1)/divisor)));
-      const py = Math.min(height-2, Math.max(1, Math.round((tl.y+uy*u+vy*v)*(height-1)/divisor)));
+      const sx=(tl.x+ux*u+vx*v)*(width-1)/divisor,sy=(tl.y+uy*u+vy*v)*(height-1)/divisor;
+      if(detail){
+        const ix=Math.min(width-2,Math.max(0,Math.floor(sx))),iy=Math.min(height-2,Math.max(0,Math.floor(sy)));
+        const k=(iy*width+ix)*4, l=k+width*4, dx=sx-ix,dy=sy-iy;
+        // Bilinear green samples keep small digits legible without aliasing.
+        values[y*columns+x]=(data[k+1]*(1-dx)+data[k+5]*dx)*(1-dy)+(data[l+1]*(1-dx)+data[l+5]*dx)*dy;
+        continue;
+      }
+      const px=Math.min(width-2, Math.max(1,Math.round(sx)));
+      const py=Math.min(height-2, Math.max(1,Math.round(sy)));
       let light = 0;
       for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
         const index = 4*((py+j)*width+px+i);
@@ -194,7 +205,7 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
   const probeContext = probe.getContext('2d', {alpha:false, willReadFrequently:true});
   const smallContext = small.getContext('2d', {alpha:false, willReadFrequently:true});
   let stopped = false, timer, displayed = null, pending = null;
-  let steady = null, triggered = false;
+  let steady = null, triggered = false, comparison=null, detailCanvas;
   let previousPage = previousCameraScene, awaySince = null;
   let firstVideoAt, lastExposure;
   const requestedHold = Number(holdDurationMs);
@@ -235,11 +246,51 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
     return averaged;
   }
 
+  // Take a finer reading only at the shutter and on stable, look-alike
+  // forms. The reference follows the previous scene in memory, never a draft.
+  function details(corners){
+    if(!handheld || Math.min(video.videoWidth,video.videoHeight)<480)return null;
+    try{
+      detailCanvas??=document.createElement('canvas');
+      const scale=Math.min(1,1024/Math.max(video.videoWidth,video.videoHeight));
+      const width=Math.round(video.videoWidth*scale),height=Math.round(video.videoHeight*scale);
+      if(detailCanvas.width!==width || detailCanvas.height!==height){
+        detailCanvas.width=width;detailCanvas.height=height;
+      }
+      const ctx=detailCanvas.getContext('2d',{alpha:false,willReadFrequently:true});
+      ctx.drawImage(video,0,0,width,height);
+      return inkMap(samplePrint(ctx.getImageData(0,0,width,height),corners,true));
+    }catch{return null;}
+  }
+
+  // A timeout may offer confirmation, never authorize the shutter. A small
+  // edit needs two sharp, fresh exposures agreeing about the same field.
+  function compareSimilar(frame,corners,sharp){
+    const exposure=frame.serial??frame.time;
+    if(!sharp || !Number.isFinite(exposure) || comparison?.exposure===exposure){
+      comparison=null;return;
+    }
+    if(!comparison || frame.at-comparison.last>400 ||
+        cornerDrift(comparison.corners,corners)>.025 ||
+        sceneChanged(comparison.signature,frame.signature)){
+      comparison={corners,signature:frame.signature,start:frame.at,last:frame.at,exposure};
+      steady=null;
+      return;
+    }
+    comparison.last=frame.at;
+    comparison.exposure=exposure;
+    if(previousPage.detail && !comparison.edit && frame.at>=(comparison.next??0)){
+      comparison.edit=changedField(previousPage.detail,details(corners));
+      comparison.next=frame.at+300;
+    }
+  }
+
   function hideOutline() {
     if (displayed) { displayed = null; onOutline(null); }
   }
 
   function clear() {
+    comparison=null;
     steady = null;
     hideOutline();
   }
@@ -332,6 +383,7 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
         return;
       }
       if (!result?.corners) {
+        comparison=null;
         if (steady?.fast) steady.fast = false;
         if (!assistCapture || !steady || frame.at-steady.last > 245 || sceneChanged(steady.signature,sig)) steady = null;
         if (previousPage && !(assistCapture && previousPage.print) && sceneChanged(previousPage.scene || previousPage, sig)) {
@@ -350,21 +402,26 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
       awaySince = null;
       displayed = {...frame, corners, sample, clipped:!!result.clipped};
       if (result.clipped || (assistCapture && result.corners.some(p => p.x<=.018 || p.x>=.982 || p.y<=.018 || p.y>=.982))) {
-        steady = null;
+        comparison=null;steady = null;
         onOutline(corners, false, false, true);
         return;
       }
       const samePage = previousPage && (previousPage.print
         ? !printChanged(previousPage.print, samplePrint(sample, corners))
         : !sceneChanged(previousPage.scene || previousPage, sig));
-      if (samePage) {
-        steady = null;
-        onOutline(corners, undefined, true);
-        return;
-      }
+      if(!samePage && comparison){steady=null;comparison=null;}
       let sharp = false;
       const focus = {};
       try { sharp = isSharp?.(sample, corners, focus); } catch { /* Keep the outline and manual shutter available. */ }
+      if(samePage){
+        if(handheld && onAutoCapture && !triggered)compareSimilar(frame,corners,sharp);
+        if(!comparison?.edit){
+          steady=null;
+          const prompt=Boolean(comparison && frame.at-comparison.start>=780);
+          onOutline(corners,undefined,true,false,false,0,prompt);
+          return;
+        }
+      }
       let ready = false;
       if (!triggered && onAutoCapture) {
         ready = assistCapture ? assistedShutter(frame,result.corners,sharp,sample,
@@ -382,7 +439,13 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
             steady.print ??= samplePrint(steady.sample,steady.corners);
             const print = samplePrint(latest,corners);
             if (!finalFocus.clearPrint || printChanged(steady.print,print) ||
-                (previousPage?.print && !printChanged(previousPage.print,print))) sharp = false;
+                (!samePage && previousPage?.print && !printChanged(previousPage.print,print))) sharp = false;
+          }
+          if(sharp && samePage){
+            const edit=changedField(previousPage.detail,details(corners));
+            if(!edit || Math.hypot(edit.x-comparison.edit.x,edit.y-comparison.edit.y)>24){
+              comparison=null;sharp=false;
+            }
           }
           if (!sharp) { steady = null; ready = false; }
         }
@@ -453,7 +516,9 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
       const scene = signature(video);
       const usable = displayed && !displayed.clipped && performance.now()-displayed.at <= maxAge &&
         matches(displayed,video.videoWidth,video.videoHeight,scene);
-      return {scene, print:usable ? samplePrint(displayed.sample, displayed.corners) : null};
+      const fingerprint={scene,print:usable ? samplePrint(displayed.sample,displayed.corners) : null};
+      if(usable && handheld)fingerprint.detail=details(displayed.corners);
+      return fingerprint;
     },
     cornersFor(canvas) {
       if (!displayed || displayed.clipped || document.hidden || performance.now() - displayed.at > maxAge) return null;
@@ -469,6 +534,7 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
       if (frameCallback !== undefined) video.cancelVideoFrameCallback?.(frameCallback);
       document.removeEventListener('visibilitychange', invalidate);
       video.removeEventListener('resize', invalidate);
+      if(detailCanvas)detailCanvas.width=detailCanvas.height=1;
       small.width = small.height = probe.width = probe.height = 1;
     },
   };
