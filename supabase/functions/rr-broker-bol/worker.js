@@ -57,9 +57,9 @@ export async function handleBrokerBol(req,deps) {
     },saveToSentItems:true});
     mail=await automaticBrokerMail(call,mail,{loadId:input.loadId,jobId:job.jobId,event:'pickup_documents',recipient:job.recipient},deps);
     sender = await nartaSender(call);
-  } catch {
+  } catch (e) {
     try {await mark('retry');} catch {return response({error:'Refresh to check the send status.'},503);}
-    return result('retry');
+    return result(e?.message==='broker_mail_held'?'review':'retry');
   }
   try {
     if (!await mark('sending')) return response({error:'Refresh and review the pickup and recipient again.'},409);

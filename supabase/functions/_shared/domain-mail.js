@@ -31,7 +31,10 @@ export function nartaEnvelope(input){
  // Sign-in and invitation links contain authentication secrets: never copy them
  // to the office mailbox or to any CC/BCC address.
  const privateAuth=originalSubject==='Your RoadReady sign-in code'||originalSubject==='Invitation to MyLoad Company Control';
- if(thread&&(privateAuth||direct===nartaOffice||!m.internetMessageHeaders?.some(h=>/^X-RoadReady-(?:(?:Pickup|BOL|Delivery-Review|Arrival|Broker-Arrival)-Reference|Lumper-Request)$/.test(h.name))))throw Error('invalid_thread_scope');
+ const brokerUpdate=m.internetMessageHeaders?.some(h=>/^X-RoadReady-(?:(?:Pickup|BOL|Delivery-Review|Arrival|Broker-Arrival)-Reference|Lumper-Request|Broker-Driver-Name)$/.test(h.name));
+ if(thread&&(privateAuth||direct===nartaOffice||!brokerUpdate))throw Error('invalid_thread_scope');
+ if(brokerUpdate&&(!thread||thread.source==='confirmed_arrival'||!thread.messageId||!thread.conversationId))
+   throw Error('broker_thread_required');
  if(privateAuth&&(cc.length>0||bcc.length>0||(m.attachments||[]).length>0))throw Error('private_auth_copies');
  const copies=privateAuth?[]:[...new Set([...cc,...(to.includes(nartaOffice)?[]:[nartaOffice])])].filter(a=>!to.includes(a));
  const hidden=privateAuth?[]:[...new Set(bcc.filter(a=>!to.includes(a)&&a!==nartaOffice&&!copies.includes(a)))];

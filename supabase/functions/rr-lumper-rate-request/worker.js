@@ -45,9 +45,9 @@ export async function handleLumperRateRequest(req,deps){
   let message,sender;
   try{
     const attachment=await originalMailAttachment(job.document,job.load_id,job.document.id,2900000,'Lumper receipt',deps);
-    message=await automaticBrokerMail(call,lumperRequestMessage(job,attachment),{loadId:job.load_id,jobId:job.id,event:'pod',recipient:job.recipient},deps);
+    message=await automaticBrokerMail(call,lumperRequestMessage(job,attachment),{loadId:job.load_id,jobId:job.id,event:'pod',recipient:job.recipient,label:'Lumper request'},deps);
     sender=await nartaSender(call);
-  }catch{return finish('retry');}
+  }catch(e){return finish(e?.message==='broker_mail_held'?'review':'retry');}
   let sent;
   try{sent=await submitNartaMail(message,sender,deps.request,'rr-lumper-rate-'+job.id);}catch{return finish('review');}
   if(sent.status===202&&uuid.test(sent.providerMessageId))return finish('accepted',sent.providerMessageId);

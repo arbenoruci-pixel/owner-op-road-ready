@@ -56,6 +56,49 @@ function inboxDate(value,now){
   return new Intl.DateTimeFormat('en-US',day(date)===day(now)?
     {timeZone,hour:'numeric',minute:'2-digit'}:{timeZone,month:'short',day:'numeric'}).format(date);
 }
+function BrokerMailHolds({client,refresh,minute,open}){
+  const [revision,reload]=useState(0),[busy,setBusy]=useState(''),[error,setError]=useState('');
+  const lock=useRef(false);
+  const check=useRead(async()=>{
+    const {data,error}=await (client.networkClient||client).rpc('rr_company_broker_mail_holds');
+    if(error||!Array.isArray(data))throw Error('Could not check held broker emails.');
+    return data;
+  },[client,refresh,minute,revision],{keepWhileRefreshing:true});
+  const rows=check.value||[];
+  async function handled(row,id){
+    if(lock.current||!window.confirm('Confirm you handled '+row.label+' for #'+row.loadNumber+' manually. This clears the alert without sending an email.'))return;
+    lock.current=true;setBusy(id);setError('');
+    try{
+      const {data,error}=await (client.networkClient||client).rpc('rr_company_broker_hold_done',{p_job_id:row.jobId,p_event:row.event});
+      if(error||data!==true)throw Error();
+      reload(n=>n+1);
+    }catch{setError('Could not confirm manual follow-up. Refresh and try again.');}
+    finally{lock.current=false;setBusy('');}
+  }
+  if(!rows.length&&!check.error)return null;
+  return <section className={s.attention} aria-label="Held broker emails">
+    {!!rows.length&&<>
+      <div className={s.sectionHead}><h3>Broker email on hold</h3><span className={s.count}>{rows.length}</span></div>
+      <p role="alert" className={s.note}>MyLoad couldn’t verify the email thread. Check Outlook and use Reply All if needed.</p>
+    </>}
+    {(check.error||error)&&<p className={s.note} role="alert">{error||'Held broker emails may be out of date.'}
+      <button type="button" onClick={()=>{setError('');reload(n=>n+1);}}>Refresh</button></p>}
+    {rows.map(row=>{
+      const id='broker-hold:'+row.jobId+':'+row.event;
+      return <div key={id} data-return={id}>
+        <button type="button" className={s.issue} data-tone="urgent"
+          onClick={()=>open(id,{operatorId:row.operatorId,loadId:row.loadId,focus:'load',issue:'broker-hold'})}>
+          <span className={s.symbol}><Icon name="mail"/></span>
+          <span className={s.lines}><span className={s.headline}><b>{row.label}</b><span>#{row.loadNumber}</span></span>
+            <span className={s.description}>Review load · {inboxDate(row.createdAt,Date.now())} CT</span>
+          </span><Icon name="arrow" size={15}/>
+        </button>
+        <div className={s.issueButtons}><button type="button" disabled={!!busy} onClick={()=>handled(row,id)}>
+          {busy===id?'Saving…':'Mark handled manually'}</button></div>
+      </div>;
+    })}
+  </section>;
+}
 function Driver({d,load,onOpen,expanded,pay,grossDelivered}){
   const active=Boolean(load&&load.id===d.active?.id);
   const initials=d.name.trim().split(/\s+/).slice(0,2).map(w=>Array.from(w)[0]).join('').toUpperCase();
@@ -340,6 +383,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
           onClick={()=>{setEmailsOpen(true);window.scrollTo(0,0);}}><Icon name="mail" size={17}/>Emails</button>}
       </CompanyRateImport>
     </div>
+    {ownerId&&viewerId===ownerId&&<BrokerMailHolds key={ownerId} client={client} refresh={refresh} minute={Math.floor(clock/60000)} open={open}/>}
     <ReturnHolds client={client} refresh={refresh} done={done}
       onReview={loadId=>open('return-invoice:'+loadId,{loadId,focus:'invoice',operatorId:data?.loads.find(l=>l.id===loadId)?.operator_id})}/>
     {page!=='pay'&&<div className={s.search}><Icon name="search"/><input type="search" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck="false"

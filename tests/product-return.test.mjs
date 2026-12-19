@@ -29,10 +29,10 @@ test('no false confirmation when disconnected and no second photo batch on dupli
   assert.equal(result.missing,1);
 });
 
-async function simulate({count=0,authorized=true,timeout=false,recipient='broker@example.com',missing=false,thread=false}={}){
+async function simulate({count=0,authorized=true,timeout=false,recipient='broker@example.com',missing=false,thread=true,closed=false}={}){
   const job={id:randomUUID(),claim_id:randomUUID(),load_id:randomUUID(),recipient,load_number:'12345',
-    delivery:'2',note:'6 cases refused',photos:Array.from({length:count},()=>randomUUID())};
-  const seq=[],sent=[];
+    closed,delivery:'2',note:'6 cases refused',photos:Array.from({length:count},()=>randomUUID())};
+  const seq=[],sent=[],holds=[];
   const call=async(name,a)=>{
     if(name==='rr_return_notice_claim')return job;
     if(name==='rr_return_notice_file'){
@@ -41,9 +41,13 @@ async function simulate({count=0,authorized=true,timeout=false,recipient='broker
       return {status:'ready',backend:'database',size:raw.length,mime:'image/jpeg',bytes:raw.toString('base64'),
         sha256:createHash('sha256').update(raw).digest('hex')};
     }
+    if(name==='rr_broker_hold_record'){holds.push(a);return true;}
+    if(name==='rr_broker_hold_claim')return null;
     if(name==='rr_broker_auto_route_context'||name==='rr_broker_mail_route_snapshot'){
       assert.equal(a.p_job_id,job.id);assert.equal(a.p_event,'pod');assert.equal(a.p_recipient,recipient);
-      return thread?{mode:'thread',thread:{subject:'Re: Load 12345',internetMessageId:'<reply@example.com>',to:['broker@example.com'],cc:['team@example.com']}}:{mode:'broker'};
+      return thread?{mode:'thread',thread:{subject:'Re: Load 12345',internetMessageId:'<reply@example.com>',
+        sender:recipient,messageId:'booking',conversationId:'rate-confirmation',receivedAt:'2026-11-24T10:00:00Z',
+        to:[recipient],cc:['team@example.com']}}:{mode:'broker'};
     }
     assert.equal(name,'rr_return_notice_advance');
     seq.push(a.p_action);
@@ -57,7 +61,7 @@ async function simulate({count=0,authorized=true,timeout=false,recipient='broker
     return Response.json({id:randomUUID()});
   };
   await processProductReturn(call,sender,{request});
-  return {seq,sent};
+  return {seq,sent,holds,job};
 }
 test('one urgent broker message with office copy for zero or multiple photos',async()=>{
   for(const count of [0,7]){
@@ -74,10 +78,25 @@ test('missing photo still requests instructions, unsafe recipient or lost send a
   assert.equal((await simulate({authorized:false})).sent.length,0);
   assert.deepEqual((await simulate({timeout:true})).seq,['start','submit','review']);
 });
-test('uses the assigned broker conversation and verified team when present',async()=>{
-  const {sent}=await simulate({thread:true});
-  assert.equal(sent.length,1);
-  assert.deepEqual(sent[0].to,['broker@example.com']);
-  assert.ok(sent[0].cc.includes('team@example.com'));
-  assert.equal(sent[0].headers['In-Reply-To'],'<reply@example.com>');
+test('product returns reply to the verified team even after a load is closed',async()=>{
+  for(const closed of [false,true]){
+    const {sent}=await simulate({thread:true,closed});
+    assert.equal(sent.length,1);
+    assert.deepEqual(sent[0].to,['broker@example.com']);
+    assert.ok(sent[0].cc.includes('team@example.com'));
+    assert.equal(sent[0].subject,'Re: Load 12345');
+    assert.equal(sent[0].headers['In-Reply-To'],'<reply@example.com>');
+    assert.equal(sent[0].headers.References,'<reply@example.com>');
+  }
+});
+
+test('unverified return notices never use a separate broker email, even on closed loads',async()=>{
+  for(const closed of [false,true]){
+    const {seq,sent,holds,job}=await simulate({thread:false,closed,count:1});
+    assert.equal(holds.length,1);
+    assert.equal(holds[0].p_load_id,job.load_id);
+    assert.equal(holds[0].p_label,'Product return');
+    assert.equal(sent.length,0);
+    assert.ok(!seq.includes('start')&&!seq.includes('submitted'));
+  }
 });

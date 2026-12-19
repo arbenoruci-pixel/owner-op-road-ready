@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createBrokerMailbox} from '../../supabase/functions/_shared/broker-mail-match.js';
 const addr=address=>({emailAddress:{address}});
 const number='12345';
-const t={id:'verified-message',subject:'Load Tender for 12345',from:addr('agent@example.com'),toRecipients:[addr('nartaexpress@hotmail.com'),addr('tracking@example.com')],ccRecipients:[addr('team@example.com')],replyTo:[],internetMessageId:'<test@example.com>',conversationId:'booking',receivedDateTime:new Date().toISOString(),isDraft:false,hasAttachments:true};
+const t={id:'verified-message',subject:'Load Tender for 12345',from:addr('agent@example.com'),toRecipients:[addr('nartaexpress@hotmail.com'),addr('nightdesk@example.com'),addr('tracking@example.com')],ccRecipients:[addr('team@example.com')],replyTo:[],internetMessageId:'<test@example.com>',conversationId:'booking',receivedDateTime:new Date().toISOString(),isDraft:false,hasAttachments:true};
 const make=(messages,next=false)=>createBrokerMailbox({token:'test',request:async url=>{
  const u=new URL(url);
  if(u.searchParams.has('$search'))return Response.json({value:messages,...(next?{'@odata.nextLink':'https://graph.microsoft.com/v1.0/me/messages?$skip=40'}:{})});
@@ -10,7 +10,7 @@ const make=(messages,next=false)=>createBrokerMailbox({token:'test',request:asyn
 }});
 let result=await make([t]).requirements(number,'agent@example.com',{includeRoute:true});
 assert.equal(result.routeCandidate.mode,'thread');
-assert.deepEqual(result.routeCandidate.thread.to,['agent@example.com','tracking@example.com']);
+assert.deepEqual(result.routeCandidate.thread.to,['agent@example.com','nightdesk@example.com']);
 assert.deepEqual(result.routeCandidate.thread.cc,['team@example.com']);
 assert.equal((await make([t],true).requirements(number,'agent@example.com',{includeRoute:true})).routeCandidate.reason,'incomplete_mailbox');
 assert.equal((await make([{...t,ccRecipients:[addr('unknown@outside.com')]}]).requirements(number,'agent@example.com',{includeRoute:true})).routeCandidate.reason,'unverified_team');

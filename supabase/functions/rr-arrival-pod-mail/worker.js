@@ -122,7 +122,7 @@ export async function handleArrivalPodMail(req, deps) {
   } catch { return record('retry'); }
   // Every message in this endpoint includes POD originals, even the older arrival-with-prior-POD flow.
   try {mail=await automaticBrokerMail(call,mail,{loadId:input.loadId,jobId:job.jobId,event:'pod',recipient:job.recipient},deps);}
-  catch {return record('retry','unavailable');}
+  catch {return record('retry','review');}
   try { sender = await nartaSender(call); }
   catch { return record('retry','unavailable'); }
   try {

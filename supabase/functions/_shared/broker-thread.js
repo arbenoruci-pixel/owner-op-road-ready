@@ -11,7 +11,7 @@ function list(values){
   if(!Array.isArray(values))return [];
   return values.map(v=>normalizedAddress(v?.emailAddress?.address)).filter(Boolean);
 }
-export const operationalAddress=a=>!!normalizedAddress(a)&&!/^(?:do[._-]?not[._-]?reply|no[._-]?reply|postmaster|mailer-daemon|accounting|billing|payments?|invoic(?:es?|ing)|claims|collections|tracking|support|remittance|unsubscribe|notifications?|automated)(?:[+._-][^@]*)?@/i.test(a);
+export const operationalAddress=a=>!!normalizedAddress(a)&&!/^(?:do[._-]?not[._-]?reply|no[._-]?reply|postmaster|mailer-daemon|accounting|billing|payments?|invoic(?:es?|ing)|claims|collections|tracking|chaintracking|support|remittance|unsubscribe|notifications?|automated)(?:[+._-][^@]*)?@/i.test(a);
 const unique=values=>[...new Set(values)];
 export function threadFromMessage(message,loadNumber,assignedBroker){
   if(!message||message.isDraft===true||!message.id||message.id.length>2048||
@@ -99,8 +99,9 @@ export function chooseAutomaticThread({candidates=[],incomplete=false}={}){
 // Keep the assigned recipient in the original request for existing authorization
 // checks; the outbound provider receives the separately approved Reply-All set.
 export function routeBrokerMail(mail,route){
-  if(route?.mode==='broker')return mail;
-  if(route?.mode!=='thread')throw Error('broker_route_unavailable');
+  if(route?.mode!=='thread'||!route.thread?.messageId||!route.thread.conversationId||
+     route.thread.source==='confirmed_arrival'||route.thread.unverifiedRecipients?.length)
+    throw Error('broker_route_unavailable');
   validateThread(route.thread);
   const input=typeof mail==='string'?JSON.parse(mail):mail;
   if(!input?.message)throw Error('invalid_broker_message');

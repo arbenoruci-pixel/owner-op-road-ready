@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {handleArrivalPodMail} from '../../supabase/functions/rr-arrival-pod-mail/worker.js';
 import {project, portal} from '../../supabase/functions/_shared/operator-outlook.js';
 import {arrivalDraftWithPods, arrivalEmail} from '../../app/operator/stopGuide.js';
-import {domainGrant,resendUrl,legacyRecord,providerReply} from './narta-test-adapter.mjs';
+import {domainGrant,resendUrl,legacyRecord,providerReply,verifiedRoute} from './narta-test-adapter.mjs';
 
 const actor = crypto.randomUUID();
 const loadId = crypto.randomUUID();
@@ -24,6 +24,7 @@ function fixture(options = {}) {
   const job = {status:'preparing',jobId:crypto.randomUUID(),claim:crypto.randomUUID(),recipient:action.recipient,
     loadNumber:'SYNTH-6',stop,label:'Delivery 2',arrivedAt:action.arrivedAt,documents:docs,...options.job};
   const messages = [], marks = [], claims = [];
+  const holds=[];
   const deps = {getEnv:name => name === 'SUPABASE_URL' ? project : 'fixture', async request(url,init) {
     if (url === project+'/auth/v1/user') {
       assert.equal(init.headers.Authorization,'Bearer fixture');
@@ -42,7 +43,12 @@ function fixture(options = {}) {
           marks.push(args.p_status);
           return Response.json(options.abortAt !== args.p_status);
         case 'rr_broker_auto_route_context':
-        case 'rr_broker_mail_route_snapshot': return Response.json({mode:'broker'});
+        case 'rr_broker_mail_route_snapshot':
+          return Response.json(options.noThread?{mode:'broker'}:verifiedRoute(job.recipient,job.loadNumber));
+        case 'rr_broker_hold_record':
+          holds.push(args);
+          return Response.json(true);
+        case 'rr_broker_hold_claim': return Response.json(null);
         case 'rr_company_resend_invoice_grant':
           return Response.json({...domainGrant,...(options.badSender?{sender:'other@example.test'}:{})});
       }
@@ -67,7 +73,7 @@ function fixture(options = {}) {
     const res = await handleArrivalPodMail(req,deps);
     return {code:res.status,...await res.json()};
   }
-  return {run,job,contents,messages,marks,claims};
+  return {holds,run,job,contents,messages,marks,claims};
 }
 
 test('office sends the reviewed address, canonical arrival text and every original for the authenticated actor',async () => {
@@ -79,7 +85,10 @@ test('office sends the reviewed address, canonical arrival text and every origin
   const {message,saveToSentItems} = f.messages[0];
   assert.equal(saveToSentItems,true);
   const preview = arrivalEmail({load_number:'SYNTH-6'},stop,'Delivery 2',action.arrivedAt,action.recipient);
-  assert.equal(message.subject,preview.subject);
+  const {thread}=verifiedRoute(action.recipient,f.job.loadNumber);
+  assert.equal(message.subject,thread.subject);
+  assert.deepEqual(message.ccRecipients.map(r=>r.emailAddress.address),[...thread.cc,'nartaexpress@hotmail.com']);
+  assert.equal(message.internetMessageHeaders.find(h=>h.name==='In-Reply-To').value,thread.internetMessageId);
   const withPods = arrivalDraftWithPods(preview,f.job.documents);
   assert.equal(message.body.content,withPods.body);
   assert.equal(new URL(withPods.href).searchParams.get('body'),withPods.body);
@@ -152,7 +161,8 @@ test('delivery review sends only current-stop originals with a clearance request
   assert.equal(f.claims[0].p_purpose,'delivery_review');
   assert.equal(f.claims[0].p_arrived_at,null);
   const {message} = f.messages[0];
-  assert.match(message.subject,/Proof of delivery.*SYNTH-6/i);
+  assert.equal(message.subject,verifiedRoute(action.recipient,f.job.loadNumber).thread.subject);
+  assert.match(message.body.content,/SYNTH-6/);
   assert.match(message.body.content,/Please confirm the paperwork is OK and we are clear to leave\./);
   assert.doesNotMatch(message.body.content,/I have arrived/i);
   assert.deepEqual(message.attachments.map(a=>Buffer.from(a.contentBytes,'base64')),f.contents);
@@ -168,4 +178,14 @@ test('delivery review sends only current-stop originals with a clearance request
   assert.equal(preview.messages.length,0);
   assert.equal((await preview.run({...review,statusOnly:undefined})).code,400);
   assert.equal((await preview.run({...review,purpose:'something else'})).code,400);
+});
+
+test('arrival-pod-mail records a hold before attempting any submission without a verified thread',async()=>{
+  const f=fixture({noThread:true});
+  assert.equal((await f.run()).status,'review');
+  assert.equal(f.holds.length,1);
+  assert.equal(f.holds[0].p_label,'POD');
+  assert.equal(f.holds[0].p_load_id,loadId);
+  assert.equal(f.messages.length,0);
+  assert.ok(!f.marks.includes('sending')&&!f.marks.includes('accepted'));
 });

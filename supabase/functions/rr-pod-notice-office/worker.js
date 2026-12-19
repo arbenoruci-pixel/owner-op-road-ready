@@ -15,6 +15,7 @@ async function attachStopPacket(job,message,call,deps) {
     (files.length<ids.length?' Open the private RoadReady link above for the full set.':'')+
     '\nFor office review. Check the paperwork before forwarding.';
 }
+import {dispatchBrokerHold} from '../_shared/broker-hold.js';
 import {processProductReturn} from './productReturn.js';
 import {processReeferPhoto} from './reeferPhoto.js';
 import {officePodAttachment} from './attachment.js';
@@ -76,6 +77,7 @@ function notification(job) {
       return {
         subject: `Narta Express | Arrived at ${label} | Load #${load}`,
         toRecipients: [{emailAddress: {address:recipient}}],
+        ...(!facilityArrival&&{internetMessageHeaders:[{name:'X-RoadReady-Broker-Arrival-Reference',value:job.arrival_id}]}),
         body: {contentType:'Text', content:[
           'Hello,', '', `Our driver arrived at ${label}${location ? ' at ' + location : ''} on ${time} for load #${load}.`,
           '', 'Thank you,', 'Narta Express LLC', '', `Reference: RR-${facilityArrival ? 'FACILITY' : 'BROKER'}-ARRIVAL-${job.arrival_id}`,
@@ -216,6 +218,7 @@ export async function handleOfficeNotice(req, deps) {
   const call = (name, body) => rpc(name, body, deps);
   try {
     if (!await call('rr_office_pod_consume_wake', {p_ticket:ticket})) return new Response(null, {status:403});
+    try{await dispatchBrokerHold(call,deps);}catch{/* Durable owner card remains visible. */}
     let session;
     const getToken = () => session ??= nartaSender(call);
     // Separate from arrival notices and the BOL packet, with its own receipt.

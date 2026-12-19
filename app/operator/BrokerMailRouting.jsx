@@ -24,21 +24,19 @@ export default function BrokerMailRouting({client,loadId}){
   },[client,loadId]);
   const route=brokerRoutingSummary(state);
   return <section className={s.review} aria-label="Automatic broker email routing">
-    <header><strong>Automatic Reply All</strong><small>Pickup arrival, loaded/BOL, delivery arrival and POD. Drivers do not choose recipients.</small></header>
+    <header><strong>Automatic Reply All</strong><small>Arrivals, BOL and POD use the verified broker thread. Otherwise MyLoad holds the email and alerts the owner.</small></header>
     {state?.brokerEmail&&<p><strong>Rate confirmation broker:</strong> {state.brokerEmail}</p>}
     {error&&<p role="alert" className={s.warning}>{error}</p>}
     {!state&&!error&&<p role="status">Checking email routing…</p>}
-    {state&&!state.watchEnabled&&<p>Enable Broker Watch in Company Inbox to find and import the broker team automatically. The assigned broker remains the direct recipient.</p>}
-    {state?.watchEnabled&&state.stale&&<p className={s.warning}>Broker or load number changed. The old team will not be reused.</p>}
-    {state?.watchEnabled&&!state.stale&&state.reason&&<p className={s.warning}>{reasons[state.reason]||'Review the original broker thread.'} {route?.note}</p>}
+    {state&&!route&&<p className={s.warning} role="status">Reply All pending. {!state.watchEnabled?'Enable Broker Watch in Company Inbox.':
+      !state.brokerEmail?'Check the broker email on the rate confirmation.':state.stale?'Broker or load number changed.':
+      reasons[state.reason]||'No verified broker thread is saved.'}</p>}
     {route&&<>
-      {route.mode==='thread'&&<small>Verified booking conversation: {route.subject}</small>}
+      <small>Verified booking conversation: {route.subject}</small>
       <strong>Saved broker recipients</strong>
       <small>To: {route.to.join(', ')}</small>
       {route.cc.length>0&&<small>Cc: {route.cc.join(', ')}</small>}
     </>}
-    {state?.watchEnabled&&!state.stale&&!route&&<small>{state.brokerEmail?'No verified broker route is saved yet.':'Check the broker email on the rate confirmation.'}</small>}
     {state?.updatedAt&&<small>Last route check: {new Date(state.updatedAt).toLocaleString('en-US',{timeZone:'America/Chicago'})} CT</small>}
-    <small>Office copies continue. Factoring and settlement emails are unchanged.</small>
   </section>;
 }

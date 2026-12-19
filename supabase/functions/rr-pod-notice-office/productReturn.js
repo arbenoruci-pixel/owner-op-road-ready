@@ -44,10 +44,9 @@ export async function processProductReturn(call,getSender,deps){
   let sender;
   try{sender=await getSender();}catch{return advance('retry');}
   try{
-    // Closed loads have no active mailbox context. Their pinned broker is rechecked at start.
-    if(!job.closed)mail=await automaticBrokerMail(call,mail,{loadId:load_id,jobId:id,event:'pod',recipient},deps);
+    mail=await automaticBrokerMail(call,mail,{loadId:load_id,jobId:id,event:'pod',recipient,label:'Product return'},deps);
     nartaEnvelope(mail);
-  }catch{return advance('retry');}
+  }catch{return advance('review');}
   if(await advance('start')!==true)return;
   let sent;
   try{sent=await submitNartaMail(mail,sender,deps.request,'rr-product-return-'+id);}

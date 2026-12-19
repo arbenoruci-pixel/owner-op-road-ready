@@ -20,3 +20,14 @@ export function providerReply(code=200,invalid=false){
  if(code!==200)return new Response(null,{status:code});
  return Response.json(invalid?{}:{id:crypto.randomUUID()},{status:200});
 }
+
+// The mock transport accepts a broker update only on the original conversation.
+export function verifiedRoute(recipient,loadNumber){
+ const domain=recipient.split('@')[1];
+ return {mode:'thread',thread:{
+   messageId:'message-'+loadNumber,conversationId:'conversation-'+loadNumber,
+   internetMessageId:'<booking-'+loadNumber+'@'+domain+'>',
+   receivedAt:'2026-11-22T10:00:00Z',subject:'Re: Rate Confirmation '+loadNumber,
+   sender:recipient,source:'active_exchange',to:[recipient],cc:['dispatchdesk@'+domain]
+ }};
+}

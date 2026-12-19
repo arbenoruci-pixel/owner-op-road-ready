@@ -1,3 +1,4 @@
+import {refreshBrokerThread} from './broker-thread-route.js';
 import {portal} from './operator-outlook.js';
 import {boundedBytes} from './original-mail-attachment.js';
 
@@ -87,4 +88,10 @@ export async function runAutoRateImport({call,lease,intake,request,adapter}) {
     p_lease:lease,p_id:file.id,p_ticket:file.ticket,p_result:result,p_base64:encoded,p_error:error
   });
   if (saved !== true) throw Error('rate_auto_record');
+  // A successful intake can also mean 'needs review'. Resolve only after the
+  // exact original is linked to an assigned load by the current owner.
+  if(result&&adapter?.booking)try{
+    const ctx=await call('rr_broker_imported_context',{p_lease:lease,p_file:file.id});
+    if(ctx?.loadId&&ctx.brokerEmail)await refreshBrokerThread(call,adapter,ctx);
+  }catch{/* Broker Watch and every new send resolve again. */}
 }

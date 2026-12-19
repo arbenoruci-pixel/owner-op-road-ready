@@ -264,7 +264,7 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
               'Check any changed appointment, pickup reference or temperature before dispatch.')}/>
         </details>}
       {viewerId===operator.carrier_user_id&&load.load_type==='FREIGHT'&&['assigned','picked_up','delivered'].includes(load.status)&&
-        <details className={css.card}><summary>Email routing · Broker only / Reply All</summary>
+        <details className={css.card} open={target?.issue==='broker-hold'||undefined}><summary>Broker email · Reply All</summary>
           <BrokerMailRouting key={load.id+':'+load.updated_at} client={c} loadId={load.id}/>
         </details>}
       {viewerId&&viewerId===operator.carrier_user_id&&load.load_type==='FREIGHT'&&!load.cancelled_at&&['assigned','picked_up','delivered','closed'].includes(load.status)&&

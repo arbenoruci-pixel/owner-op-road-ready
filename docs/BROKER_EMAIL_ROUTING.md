@@ -1,10 +1,12 @@
 # Automatic broker email routing
 
-The assigned rate confirmation broker is always retained as the direct recipient. Broker Watch matches an exact load identifier, the assigned broker's domain (or exact mailbox on a public email provider), current rate-confirmation filing window and Outlook conversation ID. It prefers the unique booking/tender conversation, not an independent tracking notice. Within that conversation use the latest explicit broker group. Never union across conversations or import a different broker's addresses. Unknown external recipients and ambiguous matches retain direct-broker delivery and raise an office warning. No driver or dispatcher needs to select a conversation on normal loads.
+Every new operational broker message requires a verified Outlook thread for the assigned load. This covers pickup and delivery arrival, loaded documents, PODs, reefer photos, return requests, lumper requests and enabled driver-name replies. MyLoad preserves the verified subject and message ID through In-Reply-To and References, includes the verified To/Cc participants and keeps existing authorized office and driver copies. It never infers recipients from an AI response, message body or Bcc list.
 
-The background watcher prepares up to four changed or stale load routes per wake with the same mailbox connection; an uncached event resolves on demand. The per-send snapshot remains immutable through retries and multipart sends. Existing office/facility copies, factoring and settlement paths remain separate. No AI requests. The verified Resend sender uses original subject and In-Reply-To/References; actual grouping and Chain integration depend on recipient systems, and must be verified with a controlled recipient before production.
+Broker Watch checks the original rate confirmation during import and periodically refreshes matching teams. A new send rechecks the mailbox against the assigned contact and load number. Only the approved, unique Triple T alias may be used for a team-prefixed order. A previously standalone arrival is not a valid booking thread. A frozen multipart send uses the same verified recipients on subsequent parts.
 
-Release requires all migrations and operational workers deployed together and Broker Watch owner opt-in. The new draft code has not been enabled on live freight.
+When resolution is missing, ambiguous, incomplete, or unavailable, hold the event. Never start a separate broker email or submit the job automatically after a manual acknowledgment. The owner can review the private Company Inbox alert and handle the correspondence in Outlook. “Mark handled manually” only closes the alert. Office notices are deduplicated per event and job, have no attachments, and use a separate provider key. A failed alert remains visible. Facility, driver, billing, settlement, and inspection workflows remain independent.
+
+Deploy the database migration, all six operational workers, and the owner UI together. A provider receipt confirms submission only.
 
 ## Incoming rate confirmations
 

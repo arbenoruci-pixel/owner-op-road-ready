@@ -1,3 +1,4 @@
+import {dispatchBrokerHold} from '../_shared/broker-hold.js';
 import {project,portal,rpc} from '../_shared/operator-outlook.js';
 import {brokerScope,validLoadNumber,createBrokerMailbox,officeMailbox} from '../_shared/broker-mail-match.js';
 import {boundedBytes} from '../_shared/original-mail-attachment.js';
@@ -30,6 +31,7 @@ export async function handleBrokerWatch(req,deps){
       if(!job||!uuid.test(job.lease||''))return reply({error:'Not authorized'},403);
       lease=job.lease;
       if(!Array.isArray(job.loads)||job.loads.length>60||!Number.isFinite(Date.parse(job.from))||!Number.isFinite(Date.parse(job.through)))throw Error('load_coverage');
+      try{await dispatchBrokerHold(call,deps);}catch{/* Durable owner card remains visible. */}
       const token=await access(call,deps,{p_actor:null,p_lease:lease});
       const adapter=createBrokerMailbox({token,request:deps.request});
       const from=new Date(job.from).toISOString();
@@ -71,7 +73,7 @@ export async function handleBrokerWatch(req,deps){
         // Owner opt-in is enforced in the database. This sends only to the assigned driver.
         try{await dispatchDriverRequirements({call,lease,request:deps.request});}catch{/* Mail failures stay isolated from the mailbox cursor. */}
         // Proactive notices reuse the same verified owner mailbox lease. No paid inference.
-        try{await dispatchProactiveOperations({call,lease,request:deps.request});}catch{/* Keep original evidence and durable mail state; never retry an uncertain send. */}
+        try{await dispatchProactiveOperations({call,lease,request:deps.request,brokerMailbox:adapter});}catch{/* Keep original evidence and durable mail state; never retry an uncertain send. */}
         // The separate office-only opt-in is enforced by the durable claim RPC.
         try{await dispatchOpsOffice({call,lease,request:deps.request});}catch{/* Do not block broker evidence or retry an uncertain send. */}
       } finally {

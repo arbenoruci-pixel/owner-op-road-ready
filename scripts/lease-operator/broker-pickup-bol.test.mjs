@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {handleBrokerBol} from '../../supabase/functions/rr-broker-bol/worker.js';
 import {project, portal} from '../../supabase/functions/_shared/operator-outlook.js';
-import {domainGrant,resendUrl,legacyRecord,providerReply} from './narta-test-adapter.mjs';
+import {domainGrant,resendUrl,legacyRecord,providerReply,verifiedRoute} from './narta-test-adapter.mjs';
 
 const actor = 'cab4bc2e-760c-4535-9e2b-33aed75bd765';
 const action = {loadId:'a3788931-138b-43ea-b2ab-900ff1858d86',documentId:'59aedd33-ae8a-44d2-b4d8-ef2a56fc6ed5',stopKey:'2'.repeat(32)+'-1',recipient:'assigned@example.test'};
@@ -15,6 +15,7 @@ function fixture(options={}) {
     name:'Signed BOL.pdf',mime:'application/pdf',loadNumber:'TEST-17',backend:'database',size:bytes.length,
     bytes:bytes.toString('base64'),sha256:createHash('sha256').update(bytes).digest('hex'),...options.job};
   const sent=[], phases=[];
+  const holds=[];
   const deps = {getEnv:name=>name==='SUPABASE_URL'?project:'fixture',async request(url,opts) {
     if (url===project+'/auth/v1/user') {
       assert.equal(opts.headers.Authorization,'Bearer driver-fixture');
@@ -27,7 +28,12 @@ function fixture(options={}) {
           assert.equal(body.p_actor,actor);assert.equal(body.p_recipient,action.recipient);
           return Response.json(job);
         case 'rr_broker_auto_route_context':
-        case 'rr_broker_mail_route_snapshot': return Response.json({mode:'broker'});
+        case 'rr_broker_mail_route_snapshot':
+          return Response.json(options.noThread?{mode:'broker'}:verifiedRoute(job.recipient,job.loadNumber));
+        case 'rr_broker_hold_record':
+          holds.push(body);
+          return Response.json(true);
+        case 'rr_broker_hold_claim': return Response.json(null);
         case 'rr_company_resend_invoice_grant':
           return Response.json({...domainGrant,...(options.badSender?{sender:'invalid@example.test'}:{})});
         case 'rr_advance_broker_bol_mail':
@@ -51,14 +57,18 @@ function fixture(options={}) {
     const req=new Request(project+'/functions/v1/rr-broker-bol',{method:'POST',headers:{Origin:portal,Authorization:'Bearer driver-fixture'},body:JSON.stringify({...action,...diff})});
     return handleBrokerBol(req,deps);
   }
-  return {sent,phases,bytes,run};
+  return {holds,sent,phases,bytes,run};
 }
 
-test('direct broker email contains the exact verified original, and Outlook acceptance is recorded once',async()=>{
+test('broker Reply All contains the exact verified original and records provider acceptance once',async()=>{
   const f=fixture();
   assert.deepEqual(await (await f.run({actor:crypto.randomUUID(),to:'other@example.test',bytes:'fake'})).json(),{status:'accepted',recipient:action.recipient});
   assert.deepEqual(f.phases,['sending','accepted']);
   assert.deepEqual(f.sent[0].message.toRecipients,[{emailAddress:{address:action.recipient}}]);
+  const {thread}=verifiedRoute(action.recipient,'TEST-17');
+  assert.equal(f.sent[0].message.subject,thread.subject);
+  assert.deepEqual(f.sent[0].message.ccRecipients.map(r=>r.emailAddress.address),[...thread.cc,'nartaexpress@hotmail.com']);
+  assert.equal(f.sent[0].message.internetMessageHeaders.find(h=>h.name==='In-Reply-To').value,thread.internetMessageId);
   assert.deepEqual(Buffer.from(f.sent[0].message.attachments[0].contentBytes,'base64'),f.bytes);
   assert.equal(f.sent[0].saveToSentItems,true);
   assert.match(f.sent[0].message.body.content,/Please confirm the paperwork is OK and we are clear to leave\./);
@@ -81,4 +91,14 @@ test('accepted, pending and ambiguous dispatches cannot create another provider 
   for (const [options,status] of [[{ambiguous:true},'review'],[{graphStatus:503},'review'],[{graphStatus:429},'retry']]) {
     const f=fixture(options);assert.equal((await (await f.run()).json()).status,status);assert.deepEqual(f.phases,['sending',status]);
   }
+});
+
+test('broker-pickup-bol records a hold before attempting any submission without a verified thread',async()=>{
+  const f=fixture({noThread:true});
+  assert.equal((await (await f.run()).json()).status,'review');
+  assert.equal(f.holds.length,1);
+  assert.equal(f.holds[0].p_label,'Loaded / BOL');
+  assert.equal(f.holds[0].p_load_id,action.loadId);
+  assert.equal(f.sent.length,0);
+  assert.ok(!f.phases.includes('sending')&&!f.phases.includes('accepted'));
 });

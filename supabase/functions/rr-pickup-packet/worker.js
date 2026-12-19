@@ -167,7 +167,10 @@ export async function handlePickupPacket(req,deps) {
   if (!mail) return record('retry',sizeHint);
   try {mail=await automaticBrokerMail(call,mail,{loadId:input.loadId,jobId:job.jobId,event:'pickup_documents',
     recipient:job.recipient,startedParts:job.sentParts||0},deps);}
-  catch {return record('retry','Review broker email routing in Company Control. This part was not sent.');}
+  catch {
+    if(await mark('retry').catch(()=>false)!==true)return checkStatus();
+    return result('review','Email held. Dispatch must verify the broker thread. This part was not sent.');
+  }
   try {sender = await nartaSender(call);}
   catch {return record('retry','Narta domain sender is unavailable. This part was not sent.');}
   try {

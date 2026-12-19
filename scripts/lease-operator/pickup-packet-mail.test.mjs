@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {project,portal} from '../../supabase/functions/_shared/operator-outlook.js';
 import {handlePickupPacket} from '../../supabase/functions/rr-pickup-packet/worker.js';
-import {domainGrant,resendUrl,legacyRecord,providerReply} from './narta-test-adapter.mjs';
+import {domainGrant,resendUrl,legacyRecord,providerReply,verifiedRoute} from './narta-test-adapter.mjs';
 import {pickupOffice,pickupPacketMessage,pickupMailMaxBytes} from '../../supabase/functions/rr-pickup-packet/message.js';
 
 const actor = crypto.randomUUID(), loadId = crypto.randomUUID(), stopKey = 'a'.repeat(32) + '-1';
@@ -23,6 +23,7 @@ function fixture(opts={}) {
   const job = {...input,jobId:crypto.randomUUID(),claim:crypto.randomUUID(),status:'preparing',
     files:files.slice().reverse(),source:'app',...opts.job};
   const sent = [], phases = [], claims = [];
+  const holds=[];
   const deps = {getEnv:name=>name==='SUPABASE_URL'?project:'fixture',async request(url,init) {
     if (url === project+'/auth/v1/user') {
       assert.equal(init.headers.Authorization,'Bearer driver-session');
@@ -40,7 +41,12 @@ function fixture(opts={}) {
           phases.push(body.p_status);
           return Response.json(opts.refuse !== body.p_status);
         case 'rr_broker_auto_route_context':
-        case 'rr_broker_mail_route_snapshot': return Response.json({mode:'broker'});
+        case 'rr_broker_mail_route_snapshot':
+          return Response.json(opts.noThread?{mode:'broker'}:verifiedRoute(job.recipient,job.loadNumber));
+        case 'rr_broker_hold_record':
+          holds.push(body);
+          return Response.json(true);
+        case 'rr_broker_hold_claim': return Response.json(null);
         case 'rr_company_resend_invoice_grant':
           return Response.json({...domainGrant,...(opts.badSender?{sender:'invalid@example.test'}:{})});
       }
@@ -65,7 +71,7 @@ function fixture(opts={}) {
     const res = await handlePickupPacket(req,deps);
     return {http:res.status,...await res.json()};
   }
-  return {run,sent,phases,claims,input,job,files};
+  return {holds,run,sent,phases,claims,input,job,files};
 }
 
 test('one Narta message attaches precisely the reviewed BOL pages, cargo and seal, CCs the driver and copies the office',async()=>{
@@ -81,11 +87,14 @@ test('one Narta message attaches precisely the reviewed BOL pages, cargo and sea
   const {message:m} = f.sent[0];
   const address = address => [{emailAddress:{address}}];
   assert.deepEqual(m.toRecipients,address(f.input.recipient));
-  assert.deepEqual(m.ccRecipients,address(f.input.cc).concat(address(pickupOffice)));
+  const {thread}=verifiedRoute(f.input.recipient,f.input.loadNumber);
+  assert.deepEqual(m.ccRecipients,[...thread.cc,f.input.cc,pickupOffice].flatMap(address));
+  assert.equal(m.internetMessageHeaders.find(h=>h.name==='In-Reply-To').value,thread.internetMessageId);
   assert.equal(m.bccRecipients,undefined);
   assert.deepEqual(m.attachments.map(a=>a.name),['BOL-1.pdf','BOL-2.pdf','Cargo-1.jpg','Seal-1.jpg']);
   assert.deepEqual(m.attachments.map(a=>createHash('sha256').update(Buffer.from(a.contentBytes,'base64')).digest('hex')),f.files.map(f=>f.sha256));
-  assert.deepEqual({subject:m.subject,body:m.body.content},pickupPacketMessage(f.input.loadNumber,false));
+  assert.equal(m.subject,thread.subject);
+  assert.equal(m.body.content,pickupPacketMessage(f.input.loadNumber,false).body);
   assert.doesNotMatch(m.body.content,/departed|en route|clear to leave/i);
   assert.equal(result.claim,undefined);
   assert.equal(result.files,undefined);
@@ -97,7 +106,7 @@ test('carrier driver receives one office copy, broker clearance is requested onl
   assert.equal((await f.run()).status,'accepted');
   const {message:m} = f.sent[0];
   assert.equal(m.bccRecipients,undefined);
-  assert.equal(m.ccRecipients[0].emailAddress.address,pickupOffice);
+  assert.deepEqual(m.ccRecipients.map(r=>r.emailAddress.address),[...verifiedRoute(f.input.recipient,f.input.loadNumber).thread.cc,pickupOffice]);
   assert.equal(m.attachments.length,1);
   assert.match(m.body.content,/when the driver is cleared to leave/);
   assert.doesNotMatch(pickupPacketMessage('#A\r\nB\u202E',false).subject,/[\r\n\u202E]|##/);
@@ -166,7 +175,8 @@ test('one action can continue through more than 25 files, with a resumed photo-o
   assert.equal(first.sent.length,1);
   assert.deepEqual(first.phases,['sending','accepted']);
   assert.equal(first.sent[0].message.attachments.length,25);
-  assert.match(first.sent[0].message.subject,/1 of 2/);
+  assert.equal(first.sent[0].message.subject,verifiedRoute(first.input.recipient,first.input.loadNumber).thread.subject);
+  assert.match(first.sent[0].message.body.content,/1 of 2/);
   assert.doesNotMatch(first.sent[0].message.body.content,/cleared to leave/);
   const second = multipart(files,25,28,2,2,{awaitBrokerOk:true});
   const done = await second.run(first.input);
@@ -175,7 +185,8 @@ test('one action can continue through more than 25 files, with a resumed photo-o
   assert.deepEqual(second.claims[0].p_document_ids,first.input.documentIds);
   assert.equal(second.sent.length,1);
   assert.deepEqual(second.phases,['sending','accepted']);
-  assert.match(second.sent[0].message.subject,/2 of 2/);
+  assert.equal(second.sent[0].message.subject,first.sent[0].message.subject);
+  assert.match(second.sent[0].message.body.content,/2 of 2/);
   assert.match(second.sent[0].message.body.content,/cleared to leave/);
   assert.deepEqual(second.sent[0].message.attachments.map(a=>a.name),['Part-2-Cargo-1.jpg','Part-2-Cargo-2.jpg','Part-2-Seal-1.jpg']);
   const all = [...first.sent,...second.sent].flatMap(m=>m.message.attachments.map(a=>a.contentBytes));
@@ -242,4 +253,14 @@ test('a cached one-email review may interleave photos, without accepting substit
   const multi = multipart(docs,0,1,1,2,{job:{documentIds:canonical}});
   assert.equal((await multi.run()).status,'retry');
   assert.equal(multi.sent.length,0);
+});
+
+test('pickup-packet-mail records a hold before attempting any submission without a verified thread',async()=>{
+  const f=fixture({noThread:true});
+  assert.equal((await f.run()).status,'review');
+  assert.equal(f.holds.length,1);
+  assert.equal(f.holds[0].p_label,'Loaded / BOL');
+  assert.equal(f.holds[0].p_load_id,loadId);
+  assert.equal(f.sent.length,0);
+  assert.ok(!f.phases.includes('sending')&&!f.phases.includes('accepted'));
 });

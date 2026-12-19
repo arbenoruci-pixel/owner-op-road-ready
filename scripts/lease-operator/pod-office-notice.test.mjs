@@ -3,7 +3,7 @@ import test from 'node:test';
 import {createHash} from 'node:crypto';
 import {handleOfficeNotice} from '../../supabase/functions/rr-pod-notice-office/worker.js';
 import {portal, project} from '../../supabase/functions/_shared/operator-outlook.js';
-import {domainGrant,resendUrl,legacyRecord,providerReply} from './narta-test-adapter.mjs';
+import {domainGrant,resendUrl,legacyRecord,providerReply,verifiedRoute} from './narta-test-adapter.mjs';
 
 const office = 'nartaexpress@hotmail.com';
 const ticket = 'a'.repeat(64);
@@ -18,7 +18,7 @@ const job = {
 const grant = domainGrant;
 
 function setup(options = {}) {
-  const queue = [{...job, ...options.job}], statuses = [], messages = [], writes = [], advances = [];
+  const holds = [], queue = [{...job, ...options.job}], statuses = [], messages = [], writes = [], advances = [];
   let valid = options.valid !== false, reads = 0;
   const deps = {
     getEnv: name => name === 'SUPABASE_URL' ? options.project || project : 'fixture',
@@ -39,8 +39,13 @@ function setup(options = {}) {
             assert.equal(body.p_claim,job.claim_id);
             return Response.json(options.original || {status:'unavailable'});
           case 'rr_broker_auto_route_context':
-        case 'rr_broker_mail_route_snapshot': return Response.json({mode:'broker'});
-        case 'rr_company_resend_invoice_grant': return Response.json({...grant,...options.grant});
+          case 'rr_broker_mail_route_snapshot':
+            return Response.json(options.noThread?{mode:'broker'}:verifiedRoute(options.job.recipient,job.load_number));
+          case 'rr_broker_hold_record':
+            holds.push(body);
+            return Response.json(true);
+          case 'rr_broker_hold_claim': return Response.json(null);
+          case 'rr_company_resend_invoice_grant': return Response.json({...grant,...options.grant});
           case 'rr_operator_mail_save':
             writes.push(body);
             return Response.json(options.saved !== false);
@@ -82,7 +87,7 @@ function setup(options = {}) {
       throw Error('Unexpected destination');
     },
   };
-  return {deps, statuses, messages, writes, queue, advances};
+  return {holds, deps, statuses, messages, writes, queue, advances};
 }
 
 test('only the fixed Narta mailbox receives the claimed POD, with the private production link', async () => {
@@ -210,7 +215,11 @@ for (const kind of ['pickup', 'delivery']) {
     assert.deepEqual(state.statuses,['sending','accepted']);
     const [{message}]=state.messages;
     assert.deepEqual(message.toRecipients,[{emailAddress:{address:recipient}}]);
-    assert.ok(message.subject.includes(kind + ' 2'));
+    const {thread}=verifiedRoute(recipient,job.load_number);
+    assert.equal(message.subject,thread.subject);
+    assert.deepEqual(message.ccRecipients.map(r=>r.emailAddress.address),[...thread.cc,office]);
+    assert.equal(message.internetMessageHeaders.find(h=>h.name==='In-Reply-To').value,thread.internetMessageId);
+    assert.ok(message.body.content.includes(kind + ' 2'));
     assert.ok(message.body.content.includes('4:15 PM EST'));
     assert.ok(message.body.content.includes('RR-BROKER-ARRIVAL-' + job.document_id));
     assert.ok(!message.body.content.includes(portal));
@@ -277,3 +286,15 @@ for (const kind of ['pickup','delivery']) {
     }
   });
 }
+
+test('both broker arrival types hold for the office if the conversation is missing',async()=>{
+  for (const kind of ['pickup','delivery']){
+    const state=setup({noThread:true,job:{notice_kind:'broker_arrival',arrival_id:job.document_id,
+      stop_kind:kind,stop:{number:1},recipient:'fixture-broker@example.invalid'}});
+    await handleOfficeNotice(req(),state.deps);
+    assert.equal(state.holds.length,1);
+    assert.equal(state.holds[0].p_load_id,job.load_id);
+    assert.equal(state.messages.length,0);
+    assert.ok(!state.statuses.includes('sending')&&!state.statuses.includes('accepted'));
+  }
+});

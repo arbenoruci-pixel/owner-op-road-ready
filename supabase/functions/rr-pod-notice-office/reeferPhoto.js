@@ -44,7 +44,7 @@ export async function processReeferPhoto(call,getSender,deps) {
     attachments:[{...file,name:'Reefer-temperature.'+extensions[file.contentType]}]
   }};
   try{
-    mail=await automaticBrokerMail(call,mail,{loadId:job.load_id,jobId:document_id,event:'pickup_documents',recipient},deps);
+    mail=await automaticBrokerMail(call,mail,{loadId:job.load_id,jobId:document_id,event:'pickup_documents',recipient,label:'Reefer photo'},deps);
     nartaEnvelope(mail);
   }catch{return advance('review');}
   // Commit the send boundary before contacting the provider. A timeout past

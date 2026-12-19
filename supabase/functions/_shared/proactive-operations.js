@@ -1,3 +1,4 @@
+import {automaticBrokerMail} from './broker-thread-route.js';
 import {nartaSender,submitNartaMail} from './domain-mail.js';
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const email=/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
@@ -25,16 +26,21 @@ export function proactiveOperationsMessage(job){
   body='Hi,\n\n'+action+'\n\nIf you already completed it, check the saved status or tell dispatch so we can reconcile it. If it is still pending, finish the applicable steps when safely stopped. Do not upload or send duplicates. If waiting for approval or unable to complete the task safely, contact dispatch.\n\nThis helps preserve the evidence, avoid avoidable penalties and protect you and Narta Express.\n\nNarta Express Operations';
  }
  return {message:{subject,body:{contentType:'Text',content:body},toRecipients:[{emailAddress:{address:job.recipient}}],
-  internetMessageHeaders:[{name:'X-RoadReady-Proactive-Operations',value:job.id}]}};
+  internetMessageHeaders:[{name:job.kind==='broker_driver_name'?'X-RoadReady-Broker-Driver-Name':'X-RoadReady-Proactive-Operations',value:job.id}]}};
 }
-export async function dispatchProactiveOperations({call,lease,request,send=submitNartaMail,resolveSender=nartaSender}){
+export async function dispatchProactiveOperations({call,lease,request,brokerMailbox,send=submitNartaMail,resolveSender=nartaSender}){
  await call('rr_proactive_prepare',{p_lease:lease});
  let sender;
  for(let i=0;i<3;i++){
   const job=await call('rr_proactive_claim',{p_lease:lease});if(!job)return;
   let status='failed',providerId=null,submitted=false;
   try{
-   const message=proactiveOperationsMessage(job);
+   let message=proactiveOperationsMessage(job);
+   if(job.kind==='broker_driver_name'){
+     if(!uuid.test(job.loadId))throw Error('invalid_load');
+     message=await automaticBrokerMail(call,message,{loadId:job.loadId,jobId:job.id,event:'pickup_documents',
+       label:'Driver name',recipient:job.recipient},{request,brokerMailbox});
+   }
    sender||=await resolveSender(call);
    submitted=true;
    const result=await send(message,sender,request,'rr-proactive-'+job.id);

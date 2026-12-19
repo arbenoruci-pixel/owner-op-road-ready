@@ -28,6 +28,7 @@ export default function StopBrokerTeam({client,loadId,stop,event}){
   const {state,assigned,to=[],cc=[],threaded}=row.data;
   if(state==='missing')return <small role="alert">Broker email missing · Ask dispatch to verify the booking.</small>;
   if(state==='unsent')return <small>Arrival email not confirmed · Check with dispatch.</small>;
+  if(state!=='submitted'&&threaded!==true)return <small>Reply All pending · Dispatch will be alerted if the thread can’t be verified.</small>;
   if(!assigned||!Array.isArray(to)||!Array.isArray(cc))return null;
   const team=[...new Set([assigned,...to,...cc])];
   return <small style={{display:'block',overflowWrap:'anywhere',lineHeight:1.45}}>
