@@ -1,3 +1,5 @@
+import {operatorShellMessage} from './operatorOfflineShell.js';
+
 const reloadKey = 'rr-operator-release-reload';
 const authParams = ['code', 'token_hash', 'access_token', 'refresh_token', 'error', 'error_description'];
 
@@ -8,14 +10,37 @@ function signInReturn(url) {
     authParams.some(name => searchParams.has(name) || fragment.has(name));
 }
 
-let uploads = 0;
-export async function trackPodUpload(request) {
-  uploads++;
+// In-memory writes and the durable queue share one reload barrier. Rows in
+// review are already saved. They do not need an open tab to survive a reload.
+const activeQueues = new Set();
+let writes = 0;
+function settled() {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('rr-pod-upload-settled'));
+}
+export async function trackOperatorWrite(request) {
+  writes++;
   try { return await request; }
-  finally {
-    uploads--;
-    if (typeof window !== 'undefined') window.dispatchEvent(new Event('rr-pod-upload-settled'));
-  }
+  finally { writes--; settled(); }
+}
+export const trackPodUpload = trackOperatorWrite;
+
+function syncing(queue) {
+  const state = queue.snapshot();
+  return !state.ready || state.busy || state.entries.some(row => row.state === 'pending' || row.state === 'sending');
+}
+export function guardOperatorQueue(queue) {
+  activeQueues.add(queue);
+  let held = syncing(queue);
+  const unsubscribe = queue.subscribe(() => {
+    const next = syncing(queue);
+    if (held && !next) queueMicrotask(settled);
+    held = next;
+  });
+  return () => {
+    unsubscribe();
+    activeQueues.delete(queue);
+    queueMicrotask(settled);
+  };
 }
 
 function controlValue(field) {
@@ -34,14 +59,15 @@ export function watchOperatorBuild(win, doc, build, report) {
   const edited = new Set();
   const actions = new Set();
   let latest = null;
-  let checking = false;
+  let request = null, verifiedAt = 0, prepared = null;
+  let parked = false, backgroundRequest = false;
+  let channel, hiddenTimer;
   let reloading = false;
   let lastNotice;
   let observer;
-  let retryTimer;
 
   function hasWork() {
-    if (uploads || doc.querySelector('[data-operator-update-pending="true"], [aria-busy="true"], [role="dialog"], dialog[open], video')) return true;
+    if (writes || [...activeQueues].some(syncing) || doc.querySelector('[data-operator-update-pending="true"], [aria-busy="true"], [role="dialog"], dialog[open], video')) return true;
     if (Array.from(doc.querySelectorAll('input, textarea')).some(field => {
       if (field.type === 'file') return field.files?.length;
       if (field.closest('[data-operator-update-pending]')) return false;
@@ -87,10 +113,20 @@ export function watchOperatorBuild(win, doc, build, report) {
     if (latest) queueMicrotask(applyWhenSafe);
   }
 
+  // Timers may run while hidden, or may be suspended until the next resume.
+  // A page in the back-forward cache must not navigate.
+  function available() {
+    return !lifetime.signal.aborted && !reloading && !parked && !doc.prerendering &&
+      win.navigator.onLine !== false && !signInReturn(win.location.href) &&
+      new URL(win.location.href).pathname.replace(/\/$/, '') === '/operator';
+  }
+
   function applyWhenSafe() {
-    if (!latest || reloading || lifetime.signal.aborted || doc.visibilityState !== 'visible' ||
-        win.navigator.onLine === false || signInReturn(win.location.href)) return;
+    if (!latest || !available()) return;
     if (hasWork()) { setNotice('busy'); return; }
+    if (request) return;
+    // A scan, sleep or an offline period can outlive a release or rollback.
+    if (Date.now() - verifiedAt > 30000) { void check(); return; }
     setNotice(null);
     const record = {from:build, to:latest, time:Date.now()};
     function recent(previous) {
@@ -109,52 +145,113 @@ export function watchOperatorBuild(win, doc, build, report) {
     win.location.reload();
   }
 
+  function cancelCheck() {
+    request?.abort();
+    request = null;
+    verifiedAt = 0;
+  }
+
   async function check() {
-    if (checking || reloading || doc.visibilityState !== 'visible' || win.navigator.onLine === false || signInReturn(win.location.href)) return;
-    checking = true;
-    const request = new AbortController();
-    const cancel = () => request.abort();
-    lifetime.signal.addEventListener('abort', cancel, {once:true});
-    retryTimer = win.setTimeout(cancel, 8000);
+    if (request || !available()) return;
+    const current = new AbortController();
+    request = current;
+    backgroundRequest = doc.visibilityState === 'hidden';
+    const deadline = win.setTimeout(() => current.abort(), 8000);
+    let verified = false;
     try {
       const response = await win.fetch('/app-version.json?operator=' + Date.now(), {
-        cache:'no-store', credentials:'omit', referrerPolicy:'no-referrer', redirect:'error', signal:request.signal,
+        cache:'no-store', credentials:'omit', referrerPolicy:'no-referrer', redirect:'error', signal:current.signal,
       });
       if (!response.ok) return;
       const metadata = await response.json();
-      if (lifetime.signal.aborted || typeof metadata?.build !== 'string' || !/^[\w.-]{1,200}$/.test(metadata.build)) return;
-      latest = metadata.build === build ? null : metadata.build;
+      if (current.signal.aborted || request !== current || typeof metadata?.build !== 'string' ||
+          !/^[\w.-]{1,200}$/.test(metadata.build)) return;
+      const next = metadata.build === build ? null : metadata.build;
+      if (next && next !== latest) {
+        try { channel?.postMessage(next); } catch { /* Another tab closed. */ }
+      }
+      latest = next;
       if (!latest) { observer?.disconnect(); setNotice(null); return; }
       if (!observer) observer = new win.MutationObserver(applyWhenSafe);
       observer.observe(doc.body, {subtree:true, childList:true, attributes:true, attributeFilter:['disabled','aria-busy','data-operator-update-pending','open','value','checked']});
-      applyWhenSafe();
-    } catch { /* Offline and interrupted requests keep the current workspace open. */ }
+      // Use only the MyLoad worker. It verifies the build before caching the
+      // public shell so slow navigation can fall back to the new version.
+      const worker = win.navigator.serviceWorker?.controller;
+      if (worker && new URL(worker.scriptURL).pathname === '/operator-load-alerts-sw.js' && prepared !== latest) {
+        if (hasWork()) setNotice('busy');
+        try {
+          const status = await operatorShellMessage(worker, {type:'RR_OPERATOR_PREPARE_OFFLINE',build:latest,assets:[]}, 6500);
+          if (status?.ready && status.build === latest) prepared = latest;
+        } catch { /* An unavailable offline cache must not block a normal online update. */ }
+      }
+      verified = true;
+    } catch { /* Keep the current workspace on a network error or an interrupted check. */ }
     finally {
-      win.clearTimeout(retryTimer);
-      lifetime.signal.removeEventListener('abort', cancel);
-      checking = false;
+      win.clearTimeout(deadline);
+      if (request === current) {
+        request = null;
+        verifiedAt = verified && !current.signal.aborted ? Date.now() : 0;
+        if (verifiedAt) applyWhenSafe();
+      }
     }
   }
 
+  function park() {
+    parked = true;
+    win.clearTimeout(hiddenTimer);
+    cancelCheck();
+  }
+  function resume() {
+    parked = false;
+    if (request && backgroundRequest && doc.visibilityState === 'visible') cancelCheck();
+    win.clearTimeout(hiddenTimer);
+    void check();
+  }
+  function visibility() {
+    win.clearTimeout(hiddenTimer);
+    if (doc.visibilityState === 'visible') {
+      resume();
+    } else {
+      // Allow pagehide/freeze and upload handlers to run before doing work.
+      hiddenTimer = win.setTimeout(check, 1500);
+    }
+  }
+  function onWorkerMessage(event) {
+    if (['RR_LOAD_ASSIGNED','RR_DRIVER_NOTICE','RR_DETENTION_REMINDER'].includes(event.data?.type)) void check();
+  }
+
+  // An active MyLoad window can wake a running background window. Verify
+  // every hint against the server instead of trusting a message as a release.
+  try {
+    if (win.BroadcastChannel) {
+      channel = new win.BroadcastChannel('rr-operator-build');
+      channel.onmessage = event => {
+        if (typeof event.data === 'string' && event.data !== latest && event.data !== build) void check();
+      };
+    }
+  } catch { /* Normal polling also works in private browsing. */ }
   const events = ['pointerdown','keydown','focusin','click','input','change','submit','drop'];
   events.forEach(type => doc.addEventListener(type, interact, true));
-  doc.addEventListener('visibilitychange', check);
-  win.addEventListener('pageshow', check);
-  win.addEventListener('online', check);
-  win.addEventListener('rr-pod-upload-settled', applyWhenSafe);
-  const poll = win.setInterval(check, 600000);
+  const listeners = [
+    [doc,'visibilitychange',visibility], [doc,'freeze',park], [doc,'resume',resume],
+    [win,'pagehide',park], [win,'pageshow',resume], [win,'focus',check],
+    [win,'online',check], [win,'offline',cancelCheck], [win,'rr-pod-upload-settled',applyWhenSafe],
+    [win.navigator.serviceWorker,'controllerchange',check], [win.navigator.serviceWorker,'message',onWorkerMessage],
+  ];
+  for (const [target,type,fn] of listeners) target?.addEventListener?.(type,fn);
+  const poll = win.setInterval(check, 60000);
   void check();
 
   return {
     stop() {
       lifetime.abort();
+      cancelCheck();
+      win.clearTimeout(hiddenTimer);
       win.clearInterval(poll);
+      channel?.close();
       observer?.disconnect();
       events.forEach(type => doc.removeEventListener(type, interact, true));
-      doc.removeEventListener('visibilitychange', check);
-      win.removeEventListener('pageshow', check);
-      win.removeEventListener('online', check);
-      win.removeEventListener('rr-pod-upload-settled', applyWhenSafe);
+      for (const [target,type,fn] of listeners) target?.removeEventListener?.(type,fn);
     },
   };
 }

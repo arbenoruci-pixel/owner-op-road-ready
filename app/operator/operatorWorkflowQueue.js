@@ -2,6 +2,8 @@ import {operatorOfflineStore,operatorOfflineScope} from './operatorOfflineData.j
 import {operatorWorkflowStore,workflowJson,withWorkflowStorageLock} from './operatorWorkflowStore.js';
 import {isRetiredTestLoad} from './loadIdentity.js';
 
+import {guardOperatorQueue,trackOperatorWrite} from './operatorUpdate.js';
+
 const bindings=new WeakMap();
 const pendingStates=new Set(['pending','sending','review','blocked']);
 const uuid=()=>globalThis.crypto?.randomUUID?.();
@@ -317,7 +319,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
       return saved;
     };
     const task=appendChain.catch(()=>{}).then(()=>withWorkflowStorageLock(scope,operation));
-    appendChain=task;return task;
+    appendChain=task;return trackOperatorWrite(task);
   }
 
   const queue={
@@ -460,6 +462,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
     start(){
       if(active)return;
       active=true;
+      const releaseUpdateGuard=guardOperatorQueue(queue);
       const target=typeof events==='function'?events():events;
       const page=typeof document==='function'?document():document;
       const retry=event=>{if(!page?.hidden||urgent())void queue.retry({force:event?.type==='online',wake:true});};
@@ -469,7 +472,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
       const fast=setInterval(()=>{if(active&&online()&&urgent())void queue.retry();},4000);
       target?.addEventListener?.('online',retry);target?.addEventListener?.('pageshow',retry);
       target?.addEventListener?.('storage',retry);page?.addEventListener?.('visibilitychange',retry);
-      cleanupEvents=()=>{clearInterval(fast);target?.removeEventListener?.('focus',resume);target?.removeEventListener?.('pagehide',resume);target?.removeEventListener?.('online',retry);target?.removeEventListener?.('pageshow',retry);target?.removeEventListener?.('storage',retry);page?.removeEventListener?.('visibilitychange',retry);};
+      cleanupEvents=()=>{releaseUpdateGuard();clearInterval(fast);target?.removeEventListener?.('focus',resume);target?.removeEventListener?.('pagehide',resume);target?.removeEventListener?.('online',retry);target?.removeEventListener?.('pageshow',retry);target?.removeEventListener?.('storage',retry);page?.removeEventListener?.('visibilitychange',retry);};
       timer=setInterval(()=>{if(!page?.hidden)void queue.retry();},15000);
       void restore().then(()=>queue.retry()).catch(()=>{});
     },
