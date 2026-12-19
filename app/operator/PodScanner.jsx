@@ -5,7 +5,8 @@ import CameraAdapterV3 from '../../source/src/modules/scan/v3/CameraAdapterV3.js
 import ReviewScreenV3 from '../../source/src/modules/scan/v3/ReviewScreenV3.jsx';
 import {scannerEngineV3} from '../../source/src/modules/scan/v3/ScannerEngineV3.js';
 import {finalizePodCrop, findPodEdges, preparePodCrop, processPodPage} from './podPageClient.js';
-import {findLiveDocumentCorners, findLivePageCorners, releaseLivePageCorners} from './liveDocCorners.js';
+import {createPageFeedback} from './scannerAdaptation.js';
+import {captureModelBucket, findLiveDocumentCorners, findLivePageCorners, releaseLivePageCorners} from './liveDocCorners.js';
 import {MAX_PHOTO_PAGES, MAX_POD_PHOTO_PAGES, MAX_POD_SOURCE_BYTES, PHOTO_ACCEPT, normalizeScanFile, validateSelection} from '../../scripts/v110328/scanIntake.js';
 import {buildPodScanPdf} from './podScanPdf.js';
 import {buildPickupScanParts, preparePickupFiles} from './pickupBol.js';
@@ -82,6 +83,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   // Practice uses the same capture and review controls without a durable draft or a saved mode.
   const recoverable = !training && Boolean(draftScope) && !receipt;
   const assisted = recoverable || (training && !receipt);
+  const [feedback]=useState(()=>createPageFeedback());
   const [captureMode,setCaptureMode] = useState(()=>training?'auto':readScannerCaptureMode());
   const [draftReady,setDraftReady] = useState(!recoverable);
   const [draftState,setDraftState] = useState(recoverable?'loading':'off');
@@ -187,8 +189,9 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   }
 
   useEffect(() => {
-    if (view === 'camera') return releaseLivePageCorners;
-  }, [view]);
+    if(view==='camera')return ()=>releaseLivePageCorners(!receipt && !training);
+  },[view,receipt,training]);
+  useEffect(()=>()=>releaseLivePageCorners(),[]);
 
   useEffect(() => {
     mounted.current = true;
@@ -276,6 +279,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
     let index = 0;
     // Keep the shutter confirmation visible until the new page is ready to review.
     const guidedShot = source === 'camera' && capture?.method === 'live-page-frame';
+    const bucket=guidedShot && recoverable ? captureModelBucket(capture) : null;
     if (!guidedShot) setView('pages');
     setReplaceIndex(null);
     const addedToScan = await run('Preparing page…', async () => {
@@ -312,6 +316,8 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
       if (recoverable) {
         try {await persistDraft(next,importing?files.slice(batch.length):[],reviewAt,null,null);} catch { /* Originals remain in the current scanner if phone storage fails. */ }
       }
+      if (replacing) feedback.review(base[at],false);
+      if (added.length===1) feedback.track(added[0],bucket);
       lastCameraScene.current = cameraScene;
       setPages(next);
       setSelected(reviewAt);
@@ -375,6 +381,9 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
       const result = await finalizePodCrop(session, corners, purpose);
       if (!mounted.current) return;
       const corrected = scannedPage(current.original, result, corners, session.rotation, current.smallPrintReview);
+      if (current.corners?.some((p,i)=>Math.hypot(p.x-corners[i].x,p.y-corners[i].y)>.015)) {
+        feedback.review(current,false);
+      }
       setPages(pages.map((page, i) => i === selected ? corrected : page));
       setCrop(null);
       setView('pages');
@@ -442,6 +451,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
           await persistDraft([],continueScanning?waiting:[],0,continueScanning?failedIndex:null,null);
         }
       });
+      if (saved && recoverable) for (const page of pages) feedback.review(page,true);
       if (saved && recoverable && !continueScanning) {
         draftClosing.current=true;
         onCancel();

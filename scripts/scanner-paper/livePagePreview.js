@@ -2,6 +2,8 @@
 // inference in flight, and invalidate it as soon as the phone or page moves.
 const cadence = 130;
 const confirmationCadence = 65;
+const clearPageHoldMs = 300;
+const clearPageWarmupMs = 455;
 const minimumSettleMs = 90;
 const repeatedFrameSettleMs = 225;
 const maxAge = 850;
@@ -133,8 +135,12 @@ function smooth(current, previous) {
   return current.map((p, i) => ({x:p.x * .72 + previous[i].x * .28, y:p.y * .72 + previous[i].y * .28}));
 }
 
-export function guidedPageIsSharp(assessDocumentQuality, image, corners) {
+export function guidedPageIsSharp(assessDocumentQuality, image, corners, focus) {
   const {metrics} = assessDocumentQuality(image, {corners});
+  // Reuse this same paper-interior measurement. The faster shutter requires
+  // distributed, high-contrast print, not merely a sharp outline.
+  if (focus) focus.clearPrint = metrics.mean >= 82 && metrics.sharpness >= 210 &&
+    metrics.textTileCount >= 6 && metrics.textSharpness >= 165 && metrics.edgeRatio >= .008;
   // Use the paper interior, especially text-bearing tiles. A crisp page edge
   // or the pattern on a seat can otherwise mask blurred print.
   return metrics.mean >= 64 && metrics.sharpness >= 115 && metrics.textTileCount >= 3 &&
@@ -250,7 +256,7 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
 
   // The driver's first steady hold overlaps camera startup. Compare both
   // recent corners and the initial shape so a slow zoom restarts the hold.
-  function assistedShutter(frame, corners, sharp, sample) {
+  function assistedShutter(frame, corners, sharp, sample, clearPrint) {
     const exposure = frame.serial ?? frame.time;
     if (!sharp || !Number.isFinite(exposure)) { steady = null; return false; }
     if (lastExposure === exposure) {
@@ -259,19 +265,35 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
     }
     lastExposure = exposure;
     const size = pageArea(corners);
+    // Only the short BOL/POD mode can accelerate. Keep the normal hold for
+    // model-only corners, close edges, small pages, or less confident focus.
+    const fast = handheld && requestedHold === 450 && clearPrint && size >= .30 &&
+      corners.every(p => Math.min(p.x,p.y,1-p.x,1-p.y) > .035);
     if (!steady || frame.at-steady.last > maxAge+cadence ||
         (handheld ? !handheldMatch(steady,frame,corners,size,sample) :
           sceneChanged(steady.signature,frame.signature) || cornerDrift(steady.corners,corners) > .024 ||
           cornerDrift(steady.prev,corners) > .017 || Math.abs(size/steady.size-1) > .05)) {
       steady = {corners, prev:corners, size, signature:frame.signature, start:frame.at, last:frame.at, count:1};
-      if (handheld) Object.assign(steady,{sample,dx:0,dy:0,panX:0,panY:0,panSteps:0});
+      if (handheld) Object.assign(steady,{sample,fast,dx:0,dy:0,panX:0,panY:0,panSteps:0});
     } else {
+      if (steady.fast) steady.fast = fast && frame.at-steady.last <= 145 &&
+        cornerDrift(steady.corners,corners) <= .014 && Math.abs(size/steady.size-1) <= .018;
       steady.prev = corners;
       steady.last = frame.at;
       steady.count++;
     }
     const elapsed = Math.min(frame.at-steady.start, frame.at-firstVideoAt-warmupMs+holdMs);
     steady.progress = Math.max(0, Math.min(1, elapsed/holdMs, (steady.count-1)/2));
+    steady.accelerated = false;
+    if (steady.fast && steady.progress < 1) {
+      // Four intervals between distinct measurements. Frozen exposures,
+      // intermittent detections and directional motion never skip the wait.
+      const qualified = Math.min((frame.at-steady.start)/clearPageHoldMs,
+        (frame.at-firstVideoAt)/(previousCameraScene ? clearPageHoldMs : clearPageWarmupMs),
+        (steady.count-1)/4);
+      steady.progress = Math.max(steady.progress, Math.min(1,qualified));
+      steady.accelerated = steady.progress === 1;
+    }
     return steady.progress === 1;
   }
 
@@ -310,6 +332,7 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
         return;
       }
       if (!result?.corners) {
+        if (steady?.fast) steady.fast = false;
         if (!assistCapture || !steady || frame.at-steady.last > 245 || sceneChanged(steady.signature,sig)) steady = null;
         if (previousPage && !(assistCapture && previousPage.print) && sceneChanged(previousPage.scene || previousPage, sig)) {
           if (awaySince === null) awaySince = frame.at;
@@ -340,15 +363,27 @@ export function watchLivePage(video, predict, onOutline, {isSharp, onAutoCapture
         return;
       }
       let sharp = false;
-      try { sharp = isSharp?.(sample, corners); } catch { /* Keep the outline and manual shutter available. */ }
+      const focus = {};
+      try { sharp = isSharp?.(sample, corners, focus); } catch { /* Keep the outline and manual shutter available. */ }
       let ready = false;
       if (!triggered && onAutoCapture) {
-        ready = assistCapture ? assistedShutter(frame,result.corners,sharp,sample) : readyForShutter(frame,result.corners,sharp);
+        ready = assistCapture ? assistedShutter(frame,result.corners,sharp,sample,
+          result.method==='paper-contour' && focus.clearPrint) : readyForShutter(frame,result.corners,sharp);
         if (assistCapture && ready) {
           // A slow prediction can finish after focus was lost. Verify the
           // current video pixels once more just before freezing the shutter.
           smallContext.drawImage(video,0,0,small.width,small.height);
-          sharp = isSharp(smallContext.getImageData(0,0,small.width,small.height),corners);
+          const latest = smallContext.getImageData(0,0,small.width,small.height);
+          const finalFocus = {};
+          sharp = isSharp(latest,corners,finalFocus);
+          if (sharp && steady.accelerated) {
+            // Compare the print at the instant of capture. Different forms
+            // can have the same perimeter and coarse scene signature.
+            steady.print ??= samplePrint(steady.sample,steady.corners);
+            const print = samplePrint(latest,corners);
+            if (!finalFocus.clearPrint || printChanged(steady.print,print) ||
+                (previousPage?.print && !printChanged(previousPage.print,print))) sharp = false;
+          }
           if (!sharp) { steady = null; ready = false; }
         }
       }

@@ -151,7 +151,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
       }
       if(multipleSheets)setGuidance('Move closer to one page');
       else if(clipped)setGuidance('Move back to show all four corners');
-      else if(samePage)setGuidance('Show the next page or tap Take photo');
+      else if(samePage)setGuidance(assisted ? 'Same page? Show next or tap Take photo' : 'Show the next page or tap Take photo');
       else if(showCaptureMode && !auto)setGuidance(points ? 'Ready · tap Take photo' : 'Fit the whole page, then tap Take photo');
       else if(assisted)setGuidance(!points?'Align document':progress>0?'Hold steady':'Focusing…');
       else setGuidance(points ? (sharp ? 'Hold steady' : 'Hold steady to focus') : 'Fit the whole page in view');
@@ -159,7 +159,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
       assistCapture:assisted,
       holdDurationMs:showCaptureMode ? holdDurationMs : undefined,
       previousCameraScene:lastAcceptedScene || previousCameraScene,
-      isSharp:(image,corners)=>guidedPageIsSharp(assessDocumentQuality,image,corners),
+      isSharp:(image,corners,focus)=>guidedPageIsSharp(assessDocumentQuality,image,corners,focus),
       onAutoCapture:!showCaptureMode || auto ? ()=>captureRef.current?.({automatic:true}) ?? false : undefined,
     });
     livePreview.current=preview;

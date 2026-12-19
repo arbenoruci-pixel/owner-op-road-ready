@@ -64,12 +64,12 @@ export function isLongReceipt(points, width, height) {
   return long >= 2.1*short && long >= .66*Math.min(width,height);
 }
 
-export function padPaperQuad(points) {
+export function padPaperQuad(points, scale = 1.02) {
   const cx = points.reduce((n, p) => n + p.x, 0) / 4;
   const cy = points.reduce((n, p) => n + p.y, 0) / 4;
   return points.map(p => ({
-    x: clamp(cx + 1.02 * (p.x - cx), 0, 1),
-    y: clamp(cy + 1.02 * (p.y - cy), 0, 1),
+    x: clamp(cx + scale * (p.x - cx), 0, 1),
+    y: clamp(cy + scale * (p.y - cy), 0, 1),
   }));
 }
 

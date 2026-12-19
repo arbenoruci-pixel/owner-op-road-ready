@@ -19,9 +19,9 @@ export function partialPage(candidate) {
     candidate.corners.some(p => Math.min(p.x,p.y,1-p.x,1-p.y) <= .004));
 }
 
-function cornersAgree(left, right, width, height) {
+function cornersAgree(left, right, width, height, fraction = .035) {
   if (left?.length !== 4 || right?.length !== 4) return false;
-  const tolerance = .035 * Math.min(width, height);
+  const tolerance = fraction * Math.min(width, height);
   // Both lists are clockwise, but an angled page can have two contenders
   // for the first corner when successive measurements have different scales.
   return right.some((_,offset) => left.every((p,i) => {
@@ -66,16 +66,22 @@ export async function readCapturedBoundary(file, capture, image, detectPaper, pr
   const contour = Array.isArray(reading) ? {corners:reading} : reading;
   const physical = reviewedDocCorners(contour, width, height);
   if (physical && partialPage(contour)) return {suggested:physical, clipped:true};
-  if (physical && (!shown || agrees(physical, shown))) return confirm(physical);
+  // A partly bright, partly dark background can pull one edge inward.
+  // Require a second observation and give the final crop more room, without
+  // changing the on-screen outline or its clipped-page check.
+  const mixed = contour?.mixedSurface && (purpose === 'pod' || purpose === 'bol');
+  const savedOutline = physical && mixed ? padPaperQuad(contour.corners, 1.08) : physical;
+  if (physical && (mixed ? cornersAgree(physical, shown, width, height, .025)
+    : !shown || agrees(physical, shown))) return confirm(savedOutline);
 
   const model = await predict(image);
   const predicted = reviewedDocCorners(model, width, height);
   if (predicted && partialPage(model)) return {suggested:physical || predicted, clipped:!physical};
-  if (predicted && agrees(predicted, physical)) return confirm(physical);
+  if (predicted && agrees(predicted, physical)) return confirm(savedOutline);
   if (predicted && agrees(predicted, shown)) return confirm(predicted);
   // Start the optional editor on the fresh measurement. The driver's original
   // photo remains intact if detection failed or two readings disagreed.
-  return {suggested:physical || predicted};
+  return {suggested:savedOutline || predicted};
 }
 
 // This proposal is displayed on the intact exposure. Only a driver's explicit

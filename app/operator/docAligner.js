@@ -28,6 +28,7 @@ export function prepareDocAlignerAssets(){
 async function asset(url,cache,signal){
   const cached=await cache?.match(url).catch(()=>null);
   if(cached)return cached.arrayBuffer();
+  if(globalThis.navigator?.onLine===false)throw Error('Scanner asset not cached');
   const response=await fetch(url,{signal,cache:'force-cache',credentials:'same-origin'});
   if(!response.ok || response.headers.get('Content-Type')?.includes('text/html'))throw Error('Missing scanner asset');
   if(cache)await cache.put(url,response.clone()).catch(()=>{});
@@ -89,7 +90,7 @@ function startEngine(){
     if(engine===state)idleTimer=setTimeout(stopEngine,45_000);
     return true;
   }).catch(()=>{
-    if(engine===state){stopEngine();retryAfter=Date.now()+60_000;}
+    if(engine===state){stopEngine();retryAfter=Date.now()+(globalThis.navigator?.onLine===false?3000:60_000);}
     return false;
   }).finally(()=>clearTimeout(state.deadline));
   return state;
@@ -139,10 +140,14 @@ export function warmDocAligner(){
   if(!engine)startEngine();
 }
 
-// Leaving the camera releases optional warmup memory. A still-photo request
-// already in progress keeps its worker until it finishes normally.
-export function releaseLiveDocAligner(){
-  if(!pendingPredictions)stopEngine();
+// Keep initialized weights briefly between pages. Never start the model
+// for an easy page, and release on scanner close or after the short review.
+export function releaseLiveDocAligner(keepWarm=false){
+  if(pendingPredictions)return;
+  if(keepWarm && engine?.initialized){
+    clearTimeout(idleTimer);
+    idleTimer=setTimeout(stopEngine,12_000);
+  }else stopEngine();
 }
 
 // The next live frame is always a better input than a frame queued while the

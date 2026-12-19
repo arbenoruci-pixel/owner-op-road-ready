@@ -14,7 +14,7 @@ function percentile(hist, count, fraction) {
 
 function samplePlane(image, w, h, allowReceipt) {
   const light = new Uint8Array(w*h), inner = new Uint32Array(256), border = new Uint32Array(256);
-  let innerCount=0, borderCount=0;
+  let innerCount=0, borderCount=0, rough=0;
   const sx=image.width/w, sy=image.height/h;
   const {data}=image;
   const luma4=i=>data[i]+2*data[i+1]+data[i+2];
@@ -24,25 +24,39 @@ function samplePlane(image, w, h, allowReceipt) {
       const x1=Math.floor((x+.25)*sx), x2=Math.floor((x+.75)*sx);
       const sum=luma4(4*(y1+x1))+luma4(4*(y1+x2))+luma4(4*(y2+x1))+luma4(4*(y2+x2));
       const value=light[y*w+x]=sum>>4;
-      if (x<2||x>=w-2||y<2||y>=h-2) {border[value]++;borderCount++;}
+      if (x<2||x>=w-2||y<2||y>=h-2) {
+        border[value]++;borderCount++;
+        if(x && y && (Math.abs(light[y*w+x-1]-value)>12 || Math.abs(light[(y-1)*w+x]-value)>12)) rough++;
+      }
       if (x>w*.25&&x<w*.75&&y>h*.25&&y<h*.75) {inner[value]++;innerCount++;}
     }
   }
   const paper=percentile(inner,innerCount,allowReceipt ? .85 : .65), background=percentile(border,borderCount,.45);
   if (paper<80) return null;
-  if (paper-background<48) return paperColorPlane(image,w,h,light,allowReceipt);
-  return {light, background, paper};
+  return {light,background,paper,textured:rough>borderCount*.25};
+}
+
+// Average the geometry plane only. Fibres sticking out of a dark surround can
+// otherwise move a corner several pixels or bridge the paper to the background.
+// The unfiltered exposure still decides whether there is printed text.
+function smoothOutline(values,w) {
+  const out=values.slice();
+  for(let row=w;row<values.length-w;row+=w)for(let i=row+1;i<row+w-1;i++) {
+    out[i]=(4*values[i]+2*(values[i-1]+values[i+1]+values[i-w]+values[i+w])+
+      values[i-w-1]+values[i-w+1]+values[i+w-1]+values[i+w+1]+8)>>4;
+  }
+  return out;
 }
 
 // White paper can have the same luminance as a cream-colored tabletop.
 // Use the strongest measured color difference between the central paper and
 // the rim to locate edges. Confirm the print separately on real luminance.
-function paperColorPlane(image,w,h,ink,allowReceipt) {
+function paperColorPlane(image,w,h,ink,allowReceipt,level) {
   const count=w*h;
   const redBlue=new Int16Array(count), greenCast=new Int16Array(count);
   const histograms=()=>[new Uint32Array(511),new Uint32Array(1021)];
-  const center=histograms(),rim=histograms();
-  let centerCount=0,rimCount=0;
+  const center=histograms(),rim=histograms(),litRim=histograms();
+  let centerCount=0,rimCount=0,litCount=0;
   const inset=allowReceipt ? .40 : .25;
   for (let y=0; y<h; y++) for (let x=0; x<w; x++) {
     const pos=y*w+x;
@@ -54,14 +68,39 @@ function paperColorPlane(image,w,h,ink,allowReceipt) {
     if (target) {
       target[0][redBlue[pos]+255]++;
       target[1][greenCast[pos]+510]++;
-      if (target===rim) rimCount++;
-      else centerCount++;
+      if (target===rim) {
+        rimCount++;
+        if(!allowReceipt && ink[pos]>level*.65) {
+          litCount++;
+          litRim[0][redBlue[pos]+255]++;
+          litRim[1][greenCast[pos]+510]++;
+        }
+      } else centerCount++;
     }
   }
   const paper=center.map(hist=>percentile(hist,centerCount,.5));
   const outside=rim.map(hist=>percentile(hist,rimCount,.5));
   const differences=[paper[0]-outside[0],paper[1]-outside[1]];
   const channel=Math.abs(differences[1])>Math.abs(differences[0])?1:0;
+  // A sheet can straddle a cream desk and a dark floor. The overall rim
+  // median can look just like the page. Measure both chroma channels on
+  // the lit part, and use luminance to exclude the darker surround.
+  if(!allowReceipt && litCount>=rimCount*.10 && litCount<rimCount*.95) {
+    const dr=percentile(litRim[0],litCount,.5)-paper[0];
+    const dg=percentile(litRim[1],litCount,.5)-paper[1];
+    const separation=dr*dr+dg*dg;
+    // Use this fallback for weak but measurable separation only. Broad
+    // color changes are handled by the original dominant channel below.
+    if(separation>=25 && separation<=320) {
+      const light=new Uint8Array(count);
+      for(let i=0;i<count;i++){
+        const projected=((redBlue[i]+255-paper[0])*dr+(greenCast[i]+510-paper[1])*dg)/separation;
+        // 0 is the central paper tone and 1 is the illuminated surface.
+        light[i]=ink[i]<level*.7 ? 0 : Math.min(255,Math.max(0,128+222*(.7-projected)));
+      }
+      return {light:smoothOutline(light,w),ink,background:30,paper:210,mixedSurface:true};
+    }
+  }
   if(Math.abs(differences[channel])<8) return null;
   const values=channel===0?redBlue:greenCast;
   const light=Uint8Array.from(values,v=>Math.max(0,Math.min(255,30+180*(v+(channel===0?255:510)-outside[channel])/differences[channel])));
@@ -236,13 +275,17 @@ function measureContour(image, liveCorners, allowReceipt) {
   if(Math.min(w,h)<44) return null;
   const sample=samplePlane(image,w,h,allowReceipt);
   if(!sample) return null;
-  const measured=measureSample(sample,w,h,image,liveCorners,allowReceipt);
-  if(measured || sample.ink) return measured;
+  if(sample.paper-sample.background>=48) {
+    const measured=measureSample(sample,w,h,image,liveCorners,allowReceipt);
+    if(measured) return measured;
+  }
   // Bright folds in colored fabric can connect to shaded paper even when the
   // overall luminance contrast is strong. Try the existing color separation
   // only after that reading fails; retain the same physical-edge/print checks.
-  const color=paperColorPlane(image,w,h,sample.light,allowReceipt);
-  return color ? measureSample(color,w,h,image,liveCorners,allowReceipt) : null;
+  const color=paperColorPlane(image,w,h,sample.light,allowReceipt,sample.paper);
+  if(!color)return null;
+  const result=measureSample(color,w,h,image,liveCorners,allowReceipt);
+  return result && color.mixedSurface ? {...result,mixedSurface:true} : result;
 }
 
 function measureSample(sample,w,h,image,liveCorners,allowReceipt) {
@@ -252,6 +295,15 @@ function measureSample(sample,w,h,image,liveCorners,allowReceipt) {
     const threshold=sample.background+fraction*(sample.paper-sample.background);
     const candidate=findAtThreshold(sample,threshold,w,h,image,allowReceipt);
     if(candidate)return candidate;
+    // Keep the unfiltered low-threshold outline when it already fits.
+    // On busy backgrounds, try the fibre-resistant mask before raising
+    // the threshold further, which can erase the dim side of a form.
+    if(fraction===.42 && sample.textured && !allowReceipt) {
+      const filtered={light:smoothOutline(sample.light,w),ink:sample.light};
+      const middle=sample.background+.56*(sample.paper-sample.background);
+      const outline=findAtThreshold(filtered,middle,w,h,image,false);
+      if(outline)return outline;
+    }
   }
   // Chroma subsampling in a JPEG can connect pale paper and desk in the
   // segmentation mask. Use the live outline as a search window and refit
