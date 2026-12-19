@@ -8,6 +8,7 @@ const loadNumber=/^[A-Za-z0-9][A-Za-z0-9._/-]{1,59}$/;
 // from model output or from a broker-provided recipient or arbitrary command.
 export function driverTaskPurpose(action){
   const s=String(action||'').toLowerCase();
+  if(s.startsWith('para se me dalë prej shipperit, kontrolloji krejt po-të'))return 'Checking the BOL against the rate confirmation lets the shipper resolve missing orders before departure.';
   if(/\b(?:photos?|pictures?|boxes|cases|cartons)\b/.test(s))return 'These photos help document cargo condition and satisfy the broker’s current evidence request, protecting the driver and Narta Express if a claim or shortage is disputed.';
   if(/\blumper\b/.test(s))return 'The receipt and verified payer help recover eligible carrier-paid costs and prevent duplicate billing.';
   if(/\b(?:bills|bol|pod|paperwork)\b/.test(s))return 'The original paperwork helps prove what was picked up or delivered and supports accurate billing.';
@@ -21,6 +22,15 @@ export function driverRequirementMail(job){
   if(!uuid.test(job?.id||'')||!address.test(job.recipient||'')||!loadNumber.test(job.loadNumber||'')||
      !['pickup','delivery'].includes(job.phase)||typeof job.action!=='string'||!job.action.trim()||job.action.length>500||
      /[\r\n\x00-\x1f]/.test(job.action))throw Error('invalid_driver_notice');
+  if(job.phase==='pickup'&&job.action.startsWith('Para se me dalë prej shipperit, kontrolloji krejt PO-të')){
+    const body=job.action.replace(/(\d+ PO: )([\d, ]+)\./,(_,label,items)=>'\n\n'+label.trim()+'\n'+items.split(', ').join('\n')+'\n\n');
+    return {message:{
+      subject:'[MyLoad] Kontrolloji PO-të para nisjes | #'+job.loadNumber,
+      body:{contentType:'Text',content:['Shihe këtë mesazh kur të jesh i ndalur.',body.trim(),'Konfirmoje kontrollin në MyLoad. Për çdo mospërputhje kontakto dispeçerin.', 'Narta Express LLC'].join('\n\n')},
+      toRecipients:[{emailAddress:{address:job.recipient}}],
+      internetMessageHeaders:[{name:'X-RoadReady-Driver-Requirement',value:job.id}]
+    }};
+  }
   return {message:{
     subject:'[MyLoad] New '+job.phase+' requirement | Load #'+job.loadNumber,
     body:{contentType:'Text',content:[

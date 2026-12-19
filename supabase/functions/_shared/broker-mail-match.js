@@ -46,7 +46,12 @@ export function createBrokerMailbox({token,request}){
     return JSON.parse(await new Blob(chunks).text());
   }
   const fields='id,subject,from,receivedDateTime,isDraft,hasAttachments';
-  async function recentScan(from,to,loads){
+  async function pickupSource(id){
+    if(typeof id!=='string'||!id||id.length>2048||/[\s/]/.test(id)||id==='.'||id==='..')throw Error('pickup_source');
+    const params=new URLSearchParams({'$select':fields+',sender,toRecipients,ccRecipients,uniqueBody,bodyPreview,internetMessageHeaders'});
+    return get(base+'/'+encodeURIComponent(id)+'?'+params,true);
+  }
+  async function recentScan(from,to,loads,observe){
     const params=new URLSearchParams({'$filter':'receivedDateTime ge '+from+' and receivedDateTime le '+to,
       '$orderby':'receivedDateTime asc','$select':fields+',toRecipients,ccRecipients,bodyPreview','$top':'100'});
     let url=base+'?'+params;const seen=new Set(),matches=[],rateMessages=[];
@@ -56,6 +61,7 @@ export function createBrokerMailbox({token,request}){
       const p=await get(url);
       if(!Array.isArray(p.value))throw Error('graph_response');
       matches.push(...identifyBrokerMail(p.value,loads));
+      if(observe)observe(p.value);
       rateMessages.push(...p.value.map(rateCandidate).filter(Boolean));
       url=p['@odata.nextLink']||'';
       if(url&&validUrl(url).pathname!=='/v1.0/me/messages')throw Error('graph_pagination');
@@ -270,5 +276,5 @@ export function createBrokerMailbox({token,request}){
     const submission=await firstlineSubmission(evidence,m.toRecipients[0],{token,request}).catch(()=>null);
     return {...evidence,submission};
   }
-  return {booking,originalContact,recent,recentScan,operationalSource,verifyFollowup,requirements,threadOptions,thread,firstlineWindow,firstlineSource};
+  return {booking,originalContact,recent,recentScan,pickupSource,operationalSource,verifyFollowup,requirements,threadOptions,thread,firstlineWindow,firstlineSource};
 }

@@ -5,6 +5,7 @@ import {brokerWatchAccess as access} from '../_shared/broker-watch-access.js';
 import {refreshBrokerThread} from '../_shared/broker-thread-route.js';
 import {createRateMailIntake} from '../_shared/rate-mail-intake.js';
 import {analyzeBrokerWatch,revisitBrokerWatch} from '../_shared/broker-operational-worker.js';
+import {preparePoWatch} from './pickup-po.js';
 import {dispatchDriverRequirements} from '../_shared/broker-driver-auto.js';
 import {dispatchProactiveOperations} from '../_shared/proactive-operations.js';
 import {runIntakeLearning} from '../_shared/intake-learning.js';
@@ -33,7 +34,8 @@ export async function handleBrokerWatch(req,deps){
       const adapter=createBrokerMailbox({token,request:deps.request});
       const from=new Date(job.from).toISOString();
       const rateFrom=Number.isFinite(Date.parse(job.rateFrom))?new Date(job.rateFrom).toISOString():from;
-      const scan=await adapter.recentScan(rateFrom<from?rateFrom:from,new Date(job.through).toISOString(),job.loads);
+      const checks=await preparePoWatch(call,lease,job.loads).catch(()=>null);
+      const scan=await adapter.recentScan(rateFrom<from?rateFrom:from,new Date(job.through).toISOString(),job.loads,checks?.observe);
       const matches=scan.matches.filter(m=>Date.parse(m.receivedAt)>=Date.parse(from));
       const rateMessages=scan.rateMessages.filter(m=>Date.parse(m.receivedAt)>=Date.parse(rateFrom));
       // Register locators first so even transient attachment errors cannot lose a candidate.
@@ -60,6 +62,8 @@ export async function handleBrokerWatch(req,deps){
         if(await call('rr_rate_mail_record_files',{p_lease:lease,p_message_id:item.messageId,p_files:files,p_error:error})!==true)throw Error('rate_intake_record');
       }
       try {
+        // Independent of AI review. Queue only fixed, internal driver instructions.
+        if(checks)await checks.finish(adapter);
         // Current verified broker messages are processed even when MyLoad is closed.
         // Failed analysis must not advance the mailbox cursor or hide a pending task.
         await analyzeBrokerWatch({call,lease,matches,adapter,request:deps.request,portal});
