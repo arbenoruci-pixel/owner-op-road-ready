@@ -46,7 +46,7 @@ async function camera(t) {
     preview?.stop();
     const start=now,shots=[],updates=[];
     preview=watchLivePage(video,async()=>frame,(...args)=>updates.push({at:now-start,args}),{
-      assistCapture:true,holdDurationMs:450,previousCameraScene,
+      assistCapture:true,holdDurationMs:450,nextPage:Boolean(previousCameraScene),previousCameraScene,
       isSharp:(image,quad,focus)=>guidedPageIsSharp(()=>({metrics:frame.metrics}),image,quad,focus),
       onAutoCapture:manual?undefined:()=>shots.push(now-start),
     });
@@ -62,23 +62,15 @@ async function camera(t) {
   return {frame,tick,addMore:manual=>open(previous,manual)};
 }
 
-test('Add more offers confirmation for a duplicate and captures a different sheet only once',async t=>{
-  const {frame,tick,addMore}=await camera(t);
-  const page=await addMore();
-  assert.ok(page.manualReady(),'manual shutter is available before the confirmation hint');
-  await tick(19); // 1,235 ms
-  const hint=page.updates.find(({args})=>args[6]===true);
-  assert.ok(hint && hint.at>=650 && hint.at<=1250,'wait briefly for a new sheet before offering confirmation');
-  assert.deepEqual(hint.args.slice(1),[undefined,true,false,false,0,true]);
-  await tick(20);
-  assert.deepEqual(page.shots,[],'waiting on an unchanged page must never duplicate it');
-  assert.ok(page.manualReady(),'a driver may intentionally capture the same form');
-  frame.form=2;
-  await tick(7);
-  assert.equal(page.shots.length,1,'a fresh page resumes Auto within one poll plus the short hold');
-  assert.ok(!page.updates.at(-1).args[6],'the old confirmation clears on the new page');
-  await tick(35);
-  assert.equal(page.shots.length,1,'holding the new page does not produce a second shutter');
+test('each Add more tap accepts the identical page once without a prompt',async t=>{
+  const {tick,addMore}=await camera(t);
+  for(let n=0;n<3;n++){
+    const page=await addMore();
+    assert.ok(page.manualReady());
+    await tick(34);
+    assert.deepEqual(page.shots,[325]);
+    assert.ok(page.updates.every(({args})=>!args[2]),'no duplicate prompt');
+  }
 });
 
 test('Add more retains the quick shutter on a distinct page and respects Manual',async t=>{
@@ -87,7 +79,7 @@ test('Add more retains the quick shutter on a distinct page and respects Manual'
   const page=await addMore();
   await tick(12);
   assert.deepEqual(page.shots,[325]);
-  assert.ok(!page.updates.some(({args})=>args[6]));
+  assert.ok(!page.updates.some(({args})=>args[2]));
   for(const form of [1,2]){
     frame.form=form;
     const manual=await addMore(true);
@@ -122,24 +114,13 @@ test('Add more cannot auto-capture stale, blurred, moving or cropped frames',asy
   assert.deepEqual(moving.shots,[]);
 });
 
-test('a duplicate needs a fresh stable hold after interrupted focus, framing or exposure',async t=>{
+test('an identical form still needs fresh sharp exposures on Add more',async t=>{
   const {frame,tick,addMore}=await camera(t);
-  for(const cause of ['blur','clip','motion','freeze','multiple']){
-    const page=await addMore();
-    await tick(8); // Start an otherwise qualifying hold.
-    for(let i=0;i<11;i++){
-      frame.metrics=cause==='blur' ? {...metrics,textSharpness:16} : metrics;
-      frame.clipped=cause==='clip';
-      frame.multipleSheets=cause==='multiple';
-      frame.shift=cause==='motion' ? (i%2 ? 9 : -9) : 0;
-      frame.corners=corners.map(p=>({...p,x:p.x+frame.shift/179}));
-      await tick(2,cause!=='freeze');
-    }
-    Object.assign(frame,{corners,metrics,shift:0,clipped:false,multipleSheets:false});
-    await tick(4);
-    assert.ok(!page.updates.some(({args})=>args[6]),cause+' resets the pending suggestion');
-    await tick(19);
-    assert.ok(page.updates.some(({args})=>args[6]),cause+' recovers after stable focus');
-    assert.deepEqual(page.shots,[],cause+' never adds another copy');
-  }
+  const page=await addMore();
+  frame.metrics={...metrics,textSharpness:16};
+  await tick(20);
+  assert.deepEqual(page.shots,[]);
+  frame.metrics=metrics;
+  await tick(12);
+  assert.equal(page.shots.length,1);
 });

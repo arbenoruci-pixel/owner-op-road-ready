@@ -111,7 +111,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
   const uploadBatch = useRef(null), uploadBatchPages = useRef(null);
   const acknowledgedUpload = useRef(false), acknowledgedContinue = useRef(false);
   const [serverAcked,setServerAcked] = useState(false);
-  const lastCameraScene = useRef(null);
+  const lastReceiptScene = useRef(null);
   const [pages, setPages] = useState([]);
   const [selected, setSelected] = useState(0);
   // Keep the remaining File handles, never all decoded pages, on the phone.
@@ -326,7 +326,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
       }
       if (replacing) feedback.review(base[at],false);
       if (added.length===1) feedback.track(added[0],bucket);
-      lastCameraScene.current = cameraScene;
+      if(receipt)lastReceiptScene.current = cameraScene;
       setPages(next);
       setSelected(reviewAt);
       setReplaceIndex(null);
@@ -362,7 +362,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
       void addPhotos(waiting, 'photo-intake', null, null, []);
       return;
     }
-    lastCameraScene.current = null;
+    lastReceiptScene.current = null;
     setPages(pages.filter((_, i) => i !== selected));
     setSelected(Math.max(0, Math.min(selected, pages.length - 2)));
     setReplaceIndex(null);
@@ -473,7 +473,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
       if (saved && (bol || continuousPod) && continueScanning && mounted.current) {
         acknowledgedUpload.current=false;setServerAcked(false);
         reviewedPdf.current = null;
-        lastCameraScene.current = null;
+        lastReceiptScene.current = null;
         setPages([]);
         setSelected(0);
         if (hasWaiting) await addPhotos(waiting, 'photo-intake', null, null, []);
@@ -505,7 +505,7 @@ export default function PodScanner({onCancel, onUpload, onChooseFile, loadLabel,
         cameraSession={cameraSession}
         showCaptureMode={assisted} initialCaptureMode={captureMode} holdDurationMs={assisted ? 450 : undefined}
         onCaptureModeChange={mode=>setCaptureMode(training?mode:rememberScannerCaptureMode(mode))}
-        previousCameraScene={pages.length && !replacing ? lastCameraScene.current : null}
+        previousCameraScene={receipt && pages.length && !replacing ? lastReceiptScene.current : null}
         pageCount={pages.length - (replacing ? 1 : 0)}
         maxPages={pageLimit}
         contextLabel={'Scan ' + documentLabel}

@@ -23,7 +23,8 @@ function component(filename, dependencies) {
 
 async function fixture(t,props={purpose:'bol',training:true}) {
   const tracks=[],videos=[];
-  let watchers=0,failPlay=false,root,outline;
+  const corners=[{x:.1,y:.1},{x:.9,y:.1},{x:.9,y:.9},{x:.1,y:.9}];
+  let watchers=0,failPlay=false,root,outline,preview,signatureReads=0;
   const doc=Object.assign(new EventTarget(),{hidden:false,createElement:()=>({getContext:()=>({drawImage(){}})})});
   const win=new EventTarget();
   const navigator={mediaDevices:{async getUserMedia(){
@@ -39,13 +40,13 @@ async function fixture(t,props={purpose:'bol',training:true}) {
   t.mock.timers.enable({apis:['setTimeout','Date']});
   const Camera=component('scripts/scanner-paper/CameraAdapter.jsx',{
     './cameraRuntimeV1104117.js':cameraRuntime,
-    './documentStill.js':{prepareDocumentCamera(){},takeDocumentStill:async()=>null},
+    './documentStill.js':{prepareDocumentCamera(){},takeDocumentStill:async()=>null,selectPaperExposure:async()=>null},
     './pageTransitionV110333.js':{lockCapturedPage:()=>null},
     './imageUtilsV3.js':{canvasToFileV3:async()=>new File(['page'],'bol.jpg',{type:'image/jpeg'})},
     './captureGeometryV1104110.js':{bindCapture:(_file,_read,meta)=>meta},
-    './livePagePreview.js':{watchLivePage(_video,_find,report){
-      watchers++;outline=report;
-      return {stop(){watchers--;},cornersFor:()=>null,shutterSignature:()=>null};
+    './livePagePreview.js':{watchLivePage(_video,_find,report,options){
+      watchers++;outline=report;preview=options;
+      return {stop(){watchers--;},cornersFor:()=>corners,get shutterSignature(){signatureReads++;return undefined;}};
     }},
   });
   const Scanner=component('app/operator/PodScanner.jsx',{
@@ -54,7 +55,7 @@ async function fixture(t,props={purpose:'bol',training:true}) {
     './scannerLaunchVisibility.js':{scannerLaunchVisible:()=>true},
     './scannerAdaptation.js':{createPageFeedback:()=>({track(){},review(){}})},
     './liveDocCorners.js':{findLivePageCorners(){},releaseLivePageCorners(){},captureModelBucket:()=>null},
-    './scannerReview.js':{readScannerCaptureMode:()=>'auto',restoredScannerDraft:()=>null},
+    './scannerReview.js':{readScannerCaptureMode:()=>'auto',rememberScannerCaptureMode:mode=>mode,restoredScannerDraft:()=>null},
     './pendingStopDocuments.js':{stopDocumentStore:{readDraft:async()=>null,saveDraft:async()=>{},removeDraft:async()=>{}}},
     './podUpload.js':{prepareReviewedPod:async()=>{},uploadReviewedPod:async()=>{}},
     './podPageClient.js':{processPodPage:async file=>({result:{displayFile:file,metadata:{captureManifest:{perspective:{},boundary:{}}}}})},
@@ -80,7 +81,8 @@ async function fixture(t,props={purpose:'bol',training:true}) {
     await act(async()=>{await b.props.onClick();});
   }
   return {tracks,videos,press,doc,win,root,watchers:()=>watchers,failPlay:()=>{failPlay=true;},
-    prompt:(ready=true)=>act(async()=>outline(null,true,true,false,false,0,ready))};
+    preview:()=>preview,signatureReads:()=>signatureReads,
+    hold:()=>act(async()=>outline(corners,true,false,false,false,.5))};
 }
 
 for(const props of [{purpose:'bol',training:true},{purpose:'pod',draftScope:{userId:'test'}}]){
@@ -93,16 +95,21 @@ for(const props of [{purpose:'bol',training:true},{purpose:'pod',draftScope:{use
     await f.press('Add more');
     assert.equal(f.watchers(),1);
     assert.equal(f.tracks.length,1);
-    await f.prompt(false);
-    assert.equal(f.root.root.findByProps({role:'status'}).children[0],'Checking page…');
-    await f.prompt();
-    assert.equal(f.root.root.findByProps({role:'status'}).children[0],'New page? Tap Take photo');
-    if(props.training){
-      await f.press('Capture mode: Automatic. Switch to Manual');
-      await f.prompt();
-      assert.equal(f.root.root.findByProps({role:'status'}).children[0],'Ready · tap Take photo');
-    }
-    await f.press('Take photo');
+    assert.equal(f.tracks[0].readyState,'live');
+    assert.ok(f.preview().previousCameraScene==null);
+    assert.equal(f.preview().nextPage,true);
+    await f.hold();
+    assert.equal(f.root.root.findByProps({role:'status'}).children[0],'Hold steady');
+    await f.press('Capture mode: Automatic. Switch to Manual');
+    await f.hold();
+    assert.equal(f.root.root.findByProps({role:'status'}).children[0],'Ready · tap Take photo');
+    assert.equal(f.preview().onAutoCapture,undefined);
+    await f.press('Capture mode: Manual. Switch to Automatic');
+    assert.equal(f.watchers(),1);
+    assert.equal(f.tracks.length,1);
+    await act(async()=>{assert.equal(await f.preview().onAutoCapture(),true);});
+    assert.equal(f.signatureReads(),0,'no page fingerprint is needed for either manual or automatic capture');
+    assert.equal(f.watchers(),0);
     await act(async()=>{t.mock.timers.tick(12000);});
     assert.equal(f.tracks[0].readyState,'ended');
     await f.press('Add more');

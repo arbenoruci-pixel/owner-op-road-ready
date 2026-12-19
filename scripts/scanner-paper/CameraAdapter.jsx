@@ -42,6 +42,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
   const podMode=profile==='pod';
   const guided=typeof findLivePageCorners==='function';
   const assisted=guided && assistCapture;
+  const nextPage=paperBurst && pageCount>0;
   const [holdProgress,setHoldProgress]=useState(0);
   const initialHint=assisted?'Align document':guided?'Fit the whole page in view':'Point the camera at your document';
   const livePreview=useRef(null);
@@ -171,7 +172,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
     const reposition=()=>setFrame(fitRect(containerRef.current,video.videoWidth,video.videoHeight));
     reposition();
     video.addEventListener('resize',reposition);
-    const preview=watchLivePage(video,findLivePageCorners,(points,sharp,samePage,clipped,multipleSheets,progress=0,duplicatePrompt=false)=>{
+    const preview=watchLivePage(video,findLivePageCorners,(points,sharp,samePage,clipped,multipleSheets,progress=0)=>{
       if(busy.current||finishRequested.current)return;
       if(assisted){
         setCorners(points);
@@ -179,7 +180,6 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
       }
       if(multipleSheets)setGuidance('Move closer to one page');
       else if(clipped)setGuidance('Move back to show all four corners');
-      else if(samePage && assisted)setGuidance(!auto ? 'Ready · tap Take photo' : duplicatePrompt ? 'New page? Tap Take photo' : 'Checking page…');
       else if(samePage)setGuidance('Show the next page or tap Take photo');
       else if(showCaptureMode && !auto)setGuidance(points ? 'Ready · tap Take photo' : 'Fit the whole page, then tap Take photo');
       else if(assisted)setGuidance(!points?'Align document':progress>0?'Hold steady':'Focusing…');
@@ -187,7 +187,8 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
     }, {
       assistCapture:assisted,
       holdDurationMs:showCaptureMode ? holdDurationMs : undefined,
-      previousCameraScene:lastAcceptedScene || previousCameraScene,
+      nextPage,
+      previousCameraScene:paperBurst ? null : lastAcceptedScene || previousCameraScene,
       isSharp:(image,corners,focus)=>guidedPageIsSharp(assessDocumentQuality,image,corners,focus),
       onAutoCapture:!showCaptureMode || auto ? ()=>captureRef.current?.({automatic:true}) ?? false : undefined,
     });
@@ -196,7 +197,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
       preview.stop();livePreview.current=null;
       video.removeEventListener('resize',reposition);
     };
-  },[guided,assisted,opened,capturing,findLivePageCorners,lastAcceptedScene,previousCameraScene,retryKey,showCaptureMode,auto,holdDurationMs]);
+  },[guided,assisted,opened,capturing,findLivePageCorners,paperBurst,nextPage,lastAcceptedScene,previousCameraScene,retryKey,showCaptureMode,auto,holdDurationMs]);
   useEffect(()=>{
     if(!liveMode||guided)return undefined;
     let cancelled=false,timer;const sample=document.createElement('canvas');
@@ -278,8 +279,10 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
         best=frameCanvas(video);
         livePageCorners=livePreview.current?.cornersFor(best) || null;
         if(automatic&&!livePageCorners)return false;
-        liveSceneSignature=livePreview.current?.shutterSignature() || null;
-        if(automatic&&!liveSceneSignature)return false;
+        if(!paperBurst){
+          liveSceneSignature=livePreview.current?.shutterSignature() || null;
+          if(automatic&&!liveSceneSignature)return false;
+        }
       }
       pageLock.current=lockCapturedPage(observation.current?.detection,reference);
       // The green frame acknowledges the exposure we have just frozen.
@@ -302,7 +305,7 @@ export default function CameraAdapterV3({onCapture,onCancel,findLivePageCorners,
         const reading={width:still?.width || best.width,height:still?.height || best.height,detection:{found:false,confidence:0}};
         if(!isCurrent())return false;
         const accepted=await deliver(file,bindCapture(file,reading,{method:'live-page-frame',livePageCorners:still?.corners || livePageCorners}),liveSceneSignature);
-        if(accepted&&alive.current)setLastAcceptedScene(liveSceneSignature);
+        if(accepted&&alive.current&&!paperBurst)setLastAcceptedScene(liveSceneSignature);
         return accepted;
       }
       // Retain the actual frame we measured. Re-reading the video after scoring
