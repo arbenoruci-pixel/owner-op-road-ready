@@ -2,7 +2,7 @@ import {operatorOfflineStore,operatorOfflineScope} from './operatorOfflineData.j
 import {operatorWorkflowStore,workflowJson,withWorkflowStorageLock} from './operatorWorkflowStore.js';
 import {isRetiredTestLoad} from './loadIdentity.js';
 
-import {guardOperatorQueue,trackOperatorWrite} from './operatorUpdate.js';
+import {guardOperatorQueue,hasRunnableSteps,trackOperatorWrite} from './operatorUpdate.js';
 
 const bindings=new WeakMap();
 const pendingStates=new Set(['pending','sending','review','blocked']);
@@ -82,10 +82,15 @@ export function overlayOperatorWorkflowRoute(route,entries,loadId){
         const acknowledged=command.result;
         if(acknowledged?.terminalProgress)next={...next,terminalProgress:{...next.terminalProgress,...Object.fromEntries(Object.entries(acknowledged.terminalProgress).filter(([key,value])=>value!=null&&!before.terminalProgress?.[key]))}};
         if(acknowledged?.doneAt&&!before.doneAt)next={...next,doneAt:acknowledged.doneAt};
-        if(command.action==='arrive'&&acknowledged?.arrivedAt)next={...next,arrivedAt:acknowledged.arrivedAt,
-          ...(acknowledged.officeNotice?{officeNotice:acknowledged.officeNotice}:{}),
-          ...(acknowledged.brokerArrivalNotice?{brokerArrivalNotice:acknowledged.brokerArrivalNotice}:{}),
-          ...(acknowledged.facilityArrivalNotice?{facilityArrivalNotice:acknowledged.facilityArrivalNotice}:{})};
+        if(command.action==='arrive'&&acknowledged?.arrivedAt){
+          // A later server read may carry a corrected time or a newer notice.
+          // Replace only our own optimistic tap or fill a missing field.
+          if(before.pendingSync&&before.localRequestIds?.includes(command.requestId)&&before.arrivedAt===command.occurredAt)
+            next.arrivedAt=acknowledged.arrivedAt;
+          for(const key of ['officeNotice','brokerArrivalNotice','facilityArrivalNotice']){
+            if(next[key]==null&&acknowledged[key]!=null)next[key]=acknowledged[key];
+          }
+        }
       }else if(pendingStates.has(command.state)){
         // Finish requires a server receipt, including when mail was already sent.
         if(command.action==='complete'){
@@ -93,6 +98,7 @@ export function overlayOperatorWorkflowRoute(route,entries,loadId){
           finishHeld=finishHeld||command.payload?.routeVersion!==(stop.workflowRouteVersion||'initial')||
             command.payload?.driverVersion!==(stop.workflowDriverVersion||'initial')||heldFinish(command,byId);
         }
+        else if(command.action==='arrive'&&heldFinish(command,byId))next={...next,arrivalNeedsReview:true};
         else next=projectedStop(next,command);
         pending.push(command.requestId);
       }
@@ -103,6 +109,58 @@ export function overlayOperatorWorkflowRoute(route,entries,loadId){
     const {localOnly:_,pendingSync:__,localRequestIds:___,finishPending:____,finishHeld:_____,...clean}=next;
     return clean;
   });
+}
+
+// A revised itinerary can leave a local Finish waiting on a reviewed email
+// after dispatch has already closed that stop. Only a chronological link is
+// eligible. Explicit prerequisites, documents and prior reviews stay intact.
+function changedArrivalOrder(row,byId){
+  if(row.kind!=='workflow'||row.action!=='arrive'||!row.orderedAfter||row.dependencies?.length!==1||
+    row.dependencies[0]!==row.orderedAfter||row.reviewRequired||!row.payload?.routeVersion||
+    !row.payload.driverVersion)return null;
+  const finish=byId.get(row.orderedAfter);
+  if(!finish||finish.kind!=='workflow'||finish.action!=='complete'||finish.stopKey===row.stopKey||
+    finish.state!=='pending'||finish.reviewRequired||finish.dependencies?.length!==1||
+    !finish.payload?.routeVersion||
+    finish.payload.driverVersion!==row.payload.driverVersion)return null;
+  const mail=byId.get(finish.dependencies[0]);
+  if(!mail||mail.kind!=='send'||mail.state!=='review'||mail.stopKey!==finish.stopKey||mail.recoveryConflict||
+     mail.dependencies.some(id=>byId.get(id)?.state!=='confirmed'))return null;
+  if([mail,finish].some(item=>item.epoch!==row.epoch||item.userId!==row.userId||
+     item.operatorId!==row.operatorId||item.loadId!==row.loadId))return null;
+  const proofIds=(mail.payload.files||[]).map(file=>file.documentRequestId
+    ? byId.get(file.documentRequestId)?.result?.id : file.serverId||file.id);
+  return {mail,finish,proofIds};
+}
+
+async function verifyArrivalOrder(client,row,{mail,finish,proofIds}){
+  const {data,error}=await client.rpc('rr_lease_driver_route',{p_load_id:row.loadId});
+  if(error||!Array.isArray(data))return null;
+  const prior=data.filter(stop=>stop.key===finish.stopKey),current=data.filter(stop=>stop.key===row.stopKey);
+  if(prior.length!==1||current.length!==1||
+    prior[0].kind!==mail.payload.purpose||prior[0].pickupReopened||prior[0].arrivalNeedsReview||
+    prior[0].workflowRouteVersion!==row.payload.routeVersion||
+    prior[0].workflowDriverVersion!==row.payload.driverVersion||
+    current[0].workflowDriverVersion!==row.payload.driverVersion||
+    current[0].workflowRouteVersion!==row.payload.routeVersion||current[0].arrivalNeedsReview||
+    current[0].arrivalEnabled===false||current[0].doneAt||data.indexOf(prior[0])>=data.indexOf(current[0])||
+    data.slice(data.indexOf(prior[0])+1,data.indexOf(current[0])).some(stop=>
+      !stop.doneAt||stop.arrivalNeedsReview||stop.pickupReopened))return null;
+  // Register an actual subsequent arrival independently of a prior
+  // paperwork review. Never infer a departure or a send from this event.
+  // If the route changed, only a server-closed prior stop is trustworthy.
+  const previous=prior[0];
+  if(!Number.isFinite(Date.parse(previous.doneAt))){
+    const handled=Date.parse(previous.terminalProgress?.handledAt);
+    const files=previous.kind==='delivery'?previous.pods:previous.bolFiles;
+    if(finish.payload.routeVersion!==row.payload.routeVersion ||
+       previous.terminalRules?.awaitBrokerOk!==false || mail.payload.stop?.terminalRules?.awaitBrokerOk===true ||
+       previous.terminalWorkflow!==true || !Number.isFinite(handled) || !(handled<=Date.parse(row.occurredAt)) ||
+       !proofIds.length || !Array.isArray(files) || !proofIds.every(id=>id && files.some(file=>
+         file.id===id && !file.rejected && !file.pending && file.original!==false &&
+         !file.pendingSync && !file.localOnly && file.is_ready!==false && file.is_current!==false)))return null;
+  }
+  return [mail.requestId,finish.requestId];
 }
 
 function withDeadline(work,ms,label){
@@ -118,7 +176,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
   const owner=makeRequestId()||String(now())+'-owner';
   let active=false,grant=null,loading=null,running=null,recovering=null,checking=null,appendChain=Promise.resolve(),timer=null,cleanupEvents=null;
   let lastMaintenance=0, wakePending=false;
-  const urgent=()=>view.entries.some(r=>['pending','sending'].includes(r.state));
+  const urgent=()=>hasRunnableSteps(view.entries);
   let view=Object.freeze({entries:[],ready:false,busy:false,error:''});
   function publish(changes){
     if(changes.entries&&changes.entries!==view.entries&&JSON.stringify(changes.entries)===JSON.stringify(view.entries))changes={...changes,entries:view.entries};
@@ -220,7 +278,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
         // Manual Check updates may verify an existing server receipt for a
         // held document. It must never execute a review-state upload or send.
         const held=options.checkReview&&view.entries.find(row=>row.state==='review'&&
-          !checkedReview.has(row.requestId)&&typeof executors.get(row.kind)?.reconcile==='function'&&
+          !row.recoveryConflict&&!checkedReview.has(row.requestId)&&typeof executors.get(row.kind)?.reconcile==='function'&&
           row.dependencies.every(id=>byId.get(id)?.state==='confirmed'));
         if(held){
           checkedReview.add(held.requestId);
@@ -237,20 +295,33 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
         // start pending uploads, emails or stop actions, even for other loads.
         if(options.verifyOnly)break;
         const candidates=view.entries.filter(row=>['pending','sending'].includes(row.state)&&!attempted.has(row.requestId));
-        let command=null;
+        let command=null,releasedOrder=null;
+        const changedOrders=[];
         for(const candidate of candidates){
           if(!executors.has(candidate.kind))continue;
           if(!options.force&&candidate.nextAttemptAt>now())continue;
           if(candidate.dependencies.some(id=>!byId.has(id))){
             await update(candidate,{state:'review',lastError:'A required saved step is missing. Reopen this load and contact dispatch.'});continue;
           }
-          if(candidate.dependencies.some(id=>byId.get(id)?.state!=='confirmed'))continue;
+          if(candidate.dependencies.some(id=>byId.get(id)?.state!=='confirmed')){
+            const order=changedArrivalOrder(candidate,byId);
+            if(order)changedOrders.push({candidate,order});
+            continue;
+          }
           command=candidate;break;
+        }
+        // An unavailable route must not delay ordinary work on other loads.
+        if(!command)for(const {candidate,order} of changedOrders){
+          if(!active||!lease||!online()||!await valid())break;
+          attempted.add(candidate.requestId);
+          releasedOrder=await withDeadline(()=>verifyArrivalOrder(client,candidate,order),8000,
+            'Waiting for dispatch to confirm the updated route.').catch(()=>null);
+          if(releasedOrder){command=candidate;break;}
         }
         if(!command)break;
         attempted.add(command.requestId);
         const {data:currentAuth,error:currentAuthError}=await withDeadline(()=>client.auth.getSession(),10000,'Sign-in is still being checked.');
-        if(!active||currentAuthError||currentAuth?.session?.user?.id!==scope.userId||!await valid())break;
+        if(!active||!lease||currentAuthError||currentAuth?.session?.user?.id!==scope.userId||!await valid())break;
         const sending=await update(command,{state:'sending',attempts:(command.attempts||0)+1,startedAt:now(),lastError:''});
         if(sending.state!=='sending')continue;
         if(!active||!lease||!await valid())break;
@@ -258,7 +329,10 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
           const result=await withDeadline(()=>executors.get(command.kind).execute(sending,context(sending)),operationTimeoutMs,'This step is saved while its server confirmation is checked.');
           if(!await valid())break;
           if(sending.kind==='send'&&result?.status!=='accepted')throw Error('Waiting for the reviewed email acknowledgement.');
-          const acknowledged=await update(sending,{state:'confirmed',result:workflowJson(result),confirmedAt:now(),nextAttemptAt:0,lastError:''});
+          // Remember the retired ordering edge only after this exact arrival
+          // receives its own authenticated server acknowledgement.
+          const acknowledged=await update(sending,{state:'confirmed',result:workflowJson(result),confirmedAt:now(),nextAttemptAt:0,lastError:'',
+            ...(releasedOrder&&{releasedOrder})});
           try{await cleanup(acknowledged);}catch{/* An acknowledged command keeps bytes until durable cleanup succeeds. */}
         }catch(error){
           if(!await valid())break;

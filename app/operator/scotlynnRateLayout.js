@@ -12,7 +12,7 @@ function only(values){
 const company=/\bScotlynn USA Division\b/i;
 const order=/^(?:Order|Load)\s*(?:#|No\.?|Number|:)\s*[:#]?\s*(\d{5,12})\b/i;
 const stopHeading=/^(PU|SO|S0|DEL)\s*(\d{1,2})\s+Name\s*:/i;
-const dateTime=/(\d{1,2}\/\d{1,2}\/\d{4}\s+(?:[01]\d|2[0-3]):?[0-5]\d)\b/;
+const dateTime=/(\d{1,2}\/\d{1,2}\/\d{4}\s+(?:(?:[01]?\d|2[0-3]):?[0-5]\d|(?:0?[1-9]|1[0-2])(?=\s*[ap]\.?m))(?:\s*[ap]\.?m\.?)?(?:\s+(?:[ECMP][DS]?T|UTC))?)(?![a-z0-9])/i;
 const locality=/^([A-Z][A-Z .'-]+?),?\s+([A-Z]{2})\s+(\d{5}(?:-\d{4})?)$/i;
 
 // OCR can return the dollar amount first if the digits sit slightly higher
@@ -45,6 +45,24 @@ function operations(lines){
     .filter(s=>s&&!/(?:account|billing|pay|invoice|claims|quickpay|noreply)/i.test(s));
   const phones=contacts.map(s=>s.match(/^ph(?:one)?\s*:\s*(\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4})(?:\s*x\s*\d*)?$/i)?.[1]);
   return {brokerEmail:only(emails),brokerPhone:only(phones)};
+}
+
+// Use only labelled fields on this order sheet. Never copy temperatures
+// from the broker's generic terms or infer a setpoint from the equipment.
+function reeferFields(lines,warnings){
+  const header=lines.slice(0,lines.findIndex(l=>/^Stop Details\b/i.test(l.text)));
+  const text=header.map(l=>l.text).join(' ');
+  const temperature=/\b(?:Temp(?:erature)?|Set[ -]?point)\s*:\s*([+−-]?\s*\d+(?:\.\d+)?\s*(?:°\s*)?[FC]?(?:\s*(?:to|[-–])\s*[+−-]?\s*\d+(?:\.\d+)?\s*(?:°\s*)?[FC]?)?)(?![a-z\d.])/gi;
+  const mode=/\bReefer Mode\s*:\s*(Continuous(?: Run)?|Cycle(?: Sentry)?|Start\s*\/\s*Stop|Stop\s*\/\s*Start)\b/gi;
+  const temps=unique([...text.matchAll(temperature)].map(m=>m[1].trim()));
+  const modes=unique([...text.matchAll(mode)].map(m=>m[1].trim()));
+  const reefer=/\bTrailer\s*:\s*(?:reefer|refrigerated)\b/i.test(text)||temps.length||modes.length;
+  if(!reefer)return '';
+  if(temps.length!==1||!/[FC]$/i.test(temps[0])||modes.length!==1||
+     header.some(l=>l.confidence<.8&&/(?:temp|reefer|\d+\s*°?\s*[fc]\b|continuous|cycle)/i.test(l.text))){
+    warnings.push('Verify the reefer temperature, sign, units and mode against the original before assigning.');
+  }
+  return [temps.length===1&&'Temp: '+temps[0],modes.length===1&&'Reefer Mode: '+modes[0]].filter(Boolean).join(' · ');
 }
 
 function routeStops(lines){
@@ -109,7 +127,7 @@ export function parseScotlynnRate(pages){
   if(sheet.source==='ocr')warnings.push('Scanned confirmation. Check the order number, contacts, times and rate against the PDF.');
   const loadNumber=only(lines.map(l=>l.confidence>=.8&&l.text.match(order)?.[1]));
   const out={identifiedRate:true,broker:'Scotlynn USA Division',loadNumber,...operations(lines),...terms(readings),gross:'',
-    reeferInstructions:'',extraStops:[],warnings};
+    reeferInstructions:reeferFields(lines,warnings),extraStops:[],warnings};
   if(!loadNumber)warnings.push('Check the printed order number.');
   if(!out.brokerEmail)warnings.push('Confirm the operations email before assigning.');
   const bill=invoiceReading(readings.map(p=>({...p,lines:payRows(p.lines)})),'ratecon',{loadNumber});

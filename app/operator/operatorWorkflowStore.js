@@ -104,6 +104,12 @@ export function createOperatorWorkflowStore({indexedDB=()=>globalThis.indexedDB,
         const rows=commands.index('scope').getAll(scopeKey);
         rows.onsuccess=()=>{
           if(rows.result.some(row=>row.loadId===record.loadId&&row.state==='archived')){fail(Error('This practice load has been retired.'));return;}
+          // Do not create a parallel chain while another login's original is
+          // quarantined. Only live membership verification can adopt its IDs.
+          if(rows.result.some(row=>row.epoch!==epoch&&row.loadId===record.loadId&&
+            (row.state!=='confirmed'||row.dedupeKey===record.dedupeKey))){
+            fail(Error('Reconnect to verify the saved steps for this load before continuing.'));return;
+          }
           const current=rows.result.filter(row=>row.epoch===epoch&&row.state!=='archived');
           // Older clients dedupe each payer separately. Check across those
           // keys inside this write transaction, even without Web Locks.
@@ -124,9 +130,18 @@ export function createOperatorWorkflowStore({indexedDB=()=>globalThis.indexedDB,
             const sequence=(Number(seq.result?.value)||0)+1;
             // Keep the driver's order across stops on the same load. A
             // delayed pickup upload must finish before its later delivery.
-            const predecessor=current.filter(row=>row.loadId===record.loadId&&row.state!=='confirmed').sort((a,b)=>b.sequence-a.sequence)[0];
+            const loadRows=current.filter(row=>row.loadId===record.loadId);
+            const released=new Set(loadRows.filter(row=>row.state==='confirmed'&&row.releasedOrder)
+              .flatMap(row=>row.releasedOrder));
+            const predecessor=loadRows.filter(row=>row.state!=='confirmed'&&!released.has(row.requestId))
+              .sort((a,b)=>b.sequence-a.sequence)[0];
             const dependencies=[...new Set([...(record.dependencies||[]),...(predecessor?[predecessor.requestId]:[])])];
-            const next={...record,...scope,scope:scopeKey,epoch,dedupe,sequence,dependencies,version:1,id:record.requestId};
+            // Explicit prerequisites must never be mistaken for an order-only
+            // link when dispatch changes the route between stops.
+            const orderedAfter=record.kind==='workflow'&&record.action==='arrive'&&predecessor&&
+              !record.dependencies?.includes(predecessor.requestId)?predecessor.requestId:null;
+            const next={...record,...scope,scope:scopeKey,epoch,dedupe,sequence,dependencies,
+              ...(orderedAfter&&{orderedAfter}),version:1,id:record.requestId};
             commands.add(next);metadata.put({key:metaKey,value:sequence});set(next);
           };
         };
@@ -193,7 +208,12 @@ export function createOperatorWorkflowStore({indexedDB=()=>globalThis.indexedDB,
           // A suspended tab can finish after another tab has retried the same
           // request. Its late transport failure cannot undo a real receipt.
           if(existing.state==='confirmed'&&next.state&&next.state!=='confirmed'){set(existing);return;}
+          if(existing.recoveryConflict&&next.state&&next.state!=='review'){set(existing);return;}
           const allowed=['state','attempts','nextAttemptAt','lastError','result','confirmedAt','cleanupDone','startedAt'];
+          if(existing.kind==='workflow'&&existing.action==='arrive'&&existing.orderedAfter&&
+            next.state==='confirmed'&&next.result?.key===existing.stopKey&&next.result.arrivedAt&&
+            Array.isArray(next.releasedOrder)&&next.releasedOrder.length===2&&next.releasedOrder[1]===existing.orderedAfter)
+            allowed.push('releasedOrder');
           const record={...existing,...Object.fromEntries(allowed.filter(key=>Object.hasOwn(next,key)).map(key=>[key,next[key]]))};
           if(existing.state!==record.state)delete record.alertDismissed;
           commands.put(record);set(record);
@@ -257,6 +277,14 @@ export function createOperatorWorkflowStore({indexedDB=()=>globalThis.indexedDB,
         read.onsuccess=()=>{
           const rows=read.result.filter(row=>row.state!=='archived').sort((a,b)=>a.createdAt-b.createdAt||a.sequence-b.sequence||a.requestId.localeCompare(b.requestId));
           const occupied=new Set(read.result.filter(row=>row.epoch===epoch).map(row=>row.dedupe));
+          // Older builds allowed conflicting requests while recovering. Keep
+          // all receipts and originals, but replay neither ambiguous attempt.
+          const seen=new Set(),collisions=new Set();
+          for(const row of rows){
+            if(!row.dedupeKey)continue;
+            if(seen.has(row.dedupeKey))collisions.add(row.dedupeKey);
+            seen.add(row.dedupeKey);
+          }
           let sequence=0,count=0;
           for(const row of rows){
             let dedupe=row.dedupe;
@@ -265,10 +293,13 @@ export function createOperatorWorkflowStore({indexedDB=()=>globalThis.indexedDB,
               dedupe=occupied.has(key)?JSON.stringify([scopeKey,epoch,row.dedupeKey||row.requestId,'recovered',row.requestId]):key;
               occupied.add(dedupe);count++;
             }
-            const resumed=row.state==='blocked';
+            const conflict=row.state!=='confirmed'&&collisions.has(row.dedupeKey);
+            const resumed=row.state==='blocked'&&!conflict;
             commands.put({...row,epoch,dedupe,sequence:++sequence,
+              ...(conflict?{state:'review',recoveryConflict:true,alertDismissed:false,
+                lastError:'Two saved requests overlap. Check the original receipt with dispatch before continuing.'}:{}),
               ...(resumed?{state:'pending',nextAttemptAt:0,lastError:'',alertDismissed:false}:{})});
-            if(resumed)count++;
+            if(resumed||conflict)count++;
           }
           metadata.put({key:JSON.stringify(['sequence',scopeKey,epoch]),value:sequence});set(count);
         };

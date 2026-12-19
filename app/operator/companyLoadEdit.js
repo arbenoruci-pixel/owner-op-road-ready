@@ -1,7 +1,8 @@
 import {arrivalContact} from './arrivalContact.js';
 import {dispatchMileage} from './tripMileage.js';
 import {sourceKind} from './stopPresentation.js';
-import {brokerEmail} from './stopGuide.js';
+import {checkStopOrder,validateEditedTime} from './appointmentWindow.js';
+import {brokerEmail,brokerDialNumber} from './stopGuide.js';
 
 export const stopFields={place:'Facility',address:'Street address',reference:'Reference number',schedule:'Appointment window',at:'Appointment time (ISO with offset)',zone:'Time zone',note:'Stop instructions'};
 export const ruleFields={brokerEmail:'Broker email',brokerPhone:'Broker phone',tracking:'Tracking',detention:'Detention',layover:'Layover',lumper:'Lumper',podDeadline:'POD deadline'};
@@ -11,7 +12,7 @@ const clean=value=>String(value??'').trim();
 export function companyLoadDraft(load,route) {
   const rules={...load.broker_rules};
   rules.brokerEmail=brokerEmail(load);
-  rules.brokerPhone=rules.brokerPhone ?? rules.broker_phone ?? rules.brokerContact?.phone ?? load.steps?.find(s=>s?.brokerPhone)?.brokerPhone;
+  if(!Object.hasOwn(rules,'brokerPhone')) rules.brokerPhone=rules.broker_phone ?? rules.brokerContact?.phone ?? load.steps?.find(s=>s?.brokerPhone)?.brokerPhone;
   const mileage=dispatchMileage(load,route);
   return {
     mileage:{loaded:clean(mileage.loaded),empty:clean(mileage.empty)},
@@ -29,6 +30,7 @@ export function dispatchChanges(load,route,draft) {
   for(const key of Object.keys(loadFieldsEdit)) if(draft[key]!==original[key]) patch[key]=clean(draft[key])||null;
   const rules={};
   for(const key of Object.keys(ruleFields)) if(draft.rules[key]!==original.rules[key]) rules[key]=clean(draft.rules[key])||null;
+  if(rules.brokerPhone&&!brokerDialNumber(rules.brokerPhone))throw Error('Enter one valid broker phone number with area code.');
   if (draft.mileage.loaded!==original.mileage.loaded || draft.mileage.empty!==original.mileage.empty) {
     const tripMileage={};
     const routeChanged=draft.stops.some((stop,i)=>stop.address!==original.stops[i].address);
@@ -43,15 +45,31 @@ export function dispatchChanges(load,route,draft) {
   if(Object.keys(rules).length) patch.broker_rules=rules;
 
   const steps=(load.steps||[]).map((s,i)=>draft.notes[i]===original.notes[i]?s:{...s,detail:clean(draft.notes[i])});
+  if(Object.hasOwn(rules,'brokerPhone')){
+    // Record the explicit office choice alongside the original PDF contact.
+    // A pre-existing disagreement between imported contacts never counts as an edit.
+    const idx=steps.findIndex(s=>/^broker contact$/i.test(clean(s?.title)));
+    if(idx>=0)steps[idx]={...steps[idx],officePhone:rules.brokerPhone};
+    else if(load.broker_rules?.broker_phone||load.broker_rules?.brokerContact?.phone)
+      steps.push({title:'Broker contact',detail:rules.brokerPhone||'Phone cleared',officePhone:rules.brokerPhone});
+  }
   if(draft.extra.trim())steps.push({title:'Dispatch instructions',detail:draft.extra.trim()});
   if(JSON.stringify(draft.stops)!==JSON.stringify(original.stops)){
     const sourceIndexes={pickup:[],delivery:[]};
     steps.forEach((s,i)=>{const kind=sourceKind(s);if(kind)sourceIndexes[kind].push(i);});
     const routeChanged=draft.stops.some((row,i)=>Object.keys(stopFields).some(k=>row[k]!==original.stops[i][k]));
+    const appointmentChanged=(row,i)=>['schedule','at','zone'].some(k=>row[k]!==original.stops[i][k]);
+    const rows=draft.stops.map((row,i)=>{
+      const old=original.stops[i],label=(route[i].kind==='pickup'?'Pickup ':'Delivery ')+route[i].number;
+      if(row.address!==old.address&&!clean(row.address))throw Error('Check the address for '+label+'.');
+      if(!appointmentChanged(row,i))return row;
+      return {...row,...validateEditedTime(row,old,label)};
+    });
+    if(draft.stops.some(appointmentChanged))checkStopOrder(rows);
     let prepend,append;
     const lastDrop=route.filter(s=>s.kind==='delivery').at(-1);
     route.forEach((stop,i)=>{
-      const fields=draft.stops[i], kind=stop.kind;
+      const fields=rows[i], kind=stop.kind;
       const idx=sourceIndexes[kind][stop.number-1], source=steps[idx]||{};
       const label=(kind==='pickup'?'Pickup':'Delivery')+' '+stop.number;
       const emailChanged=fields.arrivalNotifyEmail!==original.stops[i].arrivalNotifyEmail;
@@ -74,12 +92,11 @@ export function dispatchChanges(load,route,draft) {
       const duplicate=stop.address!=null && route.some(other=>other!==stop && other.kind===kind && other.address?.toLowerCase()===stop.address.toLowerCase());
       const identity=source.id || ((stop.address?.trim()||stop.place||'pending')+(duplicate?':'+[stop.place,stop.reference,stop.schedule,stop.at].filter(x=>x!=null).join('|'):''));
       const record={...source,kind,id:identity,title:source.title || label,
-        address:fields.address,place:fields.place,detail:fields.note,reference:fields.reference,schedule:fields.schedule,
+        address:fields.address,place:fields.place,detail:fields.note===original.stops[i].address&&fields.address!==original.stops[i].address?fields.address:fields.note,reference:fields.reference,schedule:fields.schedule,
         at:fields.at||null,zone:fields.zone||null};
       if(email)record.arrivalNotifyEmail=email;
       else delete record.arrivalNotifyEmail;
       if(fields.address!==original.stops[i].address) for(const key of ['street','city','state','zip'])delete record[key];
-      if(fields.at && fields.at!==original.stops[i].at && (!/(Z|[+-]\d\d:\d\d)$/i.test(fields.at)||!Number.isFinite(Date.parse(fields.at))))throw Error('Enter the appointment with its UTC offset or Z.');
       if(idx!==undefined)steps[idx]=record;
       else if(kind==='pickup')prepend=record;
       else append=record;

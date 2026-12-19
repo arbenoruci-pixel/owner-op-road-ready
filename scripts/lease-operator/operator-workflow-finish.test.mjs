@@ -62,7 +62,7 @@ function fixture(t){
       events:null,document:null,online:()=>state.online,now:()=>state.now});
     t.after(()=>queue.stop());return queue;
   }
-  return {db,store,state,reopen,queue:reopen()};
+  return {db,store,state,reopen,queue:reopen(),client,authority};
 }
 
 test('mail and Finish commit together, reuse both original IDs, and reject a changed manifest',async t=>{
@@ -189,4 +189,139 @@ test('a stale tab cannot queue a second payer for the same stop and assignment',
   const nextDriver=await queue.enqueue(answer('lumper_none','updated-route','replacement-driver'));
   assert.equal(nextDriver.sequence,3);
   assert.deepEqual((await store.list(scope,epoch)).map(row=>row.kind),['lumper_broker','lumper_carrier','lumper_none']);
+});
+
+test('simultaneous Finish taps reuse IDs, and a new sign-in must recover the original pair first',async t=>{
+  const {queue,reopen,authority,client,store,state}=fixture(t);
+  const [first,again]=await Promise.all([queue.enqueueMailAndFinish(send,{basis}),queue.enqueueMailAndFinish(send,{basis})]);
+  assert.equal(first.finish.requestId,again.finish.requestId);
+  assert.equal(first.mail.requestId,again.mail.requestId);
+  const after=reopen();
+  authority.readWorkflowGrant=async()=>({epoch:'new'});
+  await assert.rejects(after.enqueueMailAndFinish(send,{basis}),/verify the saved steps/);
+  assert.deepEqual(await store.list(scope,'new'),[]);
+  await after.arrive('unrelated','other');
+  assert.equal((await store.list(scope,'new')).length,1);
+  state.online=true;
+  client.rpc=async()=>({data:[]});
+  assert.equal(await after.recoverVerified(),false);
+  await assert.rejects(after.enqueueMailAndFinish(send,{basis}),/verify the saved steps/);
+  client.rpc=async name=>{
+    assert.equal(name,'rr_lease_open_driver_workspace');
+    return {data:[{id:scope.operatorId,driver_user_id:scope.userId,workspace_kind:'leased'}]};
+  };
+  assert.equal(await after.recoverVerified(),true);
+  const recovered=await after.enqueueMailAndFinish(send,{basis});
+  assert.equal(recovered.mail.requestId,first.mail.requestId);
+  assert.equal(recovered.finish.requestId,first.finish.requestId);
+  assert.deepEqual(recovered.finish.dependencies,[first.mail.requestId]);
+});
+
+test('legacy duplicate pairs are kept for review across recovery, never replayed',async t=>{
+  const {queue,store}=fixture(t);
+  const {mail,finish}=await queue.enqueueMailAndFinish(send,{basis});
+  const second=await queue.enqueueMailAndFinish({...send,loadId:'different',dedupeKey:'different'}, {basis});
+  // Model a database from the older client that stored overlapping requests.
+  const db=memoryDb(),conflicting=createOperatorWorkflowStore({indexedDB:db});
+  const tx=db.transaction(),commands=tx.objectStore('commands');
+  for(const row of [mail,finish]) {
+    commands.put(row);
+    commands.put({...row,epoch:'other',requestId:row===mail?second.mail.requestId:second.finish.requestId,
+      dedupe:'other-'+row.requestId,dependencies:row===mail?[]:[second.mail.requestId]});
+  }
+  await new Promise(resolve=>{tx.oncomplete=resolve;commands.get(mail.requestId).onsuccess=()=>{};});
+  await conflicting.recoverVerified(scope,'current');
+  const recovered=await conflicting.list(scope,'current');
+  assert.equal(recovered.length,4);
+  assert.ok(recovered.every(row=>row.state==='review'&&row.recoveryConflict));
+  const late=await conflicting.update(scope,'current',mail.requestId,{state:'sending'});
+  assert.equal(late.state,'review');
+  assert.equal((await store.list(scope,epoch)).length,4);
+});
+
+test('a fresh arrival time and notification status win over the original receipt',()=>{
+  const first='2026-12-17T15:00:00Z',corrected='2026-12-17T15:05:00Z';
+  const command={kind:'workflow',requestId:'arrival',loadId:'load',stopKey:basis.key,action:'arrive',state:'confirmed',
+    occurredAt:first,result:{arrivedAt:first,brokerArrivalNotice:'queued',facilityArrivalNotice:'queued',officeNotice:'queued'}};
+  const overlay=stop=>overlayOperatorWorkflowRoute([stop],[command],'load')[0];
+  const current={...basis,arrivedAt:corrected,brokerArrivalNotice:'submitted',facilityArrivalNotice:'review',officeNotice:'submitted'};
+  assert.deepEqual(overlay(current),current);
+  assert.equal(overlay(basis).brokerArrivalNotice,'queued');
+  assert.equal(overlay(basis).arrivedAt,first);
+  command.result.arrivedAt=corrected;
+  assert.equal(overlay({...basis,arrivedAt:first,pendingSync:true,localRequestIds:['arrival']}).arrivedAt,corrected);
+});
+
+test('a changed route releases only an implicit arrival order after signed-in confirmation of the earlier stop',async t=>{
+  const {queue,store,reopen,client,state}=fixture(t);
+  const pair=await queue.enqueueMailAndFinish(send,{basis});
+  await store.update(scope,epoch,pair.mail.requestId,{state:'review'});
+  const next={...basis,key:'next',workflowRouteVersion:'new-route',arrivalEnabled:true};
+  await queue.arrive('load',next.key,{basis:next});
+  const after=reopen();
+  const apply=client.rpc;
+  let route;
+  client.rpc=async(name,args)=>name==='rr_lease_driver_route'?{data:route}:apply(name,args);
+  after.start();await after.refresh();await after.retry();
+  state.online=true;
+  const prior={...basis,workflowRouteVersion:'new-route',doneAt:'2026-12-17T14:30:00Z'};
+  for(route of [[next],[{...prior,doneAt:null},next],[prior,{...next,workflowDriverVersion:'someone-else'}],
+    [prior,{...next,arrivalNeedsReview:true}],[prior,next,next],[{...prior,pickupReopened:true},next],
+    [prior,{...next,key:'intermediate'},next],[{...prior,workflowRouteVersion:'route'},next]]){
+    await after.retry({force:true});
+    assert.deepEqual(state.calls,[]);
+    const held=after.overlayRoute('load',[next])[0];
+    assert.equal(held.arrivalNeedsReview,true);assert.ok(!held.arrivedAt);
+  }
+  route=[prior,next];
+  await after.checkUpdates({verifyOnly:true});
+  assert.deepEqual(state.calls,[]);
+  await after.retry({force:true});
+  assert.deepEqual(state.calls,['arrive']);
+  assert.deepEqual(after.entries().map(e=>e.state),['review','pending','confirmed']);
+  state.online=false;
+  await after.record('load',next.key,'check_in',{basis:next});
+  assert.deepEqual(after.entries().at(-1).dependencies,[]);
+  assert.equal(after.entries()[1].dependencies[0],pair.mail.requestId);
+});
+
+test('a changed route cannot release an explicit prerequisite',async t=>{
+  const {queue,store,client,state}=fixture(t);
+  const pair=await queue.enqueueMailAndFinish(send,{basis});
+  await store.update(scope,epoch,pair.mail.requestId,{state:'review'});
+  const next={...basis,key:'next',workflowRouteVersion:'new-route'};
+  await queue.arrive('load',next.key,{basis:next,dependencies:[pair.finish.requestId]});
+  const calls=[];
+  client.rpc=async name=>{calls.push(name);return {data:[]};};
+  queue.start();await queue.refresh();await queue.retry();
+  state.online=true;await queue.retry({force:true});
+  assert.deepEqual(calls,[]);
+  assert.equal(queue.entries().at(-1).state,'pending');
+});
+
+test('same route arrival is an independent record, never a release or payment approval',async t=>{
+  const {queue,store,client,state}=fixture(t);
+  const same={...basis,workflowDriverVersion:'initial',workflowRouteVersion:'initial'};
+  const pair=await queue.enqueueMailAndFinish(send,{basis:same});
+  await store.update(scope,epoch,pair.mail.requestId,{state:'review'});
+  const next={...same,key:'next',arrivalEnabled:true};
+  await queue.arrive('load',next.key,{basis:next});
+  const apply=client.rpc;
+  const prev={...same,terminalWorkflow:true,terminalRules:{awaitBrokerOk:false},
+    terminalProgress:{handledAt:'2026-12-17T14:00:00Z'},pods:[{id:'original',original:true}]};
+  let route;
+  client.rpc=async(name,args)=>name==='rr_lease_driver_route'?{data:route}:apply(name,args);
+  queue.start();await queue.refresh();await queue.retry();
+  state.online=true;
+  for (const patch of [{terminalRules:{}},{terminalRules:{awaitBrokerOk:true}},{terminalProgress:{}},
+    {pods:[]},{pods:[{id:'original',rejected:true}]},{pods:[{id:'other'}]},{workflowDriverVersion:'stale'}]){
+    route=[{...prev,...patch},next];
+    await queue.retry({force:true});
+    assert.deepEqual(state.calls,[]);
+  }
+  route=[prev,next];
+  await queue.retry({force:true});
+  assert.deepEqual(state.calls,['arrive']);
+  assert.deepEqual(queue.entries().map(r=>r.state),['review','pending','confirmed']);
+  assert.equal(queue.entries()[1].dependencies[0],pair.mail.requestId);
 });

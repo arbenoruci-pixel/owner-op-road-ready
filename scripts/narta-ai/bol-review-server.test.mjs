@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {PDFDocument} from 'pdf-lib';
 import {createBolReviewHandler,evaluateBolPairs} from '../../lib/narta-ai/bol-review-server.js';
 import {OPENAI_ENDPOINT} from '../../lib/narta-ai/control.js';
 import {portalProject,portalPublicKey} from '../../lib/rr-lease/portal-project.js';
@@ -11,7 +12,9 @@ const env={VERCEL_ENV:'production',ROADREADY_AI_PROVIDER:'openai',READER_AI_ENAB
 function file(mime,bytes){
   return {mime,sha256:createHash('sha256').update(bytes).digest('hex'),base64:bytes.toString('base64')};
 }
-const rate=file('application/pdf',Buffer.from('%PDF-1.7\nsynthetic rate original\n%%EOF'));
+const ratePdf=await PDFDocument.create();
+for(let n=0;n<3;n++)ratePdf.addPage();
+const rate=file('application/pdf',Buffer.from(await ratePdf.save()));
 const bol=file('image/jpeg',Buffer.from('ffd8ffee112233445566ffd9','hex'));
 const job={ownerId,bol,rate};
 const pair={field:'po_number',bol:'PO-11223',rate:'PO-22334',bolPage:1,ratePage:2};
@@ -114,7 +117,7 @@ test('no false all-clear or unsupported anomaly from empty, ambiguous, unsafe or
     result({field:'pallets',bol:'23 pallets',rate:'12 cases'}),result({field:'ship_date',bol:'12/14/2026',rate:'2026-12-14'}),
     result({field:'consignee',bol:'Westside Foods Inc',rate:'WESTSIDE FOODS'}),result({send:true}),
     result({field:'pallets',bol:'21 pallets',rate:'21 pallets',comparison:'match'})]){
-    assert.deepEqual(evaluateBolPairs(output,{type:'image_url'},{type:'file'}),{status:'unclear',issues:[]},JSON.stringify(output));
+    assert.deepEqual(evaluateBolPairs(output,{type:'image_url'},{type:'file',pageCount:3}),{status:'unclear',issues:[]},JSON.stringify(output));
   }
 });
 
@@ -122,7 +125,7 @@ test('clear requires an explicit matching identifier or route, material weight a
   for(const output of [result({comparison:'match',rate:'PO-11223'}),result(
     {comparison:'match',field:'pickup',bol:'Aurora',rate:'Aurora, IL'},
     {comparison:'match',field:'delivery',bol:'Bronx',rate:'Bronx, NY'})]){
-    assert.deepEqual(evaluateBolPairs(output,{type:'image_url'},{type:'file'}),{status:'clear',issues:[]});
+    assert.deepEqual(evaluateBolPairs(output,{type:'image_url'},{type:'file',pageCount:3}),{status:'clear',issues:[]});
   }
   const f=fixture({output:roundTrip({shippedPallets:{value:'21',handwritten:false,page:1},
     rateStops:[{...first,pallets:'23'}],requestedDelivery:null,
@@ -219,7 +222,7 @@ test('handwriting is never a confirmed shortage, even with matching or unreadabl
     {field:'delivery_date',bol:'4/1/26',rate:'4/1/26–4/2/26'},
   ]){
     const data=result({comparison:'match',rate:pair.bol},row);
-    assert.deepEqual(evaluateBolPairs(data,{type:'image_url'},{type:'file'}),{status:'unclear',issues:[]});
+    assert.deepEqual(evaluateBolPairs(data,{type:'image_url'},{type:'file',pageCount:3}),{status:'unclear',issues:[]});
   }
 });
 test('compare calendar days and printed counts natively, never supply a missing weight unit',async()=>{

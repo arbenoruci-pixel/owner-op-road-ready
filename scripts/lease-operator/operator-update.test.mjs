@@ -199,3 +199,18 @@ test('never reload the main app, a parked page, or a dirty hidden form',async()=
   f.win.emit('pagehide');input.isConnected=false;f.state.mutate();assert.equal(f.state.reloads.length,0);
   f.doc.visibilityState='visible';f.win.emit('pageshow');await tick();assert.equal(f.state.reloads.length,1);f.watcher.stop();
 });
+
+test('a persisted review chain allows a release while runnable steps still block it',async()=>{
+  let notify;
+  const entries=[{requestId:'email',state:'review'},{requestId:'finish',state:'pending',dependencies:['email']},
+    {requestId:'arrival',state:'pending',dependencies:['finish']},{requestId:'other',state:'pending'}];
+  const release=guardOperatorQueue({snapshot:()=>({ready:true,busy:false,entries}),subscribe(fn){notify=fn;return()=>{};}});
+  const f=fixture();await tick();
+  try{
+    f.state.remote='build-b';await f.state.poll();await tick();
+    assert.equal(f.state.notices.at(-1),'busy');assert.equal(f.state.reloads.length,0);
+    entries.at(-1).state='confirmed';notify();f.state.mutate();await tick();
+    assert.equal(f.state.reloads.length,1);
+    assert.deepEqual(entries.map(e=>e.state),['review','pending','pending','confirmed']);
+  }finally{release();f.watcher.stop();}
+});

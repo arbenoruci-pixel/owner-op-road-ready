@@ -1,11 +1,18 @@
 import {resolveBooking,rateContact} from './broker-booking.js';
-import {brokerScope,senderMatches,validLoadNumber,subjectMatches} from './broker-identity.js';
+import {brokerScope,senderMatches,validLoadNumber,subjectMatches,approvedOrderAlias,aliasTeamMatches} from './broker-identity.js';
 export {brokerScope,senderMatches,validLoadNumber,subjectMatches};
 import {threadFromMessage,threadKey} from './broker-thread.js';
 import {rateCandidate} from './rate-mail-intake.js';
 import {FIRSTLINE_RECEIPT_SENDER,firstlineMetadata,firstlineEvidence,firstlineSubmission,isFirstlineMail} from './intake-learning.js';
 export const officeMailbox='nartaexpress@hotmail.com';
 const clean=(value,max)=>String(value??'').slice(0,max);
+function verifiedAlias(m,load,sender){
+  const alias=approvedOrderAlias(load.number,load.brokerEmail,load.mailAlias);
+  if(!alias||!subjectMatches(m.subject,alias)||!senderMatches(sender,load.brokerEmail)||
+      sender==='chaintracking@triplettransport.com')return false;
+  const people=[sender,...[...(m.toRecipients||[]),...(m.ccRecipients||[])].map(r=>String(r?.emailAddress?.address||'').toLowerCase())];
+  return people.includes(officeMailbox)&&aliasTeamMatches(load.number,people);
+}
 export function identifyBrokerMail(messages,loads){
   const out=[],seen=new Set();
   for(const m of messages||[]){
@@ -15,7 +22,7 @@ export function identifyBrokerMail(messages,loads){
     if(isFirstlineMail(sender,m.subject))continue;
     const trustedTracking=sender==='noreply@truckertools.com'&&/\bload track\b/i.test(m.subject||'');
     const trackingNumbers=trustedTracking?[...String(m.bodyPreview||'').matchAll(/\bload\s*(?:number\s*[:#]?|#)?\s*([a-z0-9-]{3,30})\b/gi)].map(x=>x[1].toLowerCase()).filter(x=>/\d/.test(x)):[];
-    const possible=loads.filter(l=>subjectMatches(m.subject,l.number)||trackingNumbers.includes(String(l.number).toLowerCase()));
+    const possible=loads.filter(l=>subjectMatches(m.subject,l.number)||verifiedAlias(m,l,sender)||trackingNumbers.includes(String(l.number).toLowerCase()));
     if(possible.length!==1)continue;
     const load=possible[0];
     const key=load.id+'\0'+m.id;
@@ -72,12 +79,12 @@ export function createBrokerMailbox({token,request}){
   }
   async function recent(from,to,loads){return (await recentScan(from,to,loads)).matches;}
   async function operationalSource(item){
-    const p=new URLSearchParams({'$select':fields+',uniqueBody,bodyPreview'});
+    const p=new URLSearchParams({'$select':fields+',uniqueBody,bodyPreview,toRecipients,ccRecipients'});
     const m=await get(base+'/'+encodeURIComponent(item.messageId)+'?'+p,true);
     const sender=String(m.from?.emailAddress?.address||'').toLowerCase();
     if(m.isDraft||m.id!==item.messageId||sender!==String(item.sender).toLowerCase()||
        m.uniqueBody?.contentType?.toLowerCase()!=='text'||typeof m.uniqueBody.content!=='string'||m.uniqueBody.content.length>24000)throw Error('operational_source');
-    const matched=identifyBrokerMail([m],[{id:item.loadId,number:item.loadNumber,brokerEmail:item.brokerEmail}])[0];
+    const matched=identifyBrokerMail([m],[{id:item.loadId,number:item.loadNumber,brokerEmail:item.brokerEmail,mailAlias:item.mailAlias}])[0];
     if(!matched||(!matched.senderMatched&&sender!=='noreply@truckertools.com'))throw Error('operational_identity');
     return m.uniqueBody.content;
   }
@@ -112,7 +119,10 @@ export function createBrokerMailbox({token,request}){
        String(item.brokerEmail||'').toLowerCase()!==job.recipient)return false;
     const args=new URLSearchParams({'$filter':'receivedDateTime ge '+new Date(start-2000).toISOString(),
       '$select':fields+',toRecipients,ccRecipients,replyTo,sentDateTime,conversationId','$top':'100'});
-    const team=new Set([job.recipient,...job.route.thread.to,...job.route.thread.cc]);
+    const thread=job.route.thread;
+    const team=new Set([job.recipient,...thread.to,...thread.cc]);
+    const alias=approvedOrderAlias(job.loadNumber,job.recipient,job.mailAlias);
+    const matches=subject=>subjectMatches(subject,job.loadNumber)||(alias&&subjectMatches(subject,alias));
     const own=new Set([officeMailbox,'docs@nartaexpress.com']);
     const addr=x=>String(x?.emailAddress?.address||'').toLowerCase();
     let verified=false,next=base+'?'+args;
@@ -126,14 +136,20 @@ export function createBrokerMailbox({token,request}){
         const sender=addr(row.from);
         const addressed=[...(row.toRecipients||[]),...(row.ccRecipients||[])].map(addr);
         if(row.id===item.messageId){
-          if(row.isDraft||sender!==item.sender||!team.has(sender)||!subjectMatches(row.subject,item.loadNumber)||
-             !addressed.some(x=>own.has(x))||(row.replyTo||[]).some(x=>!team.has(addr(x)))||
+          // A new request cannot revive another conversation, or authorize
+          // re-adding a person removed from the dispatch team.
+          const visible=new Set([sender,...addressed,...(row.replyTo||[]).map(addr)]);
+          if(row.isDraft!==false||sender!==item.sender||!team.has(sender)||!matches(row.subject)||
+             row.conversationId!==thread.conversationId||row.id!==thread.messageId||
+             !addressed.some(x=>own.has(x))||[...visible].some(x=>!own.has(x)&&!team.has(x))||
+             [...team].some(x=>x!==job.driverEmail&&!visible.has(x))||
+             (row.replyTo||[]).some(x=>!team.has(addr(x))||!senderMatches(addr(x),job.recipient))||
              Math.abs(Date.parse(row.receivedDateTime)-start)>1000||!Number.isFinite(Date.parse(row.receivedDateTime)))return false;
           verified=true;
         }
         if(!row.isDraft&&own.has(sender)&&row.hasAttachments!==false&&
            (!row.sentDateTime||Date.parse(row.sentDateTime)>=start-1000)&&
-           (subjectMatches(row.subject,item.loadNumber)||row.conversationId===job.route.thread.conversationId)&&
+           (matches(row.subject)||row.conversationId===thread.conversationId)&&
            addressed.some(x=>team.has(x)||senderMatches(x,job.recipient)))return false;
       }
       next=page['@odata.nextLink'];
@@ -199,11 +215,10 @@ export function createBrokerMailbox({token,request}){
     const {loadNumber,brokerEmail,notBefore,priorArrivals,driverEmail}=context;
     if(!validLoadNumber(loadNumber)||!brokerScope(brokerEmail))throw Error('load_identity');
     const primary=await subjectHeaders(loadNumber,threadFields,true);
-    const alias=context.mailAlias;
+    const alias=approvedOrderAlias(loadNumber,brokerEmail,context.mailAlias);
     // Only database-approved, unique Triple T order numbers. Do not relax
     // subjectMatches globally (billing, other brokers and tracking share it).
-    if(!alias||brokerScope(brokerEmail)!=='triplettransport.com'||
-      !/^\d{2}-\d{6,12}$/.test(loadNumber)||alias!==loadNumber.slice(3))
+    if(!alias)
       return bookingPage(primary,loadNumber,brokerEmail,notBefore,priorArrivals,driverEmail);
     const operational=page=>({...page,value:page.value.filter(m=>
       m.from?.emailAddress?.address?.toLowerCase()!=='chaintracking@triplettransport.com')});
@@ -211,19 +226,18 @@ export function createBrokerMailbox({token,request}){
     if(primary.incomplete)return full;
     const short=await bookingPage(operational(await subjectHeaders(alias,threadFields,true)),
       alias,brokerEmail,notBefore,[],driverEmail);
-    const team='team'+loadNumber.slice(0,2)+'@triplettransport.com';
     const people=t=>[...t.to,...t.cc];
-    if(short.thread?.source!=='active_exchange'||!people(short.thread).includes(team)||
-      people(short.thread).some(a=>/^team\d+@triplettransport\.com$/.test(a)&&a!==team))return full;
-    if(full.thread?.source!=='active_exchange')return short;
-    // Keep the newest verified reply's original subject and Message-ID.
-    // Retain broker participants from the other verified format on this load.
+    if(full.reason&&full.reason!=='no_matching_thread')return full;
+    if(short.reason&&short.reason!=='no_matching_thread')return short;
+    if(short.thread?.source!=='active_exchange'||!aliasTeamMatches(loadNumber,people(short.thread)))
+      return full.thread&&short.thread?{mode:'broker',reason:'ambiguous_thread'}:full;
+    if(!full.thread)return short;
+    // Do not splice an old team into a new conversation via an alias.
     const [latest,previous]=Date.parse(full.thread.receivedAt)>=Date.parse(short.thread.receivedAt)
       ?[full,short]:[short,full];
-    const current=people(latest.thread);
-    const extra=people(previous.thread).filter(a=>senderMatches(a,brokerEmail)&&!current.includes(a));
-    if(current.length+extra.length>7)return {mode:'broker',reason:'unverified_team'};
-    return {...latest,thread:{...latest.thread,cc:[...latest.thread.cc,...extra]}};
+    if(people(previous.thread).some(a=>a!==driverEmail&&!people(latest.thread).includes(a)))
+      return {mode:'broker',reason:'ambiguous_thread'};
+    return latest;
   }
   async function originalContact(file,number){
     if(!validLoadNumber(number)||!file.messageId||/[\s/]/.test(file.messageId)||file.messageId==='.'||file.messageId==='..')return '';

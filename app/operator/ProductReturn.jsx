@@ -2,7 +2,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {isTestLoad} from './loadIdentity.js';
 import {addLoadSupplement} from './loadSupplement.js';
-import {reportReturn,mailLabel,returnRpc} from './productReturns.js';
+import {reportReturn,linkReturnPhotos,mailLabel,returnRpc,returnInvoiceLabel} from './productReturns.js';
 import css from './productReturn.module.css';
 
 export default function ProductReturn({client,load,stop}){
@@ -19,14 +19,30 @@ function ReturnForm({client,loadId,stopKey}){
     if(busy)return;
     returnRpc(client,'rr_product_returns',{p_load_id:loadId}).then(rows=>{
       if(live&&!locked.current)setRow(rows.find(x=>!x.resolved_at&&(!stopKey||x.stop_key===stopKey))||null);
-    }).catch(()=>{if(live&&tick)warn('Could not refresh. Check with dispatch.');});
+    }).catch(()=>{if(live){setRow(r=>r?{...r,invoice_state:'unavailable'}:r);if(tick)warn('Could not refresh. Check with dispatch.');}});
     return ()=>{live=false;};
   },[client,loadId,stopKey,tick,busy]);
   useEffect(()=>{
-    if(!row||!['queued','preparing','sending'].includes(row.state))return;
+    if(!row||(!['queued','preparing','sending'].includes(row.state)&&row.invoice_state!=='processing'))return;
     const timer=setTimeout(()=>reload(n=>n+1),15000);
     return ()=>clearTimeout(timer);
   },[row,tick]);
+  const saved=(row?.photos?.length||0)+(row?.late_photos?.length||0);
+  const remaining=Math.max(0,(row?.expected||0)-saved);
+  const progress=n=>setBusy('Linked '+n+' of '+(row?.expected||files.length)+' photos…');
+  async function recover(event){
+    const extra=Array.from(event.target.files||[]);
+    event.target.value='';
+    if(locked.current||!row||!extra.length)return;
+    if(extra.length>remaining){warn('Choose up to '+remaining+' missing photo(s).');return;}
+    locked.current=true;setBusy('Saving missing photos…');warn('');
+    try{
+      const result=await linkReturnPhotos({client,loadId,row,files:extra,upload:addLoadSupplement,onProgress:progress});
+      if(result.missing)warn('Check saved photos with dispatch before retrying.');
+      client.operatorLocalFirst?.invalidate?.();
+    }catch{warn('Refresh and check saved photos with dispatch.');}
+    finally{locked.current=false;setBusy('');reload(n=>n+1);}
+  }
   function pick(e){
     const next=[...files,...Array.from(e.target.files||[])];
     e.target.value='';
@@ -35,20 +51,27 @@ function ReturnForm({client,loadId,stopKey}){
   }
   async function report(){
     if(locked.current)return;
-    locked.current=true;setBusy('Saving invoice hold…');warn('');
+    locked.current=true;setBusy('Recording return…');warn('');
     try{
       request.current??=crypto.randomUUID();
       const result=await reportReturn({client,loadId,stopKey,note,files,requestId:request.current,upload:addLoadSupplement,
-        onHold:r=>{setRow(r);setBusy(files.length?'Saving photos…':'Saving report…');}});
+        onProgress:progress,onHold:r=>{setRow(r);setBusy(files.length?'Saving photos…':'Saving report…');
+          window.dispatchEvent(new CustomEvent('myload:billing-change',{detail:{loadId}}));}});
       if(files.length)client.operatorLocalFirst?.invalidate?.();
-      if(result.missing)warn('Some photos could not be linked to the notice. Check with dispatch and add any missing photos in Completed loads.');
+      if(result.missing)warn('Check the photo count. Dispatch must review any photos saved after the broker notice.');
       request.current=null;setFiles([]);setNote('');
     }catch{warn('Return and invoice hold unconfirmed. Retry online or call dispatch now.');}
     finally{locked.current=false;setBusy('');}
   }
-  if(row)return <div className={css.box} role="status">
-    <strong>Return reported · Invoice on hold</strong>
+  if(row)return <div className={css.box} role="status" data-operator-update-pending={busy||undefined}>
+    <strong>Return reported · {returnInvoiceLabel(row)}</strong>
     <span>{mailLabel(row)}</span>
+    {row.expected>0&&<small>{saved} of {row.expected} return photos saved.</small>}
+    {!!row.late_photos?.length&&<small>{row.late_photos.length} late photo(s) saved for dispatch review.</small>}
+    {remaining>0&&!busy&&<>
+      <input hidden ref={library} type="file" multiple accept="image/*" onChange={recover}/>
+      <button type="button" onClick={()=>library.current.click()}>Add missing photos ({remaining})</button>
+    </>}
     {busy&&<span>{busy} Keep MyLoad open.</span>}
     {warning&&<small>{warning}</small>}
     <button type="button" disabled={!!busy} onClick={()=>reload(n=>n+1)}>Refresh status</button>
@@ -66,7 +89,7 @@ function ReturnForm({client,loadId,stopKey}){
         <button type="button" disabled={!!busy} onClick={()=>library.current.click()}>Photo library</button>
       </div>
       {files.map((f,i)=><button key={i} type="button" disabled={!!busy} onClick={()=>setFiles(files.filter((_,j)=>i!==j))}>Remove {i+1} · {f.name}</button>)}
-      <small>Report to request urgent broker instructions and hold invoicing. Photos are optional. Finish stays available.</small>
+      <small>Request broker instructions and pause unsent invoices. For an invoice already in progress, contact dispatch. Photos are optional. Finish stays available.</small>
       <button className={css.confirm} type="button" disabled={!!busy} onClick={report}>{busy||'Report return & notify broker'}</button>
       {warning&&<small role="alert">{warning}</small>}
     </div>

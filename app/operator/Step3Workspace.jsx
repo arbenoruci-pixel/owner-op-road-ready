@@ -22,6 +22,7 @@ import LoadSupplements from './LoadSupplements.jsx';
 import ProductReturn from './ProductReturn.jsx';
 import {stopStillOpen} from './stopGuide.js';
 import {expectedArrivalStop} from './operatorWorkflowArrivals.js';
+import {isFiledPod} from './stopGuide.js';
 import {driverLoadProgress} from './driverLoadProgress.js';
 import {EmptyFromProvider} from './EmptyFrom.jsx';
 import {previousDeliveries} from './tripMileage.js';
@@ -384,11 +385,11 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
    flushSync(()=>setChooseDelivery(false));
    void showPaperwork(stop);
  }
- const documented = deliveries.filter(stop=>stop.pods.some(p=>!p.rejected)).length;
+ const documented = deliveries.filter(stop=>stop.pods.some(isFiledPod)).length;
  const arrivalActive = personalLayout && load.load_type === 'FREIGHT' && ['assigned', 'picked_up'].includes(load.status);
  // Keep out-of-order confirmation when earlier paperwork is genuinely open.
  const expectedStop = expectedArrivalStop(route.value||[],load.status,{
-   activeDriver:arrivalActive && !driverPreview && !['featured-next','upcoming','planned'].includes(displayMode),
+   activeDriver:arrivalActive && !driverPreview && !['featured-next','upcoming','planned','review'].includes(displayMode),
    pendingAt:stop=>arrivals && arrivalEntries[arrivals.lookup(load.id,stop.key)],
  });
  const stops = route.value;
@@ -629,7 +630,7 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
    {historyWeek}<h2>Delivery history</h2>{corrections.error && <p role="alert">{corrections.error}</p>}
    {previous.length ? previous : <p>No completed loads in this week.</p>}</>;
  const receipt=recentCompletion?.operatorId===operator.id ? routeProgress[recentCompletion.id] : null;
- const {current,upcoming,planned}=driverItinerary(active,routeProgress,{showNext:receipt?.finished,openTerminals});
+ const {current,upcoming,planned,review}=driverItinerary(active,routeProgress,{showNext:receipt?.finished,openTerminals});
  const sortedHistory=[...history].sort((a,b)=>{
    const date = l => routeProgress[l.id]?.finishedAt ?? (Date.parse(l.actual_delivery_date || l.cancelled_at || l.pod_received_at || l.updated_at) || 0);
    return date(b)-date(a);
@@ -649,7 +650,9 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
    ...upcoming.map((load,index)=>card(load,false,!current && index===0 ? 'featured-next' : 'upcoming')),
    planned.length>0 && <h2 key="planned-title" className={css.queueHeading}>{!current && !upcoming.length ? 'Active loads' : 'Planned loads'}</h2>,
    ...planned.map((load,index)=>card(load,false,!current && !upcoming.length && index===0 ? 'only-planned' : 'planned')),
-   !current && !upcoming.length && !planned.length && <p key="no-active">No assigned loads.</p>,
+   review.length>0 && <h2 key="review-title" className={css.queueHeading}>Check route or pickup time</h2>,
+   ...review.map(load=>card(load,false,'review')),
+   !current && !upcoming.length && !planned.length && !review.length && <p key="no-active">No assigned loads.</p>,
    <div key="history-title" className={css.tripHistoryHeading}><h2>Completed loads<span aria-label={history.length+' loads'}>{history.length}</span></h2>
      <details className={css.weekFilter}><summary>Week of {formatDay(week)}</summary>{historyWeek}</details>
    </div>,

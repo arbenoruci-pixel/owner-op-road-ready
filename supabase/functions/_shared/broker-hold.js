@@ -47,7 +47,17 @@ export async function dispatchBrokerHold(call,deps,jobId=null,event=null){
   return true;
 }
 export async function holdForOwner(call,deps,ctx,reason){
-  const held=await call('rr_broker_hold_record',{p_load_id:ctx.loadId,p_job_id:ctx.jobId,
-    p_event:ctx.event,p_label:ctx.label||labels[ctx.event],p_reason:reason});
-  if(held===true)await dispatchBrokerHold(call,deps,ctx.jobId,ctx.event);
+  const args={p_load_id:ctx.loadId,p_job_id:ctx.jobId,p_event:ctx.event,
+    p_label:ctx.label||labels[ctx.event],p_reason:reason};
+  // The unique (job_id, event) makes a lost RPC response safe to retry.
+  // Do not retry the broker message or claim an alert that was never saved.
+  for(let attempt=0;attempt<2;attempt++){
+    let held;
+    try{held=await call('rr_broker_hold_record',args);}catch{continue;}
+    if(held!==true)continue;
+    try{await dispatchBrokerHold(call,deps,ctx.jobId,ctx.event);}
+    catch{console.warn('Broker hold saved; office notice pending',ctx.event,ctx.jobId);}
+    return true;
+  }
+  throw Error('broker_hold_not_recorded');
 }

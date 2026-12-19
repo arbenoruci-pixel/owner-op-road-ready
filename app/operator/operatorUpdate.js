@@ -24,9 +24,19 @@ export async function trackOperatorWrite(request) {
 }
 export const trackPodUpload = trackOperatorWrite;
 
+// Only runnable work or a transfer in progress needs this version of the
+// app. A chain behind a saved review is durable and cannot advance by polling.
+// Missing dependencies still need a replay to turn them into visible alerts.
+export function hasRunnableSteps(entries) {
+  const states = new Map(entries.map(row => [row.requestId, row.state]));
+  return entries.some(row => row.state === 'sending' || (row.state === 'pending' &&
+    ((row.dependencies || []).some(id => !states.has(id)) ||
+     (row.dependencies || []).every(id => states.get(id) === 'confirmed'))));
+}
+
 function syncing(queue) {
   const state = queue.snapshot();
-  return !state.ready || state.busy || state.entries.some(row => row.state === 'pending' || row.state === 'sending');
+  return !state.ready || state.busy || hasRunnableSteps(state.entries);
 }
 export function guardOperatorQueue(queue) {
   activeQueues.add(queue);

@@ -1,6 +1,6 @@
 import {nartaSender,submitNartaMail,nartaEnvelope} from './domain-mail.js';
 import {validateThread} from './broker-thread.js';
-import {senderMatches,subjectMatches} from './broker-identity.js';
+import {senderMatches,subjectMatches,approvedOrderAlias,aliasTeamMatches} from './broker-identity.js';
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const docRequest=/^(?:please (?:send|share|provide|forward|resend)(?: us)?|(?:can|could|would) you (?:please )?(?:send|share|provide|forward|resend)(?: us)?|we (?:still )?need) (?:the |a |your )?(?:signed |clean |delivery |pickup )?(POD|BOL|proof of delivery|bill of lading)(?: (?:here|again|please))?[.!?]?$/i;
 // A classification alone never authorizes email. Accept only an explicit
@@ -33,10 +33,15 @@ const ct=t=>new Date(t).toLocaleString('en-US',{timeZone:'America/Chicago'})+' C
 export async function followupMail(job,requestSender){
  if(!uuid.test(job?.id||'')||job.status!=='claimed'||!['pod','bol'].includes(job.kind)||!/^[a-z0-9][a-z0-9._/-]{1,59}$/i.test(job.loadNumber)||!Number.isFinite(Date.parse(job.originalAt))||job.route?.mode!=='thread')throw Error('unverified_context');
  const thread=validateThread(job.route.thread);
- if(!thread.conversationId||!subjectMatches(thread.subject,job.loadNumber)||
+ const alias=approvedOrderAlias(job.loadNumber,job.recipient,job.mailAlias);
+ const aliasMatches=alias&&thread.source==='active_exchange'&&subjectMatches(thread.subject,alias)&&
+   aliasTeamMatches(job.loadNumber,[...thread.to,...thread.cc]);
+ if(!thread.conversationId||!(subjectMatches(thread.subject,job.loadNumber)||aliasMatches)||
     !senderMatches(thread.sender,job.recipient)||!(Date.parse(job.originalAt)<Date.parse(job.requestedAt)))throw Error('unverified_thread');
  if(!senderMatches(requestSender,job.recipient)||![job.recipient,...thread.to,...thread.cc].includes(requestSender)||
-    ![...thread.to,...thread.cc].every(a=>senderMatches(a,job.recipient)))throw Error('unverified_team');
+    !thread.to.every(a=>senderMatches(a,job.recipient))||
+    !thread.cc.every(a=>senderMatches(a,job.recipient)||
+      (thread.source==='active_exchange'&&a===job.driverEmail)))throw Error('unverified_team');
  if(!Array.isArray(job.files)||job.files.length<1||job.files.length>12)throw Error('document_unavailable');
  const attachments=[];let total=0;const ids=new Set();
  for(const f of job.files){

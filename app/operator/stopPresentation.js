@@ -38,6 +38,15 @@ function referenceRows(stop, source, instructions) {
   const add = (label,value) => {
     for (const entry of Array.isArray(value) ? value : [value]) {
       const val = clean(entry);
+      // Accept a list only when every entry is a complete identifier.
+      // Keep commas in free-form descriptions and quantities intact.
+      if (['Pickup number','PO number'].includes(label) && val.includes(',')) {
+        const parts = val.split(',').map(item=>item.trim());
+        if (parts.every(item=>/^(?=[A-Z0-9-]*\d)[A-Z0-9](?:[A-Z0-9-]*[A-Z0-9])?$/i.test(item))) {
+          for (const part of parts) add(label,part);
+          continue;
+        }
+      }
       if (val && !rows.some(row => row.label === label && row.value === val)) rows.push({label,value:val});
     }
   };
@@ -120,6 +129,16 @@ function facilityCalls(stop, source, localNotes, loadSteps, sameKind) {
     }
   }
   return [...found.values()];
+}
+
+// Only raise this for an explicit seal rule at this delivery. This is
+// independent of any broker clearance required before leaving the site.
+export function sealApprovalRequired(stop) {
+  if (stop.kind!=='delivery' || stop.doneAt || stop.terminalProgress?.handledAt) return false;
+  return String(stop.note||stop.detail||'').split(/[.;!\n]/).some(line=>
+    /\b(?:written (?:consent|approval|permission|authorization)|(?:get|obtain|require[sd]?) (?:broker )?(?:approval|consent|permission))\b/i.test(line) &&
+    /\b(?:seal (?:break|removal)|(?:break(?:ing)?|cut(?:ting)?|open(?:ing)?|remov(?:e|ing)) (?:the )?seal)\b/i.test(line) &&
+    !/\b(?:no (?:written )?(?:approval|consent|permission)|not required)\b/i.test(line));
 }
 
 export function stopPresentation(load, stop, stops = []) {

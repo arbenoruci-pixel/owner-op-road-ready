@@ -8,10 +8,18 @@ const phoneInText = /(?<![\dA-Za-z])(?:\+?1[ .-]?)?(?:\([2-9]\d{2}\)[ .-]?|[2-9]
 const stopTitle = /^(?:final\s+)?(?:pick[ -]?up|delivery|drop(?:[ -]?off)?)(?:\s*#?\s*\d+)?$/i;
 const text = value => typeof value === 'string' ? value.trim() : '';
 
+// The original can be hidden from a driver. Only server receipt, not
+// permission to open its file, decides whether it can complete a legacy drop.
+export function isFiledPod(pod) {
+  return Boolean(pod && (pod.id || pod.attachedAt) && !pod.rejected && !pod.pending &&
+    !pod.localOnly && !pod.pendingSync && pod.is_current!==false && pod.is_ready!==false &&
+    !pod.addendum && !['REJECTED','CORRECTION_REVIEW'].includes(pod.review_status));
+}
+
 export function stopStillOpen(stop, route, status) {
   if (stop.doneAt) return false;
   if (stop.terminalWorkflow) return true;
-  if (stop.pods?.length) return false;
+  if (stop.pods?.some(isFiledPod)) return false;
   if (status !== 'picked_up' || stop.kind !== 'pickup') return true;
   return route.filter(candidate => candidate.kind === 'pickup').length > 1;
 }
@@ -170,9 +178,16 @@ function trackingBrokerPhone(load) {
 export function brokerPhoneContacts(load) {
   const rules = load.broker_rules || {};
   const contacts = (Array.isArray(load.steps) ? load.steps : []).filter(step => /^broker contact$/i.test(text(step?.title)));
+  // The edited office value (including an intentional clear) supersedes
+  // historical PDF contacts. Keep those contacts for facility-number exclusion.
   const raw = [rules.brokerPhone, rules.broker_phone, rules.brokerContact?.phone, ...contacts.map(step => step.brokerPhone)].filter(value => text(value));
   const numbers = raw.map(brokerDialNumber).filter(Boolean);
   const tracking = trackingBrokerPhone(load);
+  if (Object.hasOwn(rules,'brokerPhone') &&
+      (rules.brokerPhone===null || contacts.some(s=>Object.hasOwn(s,'officePhone')&&s.officePhone===rules.brokerPhone))) {
+    const assigned=brokerDialNumber(rules.brokerPhone);
+    return {assigned, conflict:Boolean(text(rules.brokerPhone)&&!assigned), known:tracking?[...numbers,tracking]:numbers};
+  }
   const distinct = new Set(numbers.map(number => number.href));
   const conflict = numbers.length !== raw.length || distinct.size > 1;
   return {assigned:conflict ? null : numbers[0] || tracking, conflict, known:tracking ? [...numbers,tracking] : numbers};
@@ -182,6 +197,7 @@ export function brokerCallOptions(load, stop) {
   const {assigned,conflict} = brokerPhoneContacts(load);
   if (conflict) return {};
   if (assigned) return {assigned};
+  if (Object.hasOwn(load.broker_rules||{},'brokerPhone')) return {};
   // A stop may name a broker desk only for a particular event. Keep that
   // instruction with the number and never promote it to the assigned contact.
   const broker = text(load.broker_name).toLowerCase();
@@ -222,6 +238,10 @@ export function stepPhones(item, load, channel = 'call') {
   const namesBroker = sms ? /\b(?:text|sms)(?:\s+message)?\s+(?:to\s+)?(?:the\s+)?broker\b/i : /\b(?:call|contact|phone|dial)\s+(?:the\s+)?broker\b/i;
   if (!actions.some(part => namesBroker.test(item.label + ' ' + part))) return [];
   const rules = load?.broker_rules;
+  if (Object.hasOwn(rules||{},'brokerPhone')) {
+    const selected=brokerPhoneContacts(load).assigned;
+    return selected?asChannel([selected]):[];
+  }
   const contactSteps = Array.isArray(load?.steps) ? load.steps.filter(s => /^broker contact$/i.test(text(s?.title))) : [];
   const numbers = unique([rules?.brokerPhone, rules?.broker_phone, rules?.brokerContact?.phone, ...contactSteps.map(s => s.brokerPhone)].map(text));
   if (numbers.length !== 1) return [];

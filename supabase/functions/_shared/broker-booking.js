@@ -65,83 +65,57 @@ function safeTopic(m,number){
   const remainder=m.subject.toLowerCase().replaceAll(number.toLowerCase(),'[current]');
   return !/\b\d{6,}\b|\bload\s*(?:no\.?|number|#)\s*[:#]?\s*[\w-]*\d/i.test(remainder);
 }
-function activeExchange(exact,number,assigned,driver){
-  const groups=new Map();
-  for(const m of exact){
-    const t=threadFromMessage(m,number,assigned);
-    if(!t)continue;
-    const people=headers(m);
-    if(t.unverifiedRecipients.some(a=>a!==driver||!people.includes(a))||
-      (m.replyTo||[]).some(r=>!senderMatches(addr(r),assigned)))continue;
-    const topic=m.subject.replace(prefixes,'').trim().toLowerCase().replace(/\s+/g,' ');
-    const k=JSON.stringify([t.conversationId,topic]);
-    if(!groups.has(k))groups.set(k,[]);
-    const isReply=/re\s*:/i.test(m.subject.match(prefixes)?.[0]||'');
-    groups.get(k).push({m,t,people,isReply});
-  }
-  const byTime=(a,b)=>Date.parse(b.t.receivedAt)-Date.parse(a.t.receivedAt)||a.t.messageId.localeCompare(b.t.messageId);
-  const exchanges=[];
-  for(const group of groups.values()){
-    group.sort(byTime);
-    const latest=group.find(r=>r.isReply);
-    if(!latest)continue;
-    const rows=group.slice(group.indexOf(latest));
-    const proof=rows.find(({t,people})=>t.sender===assigned||people.includes(assigned));
-    if(!proof)continue;
-    const t=latest.t;
-    const to=unique([assigned,...t.to]).filter(a=>a!==driver);
-    const cc=unique([...t.cc,...rows.flatMap(r=>[...r.t.to,...r.t.cc])])
-      .filter(a=>!to.includes(a)&&a!==driver&&senderMatches(a,assigned));
-    if(driver&&rows.some(r=>r.people.includes(driver)))cc.push(driver);
-    const route=reply(latest.m,to,cc,'active_exchange');
-    if(!route)continue;
-    // Revalidate only messages that actually establish the assignment or
-    // supply a recipient absent from the newer message headers.
-    const witnesses=new Set([latest,proof]);
-    const remaining=new Set([...to,...cc]);
-    const accountFor=row=>{
-      for(const a of [...row.t.to,...row.t.cc])remaining.delete(a);
-    };
-    for(const row of witnesses)accountFor(row);
-    for(const row of rows){
-      if(!remaining.size)break;
-      if([...row.t.to,...row.t.cc].some(a=>remaining.has(a))){
-        witnesses.add(row);accountFor(row);
-      }
-    }
-    if(!remaining.size)exchanges.push({...latest,route,witnesses:[...witnesses].map(r=>r.m)});
-  }
-  exchanges.sort(byTime);
-  if(exchanges.length>1&&Date.parse(exchanges[0].t.receivedAt)===Date.parse(exchanges[1].t.receivedAt))return null;
-  return exchanges[0];
+// Never use an old recipient list to fill a contact removed by the newest
+// dispatcher. A change of team or an unreadable To/Cc goes to the owner.
+const uncertain=reason=>({mode:'broker',reason});
+const recipients=t=>[...t.to,...t.cc];
+const byTime=(a,b)=>Date.parse(b.receivedDateTime)-Date.parse(a.receivedDateTime);
+function reviewedTeam(m,number,assigned,driver){
+  const t=threadFromMessage(m,number,assigned);
+  if(!t||!recipients(t).includes(assigned)||
+     t.unverifiedRecipients.some(a=>a!==driver||!headers(m).includes(a))||
+     (m.replyTo||[]).some(r=>!senderMatches(addr(r),assigned)))return null;
+  return t;
 }
 export async function resolveBooking(rows,number,assigned,notBefore,read,prior=[],driverEmail='',verifyExchange){
   const since=Date.parse(notBefore);
-  if(!Number.isFinite(since)||!operationalAddress(assigned))return {mode:'broker',reason:'unverified_team'};
-  const exact=rows.filter(m=>m&&m.isDraft===false&&m.id&&m.conversationId&&validMessageId(m.internetMessageId)&&
-    subjectMatches(m.subject,number)&&safeTopic(m,number)&&Date.parse(m.receivedDateTime)>=since&&Date.parse(m.receivedDateTime)<=Date.now()+300000);
+  if(!Number.isFinite(since)||!operationalAddress(assigned))return uncertain('unverified_team');
+  const matching=rows.filter(m=>m&&m.isDraft===false&&subjectMatches(m.subject,number)&&
+    Date.parse(m.receivedDateTime)>=since&&Date.parse(m.receivedDateTime)<=Date.now()+300000);
+  const exact=matching.filter(m=>m.id&&m.conversationId&&validMessageId(m.internetMessageId)&&safeTopic(m,number));
   const driver=normalizedAddress(driverEmail);
   const participant=operationalAddress(driver)&&![office,docs,assigned].includes(driver)?driver:'';
-  // Bound Graph reads independently of the number of messages. Remove
-  // a failed candidate before falling back so it cannot reappear as a tender.
-  const checked=new Set();
-  for(;;){
-    const live=activeExchange(exact,number,assigned,participant);
-    if(!live)break;
-    if(!verifyExchange)return live.route;
-    const pending=live.witnesses.filter(m=>!checked.has(m));
-    if(pending.length+checked.size>8)return {mode:'broker',reason:'incomplete_mailbox'};
-    let valid;
-    try{valid=await Promise.all(pending.map(m=>verifyExchange(m)));}
-    catch{return {mode:'broker',reason:'mailbox_unavailable'};}
-    for(const [i,m] of pending.entries()){
-      checked.add(m);
-      if(!valid[i])exact.splice(exact.indexOf(m),1);
+  const dispatch=matching.filter(m=>senderMatches(addr(m.from),assigned)&&operationalAddress(addr(m.from))&&
+    !automatic.test(m.subject)&&!forwarding.test(m.subject)).sort(byTime);
+  const latest=dispatch[0];
+  if(latest){
+    const current=exact.includes(latest)&&reviewedTeam(latest,number,assigned,participant);
+    if(!current)return uncertain('unverified_team');
+    const visible=new Set(recipients(current));
+    for(const previous of dispatch.slice(1)){
+      if(byTime(latest,previous)===0&&latest.id!==previous.id)return uncertain('ambiguous_thread');
+      if(!exact.includes(previous))continue;
+      const priorTeam=reviewedTeam(previous,number,assigned,participant);
+      if(!priorTeam)continue;
+      if(recipients(priorTeam).some(a=>a!==participant&&!visible.has(a)))
+        return uncertain(current.conversationId===priorTeam.conversationId?'unverified_team':'ambiguous_thread');
     }
-    if(valid.every(Boolean))return live.route;
+    // Check the exact parent again before trusting any of its participants.
+    if(verifyExchange){
+      try{if(!await verifyExchange(latest))return uncertain('unverified_team');}
+      catch{return uncertain('mailbox_unavailable');}
+    }
+    if(/re\s*:/i.test(latest.subject.match(prefixes)?.[0]||'')){
+      const to=unique([assigned,...current.to]).filter(a=>a!==participant);
+      const cc=recipients(current).filter(a=>!to.includes(a));
+      return reply(latest,to,cc,'active_exchange')||uncertain('unverified_team');
+    }
   }
-  const human=exact.map(m=>threadFromMessage(m,number,assigned)).filter(Boolean);
+  const human=exact.map(m=>threadFromMessage(m,number,assigned)).filter(t=>t&&recipients(t).includes(assigned));
   const normal=chooseAutomaticThread({candidates:human});
+  // A fallback tender may not override a newer operational message or
+  // restore an earlier CC that was not verified on the latest parent.
+  if(latest&&normal.thread&&normal.thread.messageId!==latest.id)return uncertain('ambiguous_thread');
   // Some carriers receive both a portal link and an attached eRate, each
   // with a different Conversation-ID. An assigned sender's actual document
   // is decisive only if every other booking's contacts are already covered.
@@ -153,13 +127,13 @@ export async function resolveBooking(rows,number,assigned,notBefore,read,prior=[
     if(candidate&&new Set(originals.map(t=>t.conversationId)).size===1&&
        !tenders.some(t=>t.unverifiedRecipients?.length||[...t.to,...t.cc].some(a=>![...candidate.to,...candidate.cc].includes(a)))){
       const selected=chooseAutomaticThread({candidates:human.filter(t=>t.conversationId===candidate.conversationId)});
-      if(selected.thread)return selected;
+      if(selected.thread&&selected.thread.messageId===latest?.id)return selected;
     }
   }
   const signed=exact.filter(m=>ielKind(m,number)==='signed'&&rateContact(m,number)===assigned);
   // A real reply on the booking is stronger than an unattended rate system.
   if(normal.thread&&booking.test(normal.thread.subject))return normal;
-  if(signed.length){
+  if(signed.length&&!latest){
     const m=signed.sort((a,b)=>Date.parse(b.receivedDateTime)-Date.parse(a.receivedDateTime))[0];
     const extra=await signedContact(m,exact,assigned,number,read);
     const cc=unique([...headers(m),...(m.replyTo||[]).map(addr),extra])

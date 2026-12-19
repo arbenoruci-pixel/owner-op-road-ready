@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {finishPacketRequest} from '../../app/api/operator/finish-packet/packet.js';
 import {bindOperatorWorkflowQueue} from '../../app/operator/operatorWorkflowQueue.js';
-import {queueStopMail,installOperatorDocumentExecutors} from '../../app/operator/operatorWorkflowDocuments.js';
+import {stopDocumentStore} from '../../app/operator/pendingStopDocuments.js';
+import {queueStopMail,installOperatorDocumentExecutors,projectOperatorWorkflowDocuments,activeDeliveryFiles,localStopDocuments} from '../../app/operator/operatorWorkflowDocuments.js';
 
 function fixture(purpose='delivery'){
   const pickup=purpose==='pickup',id=randomUUID(),loadId=randomUUID(),operatorId=randomUUID(),userId=randomUUID(),requestId=randomUUID();
@@ -117,4 +118,34 @@ test('a failed completion retains the accepted mail receipt for same-ID recovery
   state.failDone=true;assert.equal((await call()).status,'accepted');
   state.failDone=false;assert.equal((await call()).status,'accepted');
   assert.equal(state.sends.length,1);assert.deepEqual(state.done.map(x=>x.p_request_id),[p.requestId,p.requestId]);
+});
+
+test('an upload newer than the cached stop gets a read-only preview until the next route confirms membership',async t=>{
+  const {client,load,stop,p,doc}=fixture();
+  const scope={userId:p.userId,operatorId:p.operatorId};
+  client.operatorLocalFirst={identity:async()=>scope};
+  const original={id:randomUUID(),file:new File(['POD'],'signed.pdf',{type:'application/pdf'}),sha256:doc.sha256,
+    category:'pod',queued:true,durable:true,ready:true};
+  const operation={...scope,kind:'document',requestId:original.id,loadId:load.id,stopKey:stop.key,
+    payload:{purpose:'delivery'},state:'confirmed',result:doc,confirmedAt:200};
+  const queue={scope,snapshot:()=>({entries:[operation]}),forStop:()=>[operation]};
+  bindOperatorWorkflowQueue(client,queue);
+  t.mock.method(stopDocumentStore,'list',async()=>[original]);
+  t.mock.method(stopDocumentStore,'touch',async()=>{});
+  const project=async(pods,at)=>(await projectOperatorWorkflowDocuments(client,load.id,[{...stop,pods}],at))[0];
+  const cached=await project([],100);
+  assert.deepEqual(cached.awaitingPodRoute,[{id:original.id,serverId:doc.id,name:'signed.pdf'}]);
+  assert.deepEqual(cached.pods,[]);
+  const files=await localStopDocuments(client,load,stop,'delivery');
+  assert.equal(files[0].file,original.file);
+  assert.deepEqual(activeDeliveryFiles(cached.pods,files),[]);
+  const refreshed=await project(stop.pods,300);
+  assert.equal(refreshed.awaitingPodRoute,undefined);
+  assert.equal(activeDeliveryFiles(refreshed.pods,files).length,1);
+  const missing=await project([],300);
+  assert.equal(missing.awaitingPodRoute,undefined);
+  assert.equal(missing.pods.length,0);
+  const rejected=await project([{...stop.pods[0],rejected:true}],100);
+  assert.equal(rejected.awaitingPodRoute,undefined);
+  assert.deepEqual(activeDeliveryFiles(rejected.pods,files),[]);
 });

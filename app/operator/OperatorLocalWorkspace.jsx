@@ -188,7 +188,8 @@ export default function OperatorLocalWorkspace(props){
     const queue=driver?createOperatorWorkflowQueue({scope,client:network}):null;
     if(queue){
       bindOperatorWorkflowQueue(client,queue);
-      client.operatorLocalFirst.setRouteProjector((loadId,route)=>projectOperatorWorkflowDocuments(client,loadId,queue.overlayRoute(loadId,route)));
+      client.operatorLocalFirst.setRouteProjector((loadId,route,routeReadAt)=>
+        projectOperatorWorkflowDocuments(client,loadId,queue.overlayRoute(loadId,route),routeReadAt));
     }
     return {client,queue};
   },[network,scope,props.operator.workspace_kind,props.operator.carrier_user_id,props.operator.driver_user_id]);

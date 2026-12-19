@@ -1,4 +1,4 @@
-import {stopStillOpen} from './stopGuide.js';
+import {isFiledPod,stopStillOpen} from './stopGuide.js';
 
 // Completing a stop records doneAt separately from the dispatch assignment.
 // A BOL upload or a loading timestamp alone does not confirm departure.
@@ -25,9 +25,9 @@ export function driverLoadProgress(load, stops, {received = false, rejected = fa
   if (!deliveries.length) return result;
   // Older uploads have no stop key. They identify a specific delivery only on
   // a single-drop load, even if the receipt timestamp exists on a multi-drop.
-  const singlePod = deliveries.length === 1 && Boolean(load.pod_received_at || load.final_pod_id || received);
+  const singlePod = deliveries.length === 1 && !deliveries[0].pods?.length && !rejected && Boolean(load.pod_received_at || load.final_pod_id || received);
   const trailingStops = stops.slice(stops.lastIndexOf(deliveries.at(-1)) + 1);
-  result.finished = !stops.some(stop=>stop.finishPending) && deliveries.every(stop => stop.doneAt || (!stop.terminalWorkflow && (stop.pods?.length || singlePod)))
+  result.finished = !stops.some(stop=>stop.finishPending) && deliveries.every(stop => stop.doneAt || (!stop.terminalWorkflow && (stop.pods?.some(isFiledPod) || singlePod)))
     && stops.every(stop => !stop.terminalWorkflow || stop.doneAt)
     && trailingStops.every(stop => !stopStillOpen(stop, stops, load.status));
 
@@ -52,7 +52,8 @@ export function driverLoadProgress(load, stops, {received = false, rejected = fa
     if (stop.kind !== 'delivery') continue;
     const prefix = deliveries.length === 1 ? '' : 'Delivery ' + stop.number + ': ';
     if (stop.pods?.length) {
-      if (stop.pods.every(pod => pod.rejected)) issue(stop, prefix + 'POD correction needed');
+      if (stop.pods.every(pod => pod.rejected || ['REJECTED','CORRECTION_REVIEW'].includes(pod.review_status))) issue(stop, prefix + 'POD correction needed');
+      else if (!stop.doneAt && !stop.pods.some(isFiledPod)) issue(stop, prefix + 'POD awaiting confirmation');
     } else if (rejected && deliveries.length === 1) {
       issue(stop, 'POD correction needed');
     } else if (!singlePod && load.billing_channel === 'FIRSTLINE_FACTORED') {

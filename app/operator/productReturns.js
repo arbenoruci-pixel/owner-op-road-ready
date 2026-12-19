@@ -28,21 +28,45 @@ export async function resolveReturnWithEvidence({client,id,note,documents,review
   return true;
 }
 
-// Confirm the server-side hold before the first (potentially slow) image upload.
-export async function reportReturn({client,loadId,stopKey,note,files,requestId,upload,onHold}){
+export function returnInvoiceLabel(row){
+  if(row.resolved_at)return 'Return resolved';
+  if(row.invoice_state==='invoiced')return 'Already invoiced · Review the return with dispatch';
+  if(row.invoice_state==='processing')return 'Invoice in progress or under review · Check with dispatch';
+  if(row.invoice_state==='return')return 'Invoice on hold';
+  return 'Invoice status unconfirmed · Check with dispatch';
+}
+
+// Keep a durable, increasing set of photo IDs. If the urgent notice has
+// already been claimed, the server keeps new originals for office review.
+export async function linkReturnPhotos({client,loadId,row,files,upload,onProgress}){
+  const ids=new Set(row.photos||[]),late=new Set(row.late_photos||[]);
+  let linked=ids.size;
+  const progressive=Number.isInteger(row.expected)&&Array.isArray(row.late_photos);
+  const save=async()=>{
+    if(!ids.size)return;
+    try{
+      if(await returnRpc(client,'rr_product_return_photos',{p_id:row.id,p_documents:[...ids]})===true){
+        linked=ids.size;
+        onProgress?.(linked);
+      }
+    }catch{/* The next checkpoint includes any IDs the last response missed. */}
+  };
+  for(const file of files){
+    try{for(const id of await upload(client,loadId,'return_photo',file))if(!late.has(id))ids.add(id);}
+    catch{/* Keep the urgent report and continue saving the remaining photos. */}
+    if(progressive&&ids.size>linked)await save();
+  }
+  if(!progressive||ids.size>linked)await save();
+  const expected=row.expected??files.length;
+  return {row,missing:Math.max(0,expected-linked)};
+}
+
+export async function reportReturn({client,loadId,stopKey,note,files,requestId,upload,onHold,onProgress}){
   const row=await returnRpc(client,'rr_report_product_return',{
     p_load_id:loadId,p_stop_key:stopKey||null,p_note:note.trim(),p_expected:files.length,p_request_id:requestId
   });
   if(!row.id||row.resolved_at)throw Error('Check the previous report.');
   onHold(row);
   if(!row.own_request||!files.length)return {row,missing:row.own_request?0:files.length};
-  const ids=new Set();
-  for(const file of files){
-    try{for(const id of await upload(client,loadId,'return_photo',file))ids.add(id);}
-    catch{/* Continue with other photos. The report is already on file. */}
-  }
-  let linked=false;
-  try{linked=await returnRpc(client,'rr_product_return_photos',{p_id:row.id,p_documents:[...ids]});}
-  catch{/* A deadline in the outbox releases the message even without the photos. */}
-  return {row,missing:files.length-(linked?ids.size:0)};
+  return linkReturnPhotos({client,loadId,row,files,upload,onProgress});
 }

@@ -45,7 +45,7 @@ async function example(treatment='records',embedded=false){
 }
 
 function setup(options={}){
-  const messages=[],calls=[],claims=[],finishes=[],archives=[];
+  const messages=[],calls=[],claims=[],finishes=[],archives=[],dispatches=[];
   const deps={getEnv:key=>key==='SUPABASE_URL'?project:'stub',
     async request(url,init){
       calls.push(url);
@@ -69,7 +69,17 @@ function setup(options={}){
         if(options.archiveDropped)throw Error('Archive response lost');
         return Response.json(options.archive!==false);
       }
+      if(url===project+'/rest/v1/rpc/rr_company_packet_begin_dispatch'){
+        assert.equal(init.headers.Authorization,'Bearer stub');
+        assert.equal(archives.length,1);
+        const args=JSON.parse(init.body);
+        assert.deepEqual(args,{p_load_id:id(1),p_claim_id:id(7),p_sha256:digest(Buffer.from(archives[0].p_pdf,'base64'))});
+        dispatches.push(args);
+        if(options.dispatchDropped)throw Error('Dispatch decision lost');
+        return Response.json(options.permission??'started');
+      }
       if(url==='https://api.resend.com/emails'){
+        assert.equal(dispatches.length,1,'Provider retries must use the original dispatch decision.');
         assert.equal(archives.length,1,'The exact invoice must be archived before email submission.');
         assert.equal(init.headers.Authorization,'Bearer re_stub_key_for_tests_001');
         assert.equal(init.headers['Idempotency-Key'],'narta-invoice:'+id(7));
@@ -97,7 +107,7 @@ function setup(options={}){
       method:'POST',headers:{origin,Authorization:'Bearer fake-owner','Content-Type':'application/json'},body:JSON.stringify(body)}),deps);
     return (await res.json()).status;
   }
-  return {send,messages,claims,finishes,calls,archives};
+  return {send,messages,claims,finishes,calls,archives,dispatches};
 }
 test('exact reviewed packet, fixed FirstLine recipient and Narta CC, charging only a separate carrier expense',async()=>{
   for(const treatment of ['records','included','reimburse']){
@@ -108,6 +118,7 @@ test('exact reviewed packet, fixed FirstLine recipient and Narta CC, charging on
     assert.deepEqual(f.claims,[{p_actor:owner,p_load_id:loadId,p_packet:manifest}]);
     assert.deepEqual(f.finishes,['accepted']);
     assert.deepEqual(f.archives,[{p_actor:owner,p_load_id:loadId,p_claim_id:id(7),p_pdf:pdf}]);
+    assert.deepEqual(f.dispatches,[{p_load_id:loadId,p_claim_id:id(7),p_sha256:body.sha256}]);
     assert.equal(f.messages.length,1);
     const [message]=f.messages;
     assert.deepEqual(message.to,['ffg@firstlinefundinggroup.com']);
@@ -130,9 +141,22 @@ test('a failed or uncertain invoice archive never calls the mail provider',async
     const f=setup(options);
     assert.equal(await f.send(body),'retry');
     assert.equal(f.archives.length,1);
+    assert.equal(f.dispatches.length,0);
     assert.equal(f.messages.length,0);
     assert.deepEqual(f.finishes,['retry']);
     assert.ok(f.calls.every(url=>!url.startsWith('https://api.resend.com/')&&!url.startsWith('https://graph.microsoft.com/')));
+  }
+});
+test('a return after archive and an uncertain dispatch permission both stop submission',async()=>{
+  const body=await example();
+  for(const [options,expected] of [[{permission:'blocked'},'retry'],[{permission:'review'},'review'],[{dispatchDropped:true},'review']]){
+    const f=setup(options);
+    assert.equal(await f.send(body),expected);
+    assert.equal(f.archives.length,1);
+    assert.equal(f.dispatches.length,1);
+    assert.equal(f.messages.length,0);
+    assert.deepEqual(f.finishes,[expected]);
+    assert.ok(f.calls.every(url=>!url.startsWith('https://api.resend.com/')));
   }
 });
 test('rejects tampering with the packet, routing, payer, totals and receipt identifiers before reserving a send',async()=>{

@@ -1,5 +1,5 @@
 import {driverLoadProgress,pickupCompleteForTransit} from './driverLoadProgress.js';
-import {stopStillOpen} from './stopGuide.js';
+import {isFiledPod,stopStillOpen} from './stopGuide.js';
 import {isBilled} from './companyBilling.js';
 
 const list=value=>Array.isArray(value)?value:[];
@@ -22,7 +22,7 @@ function evidence(load,stops,{docs,draft}){
   const blocked=new Set(),pending=new Set();
   for(const item of [...originals,...notices,...drops.flatMap(s=>list(s.pods))]){
     const id=item.document_id||item.id;
-    if(item.rejected||item.is_current===false||item.is_ready===false||item.addendum||
+    if(item.localOnly||item.pendingSync||item.pending||item.rejected||item.is_current===false||item.is_ready===false||item.addendum||
       ['REJECTED','CORRECTION_REVIEW'].includes(item.review_status))blocked.add(id);
     if(item.review_status==='PENDING')pending.add(id);
   }
@@ -39,7 +39,7 @@ function evidence(load,stops,{docs,draft}){
   const single=drops.length===1&&[load.final_pod_id,approved?.document_id,legacy?.id].find(valid);
   const checked=route.map(stop=>{
     if(stop.kind!=='delivery')return stop;
-    const pods=list(stop.pods).filter(p=>belongs(p)&&linked(p.id));
+    const pods=list(stop.pods).filter(p=>belongs(p)&&linked(p.id)&&isFiledPod(p));
     const confirmed=coverage.get(stop.number)||single;
     if(!conflict&&confirmed&&!pods.length)pods.push({id:confirmed});
     return {...stop,pods};

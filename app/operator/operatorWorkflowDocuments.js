@@ -111,7 +111,7 @@ export async function localStopDocuments(client,load,stop,purpose) {
   }).filter(Boolean);
 }
 
-export async function projectOperatorWorkflowDocuments(client,loadId,route) {
+export async function projectOperatorWorkflowDocuments(client,loadId,route,routeReadAt) {
   const queue=workflowFor(client);
   if(!queue||!Array.isArray(route))return route;
   const load={id:loadId,operator_id:queue.scope.operatorId};
@@ -126,18 +126,30 @@ export async function projectOperatorWorkflowDocuments(client,loadId,route) {
     const byServer=new Map(sources.filter(doc=>doc.serverId).map(doc=>[doc.serverId,doc]));
     const byLocal=new Map(sources.map(doc=>[doc.id,doc]));
     const preserved=existing.filter(item=>!byServer.has(item.id)&&!byLocal.has(item.id));
+    const awaitingRoute=[];
     const projected=sources.flatMap(document=>{
       const acknowledged=existing.find(item=>item.id===document.serverId||item.id===document.id);
-      // Do not restore an acknowledged POD removed from the server route.
-      if(purpose==='delivery'&&document.serverId&&!acknowledged)return [];
       const operation=docOperation(queue,document.workflowRequestId);
+      // A stale route cannot prove removal. Keep the preview separate from
+      // selectable originals, email, billing and Finish eligibility. Never
+      // recover a file omitted or rejected on a newer server read.
+      if(purpose==='delivery'&&document.serverId&&!acknowledged){
+        if(confirmed(operation)&&operation.result?.id===document.serverId&&
+          operation.result.load_id===loadId&&operation.result.kind==='pod'&&
+          operation.result.is_ready===true&&operation.result.operator_visible===true&&
+          operation.result.sha256===document.sha256&&
+          operation.stopKey===stop.key&&Number.isFinite(routeReadAt)&&routeReadAt<operation.confirmedAt)
+          awaitingRoute.push({id:document.id,serverId:document.serverId,name:document.file_name});
+        return [];
+      }
       return {...acknowledged,id:document.id,name:document.file_name,file_name:document.file_name,
         original:acknowledged?.original!==false,rejected:acknowledged?.rejected===true,
         attachedAt:acknowledged?.attachedAt||operation?.occurredAt,
         localOnly:document.localOnly,pendingSync:document.pendingSync,
         localDocument:document,...(document.serverId&&{serverId:document.serverId})};
     });
-    return {...stop,[field]:[...preserved,...projected]};
+    const {awaitingPodRoute:_,...current}=stop;
+    return {...current,[field]:[...preserved,...projected],...(awaitingRoute.length&&{awaitingPodRoute:awaitingRoute})};
   }));
 }
 

@@ -1,6 +1,6 @@
 'use client';
 import {useRef,useState,useEffect} from 'react';
-import {returnRpc,mailLabel,resolveReturnWithEvidence} from './productReturns.js';
+import {returnRpc,mailLabel,resolveReturnWithEvidence,returnInvoiceLabel} from './productReturns.js';
 import {addLoadSupplement} from './loadSupplement.js';
 import CompanyOriginalLink from './CompanyOriginalLink.jsx';
 import css from './productReturn.module.css';
@@ -46,7 +46,7 @@ function Hold({client,row,done,onReview}){
     setSelected(value=>checked?[...new Set([...value,id])]:value.filter(x=>x!==id));setReviewed(false);
   }
   return <details className={css.box} onToggle={event=>setOpened(event.currentTarget.open)}>
-    <summary>{resolved?'Return resolved':'Invoice hold'} · #{row.load_number}{row.delivery?' · Delivery '+row.delivery:''}</summary>
+    <summary>{resolved?'Return resolved':returnInvoiceLabel(row)} · #{row.load_number}{row.delivery?' · Delivery '+row.delivery:''}</summary>
     <div className={css.stack} data-operator-update-pending={busy||undefined}>
       {resolved?<>
         <strong>Goods returned / issue resolved</strong>
@@ -56,10 +56,21 @@ function Hold({client,row,done,onReview}){
       </>:<>
         <strong>{mailLabel(row)}</strong>
         <span>{new Date(row.reported_at).toLocaleString()} · {row.note||'Driver reported a product return.'}</span>
-        <details><summary>Original return photos</summary>
+        {['processing','invoiced'].includes(row.invoice_state)&&<strong>Check the existing invoice before any correction. Do not send a duplicate.</strong>}
+        <details><summary>Return photos · {(row.photos?.length||0)+(row.late_photos?.length||0)}/{row.expected}</summary>
           {(row.photos||[]).map((id,i)=><CompanyOriginalLink key={id} id={id} label={'Return photo '+(i+1)}/>)}
-          {(row.photos||[]).length<row.expected&&<small>Some photos are pending or missing.</small>}
+          {(row.photos?.length||0)+(row.late_photos?.length||0)<row.expected&&<small>Some photos are pending or missing.</small>}
         </details>
+        {!!row.late_photos?.length&&<div className={css.stack}>
+          <strong>Review {row.late_photos.length} late photo(s) for a follow-up</strong>
+          <small>Open the original broker thread, confirm the team and attach the missing originals before replying. Nothing is sent here.</small>
+          {row.late_photos.map((id,i)=><CompanyOriginalLink key={id} id={id} label={'Late return photo '+(i+1)}/>)}
+          <button type="button" onClick={async()=>{
+            try{await navigator.clipboard.writeText('Please see the additional return photos for load #'+row.load_number+'. Please confirm receipt.');
+              setMessage('Follow-up text copied. Attach the photos to the verified conversation.');}
+            catch{setMessage('Open the original broker thread and attach the late photos.');}
+          }}>Copy follow-up text</button>
+        </div>}
         <strong>Goods returned / issue resolved</strong>
         <input hidden ref={input} type="file" multiple accept="image/*,application/pdf,.pdf" onChange={upload}/>
         <button type="button" disabled={busy} onClick={()=>input.current.click()}>Add return receipt / POD</button>
@@ -96,6 +107,6 @@ export default function ReturnHolds({client,refresh,done,onReview}){
   },[client,refresh,tick]);
   return <>
     {failed&&<button type="button" onClick={()=>reload(n=>n+1)}>Retry checking product returns</button>}
-    {rows.map(row=><Hold key={row.id} row={row} client={client} onReview={onReview} done={()=>{reload(n=>n+1);done?.();}}/>)}
+    {rows.map(row=><Hold key={row.id} row={failed?{...row,invoice_state:'unavailable'}:row} client={client} onReview={onReview} done={()=>{reload(n=>n+1);done?.();}}/>)}
   </>;
 }

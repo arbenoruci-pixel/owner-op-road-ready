@@ -68,6 +68,12 @@ export function DetentionCard({state,load,stop,label,now,edit,beginEdit,cancelEd
       {state.noticeSource === 'company' && <small>Confirm the broker’s detention terms.</small>}
       {stage.kind === 'waiting' ? <details><summary>Contact broker early</summary>{contact}</details> : contact}
     </>}
+    {state.arrivedAt && Math.abs(Date.parse(state.checkInAt)-Date.parse(state.arrivedAt)) >= 60000 && <>
+      <small>Arrived · {stopArrivalTime(state.arrivedAt,stop.zone)}</small>
+      {!notified && <small role="status">Arrival and check-in differ. Verify the times and the broker’s rules before claiming detention.</small>}
+    </>}
+    {!notified && stop.at && Date.parse(stop.at)>Date.parse(state.checkInAt) &&
+      <small>Early arrival · Confirm whether free time starts at the appointment. The reminder uses the earlier check-in.</small>}
     <small>Check-in used · {stopArrivalTime(state.checkInAt,stop.zone)}</small>
     {!notified && !edit && <button type="button" disabled={busy} onClick={beginEdit}>Correct check-in time</button>}
     {!notified && edit && <CheckInEditor state={state} recordedAt={recordedAt} zone={stop.zone} busy={busy}

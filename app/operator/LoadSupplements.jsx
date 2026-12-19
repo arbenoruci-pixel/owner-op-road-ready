@@ -60,8 +60,10 @@ function SupplementForm({client,load,onSaved}){
   },[client,load.id]);
   useEffect(()=>{
     void checkClock();
-    return ()=>{sequence.current++;};
-  },[checkClock]);
+    const refresh=event=>{if(event.detail?.loadId===load.id)void checkClock();};
+    window.addEventListener('myload:billing-change',refresh);
+    return ()=>{sequence.current++;window.removeEventListener('myload:billing-change',refresh);};
+  },[checkClock,load.id]);
 
   function select(category,input){
     if(!input.files?.length||lock.current)return;
@@ -91,19 +93,23 @@ function SupplementForm({client,load,onSaved}){
     lock.current=true;
     setSaving(true);
     setError('');
-    let saved=0;
+    let saved=0,partial='';
     try{
       setMessage('Preparing upload… Keep this screen open.');
       await checkClock(true);
       for(const {category,file} of pending){
         setMessage('Saving '+(saved+1)+' of '+pending.length+'… Keep this screen open.');
-        await addLoadSupplement(client,load.id,category,file);
+        await addLoadSupplement(client,load.id,category,file,(done,total)=>{
+          dirty.current=true;
+          partial=done<total?done+' of '+total+' parts saved for '+file.name+'.':'';
+          if(partial)setMessage(partial+' Keep this screen open.');
+        });
         dirty.current=true;
         saved++;
       }
       setMessage('Saved to load #'+load.load_number+'.');
     }catch(e){
-      setMessage(saved?saved+' saved.':'');
+      setMessage(partial?partial+' Retry the remaining parts before invoicing. Removing the selection keeps saved parts on the load.':saved?saved+' saved.':'');
       setError(e?.message||'Upload unconfirmed. Retry the selected file.');
     }finally{
       setPending(pending.slice(saved));
@@ -113,7 +119,7 @@ function SupplementForm({client,load,onSaved}){
       if(saved===pending.length)refreshFiles();
     }
   }
-  return <section className={css.uploadControl} aria-label="Add files to this load">
+  return <section className={css.uploadControl} aria-label="Add files to this load" data-operator-update-pending={saving||pending.length>0?'true':undefined}>
     <div className={css.form}>
       <strong>Add more · #{load.load_number}</strong>
       <small role="status">{invoiceLabel(clock)}</small>
@@ -125,6 +131,8 @@ function SupplementForm({client,load,onSaved}){
         {sources.map(({id,label})=><button type="button" key={id} disabled={saving}
           onClick={()=>inputs.current[id].click()}>{label}</button>)}
       </div>
+      {pending.some(({category,file})=>['pod','document'].includes(category)&&!(/\.pdf$/i.test(file.name)||file.type==='application/pdf'))&&
+        <small>Document images are saved as an office photo and a PDF for billing. Large or HEIC images are resized or converted.</small>}
       {pending.length>0&&<>
         <button className={css.primary} type="button" disabled={saving} onClick={save}>
           {saving?'Saving…':error?'Retry remaining files':'Save to load ('+pending.length+')'}

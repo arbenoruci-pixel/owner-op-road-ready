@@ -2,7 +2,8 @@ import {arrivalContact} from './arrivalContact.js';
 import {parseUSDCents} from '../../lib/rr-lease/intake-contract.js';
 import {base64Bytes} from './dotCache.js';
 import {sha256} from './driverRecordUpload.js';
-import {checkInInstants,localCheckInValue} from './detentionReminder.js';
+import {localAppointment,checkStopOrder} from './appointmentWindow.js';
+import {localCheckInValue} from './detentionReminder.js';
 
 const value=(f,k)=>String(f.get(k)??'').trim();
 const uuid=/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
@@ -33,15 +34,9 @@ function stop(form,prefix,kind,number){
   const label=(kind==='pickup'?'Pickup ':'Delivery ')+number;
   const arrivalNotifyEmail=arrivalContact(form.get(prefix+'ArrivalNotifyEmail'),label);
   const reference=value(form,prefix==='pickup'?'pu':prefix==='delivery'?'del':prefix+'Ref');
-  const zone=value(form,prefix+'Tz'),wall=value(form,prefix+'At');
+  const wall=value(form,prefix+'At');
   if(!address||address.length>1000)throw Error('Check the address for '+label+'.');
-  let at=null;
-  if(wall){
-    if(!zone)throw Error('Choose the local time zone for '+label+'.');
-    const instants=checkInInstants(wall,zone);
-    if(instants.length!==1)throw Error('Check the clock change for '+label+'. Enter the printed window if the time is ambiguous.');
-    at=instants[0];
-  }
+  const {at,zone}=localAppointment(schedule,wall,value(form,prefix+'Tz'),label);
   return {kind,title:label,address,place,schedule,reference,at,zone:zone||null,
     ...(arrivalNotifyEmail?{arrivalNotifyEmail}:{}),detail:value(form,prefix+'Instructions')||address};
 }
@@ -61,8 +56,7 @@ export function dispatchDraft(f,operators,ownerId,extraStops=[]){
   }
   const delivery=stop(f,'delivery','delivery',++numbers.delivery);
   route.push(delivery);
-  const booked=route.filter(s=>s.at);
-  if(booked.some((s,i)=>i&&booked[i-1].at>s.at))throw Error('Check the appointment times and stop order.');
+  checkStopOrder(route);
   const steps=[...route],brokerEmail=value(f,'brokerEmail'),brokerPhone=value(f,'brokerPhone');
   if(value(f,'steps'))steps.push({title:'Dispatch instructions',detail:value(f,'steps')});
   if(brokerEmail||brokerPhone)steps.push({title:'Broker contact',detail:[brokerEmail,brokerPhone].filter(Boolean).join(' · '),

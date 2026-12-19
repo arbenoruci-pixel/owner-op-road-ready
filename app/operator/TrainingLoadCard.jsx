@@ -69,6 +69,10 @@ function References({rows,label}) {
   }
   return <div className={css.numbers} data-multiple={rows.length > 1 || undefined}>
     {rows.slice(0,2).map(number)}
+    {rows.filter(row=>row.label==='Pickup number').length>1 &&
+      <CopyButton value={rows.filter(row=>row.label==='Pickup number').map(row=>row.value).join('\n')} label="all pickup numbers">
+        <strong>Copy all pickup numbers</strong>
+      </CopyButton>}
     {rows.length > 2 && <details className={css.moreNumbers}><summary>{rows.length - 2} more {rows.length === 3 ? 'reference' : 'references'}</summary>
       {rows.slice(2).map(number)}
     </details>}
@@ -182,7 +186,7 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
   const cancelled = load.load_type === 'TONU' || load.status === 'cancelled';
   const active = !completed && !cancelled && (['assigned','picked_up','staging'].includes(load.status) || (load.status==='delivered' && (displayMode==='current' || stops.some(stop=>stop.terminalWorkflow && !stop.doneAt))));
   const isCompact = completed || cancelled;
-  const queued = ['featured-next','upcoming','planned'].includes(displayMode);
+  const queued = ['featured-next','upcoming','planned','review'].includes(displayMode);
   const category = isCompact ? 'history' : queued ? 'queued' : 'active';
   const cardOpen = cardDisclosure?.category === category ? cardDisclosure.open : !isCompact && initialOpen;
   const showMileage=cardOpen && !cancelled && load.load_type==='FREIGHT';
@@ -221,7 +225,7 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
   const currentKey = focus ? stopKey(focus) : null;
   const pickedUp = active && !queued && !reopened && status !== 'Needs your review' &&
     pickupCompleteForTransit(load, route);
-  const badge = pickedUp ? (atStop || expected?.terminalProgress?.checkedInAt ? 'At Delivery' : 'In Transit') : status;
+  const badge = displayMode==='review' ? 'Check route' : pickedUp ? (atStop || expected?.terminalProgress?.checkedInAt ? 'At Delivery' : 'In Transit') : status;
   const accepted = status === 'Accepted';
   // A server acknowledgement must not scroll a driver away from the next stop.
   const stageCount = finishedCount + syncing.length;

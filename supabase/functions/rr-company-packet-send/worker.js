@@ -152,6 +152,14 @@ export async function submitPreparedCompanyInvoice(v,deps,{claim}={}){
       p_claim_id:job.claim_id,p_pdf:pdf});
     if(stored!==true)return finish('retry');
   }catch{return finish('retry');}
+  // Storing the PDF is not permission to dispatch. A return or another
+  // change can commit between the archive and this one-use transition.
+  try{
+    const permission=await call('rr_company_packet_begin_dispatch',{
+      p_load_id:loadId,p_claim_id:job.claim_id,p_sha256:v.sha256});
+    if(permission==='blocked')return finish('retry');
+    if(permission!=='started')return finish('review');
+  }catch{return finish('review');}
   // The transport can recover one lost response with the same key and bytes.
   // Any remaining ambiguity keeps this claim locked; no new send is created.
   let receipt;

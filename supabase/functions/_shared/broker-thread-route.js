@@ -45,8 +45,7 @@ export async function automaticBrokerMail(call,mail,context,deps){
     return await routedBrokerMail(call,mail,context);
   }catch(error){
     if(error?.message!=='already_held'){
-      try{await holdForOwner(call,deps,context,reason);}
-      catch{console.warn('Broker hold notice requires review',context.event,context.jobId);}
+      await holdForOwner(call,deps,context,reason);
     }
     throw Error('broker_mail_held');
   }

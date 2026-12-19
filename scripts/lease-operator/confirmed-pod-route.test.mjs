@@ -86,3 +86,27 @@ test('no route read for hydration, other files, idle queues, missing ownership o
     assert.deepEqual(state.calls,[],scenario);
   }));
 });
+
+test('the driver route keeps the request start time with the snapshot after an offline restart',async t=>{
+  const memory=new Map();
+  let now=100,online=true;
+  const store={
+    readWorkflowGrant:async()=>({...scope,epoch:'session'}),
+    validateWorkflowGrant:async()=>true,
+    readSnapshot:async(_,key)=>key==='loads'?{value:{loads:[{id:'A',operator_id:scope.operatorId}]}}:memory.get(key),
+    saveSnapshot:async(_,key,value)=>{memory.set(key,{value:structuredClone(value),savedAt:now});return true;},
+  };
+  function open(){
+    const client=createOperatorLocalClient({scope,store,online:()=>online,now:()=>now,session:()=>({user:{id:scope.userId}}),
+      client:{auth:{},rpc:async()=>{assert.equal(online,true);now=300;return {data:[{key:'receiver',pods:[]}]};}}});
+    t.after(()=>client.operatorLocalFirst.stop());
+    client.operatorLocalFirst.setRouteProjector((id,route,at)=>route.map(stop=>({...stop,at})));
+    return client.rpc('rr_lease_driver_route',{p_load_id:'A'});
+  }
+  const live=await open();
+  assert.equal(live.data[0].at,100);
+  assert.ok(!('routeReadAt' in live));
+  online=false;
+  const offline=await open();
+  assert.deepEqual(offline,live);
+});

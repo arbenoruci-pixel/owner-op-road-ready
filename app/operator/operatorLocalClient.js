@@ -151,7 +151,8 @@ export function createOperatorLocalClient({client,scope:input,session=()=>null,s
       const saved=await store.readSnapshot(scope,kind);if(!saved)return null;
       const data=name==='rr_lease_step3_pod_status'?saved.value.pods:
         name==='rr_driver_open_terminal_loads'?saved.value.openTerminalIds:saved.value;
-      return data==null?null:{data,error:null,status:200,count:null,statusText:'OK'};
+      return data==null?null:{data,error:null,status:200,count:null,statusText:'OK',
+        ...(name==='rr_lease_driver_route'&&{routeReadAt:saved.savedAt})};
     }
     const kind=name==='rr_lease_loads'?'loads':name==='rr_lease_documents'?'docs:'+filterValue(calls,'load_id'):
       ['rr_lease_wallet_documents','rr_lease_wallet_requirements'].includes(name)?'wallet':null;
@@ -169,7 +170,8 @@ export function createOperatorLocalClient({client,scope:input,session=()=>null,s
   async function refresh(key,type,name,args,calls,grant){
     if(running.has(key))return running.get(key);
     const task=(async()=>{
-      attempted.set(key,now());
+      const startedAt=now();
+      attempted.set(key,startedAt);
       let response;
       try{response=await readDeadline(execute(type,name,args,calls),8000);}
       catch(error){response=failed(error);}
@@ -180,6 +182,9 @@ export function createOperatorLocalClient({client,scope:input,session=()=>null,s
         return response;
       }
       const safe={data:clone(response.data),error:null,status:response.status||200,statusText:response.statusText||'OK',count:response.count??null};
+      // A read started before an upload may finish after its receipt. Keep
+      // the start time with the signed-in snapshot, including across restart.
+      if(name==='rr_lease_driver_route')safe.routeReadAt=startedAt;
       const changed=JSON.stringify(memory.get(key))!==JSON.stringify(safe);
       memory.set(key,safe);rememberLoads(name,safe);
       await store.saveSnapshot(scope,key,safe,{epoch:grant.epoch}).catch(()=>false);
@@ -232,7 +237,10 @@ export function createOperatorLocalClient({client,scope:input,session=()=>null,s
     waitingPods=waiting;
   }
   async function project(name,args,response){
-    if(name==='rr_lease_driver_route'&&Array.isArray(response?.data))return {...response,data:await projectRoute(args.p_load_id,clone(response.data))};
+    if(name==='rr_lease_driver_route'&&Array.isArray(response?.data)){
+      const {routeReadAt,...result}=response;
+      return {...result,data:await projectRoute(args.p_load_id,clone(response.data),routeReadAt)};
+    }
     return clone(response);
   }
   async function run(type,name,args,calls){
@@ -243,7 +251,15 @@ export function createOperatorLocalClient({client,scope:input,session=()=>null,s
     if(!grant){if(!online())return failed({message:'Verify workspace access first.',code:'42501'});return execute(type,name,args,calls);}
     const key=await signatureKey(operatorReadSignature(type,name,args,calls));
     let saved=memory.get(key);
-    if(!saved){saved=(await store.readSnapshot(scope,key))?.value||await legacy(type,name,args,calls);if(saved){memory.set(key,saved);rememberLoads(name,saved);}}
+    if(!saved){
+      const snapshot=await store.readSnapshot(scope,key);
+      saved=snapshot?.value||await legacy(type,name,args,calls);
+      if(saved){
+        if(name==='rr_lease_driver_route'&&snapshot?.value&&saved.routeReadAt==null)
+          saved={...saved,routeReadAt:snapshot.savedAt};
+        memory.set(key,saved);rememberLoads(name,saved);
+      }
+    }
     if(!await valid(grant))return failed({message:'Workspace access changed.',code:'42501'});
     if(saved){
       if(online()&&now()-(attempted.get(key)||0)>15000)void refresh(key,type,name,args,calls,grant);

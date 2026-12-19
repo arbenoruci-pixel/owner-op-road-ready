@@ -184,3 +184,72 @@ test('denied, offline or refused isolated calls cannot fall back to the joint re
     }
   }
 });
+
+test('joint evidence must cite a physical page of the right file with or without PO checks',async()=>{
+  for(const poCheck of [true,false]){
+    const input={...job,poCheck};
+    for(const pages of [{bolPage:3},{ratePage:5},{bolPage:300}]){
+      const output={...base,references:[{...base.references[0],...pages}]};
+      const {finish}=await run({input,output});
+      assert.equal(finish.p_status,'unclear');
+      assert.deepEqual(finish.p_issues,[]);
+    }
+    const output={...base,references:[{...base.references[0],bolPage:2,ratePage:4}]};
+    assert.equal((await run({input,output})).finish.p_status,'clear');
+    const shipTo={street:'10 West Street',receiver:'Acme',zip:'12345',page:2};
+    const rateStops=[{...shipTo,page:4,pallets:'11',deliveryDate:'12/24/26'}];
+    const delivery={...output,shipTo,rateStops,requestedDelivery:{value:'12/23/26',page:300}};
+    const f=await run({input,output:delivery});
+    assert.equal(f.finish.p_status,'unclear');
+    assert.deepEqual(f.finish.p_issues,[]);
+    const g=await run({input,output:{...delivery,shippedPallets:{value:'4',page:2,handwritten:false}}});
+    assert.deepEqual(g.finish.p_issues.map(x=>x.field),['pallets']);
+  }
+});
+
+test('isolated PO reads support Ref: PO and retain legitimate punctuation, never dates or truncated IDs',async()=>{
+  const labelledOrders=id=>({...scan,pages:[labelled(1,'Ref: PO',1,id),page(2)]});
+  const valid=await run({bolResult:labelledOrders('AB/00x-1.2')});
+  assert.deepEqual(valid.evidence.p_bol,['AB/00x-1.2']);
+  assert.equal(valid.evidence.p_bol_complete,true);
+  for(const id of ['1234-','1234/','1234.','12/20/2026','2026-12-20','12/20/26']){
+    const f=await run({bolResult:labelledOrders(id),rateResult:{...contract,pages:[page(1,id),page(2),page(3),page(4)]}});
+    assert.deepEqual(f.evidence.p_bol,[]);
+    assert.deepEqual(f.evidence.p_rate,[]);
+    assert.equal(f.evidence.p_bol_complete,false);
+    assert.equal(f.evidence.p_rate_complete,false);
+    assert.equal(f.finish.p_status,'unclear');
+  }
+});
+
+test('pickup house numbers, trailer class, and identifier punctuation are checked independently',async()=>{
+  const check=async(field,bol,rate,comparison='match')=>{
+    const pairs=[{field,bol,rate,comparison,bolPage:1,ratePage:1}];
+    return (await run({output:{...base,pairs}})).finish;
+  };
+  for(const comparison of ['match','conflict']){
+    const f=await check('pickup','10 West Street','110 West Street',comparison);
+    assert.equal(f.p_status,'review');
+    assert.deepEqual(f.p_issues.map(i=>i.field),['pickup']);
+    for(const term of ['-10 DEGREE','-10°F','32 F continuous','35 degrees F','-10','Reefer 36°F']){
+      const g=await check('equipment',term,'R53 REEFER 53',comparison);
+      assert.equal(g.p_status,'unclear');
+      assert.deepEqual(g.p_issues,[]);
+    }
+  }
+  assert.equal((await check('pickup','10 West Street','10 W St')).p_status,'clear');
+  assert.equal((await check('pickup','10 West Street','West Street')).p_status,'unclear');
+  assert.equal((await check('equipment','R53 REEFER 53',"53' Reefer")).p_status,'clear');
+  assert.equal((await check('equipment','Dry van','Reefer')).p_status,'review');
+  const f=await run({output:{...base,references:[{...base.references[0],bol:'AB-12-34',rate:'AB-123-4'}]}});
+  assert.equal(f.finish.p_status,'unclear');
+});
+
+test('Pick up on is an explicit ship date, other unclassified date labels need review',async()=>{
+  for(const [label,status] of [['Pick up on','review'],['Shipment Date','review'],['Date','unclear']]){
+    const shipmentDates={bolLabel:label,rateLabel:'Pickup Date',bol:'12/20/26',rate:'12/23/26',bolPage:1,ratePage:1};
+    const {finish}=await run({output:{...base,shipmentDates}});
+    assert.equal(finish.p_status,status);
+    assert.deepEqual(finish.p_issues.map(i=>i.field),status==='review'?['ship_date']:[]);
+  }
+});

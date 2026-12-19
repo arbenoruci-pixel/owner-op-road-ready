@@ -10,7 +10,7 @@ import {originForLoad} from './emptyFrom.js';
 import {deriveStopWorkflow} from './stopWorkflow.js';
 import {stopEmailCoverage} from './stopEmailCoverage.js';
 
-const fields='id,operator_id,load_number,broker_name,status,load_type,billing_channel,pickup_at,pickup_timezone,pickup_address,delivery_at,delivery_timezone,delivery_address,updated_at,actual_delivery_date,pod_received_at,final_pod_id,gross_cents,broker_rules,cancelled_at';
+const fields='id,operator_id,load_number,broker_name,status,load_type,billing_channel,pickup_at,pickup_timezone,pickup_address,delivery_at,delivery_timezone,delivery_address,updated_at,actual_delivery_date,pod_received_at,final_pod_id,gross_cents,broker_rules,steps,cancelled_at';
 const active=['assigned','picked_up'];
 const history=['delivered','closed'];
 const array=value=>Array.isArray(value)?value:[];
@@ -280,6 +280,8 @@ function paperwork(load,stops,draft,files,unavailable){
 // Only an explicit instant identifies how close an appointment is. Keep
 // free-form windows and local-only times on the driver card without guessing.
 function appointment(stop,now){
+  // The beginning of a first-come window is not a missed appointment.
+  if (/\b(?:FCFS|first[ -]come[ ,/-]+first[ -]served)\b/i.test(stop?.schedule||'')) return;
   if(!stop?.at||stop.arrivedAt||stop.terminalProgress?.checkedInAt||!/(Z|[+-]\d\d:?\d\d)$/i.test(stop.at))return;
   const delta=Date.parse(stop.at)-now;
   if(!Number.isFinite(delta)||delta>3600000||delta< -86400000)return;

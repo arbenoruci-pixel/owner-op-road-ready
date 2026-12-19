@@ -417,6 +417,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     await sendAndFinish(confirmUnloaded);
   }
   async function verifyRecoveryComplete(){
+    if(uploaded.length)throw Error('Reconnect to verify the uploaded POD before finishing.');
     const recovery=await readStopDocumentRecovery(client,load,stop,'delivery');
     if(!recovery.hasPending)return;
     const [rows,draft]=await Promise.all([stopDocumentStore.list(recovery.scope),stopDocumentStore.readDraft(recovery.scope)]);
@@ -577,7 +578,8 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
     onPreview={openPreview} onToggle={step===2 && !waiting(status) && !mailLocked ? id=>setExcluded(previous=>{const next=new Set(previous);if(!next.delete(id))next.add(id);return next;}):null}/>;
   const checkStatus=<button type="button" disabled={blocked} onClick={refresh}>Check email status</button>;
   const filesBusy=captureBusy;
-  const awaitingPod=!!progress.handledAt&&!done&&!docs.length&&!mailLocked&&!scanDraftCount&&
+  const uploaded=stop.awaitingPodRoute||[];
+  const awaitingPod=!!progress.handledAt&&!done&&!docs.length&&!uploaded.length&&!mailLocked&&!scanDraftCount&&
     !failed.length&&!staging&&!uploading&&fileState==='ready';
   const launchAvailable=awaitingPod&&process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER!=='false';
   const noSend=mailSaved||emailWaived;
@@ -586,7 +588,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
       needsClearance?'Unloaded · Send for approval':noSend?'Unloaded & finish':'Unloaded · Finish & send') :
     !recipient||oneTapPacket.issue?'Review delivery':needsClearance?(noSend?'Confirm broker clearance':'Send for broker approval'):
     noSend?'Finish delivery':'Finish & send';
-  const finishHeld=!done&&(visitHeld||!progress.handledAt);
+  const finishHeld=!!uploaded.length||(!done&&(visitHeld||!progress.handledAt));
   const workflow=deriveStopWorkflow({kind:'delivery',office:false,checkedIn:progress.checkedInAt,handled:progress.handledAt,
     done,fileState,fileCount:chosen.length,hasRequiredFile:chosen.some(doc=>doc.kind==='pod' && doc.is_ready),
     pendingFiles:failed.length+queue.current.length+(uploading?1:0)+staging+scanDraftCount,mailStatus:status,
@@ -609,10 +611,21 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
 
   return <section id={'rr-delivery-pod-'+load.id+'-'+stop.key} className={ui.wizard+' '+driverUI.panel} data-driver-paperwork="" data-delivery-wizard={step} data-simple-stop="true"
     data-operator-update-pending={blocked || !!confirm || lumper.dirty || undefined} aria-label={label+' paperwork'} ref={root} tabIndex={-1}>
+    {uploaded.length>0&&<div className={filesUI.files} role="status">
+      <strong>POD uploaded · Waiting for the updated stop</strong>
+      <small>Keep the original. Reconnect to verify the delivery files before finishing. No need to scan again.</small>
+      {uploaded.map(item=><button key={item.id} type="button" disabled={blocked}
+        onClick={()=>act('Opening original…',async()=>{
+          const files=await localStopDocuments(client,load,stop,'delivery');
+          const doc=files.find(file=>file.id===item.id&&file.serverId===item.serverId);
+          if(!doc?.file)throw Error('Reconnect to view the uploaded original.');
+          if(alive.current)setPreview({blob:doc.file,name:doc.file_name});
+        })}>Preview {item.name}</button>)}
+    </div>}
     {summary ? <>
       {completion.waiting?<StopFinishStatus label="Delivery" finish={completion} disabled={blocked} refresh={refresh}/>:
         <strong className={!done||queued?ui.hint:ui.done}>{queued?'Delivery saved · Email pending':!done?'Delivery saved · Completion pending':'✓ Delivery complete'}</strong>}
-      <small>{docs.length} POD files saved</small>
+      <small>{docs.length+uploaded.length} POD files saved</small>
       {lumper.saved&&<DeliveryLumper model={lumper} disabled/>}
       {!completion.waiting&&<small role="status">{messages[status]}</small>}
       {!completion.waiting && fileState==='ready' && (!docs.length || !mailSaved || outsideReview.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}
@@ -680,7 +693,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
           </div>}
         </div>
         {mailLocked && <small className={ui.hint}>These files belong to an existing email submission. Keep this selection while checking its status.</small>}
-        {!awaitingPod && !chosen.length && !uploading && <small className={ui.hint}>Add a signed POD to finish.</small>}
+        {!awaitingPod && !uploaded.length && !chosen.length && !uploading && <small className={ui.hint}>Add a signed POD to finish.</small>}
         {localDriver&&!progress.checkedInAt&&!progress.handledAt&&!done&&!visitHeld&&
           <button type="button" className={ui.secondary} disabled={blocked} onClick={()=>go(1)}>Check in to finish</button>}
         {(oneTap.chosen.length>0||lumper.dirty||lumper.saved||lumper.held)&&<DeliveryLumper model={lumper} disabled={!canAnswer}/>}
@@ -693,7 +706,7 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
         {oneTapPacket.issue&&<small className={ui.hint}>{oneTapPacket.issue}</small>}
         {completion.waiting?<StopFinishStatus label="Delivery" finish={completion} disabled={blocked} refresh={refresh}/>:
           oneTap.chosen.length>0&&lumper.ready&&<div className={ui.actions+' '+driverUI.finish}>{primary(finishText,
-            finishDocuments,(visitHeld&&!done)||!!scanDraftCount||!oneTap.chosen.length||fileState!=='ready'||(!progress.handledAt&&!done&&!confirmUnloaded)||!lumper.ready)}</div>}
+            finishDocuments,!!uploaded.length||(visitHeld&&!done)||!!scanDraftCount||!oneTap.chosen.length||fileState!=='ready'||(!progress.handledAt&&!done&&!confirmUnloaded)||!lumper.ready)}</div>}
       </>}
       {step===3 && <>
         <h4>Review delivery</h4><p>Check every signed page and the broker address. This step does not send email.</p>

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {readScannerCaptureMode,rememberScannerCaptureMode,restoredScannerDraft,scannerPageWarnings} from '../../app/operator/scannerReview.js';
+import {readScannerCaptureMode,rememberScannerCaptureMode,restoredScannerDraft,scannerIntake,scannerPageWarnings} from '../../app/operator/scannerReview.js';
 
 test('capture preference survives reopening and denied preference storage stays usable',()=>{
   const values=new Map(),storage={getItem:key=>values.get(key),setItem:(key,value)=>values.set(key,value)};
@@ -50,4 +50,38 @@ test('page guidance reflects measured uncertainty without asserting signature ve
   assert.match(warnings[1],/small print/);
   assert.match(warnings[2],/Low resolution/);
   assert.equal(warnings.some(message=>/signature verified|readable confirmed/i.test(message)),false);
+});
+
+test('a failed retake keeps its page and retries exactly one photo before overflow, including after recovery',()=>{
+  const photo=i=>new File([String(i)],i+'.jpg',{type:'image/jpeg'});
+  const replacement=photo('replacement'),overflow=[photo('next'),photo('last')];
+  for(const [count,limit] of [[1,8],[8,8],[30,30]]){
+    const pages=Array.from({length:count},(_,i)=>({original:photo(i),preview:photo(i)}));
+    const options={pages,waiting:count===1?[]:overflow,selected:count-1,failedIndex:null,
+      replaceIndex:count-1,importing:false,continuousPod:limit===30,pageLimit:limit,maxBytes:1024};
+    const first=scannerIntake([replacement],options);
+    assert.deepEqual(first.batch,[replacement]);
+    assert.deepEqual(first.pending,[replacement,...options.waiting]);
+    assert.deepEqual(first.remaining,options.waiting);
+    const restored=restoredScannerDraft({...options,waiting:first.pending,failedIndex:0});
+    assert.equal(restored.replaceIndex,count-1);
+    const retry=scannerIntake(restored.waiting,{...options,...restored});
+    assert.deepEqual(retry,first);
+    assert.equal(restored.pages.length,count);
+    assert.equal(restored.pages[count-1].original,pages[count-1].original);
+    // Reopening a camera before a photo was captured must not consume overflow.
+    assert.equal(restoredScannerDraft(options).replaceIndex,null);
+  }
+});
+
+test('ordinary scanner imports still append only the pages that fit and retain the remaining order',()=>{
+  const files=[new Blob(['a']),new Blob(['b']),new Blob(['c'])];
+  for(const continuousPod of [true,false]){
+    const options={pages:[{original:new Blob(['x'])}],waiting:[],failedIndex:null,replaceIndex:null,
+      importing:true,continuousPod,pageLimit:continuousPod?30:2,maxBytes:2};
+    const plan=scannerIntake(files,options);
+    assert.deepEqual(plan.batch,[files[0]]);
+    assert.deepEqual(plan.pending,files);
+    assert.deepEqual(plan.remaining,files.slice(1));
+  }
 });

@@ -58,11 +58,18 @@ export async function prepareWizardFiles(file) {
   return prepareFiles(file, true);
 }
 
-async function prepareFiles(file, forMail) {
+// Supplemental bills and PODs need a stable PDF for billing. Decode image
+// orientation with the same full-frame canvas used for larger pickup images.
+export function prepareSupplementPages(file) {
+  return prepareFiles(file, false, true);
+}
+
+async function prepareFiles(file, forMail, supplement = false) {
   const mime = sourceMime(file);
-  const budget = forMail && mime !== 'application/pdf' ? 550_000 : MAX_BOL_BYTES;
-  if (bolFileTypes.includes(mime) && file.size > 0 && file.size <= budget) return [file];
-  if (mime === 'application/pdf' && file.size > MAX_BOL_BYTES) return splitPickupPdf(file);
+  const rasterize = supplement && mime !== 'application/pdf';
+  const budget = rasterize ? MAX_BOL_BYTES-8192 : forMail && mime !== 'application/pdf' ? 550_000 : MAX_BOL_BYTES;
+  if (!rasterize && bolFileTypes.includes(mime) && file.size > 0 && file.size <= budget) return [file];
+  if (mime === 'application/pdf' && file.size > MAX_BOL_BYTES) return splitPickupPdf(file, supplement);
   if (!file.size || !['image/jpeg','image/png','image/webp','image/heic','image/heif'].includes(mime)) {
     throw Error('Choose a PDF or a supported photo.');
   }
@@ -92,7 +99,7 @@ async function prepareFiles(file, forMail) {
       const jpeg = await new Promise(resolve => canvas.toBlob(resolve,'image/jpeg',quality));
       const last = quality === attempts.at(-1)[1];
       // On dense pages, prioritize legibility and let Review show the actual size.
-      if (jpeg?.size && jpeg.type === 'image/jpeg' && jpeg.size <= (last ? MAX_BOL_BYTES : budget)) {
+      if (jpeg?.size && jpeg.type === 'image/jpeg' && jpeg.size <= (last && !rasterize ? MAX_BOL_BYTES : budget)) {
         if (forMail && bolFileTypes.includes(mime) && file.size <= jpeg.size) return [file];
         return [new File([jpeg],file.name.replace(/\.[^.]*$/,'').slice(0,246)+'.jpg',{type:jpeg.type})];
       }
@@ -104,12 +111,14 @@ async function prepareFiles(file, forMail) {
   }
 }
 
-async function splitPickupPdf(file) {
+async function splitPickupPdf(file, supplement) {
   const {PDFDocument,PDFName} = await import('pdf-lib');
   const hint = 'Use Scan BOL or choose a smaller PDF (2.9 MB per file).';
-  let source;
+  let source, digest;
   try {
-    source = await PDFDocument.load(await file.arrayBuffer(),{updateMetadata:false});
+    const bytes = await file.arrayBuffer();
+    if (supplement) digest = await sha256(bytes);
+    source = await PDFDocument.load(bytes,{updateMetadata:false});
   } catch { throw Error('Could not read the PDF. '+hint); }
   // Rewriting a signed or interactive PDF could invalidate signatures or drop fields.
   if (source.catalog.has(PDFName.of('AcroForm')) || source.catalog.has(PDFName.of('Perms'))) {
@@ -117,7 +126,10 @@ async function splitPickupPdf(file) {
   }
   const parts = [];
   async function addRange(indices) {
-    const target = await PDFDocument.create();
+    // A lost receipt may outlive this screen. Exclude timestamps from the
+    // derivative, and distinguish even identical pages in a single document.
+    const target = await PDFDocument.create({updateMetadata:!supplement});
+    if (supplement) target.setSubject('Source '+digest+' pages '+(indices[0]+1)+'-'+(indices.at(-1)+1));
     const pages = await target.copyPages(source,indices);
     for (const page of pages) target.addPage(page);
     const bytes = await target.save();

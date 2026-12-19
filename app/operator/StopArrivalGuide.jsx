@@ -1,6 +1,7 @@
 'use client';
 
 import React, {useEffect, useRef, useState} from 'react';
+import {sealApprovalRequired} from './stopPresentation.js';
 import PilotRateconReview from './PilotRateconReview.jsx';
 import StopTerminalProgress from './StopTerminalProgress.jsx';
 import {arrivalEmail, brokerEmail, facilityEmail, guideStorageKey, requestsBrokerBol, stepPhones, stopArrivalTime, stopGuideItems} from './stopGuide.js';
@@ -352,6 +353,10 @@ export default function StopArrivalGuide({focused=false,pickupWizard,pickupConta
   </>;
   if (!reportedAt && !available && !items.length && !stop.arrivalNeedsReview) return <>{quickTools}{finish}</>;
   return <div className={css.arrival} data-focused={focused||undefined} data-operator-update-pending={busy || open || mailOpen || confirm ? 'true' : undefined}>
+    {reportedAt && !readOnly && sealApprovalRequired(stop) && <section className={css.confirm} role="alert">
+      <strong>Get written approval before breaking the seal.</strong>
+      <small>Keep the approval with the delivery documents. Use Add More to save a copy.</small>
+    </section>}
     {stop.arrivalNeedsReview && !arrivedAt && <small role="status">Route changed. Dispatch needs to confirm the earlier arrival.</small>}
     {pickupWizard && pending?.state==='review' && <small role="alert">{officeStatus}</small>}
     {showOffice && <section className={css.officeStep} aria-label="Driver progress">
