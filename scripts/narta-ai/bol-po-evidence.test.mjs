@@ -17,24 +17,34 @@ async function pdf(n){
 }
 const bol=await pdf(2),rate=await pdf(4);
 const job={ownerId,bol,rate,poCheck:true};
-const page=(page,...ids)=>({page,state:ids.length?'orders':'none',ids});
+const labelled=(page,label,labelPage,...ids)=>({page,state:ids.length?'orders':'none',
+  orders:ids.map(id=>({label,labelPage,id}))});
+const page=(page,...ids)=>labelled(page,'PO Number',page,...ids);
 const orders=Array.from({length:14},(_,i)=>'00000000'+String(i+1).padStart(2,'0'));
 const base={validDocuments:true,shipTo:null,requestedDelivery:null,shippedPallets:null,packageCount:null,
   itemWeights:[],bolWeight:null,rateStops:[],rateWeight:null,splitOrPartial:false,pairs:[],shipmentDates:null,
   references:[{bolLabel:'Load #',rateLabel:'Load #',bol:'1234',rate:'1234',bolPage:1,ratePage:1}]};
-const value={...base,bolPoPages:[page(1,...orders.slice(0,4)),page(2,orders[0],...orders.slice(4,13))],
-  ratePoPages:[page(1),page(2),page(3,...orders.slice(0,2)),page(4,...orders.slice(2))]};
+const scan={documentType:'BOL',pages:[page(1,...orders.slice(0,4)),page(2,orders[0],...orders.slice(4,13))]};
+const contract={documentType:'RATE',pages:[page(1),page(2),page(3,...orders.slice(0,2)),
+  labelled(4,'PO Number',3,...orders.slice(2))]};
 
-async function run({input=job,output=value,reserve=true,reason='stop',failEvidence=false}={}){
+async function run({input=job,output=base,bolResult=scan,rateResult=contract,reserve=true,reason='stop',
+  failEvidence=false,failModel,refuseModel,denyReservation}={}){
   const calls=[];
+  let reservations=0;
   const fetcher=async(url,opts)=>{
     const name=url===OPENAI_ENDPOINT?'model':url.split('/').at(-1);
     const body=JSON.parse(opts.body);
     calls.push({name,body});
     if(name==='rr_bol_rate_claim')return Response.json(input);
-    if(name==='rr_ai_budget_reserve')return Response.json(reserve);
-    if(name==='model')return Response.json({usage:{prompt_tokens:3300,completion_tokens:2100},
-      choices:[{finish_reason:reason,message:{content:JSON.stringify(output)}}]});
+    if(name==='rr_ai_budget_reserve')return Response.json(reserve&&++reservations!==denyReservation);
+    if(name==='model'){
+      const kind=body.response_format.json_schema.name;
+      if(failModel===kind)throw Error('offline');
+      const value={pickup_document_pairs:output,pickup_bol_orders:bolResult,pickup_rate_orders:rateResult}[kind];
+      return Response.json({usage:{prompt_tokens:3300,completion_tokens:1100},
+        choices:[{finish_reason:reason,message:{refusal:kind===refuseModel?'declined':null,content:JSON.stringify(value)}}]});
+    }
     if(name==='rr_bol_po_evidence'&&failEvidence)throw Error('offline');
     if(['rr_ai_budget_settle','rr_bol_po_evidence','rr_bol_rate_finish'].includes(name))return Response.json(true);
     throw Error('Unexpected action');
@@ -44,18 +54,32 @@ async function run({input=job,output=value,reserve=true,reason='stop',failEviden
     headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket})}));
   assert.equal(res.status,204);
   const find=name=>calls.find(c=>c.name===name)?.body;
-  return {evidence:find('rr_bol_po_evidence'),finish:find('rr_bol_rate_finish'),model:find('model'),
-    reserve:find('rr_ai_budget_reserve'),names:calls.map(c=>c.name)};
+  const models=calls.filter(c=>c.name==='model').map(c=>c.body);
+  return {evidence:find('rr_bol_po_evidence'),finish:find('rr_bol_rate_finish'),
+    model:find('model'),calls,models,names:calls.map(c=>c.name)};
 }
 
-test('all pages in one budgeted call, exact IDs and evidence before finish',async()=>{
+test('isolated, strictly typed, budgeted readings with all original pages and evidence before finish',async()=>{
   const f=await run();
-  assert.deepEqual(f.names,['rr_bol_rate_claim','rr_ai_budget_reserve','model','rr_ai_budget_settle',
-    'rr_bol_po_evidence','rr_bol_rate_finish']);
-  assert.equal(f.reserve.p_calls,1);
-  assert.equal(f.model.max_completion_tokens,2200);
-  assert.equal(f.model.response_format.json_schema.strict,true);
-  assert.match(f.model.messages[0].content,/BOL physical pages: 2. RATE physical pages: 4/);
+  const reserves=f.calls.filter(c=>c.name==='rr_ai_budget_reserve').map(c=>c.body);
+  assert.equal(reserves.length,3);
+  assert.ok(reserves.every(c=>c.p_calls===1&&c.p_module==='reader_extract'));
+  const tickets=new Set(reserves.map(c=>c.p_id));
+  assert.equal(tickets.size,3);
+  assert.deepEqual(new Set(f.calls.filter(c=>c.name==='rr_ai_budget_settle').map(c=>c.body.p_id)),tickets);
+  assert.deepEqual(f.names.slice(-2),['rr_bol_po_evidence','rr_bol_rate_finish']);
+  assert.equal(f.models.length,3);
+  assert.ok(f.models.every(m=>m.response_format.json_schema.strict&&m.store===false));
+  for(const [kind,doc,other,count] of [['BOL',bol,rate,2],['RATE',rate,bol,4]]){
+    const read=f.models.find(m=>m.response_format.json_schema.name==='pickup_'+kind.toLowerCase()+'_orders');
+    assert.equal(read.max_completion_tokens,2200);
+    assert.ok(read.messages[0].content.includes(kind+' physical pages: '+count));
+    assert.equal(read.messages.length,2);
+    assert.deepEqual(read.messages[1].content,[{type:'file',file:{filename:kind.toLowerCase()+'.pdf',
+      file_data:'data:application/pdf;base64,'+doc.base64}}]);
+    assert.ok(!JSON.stringify(read).includes(other.base64));
+    assert.ok(!JSON.stringify(read).includes(orders[0]));
+  }
   assert.deepEqual(f.evidence,{p_token:token,p_claim:f.finish.p_claim,p_bol:orders.slice(0,13),
     p_rate:orders,p_bol_complete:true,p_rate_complete:true});
   assert.deepEqual(f.finish.p_issues,[]); // The complete packet may include a second file.
@@ -69,7 +93,7 @@ test('missing, reordered, unconfirmed, invalid and oversized pages cannot produc
     [page(1),{...page(2),state:'uncertain'}],[page(1),{...page(2),state:'orders'}],
     [page(1),page(2,'ignore 123')],[page(1),page(2,'PO-123?')],[page(1),page(2,123)],bad,
   ]){
-    const {evidence}=await run({output:{...value,bolPoPages}});
+    const {evidence}=await run({bolResult:{...scan,pages:bolPoPages}});
     assert.equal(evidence.p_bol_complete,false);
     assert.equal(evidence.p_rate_complete,true);
   }
@@ -77,8 +101,8 @@ test('missing, reordered, unconfirmed, invalid and oversized pages cannot produc
 
 test('image pages preserve punctuation, case and zeros. Fully inspected no-PO pages are explicit',async()=>{
   const image=file(Buffer.from('ffd8ffe0000000ffd9','hex'),'image/jpeg');
-  const f=await run({input:{...job,bol:image},output:{...value,bolPoPages:[page(1,'AB/00x-1.2')],
-    ratePoPages:[page(1),page(2),page(3),page(4)]}});
+  const f=await run({input:{...job,bol:image},bolResult:{...scan,pages:[page(1,'AB/00x-1.2')]},
+    rateResult:{...contract,pages:[page(1),page(2),page(3),page(4)]}});
   assert.deepEqual(f.evidence.p_bol,['AB/00x-1.2']);
   assert.equal(f.evidence.p_bol_complete,true);
   assert.deepEqual(f.evidence.p_rate,[]);
@@ -88,7 +112,7 @@ test('image pages preserve punctuation, case and zeros. Fully inspected no-PO pa
 });
 
 test('invalid document, budget hold, truncation and malformed result require manual PO review',async()=>{
-  for(const params of [{reserve:false},{reason:'length'},{output:base},{output:{...value,validDocuments:false}}]){
+  for(const params of [{reserve:false},{reason:'length'},{output:{}},{output:{...base,validDocuments:false}}]){
     const f=await run(params);
     assert.equal(f.evidence.p_bol_complete,false);
     assert.equal(f.evidence.p_rate_complete,false);
@@ -101,10 +125,62 @@ test('invalid document, budget hold, truncation and malformed result require man
 
 test('PO comparisons never pair unrelated IDs. The original reader still reports independent issues',async()=>{
   const ref=label=>({bolLabel:label,rateLabel:label,bol:'1234',rate:'1235',bolPage:1,ratePage:1});
-  const f=await run({output:{...value,references:[ref('PO #'),ref('BOL #')]}});
+  const f=await run({output:{...base,references:[ref('PO #'),ref('BOL #')]}});
   assert.deepEqual(f.finish.p_issues.map(x=>x.field),['bol_number']);
   const legacy=await run({input:{...job,poCheck:false},output:base});
   assert.equal(legacy.model.max_completion_tokens,1900);
+  assert.equal(legacy.models.length,1);
   assert.equal(legacy.evidence,undefined);
   assert.equal(legacy.finish.p_status,'clear');
+});
+
+test('a single consignee PO stays one of fourteen even if joint references echo the rate list',async()=>{
+  const label='Consignee PO#';
+  const bolResult={...scan,pages:[labelled(1,label,1,orders[3]),page(2)]};
+  const references=orders.slice(0,3).map(id=>({bolLabel:label,rateLabel:'PO Number',bol:id,rate:id,bolPage:1,ratePage:3}));
+  const f=await run({output:{...base,references},bolResult});
+  assert.deepEqual(f.evidence.p_bol,[orders[3]]);
+  assert.equal(f.evidence.p_bol_complete,true);
+  assert.deepEqual(f.evidence.p_rate,orders);
+  assert.equal(f.evidence.p_rate_complete,true);
+  const echo=await run({output:{...base,bolPoPages:contract.pages},bolResult});
+  assert.equal(echo.evidence.p_bol_complete,false);
+  assert.deepEqual(echo.evidence.p_bol,[]);
+  const swapped=await run({bolResult:{...scan,documentType:'RATE'},rateResult:{...contract,documentType:'BOL'}});
+  assert.deepEqual(swapped.evidence.p_bol,[]);
+  assert.deepEqual(swapped.evidence.p_rate,[]);
+});
+
+test('require genuine PO labels, reject supplier fields and broken table continuations',async()=>{
+  for(const label of ['Pickup Number','Appointment #','Supplier PO','Cust. Ord#','Master Link','Shipper PO#','']){
+    const f=await run({bolResult:{...scan,pages:[labelled(1,label,1,'01234'),page(2)]}});
+    assert.deepEqual(f.evidence.p_bol,[]);
+    assert.equal(f.evidence.p_bol_complete,false);
+    assert.equal(f.finish.p_status,'unclear');
+  }
+  const mixed=labelled(1,'Consignee P.O. #',1,orders[3]);
+  mixed.orders.push(...page(1,'A123456').orders);
+  const {evidence}=await run({bolResult:{...scan,pages:[mixed,page(2)]}});
+  assert.deepEqual(evidence.p_bol,[orders[3]]);
+  assert.equal(evidence.p_bol_complete,false);
+  for(const row of [labelled(4,'PO Number',1,'123'),labelled(4,'PO Number',5,'123'),
+    labelled(4,'Pickup Number',4,'123'),labelled(4,'Customer PO',3,'123')]){
+    const f=await run({rateResult:{...contract,pages:[page(1,'456'),page(2),page(3,'789'),row]}});
+    assert.deepEqual(f.evidence.p_rate,['456','789']);
+    assert.equal(f.evidence.p_rate_complete,false);
+  }
+});
+
+test('denied, offline or refused isolated calls cannot fall back to the joint result',async()=>{
+  for(const [source,n] of [['bol',2],['rate',3]]){
+    const name='pickup_'+source+'_orders';
+    for(const params of [{denyReservation:n},{failModel:name},{refuseModel:name}]){
+      const f=await run(params);
+      assert.equal(f.models.length,params.denyReservation?2:3);
+      assert.equal(f.evidence['p_'+source+'_complete'],false);
+      assert.deepEqual(f.evidence['p_'+source],[]);
+      assert.equal(f.finish.p_status,'unclear');
+      assert.equal(f.names.filter(x=>x==='rr_ai_budget_settle').length,params.refuseModel?3:2);
+    }
+  }
 });

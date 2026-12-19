@@ -17,6 +17,29 @@
 .dialog::backdrop { background: #080c11; }
 .dialog input[hidden] { display: none; }
 .sheet { height: 100%; display: flex; flex-direction: column; }
+/* Pickup paperwork has dark inline panels even in light mode. Give the
+   full-screen review its own matching foreground and surfaces. Camera
+   and crop controls are siblings of this sheet and keep their own colors. */
+.dialog .sheet {
+  background: var(--canvas, #101a22);
+  color: var(--fg, #f7f8fa);
+}
+[data-theme='light'] .dialog .sheet {
+  --canvas: #f0f3f7;
+  --surface: #fff;
+  --surface-inset: #f6f8fb;
+  --fg: #142033;
+  --muted: #47566c;
+  --line: #a7b8c3;
+  --card-edge: #bdc8d5;
+  --accent: #224fbc;
+  --btn: #e9effd;
+  --warn: #894c10;
+  --bad: #a21721;
+}
+.dialog .header, .dialog .body > p:not([class]), .dialog .contactSheet p { color: var(--fg); }
+.dialog .header small, .dialog .draftStatus { color: var(--muted); }
+.dialog .sheet button:focus-visible, .dialog .reviewMenu > summary:focus-visible { outline-color: var(--accent); }
 .header, .footer { flex: none; background: var(--surface, #101a22); }
 .header {
   position: relative;
@@ -29,6 +52,9 @@
 }
 .header > div:first-child { min-width: 0; flex: 1; }
 .header small { display: block; font-size: .75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 360px) {
+  .dialog .header small { white-space: normal; overflow-wrap: anywhere; }
+}
 .header h2 { margin: 0; font-size: 1.05rem; line-height: 1.2; }
 .dialog .header > button, .dialog .reviewMenu > summary { border-radius: .55rem; min-height: 44px; }
 .reviewMenu { position: relative; }
