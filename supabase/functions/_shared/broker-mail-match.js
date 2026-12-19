@@ -192,7 +192,32 @@ export function createBrokerMailbox({token,request}){
   async function booking(context){
     const {loadNumber,brokerEmail,notBefore,priorArrivals,driverEmail}=context;
     if(!validLoadNumber(loadNumber)||!brokerScope(brokerEmail))throw Error('load_identity');
-    return bookingPage(await subjectHeaders(loadNumber,threadFields,true),loadNumber,brokerEmail,notBefore,priorArrivals,driverEmail);
+    const primary=await subjectHeaders(loadNumber,threadFields,true);
+    const alias=context.mailAlias;
+    // Only database-approved, unique Triple T order numbers. Do not relax
+    // subjectMatches globally (billing, other brokers and tracking share it).
+    if(!alias||brokerScope(brokerEmail)!=='triplettransport.com'||
+      !/^\d{2}-\d{6,12}$/.test(loadNumber)||alias!==loadNumber.slice(3))
+      return bookingPage(primary,loadNumber,brokerEmail,notBefore,priorArrivals,driverEmail);
+    const operational=page=>({...page,value:page.value.filter(m=>
+      m.from?.emailAddress?.address?.toLowerCase()!=='chaintracking@triplettransport.com')});
+    const full=await bookingPage(operational(primary),loadNumber,brokerEmail,notBefore,priorArrivals,driverEmail);
+    if(primary.incomplete)return full;
+    const short=await bookingPage(operational(await subjectHeaders(alias,threadFields,true)),
+      alias,brokerEmail,notBefore,[],driverEmail);
+    const team='team'+loadNumber.slice(0,2)+'@triplettransport.com';
+    const people=t=>[...t.to,...t.cc];
+    if(short.thread?.source!=='active_exchange'||!people(short.thread).includes(team)||
+      people(short.thread).some(a=>/^team\d+@triplettransport\.com$/.test(a)&&a!==team))return full;
+    if(full.thread?.source!=='active_exchange')return short;
+    // Keep the newest verified reply's original subject and Message-ID.
+    // Retain broker participants from the other verified format on this load.
+    const [latest,previous]=Date.parse(full.thread.receivedAt)>=Date.parse(short.thread.receivedAt)
+      ?[full,short]:[short,full];
+    const current=people(latest.thread);
+    const extra=people(previous.thread).filter(a=>senderMatches(a,brokerEmail)&&!current.includes(a));
+    if(current.length+extra.length>7)return {mode:'broker',reason:'unverified_team'};
+    return {...latest,thread:{...latest.thread,cc:[...latest.thread.cc,...extra]}};
   }
   async function originalContact(file,number){
     if(!validLoadNumber(number)||!file.messageId||/[\s/]/.test(file.messageId)||file.messageId==='.'||file.messageId==='..')return '';
