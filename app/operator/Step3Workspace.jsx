@@ -495,7 +495,7 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
    </>;
    return <>
      {arrivalActive && !inHistory && !load.cancelled_at && !isTestLoad(load) && load.id!==trainingCardLoadId &&
-       <PickupPoStatus key={load.id} client={c.networkClient||c} load={load} stops={stops} submission={poSubmission?.loadId===load.id?poSubmission:null}/>}
+       <PickupPoStatus key={load.id} driver={driverView&&!driverPreview} client={c.networkClient||c} load={load} stops={stops} submission={poSubmission?.loadId===load.id?poSubmission:null}/>}
      <LoadCard completedActions={completedActions} onOpenChange={opened=>{if(opened)setOpenedHistory(true);}} pickupReceipt={pickupReceipt?.loadId===load.id?pickupReceipt:null} load={load} previous={previous} displayMode={displayMode} documents={docs.value} pods={pods} finishedAt={progress.finishedAt} driverPreview={driverPreview} completed={completed} correction={rejected} completionIssues={progress.issues} issueStopKeys={progress.issueStopKeys}
      brokerAction={(stop,facilityCalls) => <BrokerCall load={load} stop={stop} facilityCalls={facilityCalls}/>} invoiceAction={inHistory&&onOpenInvoice&&canOpenFreightInvoice(load)?<button type="button" onClick={()=>onOpenInvoice(load.id)}>Invoice</button>:null} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive || staged} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen && Boolean(stops || route.error)} gross={money(load.gross_cents)}>
      {acceptance?.broker}{more}
