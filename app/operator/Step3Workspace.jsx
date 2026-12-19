@@ -16,6 +16,7 @@ import BrokerEmail from './BrokerEmail.jsx';
 import {DeliveryPicker,StartLoadDialog,openStopPaperwork} from './StopToolDialogs.jsx';
 import PickupBol from './PickupBol.jsx';
 import PickupWizard from './PickupWizard.jsx';
+import PickupPoStatus from './PickupPoStatus.jsx';
 import DeliveryWizard from './DeliveryWizard.jsx';
 import LoadSupplements from './LoadSupplements.jsx';
 import ProductReturn from './ProductReturn.jsx';
@@ -321,6 +322,7 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
  const [chooseDelivery,setChooseDelivery]=useState(false);
  const [pickupPanel,setPickupPanel]=useState(null);
  const [pickupReceipt,setPickupReceipt]=useState(null);
+ const [poSubmission,setPoSubmission]=useState(null);
  const startReply=useRef(null);
  useEffect(()=>()=>{startReply.current?.(false);startReply.current=null;},[]);
  useEffect(()=>{if(sourceLoad.status!=='staging')setStarted(false);},[sourceLoad.status]);
@@ -437,6 +439,7 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
      (wizardStop.arrivedAt || stop.terminalProgress?.checkedInAt || stop.pickupReopened) && <PickupWizard key={load.id+':'+stop.key} client={c}
        load={load} stop={wizardStop} label={label} office={driverPreview} refreshKey={refresh+':'+routeVersion} transportFile={driverPreview?null:transportFile}
        onFilePicked={onFilePicked} onChanged={()=>setRouteVersion(v=>v+1)}
+       onPoSubmit={()=>setPoSubmission({loadId:load.id,stopKey:stop.key,at:Date.now()})}
        onReceipt={receipt=>setPickupReceipt({loadId:load.id,label,receipt})}/>;
    const needsPodCorrection=stop.pods.some(p=>p.rejected) && !stop.pods.some(p=>!p.rejected);
    const deliveryWizard=guide && !pickup && !driverPreview && canUpload && !acceptsAddendum && !needsPodCorrection &&
@@ -490,7 +493,10 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
      {acceptance?.issue}
      {!driverView && !deliveries.length && pod}
    </>;
-   return <><LoadCard completedActions={completedActions} onOpenChange={opened=>{if(opened)setOpenedHistory(true);}} pickupReceipt={pickupReceipt?.loadId===load.id?pickupReceipt:null} load={load} previous={previous} displayMode={displayMode} documents={docs.value} pods={pods} finishedAt={progress.finishedAt} driverPreview={driverPreview} completed={completed} correction={rejected} completionIssues={progress.issues} issueStopKeys={progress.issueStopKeys}
+   return <>
+     {arrivalActive && !inHistory && !load.cancelled_at && !isTestLoad(load) && load.id!==trainingCardLoadId &&
+       <PickupPoStatus key={load.id} client={c.networkClient||c} load={load} stops={stops} submission={poSubmission?.loadId===load.id?poSubmission:null}/>}
+     <LoadCard completedActions={completedActions} onOpenChange={opened=>{if(opened)setOpenedHistory(true);}} pickupReceipt={pickupReceipt?.loadId===load.id?pickupReceipt:null} load={load} previous={previous} displayMode={displayMode} documents={docs.value} pods={pods} finishedAt={progress.finishedAt} driverPreview={driverPreview} completed={completed} correction={rejected} completionIssues={progress.issues} issueStopKeys={progress.issueStopKeys}
      brokerAction={(stop,facilityCalls) => <BrokerCall load={load} stop={stop} facilityCalls={facilityCalls}/>} invoiceAction={inHistory&&onOpenInvoice&&canOpenFreightInvoice(load)?<button type="button" onClick={()=>onOpenInvoice(load.id)}>Invoice</button>:null} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive || staged} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen && Boolean(stops || route.error)} gross={money(load.gross_cents)}>
      {acceptance?.broker}{more}
    </LoadCard>

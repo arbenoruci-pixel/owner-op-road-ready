@@ -67,6 +67,20 @@ function bolRateIssues(load,name,stops,rows){
     if(stops.length&&stop?.kind!=='pickup')continue;
     seen.add(row.id);
     const heading=stop?.number?'Pickup '+stop.number+' · ':'';
+    if(row.poCheck&&['missing','unclear'].includes(row.poCheck.status)){
+      const check=row.poCheck,expected=array(check.expected),found=new Set(array(check.found));
+      const count=expected.filter(id=>found.has(id)).length;
+      const missing=array(check.missing),extra=array(check.extra);
+      result.push({id:load.id+':bol-rate:'+row.id,kind:'bol-rate',target:'documents',tone:'urgent',
+        operatorId:load.operator_id,driverName:name,loadId:load.id,loadNumber:load.load_number,stopKey:row.stopKey,
+        title:check.status==='missing'?'Pickup PO missing from BOL':'Verify pickup POs before departure',
+        detail:heading+[expected.length?count+'/'+expected.length+' matched':'Manual PO check needed',
+          missing.length?(check.status==='missing'?'Not found on BOL: ':'Verify on original: ')+missing.join(', '):'',
+          extra.length?'Additional on BOL: '+extra.join(', '):''].filter(Boolean).join(' · '),
+        receivedAt:Number.isFinite(Date.parse(row.createdAt))?row.createdAt:null,
+        action:'Compare the full BOL with the rate confirmation and contact the driver before departure.'});
+      continue;
+    }
     const differences=unique(array(row.issues).map(item=>{
       if(!item||!Object.hasOwn(bolFields,item.field))return null;
       const bol=bolText(item.bol),rate=bolText(item.rate);

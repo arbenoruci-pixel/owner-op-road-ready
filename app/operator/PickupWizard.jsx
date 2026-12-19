@@ -131,7 +131,7 @@ function Routing({mail,parts,demo,testMail}) {
   </>;
 }
 
-export default function PickupWizard({client,load,stop,label,office=false,onChanged,onReceipt,transportFile,onFilePicked,detentionCheckIn,demoSamples,refreshKey=0}) {
+export default function PickupWizard({client,load,stop,label,office=false,onChanged,onReceipt,onPoSubmit,transportFile,onFilePicked,detentionCheckIn,demoSamples,refreshKey=0}) {
   const demo=client?.demoPickup===true;
   const compact=!office;
   const driver=compact&&!demo;
@@ -403,6 +403,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
     }
     if(!recoveryChecked||recoveryError||pendingFiles)throw Error('Recover or review the unfinished documents before finishing this pickup.');
     await verifyRecoveredDocuments();
+    if(!demo && packet.hasBol && (reopened || !receipt || receipt.source==='manual'))onPoSubmit?.();
     if (reopened) {
       const durableWorkflow=workflowFor(client);
       if(durableWorkflow&&!office)await durableWorkflow.record(load.id,stop.key,'pickup_close',{basis:{...stop,...immediate}});
@@ -437,6 +438,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       }
       ++check.current;
       pendingRefresh.current=true;
+      if(!demo && packet.hasBol)onPoSubmit?.();
       const result=workflowFor(client)&&!office ? await queueStopMail(client,{load,stop,purpose:'pickup',review:mail,files:packet.files,
         finishBasis:!done&&!reopened&&!approval&&canFinish&&packet.hasBol&&handled
           ?{...stop,...immediate,terminalProgress:{...progress,...immediate.terminalProgress}}:null}) : await submitPickup(client,load.id,stop.key,mail,packet.files,(part,parts)=>{
