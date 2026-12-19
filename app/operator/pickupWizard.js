@@ -55,7 +55,7 @@ function indexPickupIds(files) {
 
 export function pickupBatchIssue(files){
   return files.length>pickupMailMaxFiles||files.reduce((sum,d)=>sum+Number(d.byte_size||0),0)>pickupMailMaxBytes
-    ? 'One email can hold up to 25 pickup files and 18 MB. Ask dispatch to review the saved files.' : '';
+    ? 'One email can hold up to 25 files (including the BOL) and 18 MB total. Remove photos from the email selection to fit. They stay on the load.' : '';
 }
 
 export function selectedPacket(docs,excluded,lockedIds=null,existing=!!lockedIds) {

@@ -73,8 +73,13 @@ export default function PracticeStop({load,stop,samples,onComplete}) {
     setBusy(true);
     try {
       const pages=[];
-      for(const file of files) pages.push(...await prepareWizardFiles(file));
-      add(pages,category);
+      let skipped=0;
+      for(const file of files){
+        try {pages.push(...await prepareWizardFiles(file));}
+        catch(error){if(category!=='cargo')throw error;skipped++;}
+      }
+      if(pages.length)add(pages,category);
+      if(skipped)setProblem(skipped+(skipped===1?' photo':' photos')+' could not be opened. Try selecting those again.');
     } catch {setProblem('Choose a readable PDF or photo.');}
     finally {setBusy(false);}
   }

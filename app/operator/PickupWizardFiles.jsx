@@ -21,6 +21,7 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
   const client = providedClient || portalClient;
   const [progress,setProgress] = useState(null);
   const [failed,setFailed] = useState([]);
+  const [photosToSave,setPhotosToSave]=useState(0);
   const recent = useRef(new Map());
   const [error,setError] = useState('');
   const [Scanner,setScanner] = useState(null);
@@ -53,7 +54,7 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
   useEffect(()=>{
     mounted.current = true;
     const version=++generation.current;
-    setRestoring(true);
+    setRestoring(true);setPhotosToSave(0);
     scopePromise.current=null;
     void (async()=>{
       try {
@@ -179,6 +180,9 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
   async function choose(files,category) {
     if (!files.length || disabled || readOnly) return;
     const version=generation.current;setError('');setPersisting(value=>value+1);
+    const photoBatch=grouped && category==='cargo' && files.length>1;
+    if(photoBatch)setPhotosToSave(n=>n+files.length);
+    let savedScope;
     try {
       for(const file of files) {
         const id=crypto.randomUUID();
@@ -189,12 +193,17 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
         }
         try {
           const scope=await getScope();row=await stopDocumentStore.put(scope,row);
-          await recount(scope,version);
+          // Persist each original before processing. Avoid rereading every
+          // previous file between picks in a large photo-library selection.
+          if(photoBatch)savedScope=scope;
+          else await recount(scope,version);
           if(!active(version))return;
           queue.current.push(row);
           if(file===transportFile)onFilePicked?.();
         } catch(cause) {if(active(version))setFailed(previous=>[...previous,{...row,error:cause.message || 'This photo is still only in the open screen. Retry saving it.'}]);}
+        if(photoBatch && active(version))setPhotosToSave(n=>Math.max(0,n-1));
       }
+      if(savedScope && active(version))await recount(savedScope,version);
       if(active(version))void drain(version);
     } finally {if(active(version))setPersisting(value=>Math.max(0,value-1));}
   }
@@ -344,7 +353,8 @@ export default function PickupWizardFiles({client:providedClient,load, stop, kin
       <FileSources category="seal" choose={choose} disabled={blocked} picker={seal}/>
     </>}
     </>}
-    {(progress || opening || restoring || persisting>0) && <small role="status" data-pickup-queued={progress?.category}>{progress?.label || (restoring?'Checking this phone for saved pages…':persisting?'Saving a recovery copy on this phone…':'Opening…')}</small>}
+    {photosToSave>0 && <small role="status">Saving photos on this phone · {photosToSave} left</small>}
+    {(progress || opening || restoring || (persisting>0 && !photosToSave)) && <small role="status" data-pickup-queued={progress?.category}>{progress?.label || (restoring?'Checking this phone for saved pages…':persisting?'Saving a recovery copy on this phone…':'Opening…')}</small>}
     {!temperature&&!grouped&&localCount>0 && <small role="status">{localCount} {localCount===1?'file saved':'files saved'} · {workflowFor(client)?'Changes sync automatically.':Math.max(0,localCount-retained.length)+' waiting to upload'}</small>}
     {error && <small role="alert">{error}</small>}
     {!temperature&&failed.length>0 && <div className={ui.files} role="group" aria-label="Unsaved pickup files">

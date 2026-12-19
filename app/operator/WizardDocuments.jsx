@@ -10,7 +10,7 @@ export const fileLabels = {pod:'POD', bol:'BOL', photo:'Photo', cargo:'Cargo', s
 // The pickup API uses 'cargo' for a supporting upload. Keep existing file IDs
 // and stored types intact when showing all supporting photos together.
 export function PickupActions({disabled,uploading,choose,scan,picker}) {
-  const photos=useRef(null);
+  const camera=useRef(null),photos=useRef(null);
   const canScan=process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER!=='false';
   function pick(event,category) {
     const files=Array.from(event.currentTarget.files || []);
@@ -21,9 +21,16 @@ export function PickupActions({disabled,uploading,choose,scan,picker}) {
     <button type="button" disabled={disabled||uploading} onClick={canScan?scan:()=>picker.current.click()}>
       <Icon name="scan"/>{canScan?'Scan BOL':'Add BOL'}
     </button>
-    <button type="button" disabled={disabled} onClick={()=>photos.current.click()}>
-      <Icon name="camera"/>Photo
+    <div className={ui.photoHeading}>Cargo, seal &amp; other photos</div>
+    <button type="button" disabled={disabled} onClick={()=>camera.current.click()}>
+      <Icon name="camera"/>Add photo
     </button>
+    <button type="button" disabled={disabled} onClick={()=>photos.current.click()}>
+      <Icon name="gallery"/>Import photos
+    </button>
+    <small className={ui.photoHelp}>You can select multiple photos at once.</small>
+    <input hidden type="file" ref={camera} accept="image/*" capture="environment" aria-label="Take pickup photo"
+      onChange={event=>pick(event,'cargo')}/>
     <input hidden type="file" ref={photos} multiple accept="image/*" aria-label="Choose pickup photos"
       onChange={event=>pick(event,'cargo')}/>
     <input hidden type="file" ref={picker} multiple accept="image/*,application/pdf,.pdf" aria-label="Choose pickup BOL file"

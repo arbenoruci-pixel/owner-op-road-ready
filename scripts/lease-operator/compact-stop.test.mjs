@@ -59,18 +59,27 @@ test('selection survives a new session, including previously removed photos',()=
    }
  }
 });
-test('driver pickup has two capture buttons, with repeatable multi-select and BOL fallback',()=>{
+test('driver pickup has a dedicated camera, repeatable multi-select and BOL fallback',()=>{
  const actions=props=>renderToStaticMarkup(React.createElement(PickupActions,{picker:{current:null},...props}));
  const html=actions({});
- assert.equal((html.match(/<button /g)||[]).length,2);
- assert.equal((html.match(/<svg /g)||[]).length,2);
+ assert.equal((html.match(/<button /g)||[]).length,3);
+ assert.equal((html.match(/<svg /g)||[]).length,3);
  assert.match(html,process.env.NEXT_PUBLIC_OPERATOR_POD_SCANNER==='false'?/Add BOL/:/Scan BOL/);
- assert.match(html,/>Photo<\/button>/);
- assert.doesNotMatch(html,/cargo|seal/i);
+ assert.match(html,/>Add photo<\/button>/);
+ assert.match(html,/>Import photos<\/button>/);
+ assert.match(html,/Cargo, seal/);
+ const inputs=html.match(/<input [^>]*>/g);
+ assert.equal(inputs.length,3);
+ const camera=inputs.find(input=>input.includes('Take pickup photo'));
+ const library=inputs.find(input=>input.includes('Choose pickup photos'));
+ assert.match(camera,/capture="environment"/);
+ assert.doesNotMatch(camera,/multiple/);
+ assert.match(library,/multiple/);
+ assert.doesNotMatch(library,/capture=/);
  assert.equal((html.match(/<input [^>]*multiple/g)||[]).length,2);
  assert.match(html,/accept="image\/\*"/);
  assert.match(html,/application\/pdf/);
- assert.equal((actions({disabled:true}).match(/<button [^>]*disabled/g)||[]).length,2);
+ assert.equal((actions({disabled:true}).match(/<button [^>]*disabled/g)||[]).length,3);
  assert.equal((actions({uploading:true}).match(/<button [^>]*disabled/g)||[]).length,1);
 });
 test('driver warnings use this BOL only, including its pending phone-to-server ID change',()=>{
@@ -101,20 +110,22 @@ test('driver can review both previous photo types together without changing the 
 });
 test('two driver galleries keep one-tap Finish and existing recovery guards',()=>{
  const f=source('PickupWizardFiles.jsx'),pickup=source('PickupWizard.jsx'),delivery=source('DeliveryWizard.jsx');
- const driver=f.split('{grouped ? <>')[1].split('</> : <>')[0];
+ const driver=f.split(': grouped ? <>')[1].split('</> : <>')[0];
  assert.match(driver,/<PickupActions [^>]*picker=\{bol\} scan=\{openScanner\}/);
  assert.doesNotMatch(driver,/<FileSources|category="(cargo|seal)"/);
  assert.match(driver,/<DocumentCard category="bol" required>[\s\S]*?sectionGallery\('bol',paperFiles\)[\s\S]*?<\/DocumentCard>/);
  assert.match(driver,/<DocumentCard category="photo">[\s\S]*?sectionGallery\('photo',photos\)[\s\S]*?<\/DocumentCard>/);
  assert.match(f,/photos=grouped\?relevant\.filter\(doc=>\['cargo','seal'\]\.includes\(doc\.attachment_kind\)\)/);
  assert.match(f,/purpose="bol" continuousBol/);
+ assert.match(pickup,/primary\(driverAction,finishDocuments,/);
  assert.match(pickup,/primary\('Finish',finishDocuments/);
  assert.match(pickup,/await send\(true\)/);
  assert.match(pickup,/await verifyRecoveredDocuments\(\)/);
  assert.match(pickup,/receiptComplete && !approval && canFinish/);
  assert.match(delivery,/<DocumentCard category="pod" required>[\s\S]*?\{gallery\}[\s\S]*?<\/DocumentCard>/);
- assert.match(delivery,/primary\('Finish',finishDocuments/);
- assert.match(delivery,/await sendAndFinish\(\)/);
+ assert.match(delivery,/primary\(finishText,\s*finishDocuments,/);
+ assert.match(delivery,/noSend\?'Finish delivery':'Finish & send'/);
+ assert.match(delivery,/await sendAndFinish\(confirmUnloaded\)/);
  assert.match(delivery,/await verifyRecoveryComplete\(\)/);
  assert.match(delivery,/oneTapDeliverySelection/);
 });
@@ -122,4 +133,18 @@ test('already submitted delivery originals are not sent twice',()=>{
  const pod=id=>({id,kind:'pod',is_ready:true,operator_visible:true,byte_size:100,file_name:id+'.pdf'});
  const selected=oneTapDeliverySelection([pod('sent'),pod('new')],new Set(),new Set(['sent']));
  assert.deepEqual(selected.pending.map(d=>d.id),['new']);
+});
+
+test('large pickup galleries keep photos on the load while the one-email limit applies only to the selection',()=>{
+ const bol={id:'bol',load_id:'load',kind:'bol',is_ready:true,sha256:'bol',byte_size:100};
+ const photos=Array.from({length:36},(_,i)=>({id:String(i),load_id:'load',kind:'supporting',
+   attachment_kind:'cargo',is_ready:true,sha256:'photo-'+i,byte_size:100}));
+ const docs=pickupFiles('load',[bol,...photos]);
+ const all=selectedPacket(docs,new Set());
+ assert.equal(all.files.length,37);
+ assert.match(all.issue,/25.*18 MB/);
+ const selected=selectedPacket(docs,new Set(photos.slice(24).map(d=>d.id)));
+ assert.equal(selected.files.length,25);
+ assert.equal(selected.issue,'');
+ assert.equal(docs.length,37);
 });

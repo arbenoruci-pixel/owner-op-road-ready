@@ -162,14 +162,20 @@
 }
 
 .pickupActions {
-  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-width:0;
 }
 .files .pickupActions button {
-  flex-direction:column;gap:8px;min-height:100px;padding:12px 3px;border-radius:15px;
-  font-size:1.02rem;font-weight:750;color:#c6e3ff;background:#162f50;border:1px solid #39669a;
+  flex-direction:column;gap:6px;min-height:80px;padding:10px 4px;border-radius:14px;
+  font-size:.96rem;font-weight:750;color:#a1f3da;background:#103632;border:1px solid #286d61;
 }
-.files .pickupActions button+button {color:#a1f3da;background:#103632;border-color:#286d61}
-.files .pickupActions button svg {width:34px;height:34px}
+.files .pickupActions button:first-child {
+  grid-column:1/-1;flex-direction:row;min-height:56px;gap:10px;font-size:1.06rem;
+  color:#c6e3ff;background:#162f50;border-color:#39669a;
+}
+.files .pickupActions button+button {color:#e0d5ff;background:#292445;border-color:#554981}
+.files .pickupActions button svg {width:27px;height:27px}
+.files .photoHeading {grid-column:1/-1;margin-top:5px;font-weight:700;font-size:.93rem;color:var(--fg)}
+.files .photoHelp {grid-column:1/-1;text-align:center;font-size:.8rem;line-height:1.35;color:#b9c8dc}
 .files .pickupActions button:active {filter:brightness(1.2)}
 .files .pickupActions button:disabled {opacity:.55}
 
