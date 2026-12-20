@@ -47,6 +47,19 @@ function payment(row,week,now){
   return {status:'paid',weekStart:week,amountCents,paidAt:row.paid_at};
 }
 
+// A later entry for an older week must not replace the most recent paid week.
+export function newestPaidDriver(records){
+  return records.filter(r=>r.latest?.status==='paid').sort((a,b)=>
+    b.latest.weekStart.localeCompare(a.latest.weekStart)||
+    Date.parse(b.latest.paidAt)-Date.parse(a.latest.paidAt))[0];
+}
+
+export function draftWithDeliveries(row,driver,snapshot,now){
+  if(row?.status!=='draft'||row.weekStart!==currentWeek(new Date(now)))return row;
+  const delivered=deliveredGrossCents(driver,snapshot,now);
+  return delivered==null?row:{...row,deliveredCents:delivered};
+}
+
 function reconcile({weekStart:week,receipt,statement,ledger,conflict},now){
   if(conflict)throw Error('Multiple records for the same week.');
   const paid=receipt&&payment(receipt,week,now);
@@ -105,7 +118,7 @@ export function companyPayOverview(ids,{receipts,payStatements},totals,now){
     const at=week=>records.get(week)||{weekStart:week,status:'unknown'};
     const history=[...records.values()].filter(r=>['paid','check'].includes(r.status))
       .sort((a,b)=>b.weekStart.localeCompare(a.weekStart));
-    const latest=history.filter(r=>r.status==='paid').sort((a,b)=>Date.parse(b.paidAt)-Date.parse(a.paidAt))[0]||null;
+    const latest=history.find(r=>r.status==='paid')||null;
     byDriver.set(id,{current:at(current),previous:at(previous),grossCents:at(current).grossCents??null,
       history,latest});
   }

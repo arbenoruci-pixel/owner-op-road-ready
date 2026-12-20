@@ -75,12 +75,12 @@ export async function api(client,path,body,headers={},options={}){
  const response=await fetch('/api/operator/'+path,{...(keepalive?{keepalive:true}:{}),method:body===undefined?'GET':'POST',cache:'no-store',...(options.signal?{signal:options.signal}:{}),headers:{Authorization:'Bearer '+token,...(body===undefined||binary?{}:{'Content-Type':'application/json'}),...headers},...(body===undefined?{}:{body:wireBody})});
  const result=await response.json();if(!response.ok)throw Error(result.error||'Request rejected');return result;
 }
-export function useRead(reader,deps,{keepWhileRefreshing=false,enabled=true,offlineKey=null}={}){
+export function useRead(reader,deps,{keepWhileRefreshing=false,enabled=true,offlineKey=null,timeoutMs}={}){
  const client=usePortalClient(),[localRevision,setLocalRevision]=useState(0);
  useEffect(()=>client?.operatorLocalFirst?.subscribe(()=>setLocalRevision(n=>n+1)),[client]);
  const [state,setState]=useState({value:null,error:''});
  useEffect(()=>{let active=true;if(!enabled)return()=>{active=false;};if(!keepWhileRefreshing)setState({value:null,error:''});
-   readDeadline(Promise.resolve().then(reader)).then(value=>{if(active)setState({value,error:''})},e=>{if(active)setState(previous=>({value:keepWhileRefreshing?previous.value:null,error:e.message||'Could not load records'}))});return()=>{active=false}},[...deps,enabled,localRevision]);
+   readDeadline(Promise.resolve().then(reader),timeoutMs).then(value=>{if(active)setState({value,error:''})},e=>{if(active)setState(previous=>({value:keepWhileRefreshing?previous.value:null,error:e.message||'Could not load records'}))});return()=>{active=false}},[...deps,enabled,localRevision,timeoutMs]);
  useSaveOfflineSnapshot(offlineKey,state.value,{enabled:enabled&&!state.error});
  return state;
 }
@@ -684,6 +684,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  const driverPreview=operator.workspace_kind==='leased' && operator.carrier_user_id===session.user.id && !driverView;
  const personalLayout=own || driverView || driverPreview;
  const [podLoadId,setPodLoadId]=useState(null);
+ const [dispatchSnapshot,setDispatchSnapshot]=useState(null);
  const [directInvoice,setDirectInvoice]=useState(null);
  const loadScreen=personalLayout && tab==='load' && directInvoice?.operatorId!==operator.id;
  const [systemDark,setSystemDark]=useState(true);
@@ -820,7 +821,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
    <DriverNotices key={noticeWorkspace.id} operatorId={noticeWorkspace.id} driverPreview={noticeWorkspace.workspace_kind==='leased' && noticeWorkspace.driver_user_id!==session.user.id} openNotice={openNotice} onNoticeOpened={onNoticeOpened}/>
  </aside>}
  <div className={css.content}>{!personalLayout&&<div className={css.bar}><small>{tab==='company'?'Private carrier controls':operator.company_name}</small><button type="button" onClick={reload}>Refresh</button></div>}
- {company && inCompany && <DispatchWarnings key={session.user.id} client={arrivalClient.networkClient||arrivalClient} operators={operators} owner={session.user.id}/>}
+ {company && inCompany && <DispatchWarnings key={session.user.id} client={arrivalClient.networkClient||arrivalClient} operators={operators} owner={session.user.id} onSnapshot={setDispatchSnapshot}/>}
  {typeof saveStatus==='function'?saveStatus(openSavedLoad,tab==='load'):saveStatus}
  <PendingArrivalStatus/>
  {receipt && <aside className={css.podReceipt} aria-label="POD upload receipt">
@@ -850,7 +851,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  {(tab==='truck'||truckScan)&&<div hidden={tab!=='truck'}><TruckTools operator={operator} refresh={refresh} done={reload} driverPreview={driverPreview} onScanStatus={setTruckScan}
    onChooseLoad={file=>{setTransportFile(file);selectTab('load')}}/></div>}
  {tab==='company'&&company&&<CarrierControl embedded={personalLayout} ownerId={session.user.id} canManageTeam canIssueActivationCodes operators={operators.filter(o=>o.carrier_user_id===session.user.id)} refresh={refresh} done={reload} podLoadId={podLoadId} onClearPodLoad={clearPodLoad}
-   openNotice={carrierFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>}
+   dispatchSnapshot={dispatchSnapshot} openNotice={carrierFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>}
  </div>
  </div>
  {personalLayout && <nav className={css.bottomTabs} aria-label="Operator tabs" data-operator-navigation>

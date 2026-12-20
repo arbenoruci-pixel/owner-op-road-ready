@@ -25,6 +25,62 @@ const sample=()=>({
 });
 const activity={week_start:'2026-12-07',gross_cents:'1190000',expense_cents:'166100',margin_cents:'1023900',has_recorded_amounts:true};
 
+const officeLine=(id,service_date,gross_cents,status='delivered')=>({
+  id,load_number:id,service_date,gross_cents,status,load_type:'FREIGHT',basis:'office_paid',invoice_number:'NEX-'+id
+});
+function ownWeek(week_start,verified_loads,office_loads,gross_cents,expense_cents){
+  return {week_start,verified_loads,office_loads,gross_cents,expense_cents,margin_cents:gross_cents-expense_cents,
+    source:'carrier_own_truck',operator_id:'own-truck',fee_bps:0,pending_loads:[],fuel_receipts:[],
+    expenses:[{id:'fuel',date:week_start,kind:'fuel',amount_cents:expense_cents}]};
+}
+
+test('Six office-paid deliveries restore $12,960 to their delivery weeks without changing document verification',()=>{
+  const older=ownWeek('2026-11-23',[],[
+    officeLine('921518','2026-11-23',260000),officeLine('132846713','2026-11-23',105000),
+    officeLine('1696434','2026-11-24',216000),officeLine('1361580','2026-11-25',110000)
+  ],691000,91573);
+  const newer=ownWeek('2026-11-30',[
+    {id:'v',load_number:'132979442',service_date:'2026-11-30',load_type:'FREIGHT',gross_cents:155000}
+  ],[officeLine('S012140','2026-12-02',480000,'assigned'),officeLine('0784576','2026-12-03',125000,'assigned')],760000,151578);
+  const original=structuredClone([older,newer]);
+  const [a,b]=[older,newer].map(raw=>ownTruckOverview(raw,{...raw,has_recorded_amounts:true},'own-truck'));
+  assert.deepEqual([a.grossCents,a.netCents,a.deliveryCount,a.verifiedLoads.length,a.officeLoads.length],[691000,599427,4,0,4]);
+  assert.deepEqual([b.grossCents,b.netCents,b.deliveryCount,b.verifiedLoads.length,b.officeLoads.length],[760000,608422,3,1,2]);
+  assert.deepEqual(b.rows.slice(0,2).map(r=>[r.label,r.cents]),[
+    ['Document-verified freight',155000],['Office-recorded freight',605000]
+  ]);
+  assert.equal(a.rows[1].cents+b.rows[1].cents,1296000);
+  assert.deepEqual([older,newer],original);
+});
+
+test('Office lines fail closed on duplicates, conflicts, invalid dates or an unsupported source',()=>{
+  const line=officeLine('office','2026-12-02',480000,'assigned');
+  const other=officeLine('other','2026-12-03',125000);
+  const raw=ownWeek('2026-11-30',[],[line,other],605000,100);
+  for(const patch of [{id:'other'},{load_number:' OTHER '},{invoice_number:' nex-OTHER '},
+      {status:'cancelled'},{cancelled_at:'2026-12-04'},{load_type:'TONU'},{basis:null},
+      {service_date:'2026-12-07'},{invoice_number:''},{gross_cents:0}]){
+    assert.throws(()=>ownTruckOverview({...raw,office_loads:[{...line,...patch},other]}),/Review office/);
+  }
+  assert.throws(()=>ownTruckOverview({...raw,verified_loads:[line]}),/Review office/);
+  assert.throws(()=>ownTruckOverview({...raw,pending_loads:[other]}),/Review office/);
+  assert.throws(()=>ownTruckOverview({...raw,office_loads:[line]}),/do not match revenue/);
+  assert.throws(()=>ownTruckOverview(raw,{...raw,gross_cents:0,has_recorded_amounts:true}),/changed/);
+});
+
+test('Phase 1 takes over once without turning TONU into a physical delivery',()=>{
+  const prior=officeLine('complete','2026-12-02',480000);
+  const raw=ownWeek('2026-11-30',[
+    {id:prior.id,load_number:prior.load_number,service_date:prior.service_date,gross_cents:480000,load_type:'FREIGHT'},
+    {id:'tonu',load_number:'cancellation',service_date:prior.service_date,gross_cents:10000,load_type:'TONU'}
+  ],[],490000,100);
+  const m=ownTruckOverview(raw);
+  assert.equal(m.deliveryCount,1);
+  assert.equal(m.loadCount,2);
+  assert.equal(m.grossCents,490000);
+  assert.equal(m.rows.some(row=>row.id==='office'),false);
+});
+
 test('Narta own truck shows the same week-by-week breakdown, minus only its actual fuel',()=>{
  const raw=sample(),original=structuredClone(raw);
  const m=ownTruckOverview(raw,activity,'own-truck');

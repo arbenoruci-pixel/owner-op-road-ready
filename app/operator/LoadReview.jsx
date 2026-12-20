@@ -1,6 +1,8 @@
 'use client';
 import React,{useEffect,useRef,useState} from 'react';
 import {loadReport,groups,trips,payments,payouts,dollars,costInput} from './loadReview.js';
+import {retryInboxRead} from './inboxRead.js';
+import {isAccessDenied} from './operatorRead.js';
 import s from './loadReview.module.css';
 
 const stamp=value=>new Date(value).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/Chicago'})+' CT';
@@ -85,42 +87,57 @@ function Trip({row,client,open,onSaved,showEmail}){
     </div>
   </details>;
 }
-export default function LoadReview({client,refresh,minute,query,open,showEmail}){
-  const [report,setReport]=useState(null),[error,setError]=useState(false),[filter,setFilter]=useState('all');
-  const [saved,setSaved]=useState(''),[retry,setRetry]=useState(0);
+// Keep a single owner-scoped result for both Load review and Needs Attention.
+export function useLoadReview(client,ownerId,refresh,minute){
+  const [state,setState]=useState(null),[retry,setRetry]=useState(0);
   const api=client.networkClient||client;
   useEffect(()=>{
+    if(!ownerId){setState(null);return;}
     let active=true;
+    const controller=new AbortController();
+    setState(old=>({ownerId,pending:true,report:old?.ownerId===ownerId?old.report:null}));
     async function read(){
       try{
-        const result=await api.rpc('rr_company_myload_review');
-        if(result.error)throw Error();
+        const result=await retryInboxRead(()=>api.rpc('rr_company_myload_review'),{signal:controller.signal,delayMs:750});
+        if(result.error)throw result.error;
         const next=loadReport(result.data);
-        if(active){setReport(next);setError(false);}
-      }catch{if(active)setError(true);}
+        if(active)setState({ownerId,report:next});
+      }catch(error){
+        if(active)setState(old=>({ownerId,error:true,report:old?.ownerId===ownerId&&!isAccessDenied(error)?old.report:null}));
+      }
     }
     void read();
-    return ()=>{active=false;};
-  },[api,refresh,retry,minute]);
-  if(error)return <div className={s.box} role="alert">Load review unavailable. <button type="button" onClick={()=>{setError(false);setReport(null);setRetry(n=>n+1);}}>Retry</button></div>;
+    return ()=>{active=false;controller.abort();};
+  },[api,ownerId,refresh,retry,minute]);
+  return {...(ownerId&&state?.ownerId===ownerId?state:{pending:!!ownerId}),reload:()=>setRetry(n=>n+1)};
+}
+export default function LoadReview({client,check,query,open,showEmail}){
+  const {report,error,pending,reload}=check;
+  const [filter,setFilter]=useState('all'),[saved,setSaved]=useState('');
+  const api=client.networkClient||client;
+  const issue=error&&<div className={s.box} role="alert">
+    {report?.rows.length?'Showing the last load review from '+stamp(report.at)+'.':'Load review unavailable.'} <button type="button" onClick={reload}>Retry</button>
+  </div>;
+  if(error&&!report?.rows.length)return issue;
+  if(pending&&!report?.rows.length)return <div className={s.box} aria-busy="true">Checking loads…</div>;
   if(!report?.rows.length)return null;
   const q=query.trim().toLowerCase();
   const rows=report.rows.filter(r=>!q||[r.number,'#'+r.number,r.broker,r.driver,r.money.invoiceNumber].some(a=>a?.toLowerCase().includes(q)));
   const byGroup=Object.keys(groups).map(key=>[key,rows.filter(x=>x.group===key)]);
   const shown=byGroup.flatMap(([k,list])=>filter==='all'||k===filter?list:[]);
   const paid=rows.filter(x=>['manual_paid','paid'].includes(x.money.payment)).length;
-  return <details className={s.box}>
-    <summary><strong>Load review</strong><span>{byGroup[0][1].length} to review · {paid} paid</span></summary>
+  return <>{issue}<details className={s.box} aria-busy={!!pending}>
+    <summary><strong>Load review</strong><span>{pending?'Updating…':error?'Last check':byGroup[0][1].length+' of '+rows.length+' to review'}</span></summary>
     <div className={s.body}>
-      <small>Recent FirstLine loads · {stamp(report.at)}</small>
+      <small>Recent FirstLine loads · {stamp(report.at)} · {paid} paid</small>
       {report.truncated&&<p role="alert">Partial check. Open the full route for unverified stops.</p>}
       {saved&&<p role="status">Trip costs saved for #{saved}.</p>}
       <div className={s.actions} role="group" aria-label="Filter load review">
         {[['all',rows],...byGroup].map(([k,list])=><button key={k} type="button" aria-pressed={filter===k}
           onClick={()=>setFilter(k)}>{groups[k]||'All'} {list.length}</button>)}
       </div>
-      {shown.map(row=><Trip key={row.id} row={row} client={api} open={open} showEmail={showEmail} onSaved={n=>{setSaved(n);setRetry(v=>v+1);}}/>)}
+      {shown.map(row=><Trip key={row.id} row={row} client={api} open={open} showEmail={showEmail} onSaved={n=>{setSaved(n);reload();}}/>)}
       {!shown.length&&<p>No matching loads.</p>}
     </div>
-  </details>;
+  </details></>;
 }

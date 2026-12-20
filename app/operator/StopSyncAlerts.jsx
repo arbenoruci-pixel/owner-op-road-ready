@@ -35,7 +35,7 @@ export function FinishWarning({queue}){
   </aside>;
 }
 
-export function DispatchWarnings({client,operators,owner}){
+export function DispatchWarnings({client,operators,owner,onSnapshot}){
   const ids=JSON.stringify(operators.filter(o=>o.carrier_user_id===owner).map(o=>o.id).sort());
   const [state,setState]=useState(null);
   useEffect(()=>{
@@ -58,6 +58,11 @@ export function DispatchWarnings({client,operators,owner}){
     document.addEventListener('visibilitychange',scan);
     return()=>{stopped=true;controller?.abort();clearInterval(timer);window.removeEventListener('online',scan);document.removeEventListener('visibilitychange',scan);};
   },[client,ids]);
+  // Share the same receipt check with the owner inbox. Never start a second poll.
+  useEffect(()=>{
+    onSnapshot?.(state?.ids===ids?{...state,owner}:null);
+  },[state,ids,owner,onSnapshot]);
+  useEffect(()=>()=>onSnapshot?.(null),[onSnapshot]);
   if(state?.ids!==ids)return null;
   const {alerts,error}=state;
   const problem=error&&<small role="status">Dispatch document check unavailable. Retrying…</small>;

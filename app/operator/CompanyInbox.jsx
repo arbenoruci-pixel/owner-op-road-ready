@@ -1,5 +1,8 @@
 'use client';
-import LoadReview from './LoadReview.jsx';
+import LoadReview,{useLoadReview} from './LoadReview.jsx';
+import {retryInboxRead} from './inboxRead.js';
+import {attentionDecisions,attentionGroups,attentionStatus} from './inboxAttention.js';
+import {DispatchWarnings} from './StopSyncAlerts.jsx';
 import ReturnHolds from './ReturnHolds.jsx';
 import {isRetiredTestLoad} from './loadIdentity.js';
 import CompanyIssueHelp from './CompanyIssueHelp.jsx';
@@ -129,7 +132,7 @@ function Driver({d,load,onOpen,expanded,pay,grossDelivered}){
       {next&&<span className={s.appointment}>Next pickup · #{next.load_number} · {appointment(next.pickup_at,next.pickup_timezone)||next.pickup_address||'Time pending'}</span>}
       {expanded&&grossDelivered!=null&&<span className={s.meta}>Delivered this week · {money(grossDelivered)} gross</span>}
       {expanded&&grossDelivered==null&&pay?.grossCents!=null&&<span className={s.meta}>This week’s settlement · {money(pay.grossCents)} fee-eligible gross</span>}
-      {expanded&&pay?.latest&&<span className={s.meta}>Last paid · {money(pay.latest.amountCents)} · {payWeek(pay.latest.weekStart)}</span>}
+      {expanded&&pay?.latest&&<span className={s.meta}>Latest paid week · {payWeek(pay.latest.weekStart)} · {money(pay.latest.amountCents)}</span>}
     </span>
   </button>;
 }
@@ -166,20 +169,21 @@ function Issue({item,open,control}){
   </div>;
 }
 
-export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelectOperator,refresh,done,embedded,openOffice,renderInvoice,renderSettlement,tools,team}){
+export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelectOperator,refresh,done,embedded,openOffice,renderInvoice,renderSettlement,tools,team,dispatchSnapshot}){
   const client=usePortalClient();
   const [clock,setClock]=useState(()=>Date.now()),[retry,setRetry]=useState(0);
   const [query,setQuery]=useState(''),[filter,setFilter]=useState('all'),[expanded,setExpanded]=useState(false);
   const [target,setTarget]=useState(null),[emailsOpen,setEmailsOpen]=useState(false);
   const [page,setPage]=useState('today'),[invoiceFilter,setInvoiceFilter]=useState('all');
-  const [brokerActions,setBrokerActions]=useState([]);
+  const [brokerActions,setBrokerActions]=useState();
+  const [officeDispatch,setOfficeDispatch]=useState(null);
   const anchor=useRef(null),returnTo=useRef(null),lastTime=useRef(Date.now());
   const scope=JSON.stringify(operators.map(o=>[o.id,o.driver_name,o.company_name]));
   const snapshot=useRead(async()=>{
-    const value=await readCompanyToday(client,operators);
+    const value=await retryInboxRead(()=>readCompanyToday(client,operators),{timeoutMs:26500,attempts:1});
     const time=Date.now();
     return {value,time};
-  },[client,scope,refresh,retry],{keepWhileRefreshing:true});
+  },[client,scope,refresh,retry],{keepWhileRefreshing:true,timeoutMs:30000});
   const now=Math.max(clock,snapshot.value?.time||0);
   // Reflect confirmed edits while navigating within one driver's inbox.
   // A new server snapshot supersedes the local edits on refresh or re-entry.
@@ -201,11 +205,19 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
   // no missing-document alerts to trigger a full refresh.
   const showBolAlerts=Boolean(ownerId&&ownerId===viewerId&&!target&&!emailsOpen&&['today','drivers'].includes(page));
   const checks=useRead(()=>readBolRateAlerts(client,ownerId,viewerId),
-    [client,ownerId,viewerId,refresh,retry,Math.floor(clock/60000)],{enabled:showBolAlerts,keepWhileRefreshing:true});
+    [client,ownerId,viewerId,refresh,retry,Math.floor(clock/60000)],{enabled:showBolAlerts,keepWhileRefreshing:true,timeoutMs:20000});
   const bolAlerts=showBolAlerts&&checks.value?.ownerId===ownerId?checks.value:null;
   const today=useMemo(()=>data&&companyToday(data,now,bolAlerts),[data,now,bolAlerts]);
   const pay=useCompanyPayOverview(client,operators,refresh,now,snapshot.value?.value);
-  const decisions=useMemo(()=>companyDecisions(today,viewerId===ownerId?brokerActions:[],now),[today,viewerId,ownerId,brokerActions,now]);
+  const reviewOwner=showBolAlerts&&page==='today'?ownerId:null;
+  const review=useLoadReview(client,reviewOwner,JSON.stringify([refresh,retry]),Math.floor(clock/120000));
+  const separateOffice=dispatchSnapshot===undefined&&ownerId&&ownerId===viewerId;
+  const source=separateOffice?officeDispatch:dispatchSnapshot;
+  const dispatch=!reviewOwner?undefined:source?.owner===reviewOwner&&source.ids===JSON.stringify(operators.map(o=>o.id).sort())?source:null;
+  const decisions=useMemo(()=>{
+    const base=companyDecisions(today,viewerId===ownerId?brokerActions:[],now);
+    return reviewOwner?attentionDecisions(base,operators,review.report,dispatch):base;
+  },[today,viewerId,ownerId,brokerActions,now,reviewOwner,operators,review.report,dispatch]);
   const attentionState=useAttention({today,decisions,brokerActions,ownerId,viewerId});
   const [resolvedBol,setResolvedBol]=useState([]);
   async function resolveBol(item){
@@ -312,10 +324,12 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     return drivers.find(d=>d.operatorId===i.operatorId)?.loads.some(l=>l.id===i.loadId&&matchLoad(l,q));
   });
   function openItem(item){
+    if(item.kind==='load-review'||item.kind==='dispatch-check')return open(item.id,{
+      operatorId:item.operatorId,loadId:item.loadId,focus:item.focus,stopKey:item.stopKey,issue:item.issue,attention:item});
     if(item.kind==='settlement')return open(item.id,{...item,focus:'settlement',attention:item});
     const focus=item.kind==='bol-rate'?'documents':item.stopKey?'stop':item.target==='invoice'?'invoice':item.kind==='review-pod'?'documents':
       item.kind==='firstline-receipt'?'billing':'load';
-    const draft=snapshot.value.value.drafts.find(d=>d.load_id===item.loadId);
+    const draft=snapshot.value?.value.drafts.find(d=>d.load_id===item.loadId);
     open(item.id,{operatorId:item.operatorId,loadId:item.loadId,stopKey:item.stopKey,focus,
       issue:item.kind,attention:item.kind==='bol-rate'?{...item,detail:<>{item.detail}<ResolveBol item={item} onResolve={async current=>{await resolveBol(current);back();}}/></>}:item,onCoverage:item.kind==='missing-pod'&&draft?.status==='pending_review'?
         ()=>setTarget({operatorId:item.operatorId,loadId:item.loadId,focus:'invoice'}):null});
@@ -327,14 +341,25 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     setFilter('all');setExpanded(false);
     window.scrollTo(0,0);
   }
-  const attention=<section className={s.attention} aria-label="Needs Attention" aria-busy={waiting}>
-      <div className={s.sectionHead}><h3>Needs Attention</h3>{today&&<span className={s.count}>{issues.length}</span>}
-        {issues.length>2&&<button type="button" aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>{expanded?'Show less':'See all '+issues.length}</button>}
+  const groups=attentionGroups(issues);
+  const status=attentionStatus({waiting,error:snapshot.error,warnings:today?.warnings.length,review,dispatch,
+    bolPending:showBolAlerts&&(!bolAlerts||brokerActions===undefined),bolError:showBolAlerts&&checks.error,brokerError:brokerActions===null});
+  const showIssue=item=><Issue key={item.id} item={item} open={()=>openItem(item)} control={controlState}/>;
+  const attention=<section className={s.attention} aria-label="Needs Attention" aria-busy={status==='checking'}>
+      <div className={s.sectionHead}><h3>Needs Attention</h3>
+        {(status==='ready'||groups.length>0)&&<span className={s.count}>{groups.length}</span>}
+        {groups.length>2&&<button type="button" aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>{expanded?'Show less':'See all '+groups.length}</button>}
       </div>
-      {waiting?<p role="status" className={s.note}>Checking stops and documents…</p>:snapshot.error?
-        <p role="alert" className={s.note}>Couldn’t check the inbox. <button type="button" onClick={done}>Retry</button></p>:
-        !issues.length?<p className={s.note}>{q?'No matching items.':today.warnings.length?'No items found in the available records.':controlState.history.length?'No other alerts to show.':'No open alerts for the loads checked.'}</p>:
-        (expanded?issues:issues.slice(0,2)).map(item=><Issue key={item.id} item={item} open={()=>openItem(item)} control={controlState}/>)}
+      {status==='checking'&&<p role="status" className={s.note}>Checking stops and documents…</p>}
+      {snapshot.error?<p role="alert" className={s.note}>
+        {today?'Showing saved inbox data from '+inboxDate(snapshot.value.time,now)+' CT.':'Couldn’t check the inbox.'} <button type="button" onClick={done}>Retry</button>
+      </p>:status==='partial'&&<p className={s.note} role="status">Some checks are incomplete. Alerts may be out of date.</p>}
+      {issues.some(i=>i.dispatch)&&<p className={s.note}>Includes dispatch checks. Each load counts once.</p>}
+      {!groups.length&&status==='ready'&&<p className={s.note}>{q?'No matching items.':controlState.history.length?'No other alerts to show.':'No open alerts for the loads checked.'}</p>}
+      {(expanded?groups:groups.slice(0,2)).map(({id,items})=><div key={id}>
+        {showIssue(items[0])}
+        {items.length>1&&<details className={s.resolved}><summary>{items.length-1} more for #{items[0].loadNumber}</summary>{items.slice(1).map(showIssue)}</details>}
+      </div>)}
       {brokerActions===null&&<p className={s.note}>Broker requests unavailable. Check office email.</p>}
       <AttentionHistory control={controlState}/>
     </section>;
@@ -365,10 +390,11 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     onOpen={(operatorId,loadId)=>open('billing:'+loadId,{operatorId,loadId,focus:'billing'})}
     onReview={(operatorId,loadId)=>open('billing:'+loadId,{operatorId,loadId,focus:'invoice'})}
     onSeeAll={key=>navigate('invoices',key,true)}/>;
-  const payments=today&&<CompanyPayOverview state={pay} drivers={drivers} now={now} compact={overview}
+  const payments=today&&<CompanyPayOverview state={pay} drivers={drivers} now={now} snapshot={snapshot.error?null:data} compact={overview}
     onOpen={(operatorId,payWeek)=>open('week:'+operatorId+':'+payWeek,{operatorId,focus:'driver',payWeek})}
     onSeeAll={()=>navigate('pay')}/>;
   return <section className={s.inbox} aria-label="Company inbox" ref={anchor}>
+    {separateOffice&&<DispatchWarnings client={client.networkClient||client} operators={operators} owner={ownerId} onSnapshot={setOfficeDispatch}/>}
     {linkNotice&&<p role="alert" className={s.note}>{linkNotice}</p>}
     {!embedded&&<div className={s.brand}><h1>MyLoad · Inbox</h1><InboxRefresh onRefresh={done}/></div>}
     <div className={control.caption}><strong>Company Control</strong><span>{dateLabel.format(now)} · CT</span></div>
@@ -395,8 +421,8 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     {showBolAlerts&&checks.error&&<p role="alert" className={s.note}>BOL alerts may be out of date. <button type="button" onClick={done}>Refresh</button></p>}
     {controlState.error&&<p role="alert" className={s.note}>{controlState.error}</p>}
     {controlState.notice&&(overview||page==='drivers')&&<p role="status" className={s.note}>{controlState.notice}</p>}
-    {overview&&ownerId&&viewerId===ownerId&&<LoadReview key={ownerId} client={client}
-      refresh={snapshot.value?.time} minute={Math.floor(clock/120000)} query={query} open={open} showEmail={()=>{setEmailsOpen(true);window.scrollTo(0,0);}}/>}
+    {overview&&ownerId&&viewerId===ownerId&&<LoadReview key={ownerId} client={client} check={review}
+      query={query} open={open} showEmail={()=>{setEmailsOpen(true);window.scrollTo(0,0);}}/>}
     {overview?<div className={control.columns}>
       <div>{attention}{roster}</div>
       {!q&&<div>{invoices}{payments}</div>}

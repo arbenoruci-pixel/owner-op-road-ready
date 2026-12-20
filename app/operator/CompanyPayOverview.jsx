@@ -3,7 +3,7 @@ import React,{useMemo} from 'react';
 import {money,useRead} from './Step3Workspace.jsx';
 import {chicagoDay,currentWeek,formatDay,moveDay} from './financials.js';
 import {payWeek} from './payPresentation.js';
-import {companyPayOverview,readPayTotals} from './companyPayOverview.js';
+import {companyPayOverview,draftWithDeliveries,newestPaidDriver,readPayTotals} from './companyPayOverview.js';
 import s from './companyControl.module.css';
 
 export function useCompanyPayOverview(client,operators,refresh,now,snapshot){
@@ -31,7 +31,8 @@ function WeekRow({id,row,label,onOpen}){
         <b className={s.title}>{label||payWeek(row.weekStart)}</b>
         {label&&<span className={s.sub}>{payWeek(row.weekStart)}</span>}
         {row.paidAt&&<span className={s.positive}>Recorded {recordedDate(row)}</span>}
-        {row.grossCents!=null&&<span className={s.sub}>Gross {money(row.grossCents)}</span>}
+        {row.deliveredCents!=null?<span className={s.sub}>Delivered gross {money(row.deliveredCents)}</span>:
+          row.grossCents!=null&&<span className={s.sub}>Gross {money(row.grossCents)}</span>}
       </span>
       <span className={s.lines}>
         {row.amountCents!=null&&<b className={s.money}>{money(row.amountCents)}</b>}
@@ -41,11 +42,11 @@ function WeekRow({id,row,label,onOpen}){
   </div>;
 }
 
-export default function CompanyPayOverview({state,drivers,now,compact=false,onOpen,onSeeAll}){
+export default function CompanyPayOverview({state,drivers,now,snapshot,compact=false,onOpen,onSeeAll}){
   const week=currentWeek(new Date(now));
   const team=drivers.filter(driver=>driver.operator.workspace_kind==='leased');
   const records=team.map(d=>({d,...driverPaySummary(state,d.operatorId)}));
-  const last=records.filter(r=>r.latest).sort((a,b)=>Date.parse(b.latest.paidAt)-Date.parse(a.latest.paidAt))[0];
+  const last=newestPaidDriver(records);
   const warning=state.pending?'Checking payments…':state.incomplete?'Some payments could not be verified. Refresh to check again.':
     state.check?'Some payment records need checking. Open the week for details.':
     state.limited?'Recent records only. Open a driver for earlier weeks.':'';
@@ -61,7 +62,7 @@ export default function CompanyPayOverview({state,drivers,now,compact=false,onOp
       {compact?<div className={s.panel} data-return={last?'week:'+last.d.operatorId+':'+last.latest.weekStart:undefined}>
         {last?<button type="button" className={s.row} onClick={()=>onOpen(last.d.operatorId,last.latest.weekStart)}>
           <span className={s.lines}>
-            <span className={s.sub}>Last payment</span>
+            <span className={s.sub}>Latest paid week</span>
             <b className={s.title}>{last.d.name}</b>
             <span className={s.sub}>{payWeek(last.latest.weekStart)}</span>
             <span className={s.positive}>Recorded {recordedDate(last.latest)}</span>
@@ -78,7 +79,7 @@ export default function CompanyPayOverview({state,drivers,now,compact=false,onOp
         return <section className={s.section} key={d.operatorId} aria-label={d.name+' settlements'}>
           <div className={s.lines}><b className={s.title}>{d.name}</b><span className={s.sub}>{d.operator.company_name}</span></div>
           <div className={s.panel}>
-            <WeekRow id={d.operatorId} label="This week" row={current||openWeek(week)} onOpen={onOpen}/>
+            <WeekRow id={d.operatorId} label="This week" row={draftWithDeliveries(current,d,snapshot,now)||openWeek(week)} onOpen={onOpen}/>
             <WeekRow id={d.operatorId} label="Last week" row={previous||openWeek(moveDay(week,-7))} onOpen={onOpen}/>
             {older.length>0&&<details>
               <summary className={s.shortcut}>{older.some(row=>row.status==='check')?'Check earlier weeks':'Earlier payments'} · {older.length}</summary>

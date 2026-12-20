@@ -1,6 +1,5 @@
-// Read-only presentation for Narta's own truck. Carrier revenue is 100%
-// of verified invoice gross; owner-operator commission applies only to leased
-// drivers in the separate, existing freightWeek settlement.
+// Read-only own-truck margin. Document verification and an office-marked
+// payment are distinct sources. Neither line is a new payment or settlement.
 const safeCents=(x,label)=>{
   if(x==null||x==='')throw Error('Check '+label+' amount');
   const s=typeof x==='string'?x.trim():x;
@@ -26,16 +25,35 @@ export function ownTruckOverview(data,activity=null,operatorId=null){
   const expense=safeCents(data.expense_cents,'expenses');
   const net=safeCents(data.margin_cents,'net');
   if(gross<0||gross-expense!==net)throw Error('Truck margin does not reconcile');
-  const loads=new Set();
+  const loads=new Set(),loadNumbers=new Set(),invoices=new Set();
+  const officeLoads=data.office_loads===undefined?[]:data.office_loads;
+  if(!Array.isArray(officeLoads))throw Error('Review office invoices');
+  const reference=s=>typeof s==='string'?s.trim().toUpperCase():'';
   let checkedGross=0;
   for(const l of data.verified_loads){
     if(!l?.id||loads.has(l.id)||!inWeek(l.service_date,week))throw Error('Verify load week');
     loads.add(l.id);
+    loadNumbers.add(reference(l.load_number));
     const amount=safeCents(l.gross_cents,'load');
     if(amount<=0)throw Error('Review truck gross');
     checkedGross+=amount;
   }
-  if(checkedGross!==gross)throw Error('Verified loads do not match revenue');
+  let officeGross=0;
+  for(const l of officeLoads){
+    const number=reference(l?.load_number),invoice=reference(l?.invoice_number);
+    if(!l?.id||loads.has(l.id)||!number||loadNumbers.has(number)||!invoice||invoices.has(invoice)||
+       !inWeek(l.service_date,week)||l.basis!=='office_paid'||l.load_type!=='FREIGHT'||
+       !['assigned','picked_up','delivered','closed'].includes(l.status)||l.cancelled_at||
+       data.pending_loads.some(p=>p.id===l.id))
+      throw Error('Review office invoices');
+    const amount=safeCents(l.gross_cents,'office invoice');
+    if(amount<=0)throw Error('Review office gross');
+    officeGross+=amount;
+    loads.add(l.id);
+    loadNumbers.add(number);
+    invoices.add(invoice);
+  }
+  if(checkedGross+officeGross!==gross)throw Error('Recorded loads do not match revenue');
   const categories={fuel:0,insurance:0,eld:0,other:0,credit:0};
   const expenseIds=new Set(),charges=[];
   let checkedCosts=0,fuelCount=0;
@@ -67,7 +85,9 @@ export function ownTruckOverview(data,activity=null,operatorId=null){
        throw Error('Truck dashboard changed. Refresh PAY');
   }
   const rows=[
-    {id:'gross',label:'Verified loads',note:loads.size+' loads in the week',cents:gross},
+    {id:'gross',label:'Document-verified freight',note:data.verified_loads.length+' verified this week',cents:checkedGross},
+    ...(officeLoads.length?[{id:'office',label:'Office-recorded freight',
+      note:officeLoads.length+' marked paid by the office · Funding unverified',cents:officeGross}]:[]),
     {id:'fee',label:'Narta commission',note:'Own truck · no owner-op fee',cents:0},
     {id:'fuel',label:'Fuel',note:fuelCount+' recorded charges',cents:categories.fuel===0?0:-categories.fuel},
     {id:'insurance',label:'Insurance',note:categories.insurance?'Recorded cost':'No cost recorded yet',cents:-categories.insurance||0},
@@ -77,8 +97,12 @@ export function ownTruckOverview(data,activity=null,operatorId=null){
   ];
   if(rows.reduce((sum,row)=>sum+row.cents,0)!==net)
     throw Error('Truck earnings overview does not match recorded margin');
-  return {rows,netCents:net,grossCents:gross,expenseCents:expense,
-    loadCount:loads.size,fuelCount,verifiedLoads:data.verified_loads,
+  // Count physical deliveries only. Include recorded office deliveries when
+  // the underlying status still lags, without counting a verified TONU.
+  const deliveries=new Set([...data.verified_loads.filter(l=>l.load_type==='FREIGHT'),...officeLoads,
+    ...data.pending_loads.filter(l=>['delivered','closed'].includes(l.status))].map(l=>l.id));
+  return {operatorId:data.operator_id,rows,netCents:net,grossCents:gross,expenseCents:expense,
+    loadCount:loads.size,deliveryCount:deliveries.size,fuelCount,verifiedLoads:data.verified_loads,officeLoads,
     pendingLoads:data.pending_loads,expenses:charges,fuelReceipts:data.fuel_receipts,
     unmatchedReceipts:unmatched,week};
 }

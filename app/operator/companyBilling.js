@@ -15,15 +15,15 @@ export function billingLabel(row){
   if(delivery==='failed')return 'Invoice email failed';
   return delivery==='pending'?'Waiting for FirstLine':'Invoiced';
 }
-export async function readCompanyBilling(client,loads){
+export async function readCompanyBilling(client,loads,read){
   const ids=[...new Set(loads.filter(l=>l.id&&l.load_type==='FREIGHT'&&l.billing_channel==='FIRSTLINE_FACTORED'&&
     !isTestLoad(l)&&!l.cancelled_at&&['assigned','picked_up','delivered','closed'].includes(l.status)).map(l=>l.id))];
-  return readBillingIds(client,ids);
+  return readBillingIds(client,ids,read);
 }
-export async function readBillingIds(client,ids){
+export async function readBillingIds(client,ids,read=start=>start()){
   if(!ids.length)return [];
   if(ids.length>200)throw Error('Too many loads for one billing check.');
-  const {data,error}=await client.rpc('rr_company_billing_status',{p_load_ids:ids});
+  const {data,error}=await read(()=>client.rpc('rr_company_billing_status',{p_load_ids:ids}));
   if(error||!Array.isArray(data))throw Error('Billing status unavailable.');
   const seen=new Set();
   for(const row of data){

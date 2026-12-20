@@ -44,7 +44,7 @@ async function readPurchases(client, operator, week, end, settlementId) {
   })];
 }
 
-export default function WeeklyActivity({operator, week, settlementId, refresh, activityPdf = false}) {
+export default function WeeklyActivity({operator, week, settlementId, refresh, activityPdf = false, ownerDeliveryCount}) {
   const client = usePortalClient();
   const state = useRead(async () => {
     const end = moveDay(week, 7);
@@ -99,7 +99,8 @@ export default function WeeklyActivity({operator, week, settlementId, refresh, a
     ? rpc(client, 'rr_lease_driver_weekly_cost_rates', {p_operator_id:operator.id, p_week:week})
     : Promise.resolve([]), [client, operator.id, operator.workspace_kind, week, refresh]);
   return <section><h3>Work &amp; fuel</h3><ReadState state={state}>{summary =>
-    <WeeklyWorkSummary summary={summary} rates={rates} operatorId={operator.id}
+    <WeeklyWorkSummary summary={operator.workspace_kind==='carrier'&&ownerDeliveryCount!=null
+      ? {...summary,loads:ownerDeliveryCount} : summary} rates={rates} operatorId={operator.id}
       report={activityPdf ? {name:[operator.driver_name,operator.company_name].filter(Boolean).join(' / '),week} : null}/>}</ReadState></section>;
 }
 

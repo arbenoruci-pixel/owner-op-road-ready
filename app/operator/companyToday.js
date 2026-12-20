@@ -9,6 +9,7 @@ import {loadMileageIndex,needsMileageIndex,previousDeliveries,ratePerMile,tripMi
 import {originForLoad} from './emptyFrom.js';
 import {deriveStopWorkflow} from './stopWorkflow.js';
 import {stopEmailCoverage} from './stopEmailCoverage.js';
+import {retryInboxRead} from './inboxRead.js';
 
 const fields='id,operator_id,load_number,broker_name,status,load_type,billing_channel,pickup_at,pickup_timezone,pickup_address,delivery_at,delivery_timezone,delivery_address,updated_at,actual_delivery_date,pod_received_at,final_pod_id,gross_cents,broker_rules,steps,cancelled_at';
 const active=['assigned','picked_up'];
@@ -25,7 +26,7 @@ const recorded=draft=>draft?.status==='factoring_recorded'||
 // Poll only the owner's saved results. Opening the inbox never initiates an AI read.
 export async function readBolRateAlerts(client,ownerId,viewerId){
   if(!ownerId||ownerId!==viewerId)return null;
-  const {data,error}=await client.rpc('rr_bol_rate_alerts',{});
+  const {data,error}=await retryInboxRead(()=>client.rpc('rr_bol_rate_alerts',{}),{timeoutMs:9000});
   if(error||!Array.isArray(data))throw Error('BOL alerts could not be refreshed.');
   return {ownerId,rows:data};
 }
@@ -111,10 +112,14 @@ export async function readCompanyToday(client,operators){
   const ids=unique(operators.map(o=>o.id));
   const result={operators,loads:[],drafts:[],billing:[],settlements:[],routes:{},stopWorkflows:{},documents:[],warnings:[]};
   if(!ids.length)return result;
+  // Each phase shares the same budget. Return partial sections with their warnings
+  // before the inbox deadline, even when several different routes are slow.
+  const until=Date.now()+24000;
+  const check=start=>retryInboxRead(start,{timeoutMs:8500,until});
   const warn=message=>{if(!result.warnings.includes(message))result.warnings.push(message);};
   async function read(request,warning){
     try{
-      const {data,error}=await request();
+      const {data,error}=await check(request);
       if(!error&&Array.isArray(data))return data;
     }catch{ /* Respect partial access and retain the sections that loaded. */ }
     warn(warning);
@@ -166,7 +171,7 @@ export async function readCompanyToday(client,operators){
   // One lookup for all 60 open, 24 recent and at most 100 draft-linked loads,
   // including historical invoices that no longer need route checks.
   async function getBilling(){
-    try{result.billing=await readCompanyBilling(client,result.loads);}
+    try{result.billing=await readCompanyBilling(client,result.loads,check);}
     catch{
       result.billingUnavailable=true;
       warn('Invoice and payment status is unavailable.');
@@ -200,8 +205,8 @@ export async function readCompanyToday(client,operators){
     try{
       if(stop.kind==='pickup'){
         const [saved,receipt]=await Promise.all([
-          client.rpc('rr_pickup_attachments',{p_load_id:load.id,p_stop_key:stop.key}),
-          client.rpc('rr_pickup_mail_status',{p_load_id:load.id,p_stop_key:stop.key}),
+          check(()=>client.rpc('rr_pickup_attachments',{p_load_id:load.id,p_stop_key:stop.key})),
+          check(()=>client.rpc('rr_pickup_mail_status',{p_load_id:load.id,p_stop_key:stop.key})),
         ]);
         if(saved.error||!Array.isArray(saved.data)||receipt.error||!receipt.data?.status)throw Error();
         const files=saved.data.filter(d=>d.load_id===load.id&&d.is_ready===true);
@@ -212,7 +217,7 @@ export async function readCompanyToday(client,operators){
           receiptAt:mail.sentAt,needsClearance:context.needsClearance||Boolean(mail.awaitBrokerOk&&!stop.terminalProgress.brokerOkAt)});
       }else{
         const files=array(stop.pods).filter(p=>p.original!==false&&!p.rejected);
-        const response=await client.rpc('rr_pod_delivery_outcomes',{p_load_id:load.id,p_stop_key:stop.key});
+        const response=await check(()=>client.rpc('rr_pod_delivery_outcomes',{p_load_id:load.id,p_stop_key:stop.key}));
         if(response.error||!Array.isArray(response.data))throw Error();
         const {returned,complete,receiptAt}=stopEmailCoverage(files.map(d=>d.id),response.data);
         const manual=stop.terminalProgress.manuallySentAt&&files.length===1&&stop.terminalProgress.manuallySentDocumentId===files[0].id;
@@ -238,7 +243,8 @@ export async function readCompanyToday(client,operators){
   if(documents?.length>300)warn('Document checks are incomplete.');
   const previous=tripOrigins(result.loads,result.origins);
   if(selected.some(l=>needsMileageIndex(l,result.routes[l.id],previous.get(l.id)))){
-    result.places=await loadMileageIndex();
+    try{result.places=await retryInboxRead(loadMileageIndex,{timeoutMs:1800,attempts:1,until:until+1800});}
+    catch{warn('Mileage estimates could not be refreshed.');}
   }
   return result;
 }

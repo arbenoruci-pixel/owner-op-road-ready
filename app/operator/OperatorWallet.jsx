@@ -7,6 +7,7 @@ import {useSaveOfflineSnapshot} from './OperatorOfflineContext.jsx';
 import { emailReceiptText } from './walletReceipt.js';
 import { chicagoDay, formatDay, moveDay } from './financials.js';
 import { instructionsSlot, reviewDocuments, walletAttention } from './roadDocuments.js';
+import { officeStatement, paidStatementLabels } from './statementHistory.js';
 import styles from './operator.module.css';
 import portalStyles from './payWallet.module.css';
 
@@ -167,7 +168,7 @@ function WalletDocuments({ wallet }) {
   })}</div>;
 }
 
-function PortalDocument({item, tone}) {
+function PortalDocument({item, tone, payment}) {
   const {doc, versions, title, status, action} = item;
   const older = versions.filter(version => !version.is_current);
   return <details className={portalStyles.document}>
@@ -178,10 +179,11 @@ function PortalDocument({item, tone}) {
             ? <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></> : <><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></>}
         </svg>
       </span>
-      <span className={portalStyles.docLabel}><strong>{title}</strong><small>{doc && names[doc.category]}</small></span>
-      <span className={portalStyles.docStatus} data-tone={tone || 'current'}>{status}</span>
+      <span className={portalStyles.docLabel}><strong>{payment?.title || title}</strong><small>{payment ? 'PAY · ' + payment.paidDate : doc && names[doc.category]}</small></span>
+      <span className={portalStyles.docStatus} data-tone={tone || 'current'}>{payment ? 'Paid' : status}</span>
     </summary>
     <div className={portalStyles.docDetail}>
+      {payment && <p>Payment status comes from PAY. The PDF keeps the statement as originally issued.</p>}
       {action && <p>{action}</p>}
       {doc?.issued_on && <p>Issued {formatDay(doc.issued_on)}</p>}
       {doc && <WalletFile key={doc.id} doc={doc}/>}
@@ -194,13 +196,14 @@ function PortalDocument({item, tone}) {
   </details>;
 }
 
-export function PortalWallet({wallet, today = chicagoDay()}) {
+export function PortalWallet({wallet, today = chicagoDay(), paidLabels}) {
   const expiryLimit = moveDay(today, 30);
   const docs = reviewDocuments(wallet.docs, wallet.requirements, today);
   const attention = [], current = [];
   for (const item of docs) {
     const tone = walletAttention(item, today, expiryLimit);
-    (tone ? attention : current).push(<PortalDocument key={item.key} item={item} tone={tone}/>);
+    const payment = !tone && !item.required && paidLabels?.get(item.doc?.id);
+    (tone ? attention : current).push(<PortalDocument key={item.key} item={item} tone={tone} payment={payment}/>);
   }
   return <div className={portalStyles.screen}>
     <header><h2>Documents</h2><p>Equipment and driver credentials</p></header>
@@ -211,6 +214,27 @@ export function PortalWallet({wallet, today = chicagoDay()}) {
       {current.length ? <div className={portalStyles.docGroup}>{current}</div> : <p>No current documents.</p>}
     </details>
   </div>;
+}
+
+// Optional payment evidence must never block access to the original files.
+function DriverDocuments({wallet, operatorId, client}) {
+  const [history, setHistory] = useState(null);
+  useEffect(() => {
+    const weeks = wallet.docs.map(doc => officeStatement(doc, operatorId)?.start).filter(Boolean);
+    if (!weeks.length) return;
+    let active = true;
+    const read = (table, fields, order) => allRows(() => client.from(table).select(fields)
+      .eq('operator_id',operatorId).in('week_start',weeks).order(order));
+    Promise.all([
+      read('rr_lease_settlement_totals','*','settlement_id'),
+      read('rr_lease_settlements','operator_id,week_start,id,status,paid_at,payment_reference,payment_amount_cents','id'),
+      read('rr_lease_freight_payments','operator_id,week_start,paid_at,payment_amount_cents','week_start'),
+    ]).then(rows => {
+      if (active) setHistory({wallet, labels:paidStatementLabels(operatorId,wallet.docs,...rows)});
+    }).catch(() => { if (active) setHistory(null); });
+    return () => { active = false; };
+  }, [client, operatorId, wallet]);
+  return <PortalWallet wallet={wallet} paidLabels={history?.wallet === wallet ? history.labels : undefined}/>;
 }
 
 function WalletEntries({ operatorId, refresh, pilot, portal }) {
@@ -234,7 +258,7 @@ function WalletEntries({ operatorId, refresh, pilot, portal }) {
   }, [operatorId, refresh, client]);
   if (failed) return <p role="alert">{pilot ? 'Could not load road documents. Tap Refresh to try again.' : 'Could not load the wallet. Tap Refresh to try again.'}</p>;
   if (!wallet) return <p role="status">{pilot ? 'Loading road documents…' : 'Loading wallet…'}</p>;
-  if (portal) return <PortalWallet wallet={wallet}/>;
+  if (portal) return <DriverDocuments wallet={wallet} operatorId={operatorId} client={client}/>;
   if (!pilot) return <WalletDocuments wallet={wallet} />;
   const today = chicagoDay();
   const items = reviewDocuments(wallet.docs, wallet.requirements, today);

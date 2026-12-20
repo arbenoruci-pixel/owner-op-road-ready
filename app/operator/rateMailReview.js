@@ -2,12 +2,39 @@
 const text=(v,max=1000)=>typeof v==='string'&&v.length<=max?v.trim():'';
 const number=v=>text(v,120).toUpperCase();
 const amount=v=>Number.isSafeInteger(v)&&v>0?(v/100).toFixed(2):'';
-const priority=row=>row.autoState==='review'?0:1;
+const infoSheet=row=>row.mailClass==='supporting'||row.mailClass==='sheet_review'||
+  /^Carrier[ _-]+Info[ _-]+Sheet([ _-].*)?[.]pdf$/i.test(row.name||'');
+const priority=row=>row.autoState==='review'||row.mailClass==='sheet_review'?0:1;
+
+// Existing loads and carrier instructions may be read, never sent straight
+// to the new-load form, including when an older server omitted mailClass.
+export function referenceOnly(row){
+  return infoSheet(row)||['existing_load','revised_or_cancelled'].includes(row.reason);
+}
+
+export function hasTqlPair(rows){
+  const candidates=rows.filter(row=>!referenceOnly(row)&&
+    (/@(?:[\w-]+\.)*tql\.com$/i.test(row.sender||'')||/\b(TQL|Total Quality Logistics)\b/i.test(row.extracted?.broker||row.subject||'')));
+  return candidates.some(a=>candidates.some(b=>a.id!==b.id&&a.sender&&a.sender===b.sender&&
+    a.subject&&a.subject===b.subject&&a.receivedAt&&a.receivedAt===b.receivedAt));
+}
+
+function reviewRoute(fields){
+  const steps=Array.isArray(fields.steps)?fields.steps.filter(s=>s?.kind==='pickup'||s?.kind==='delivery'):[];
+  const endpoints=[text(fields.pickup_address),text(fields.delivery_address)];
+  if(steps.length>2){
+    const stops=steps.map(s=>text(s.address)||text(s.place));
+    if(stops.every(Boolean))return stops.join(' → ');
+    return steps.length+' stops · Check route on PDF';
+  }
+  if(!endpoints.every(Boolean))return '';
+  return endpoints[0]===endpoints[1]?endpoints[0]+' · Check intermediate stops on PDF':endpoints.join(' → ');
+}
 
 export function inboxView(state,error){
   const rows=[...(state?.files||[])].sort((a,b)=>priority(a)-priority(b));
   const total=state?.total??rows.length;
-  const count=state?.reviewCount??rows.filter(r=>r.autoState==='review').length;
+  const count=state?.reviewCount??rows.filter(r=>priority(r)===0).length;
   const status=error?'Retry':!state?'Checking…':count?count+' to review':!state.enabled?'Paused':
     total?total+' pending':state.pendingMessages?'Checking PDFs':'Up to date';
   return {rows,total,status};
@@ -15,7 +42,7 @@ export function inboxView(state,error){
 
 export function reviewSummary(row){
   const x=row.extracted||{},f=x.fields||x;
-  const route=[text(f.pickup_address),text(f.delivery_address)];
+  const route=reviewRoute(f);
   const rate=amount(f.gross_cents);
   const issue={rate:'Check the carrier rate',carrier:'Verify the carrier',document:'Check the document type',
     appointment:'Verify appointment times',route:'Check stops and their order',zone:'Verify the stop time zone',
@@ -24,13 +51,15 @@ export function reviewSummary(row){
     assignment:'Check the driver’s loads before assigning',control_paused:'Automatic import is paused',
     retry_budget:'The automatic reading budget is unavailable'};
   const key=text(row.reason).replace(/^rate_review_/,'');
-  const reason=row.autoState==='reading'?'Reading PDF':row.autoState==='retry'?'Waiting for another check':
+  const reason=row.mailClass==='supporting'?'Supporting PDF · No assignment needed':
+    infoSheet(row)?'Check the carrier information sheet against the original load':
+    row.autoState==='reading'?'Reading PDF':row.autoState==='retry'?'Waiting for another check':
     row.reason==='driver_unclear'?'Choose a driver':
-    row.reason==='existing_load'?'Check the existing load before assigning':
+    row.reason==='existing_load'?'Compare this PDF with the existing load':
     row.reason==='revised_or_cancelled'?'Possible revision or cancellation. Check the original load.':
     row.autoState==='review'?(Object.hasOwn(issue,key)?issue[key]:'Review the original PDF'):'';
   const heading=[text(x.loadNumber,120)&&'#'+text(x.loadNumber,120),text(x.broker,200),rate&&'$'+rate].filter(Boolean).join(' · ');
-  return {heading,reason,route:route.every(Boolean)?route.join(' → '):'',driver:text(x.driverName,200)};
+  return {heading,reason,route,driver:text(x.driverName,200)};
 }
 
 function stopFields(fields,kind,step){
