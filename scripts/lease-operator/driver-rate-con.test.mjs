@@ -36,14 +36,21 @@ test('the driver receives the full original and damaged downloads cannot be offe
   await assert.rejects(loadSavedOriginal(client,current),/downloaded size differs/);
 });
 
-test('the shortcut and Load Details use the same revision and verified save fallback',()=>{
+test('the tappable price and Load Details use the same revision and verified save fallback',()=>{
   const source=name=>readFileSync(new URL('../../app/operator/'+name+'.jsx',import.meta.url),'utf8');
   const workspace=source('Step3Workspace'),card=source('TrainingLoadCard'),viewer=source('PilotRateconReview');
   assert.match(workspace,/currentRateConPdf\(docs.value,load.id\)/);
   assert.match(workspace,/ratecon.id\+':'\+ratecon.sha256/);
   assert.match(workspace,/<PilotRateconReview key=\{rateRevision\}.*driverPreview=\{driverPreview\}.*offerOriginal/);
-  assert.match(card,/<LoadTripMetrics .*rateConAction=\{active && rateConAction\}/);
-  assert.match(source('LoadTripMetrics'),/className=\{css.rateShortcut\}>\{rateConAction\}/);
+  assert.match(workspace,/renderRatePrice=\{renderRateCon\}/);
+  assert.match(workspace,/renderRateCon\(\{label:'Rate Con PDF'\}\)/);
+  assert.match(card,/<LoadTripMetrics .*renderRatePrice=\{active && renderRatePrice\}/);
+  const metrics=source('LoadTripMetrics');
+  assert.doesNotMatch(metrics,/rateShortcut|rateConAction/);
+  assert.match(metrics,/renderRatePrice\(\{[^]*?className:css.earnings[^]*?Open Rate Con PDF[^]*?\{amount\}/);
+  assert.match(metrics,/className=\{css.detailsLink\} onClick=\{onDetails\}>Load details/);
+  assert.match(metrics,/: <button type="button" className=\{css.earnings\} onClick=\{onDetails\}>[^]*?\{amount\}/);
+  assert.match(viewer,/aria-label=\{ariaLabel\}[^]*?onClick=\{\(\) => setOpenedDoc\(doc\)\}/);
   assert.match(card,/<summary>Load Details<\/summary>[^]*?\{active && rateConAction\}/);
   assert.ok(viewer.indexOf('driverSharedDocuments(client')<viewer.indexOf('URL.createObjectURL(blob)'));
   assert.ok(viewer.indexOf('URL.createObjectURL(blob)')<viewer.indexOf('await renderer'));

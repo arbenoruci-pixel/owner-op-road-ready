@@ -113,7 +113,7 @@ export function PdfDialog({client, doc, cachedBlob, onReviewed, onClose, heading
   </dialog>;
 }
 
-export default function PilotRateconReview({client, doc, review, onReviewed, accepted, label, driverPreview=false, offerOriginal=false}) {
+export default function PilotRateconReview({client, doc, review, onReviewed, accepted, label, className, ariaLabel, driverPreview=false, offerOriginal=false}) {
   // The load card keys this viewer by ID + checksum. Keep the same document
   // while reading, even if a refresh returns a new object for that revision.
   const [openedDoc, setOpenedDoc] = useState(null);
@@ -123,7 +123,7 @@ export default function PilotRateconReview({client, doc, review, onReviewed, acc
     requestAnimationFrame(() => opener.current?.focus({preventScroll: true}));
   }
   return <>
-    <button ref={opener} type="button" className={styles.pilotReviewButton}
+    <button ref={opener} type="button" className={className || styles.pilotReviewButton} aria-label={ariaLabel}
       aria-haspopup="dialog" onClick={() => setOpenedDoc(doc)}>
       {label || (accepted || review ? 'View rate confirmation' : 'Review rate confirmation')}
     </button>

@@ -164,7 +164,7 @@ function TrainingStop({label, routeKey, memo, plan, focused, nextPlace, count, o
 }
 
 export default function LoadCard({pickupReceipt,load, previous, route, routeError, stopControls, arrivalActive, status, podStatus,
-  controls, rateConAction, initialOpen, gross, completed=false, correction=false, completionIssues=[], issueStopKeys, brokerAction, children,
+  controls, rateConAction, renderRatePrice, initialOpen, gross, completed=false, correction=false, completionIssues=[], issueStopKeys, brokerAction, children,
   displayMode, documents, pods, finishedAt, driverPreview=false, onOpenChange, invoiceAction, completedActions}) {
   const [detentionSummary,setDetentionSummary] = useState(null);
   const {queue, entries} = useArrivalSnapshot();
@@ -327,7 +327,7 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
       {rehearsal && !isPickup && <p className={css.note}>Check in at <b>Lot 2</b>. Wait for release before going to the plant.</p>}
     </TrainingStop>;
   }
-  const metrics=showMileage && <LoadTripMetrics load={load} overview={overview} main={!isCompact} gross={gross} rateConAction={active && rateConAction}
+  const metrics=showMileage && <LoadTripMetrics load={load} overview={overview} main={!isCompact} gross={gross} renderRatePrice={active && renderRatePrice}
     onDetails={()=>{
       if (!detailsRef.current) return;
       detailsRef.current.open=true;

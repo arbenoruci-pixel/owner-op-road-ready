@@ -21,7 +21,7 @@
   aspect-ratio:430/132;
   background:linear-gradient(180deg,var(--navy),transparent 26%),url('/miles/narta-sunset-v1.svg') center bottom/100% auto no-repeat;
 }
-.hero button.earnings,.hero button.metrics,.hero button.basis {
+.hero button.earnings,.hero button.detailsLink,.hero button.metrics,.hero button.basis {
   color:inherit;
   background:none;
   border:none;
@@ -33,12 +33,11 @@
 }
 .hero button:focus-visible,.plan button:focus-visible {outline-offset:-3px}
 .hero button.earnings {display:grid;gap:1.1cqw;padding:6px 0 6px 5%;width:41%}
-.rateShortcut {margin-left:auto;margin-right:5%;max-width:48%}
-.hero .rateShortcut > button {
-  min-height:44px;padding:8px 13px;border-radius:12px;
-  background:#102541;color:#fff;border:1px solid #ffca57;
-  font-size:clamp(.85rem,3.9cqw,1.05rem);font-weight:700;line-height:1.25;
-}
+.priceGroup {display:grid;grid-template-columns:minmax(0,1fr);margin-left:5%;width:36%}
+.hero .priceGroup button.earnings {width:100%;padding:0;min-height:44px}
+.priceGroup .earnings span {display:flex;align-items:center;gap:5px;white-space:nowrap}
+.priceGroup .earnings svg {color:var(--gold);flex:none;height:1.15em;width:auto}
+.hero button.detailsLink {min-height:44px;color:#dce7f6;font-size:clamp(.75rem,3cqw,1rem)}
 .earnings span:first-child {font-size:clamp(.64rem,2.75cqw,.91rem);color:#e2ecfa;letter-spacing:.14em;text-transform:uppercase;font-weight:700}
 .earnings strong {font-size:clamp(1.85rem,10cqw,4.7rem);line-height:1.04;letter-spacing:-.06em;font-weight:750;font-variant-numeric:proportional-nums}
 .earnings strong[data-wide] {font-size:clamp(1rem,6.35cqw,3.1rem)}

@@ -65,22 +65,34 @@ export function useLoadOverview(load,route,previous,enabled,readOnly) {
   return {metrics,dialog,origin,editOrigin:()=>setSheet('origin'),open:()=>setSheet('miles')};
 }
 
-export default function LoadTripMetrics({load,overview,gross,main,onDetails,rateConAction}) {
+export default function LoadTripMetrics({load,overview,gross,main,onDetails,renderRatePrice}) {
   const {metrics,open,dialog,origin,editOrigin}=overview;
   const {empty,loaded,total,source,loading}=metrics;
   const basis=total??loaded;
   const rate=ratePerMile(load.gross_cents,basis);
   const share=ratePerMile(load.operator_share_cents,basis);
   const price=(gross||'Pending').replace(/\.00$/,'');
+  const amount=<strong data-wide={price.length>6 || undefined}>{price}</strong>;
   const mi=n=><b data-long={display(n).length>5||undefined}>{display(n)}{n!=null&&<> <span>mi</span></>}</b>;
   return <section className={css.hero} data-main={main||undefined} aria-label="Trip estimate">
     {main && <div className={css.scene}>
-      <button type="button" className={css.earnings} onClick={onDetails}>
+      {renderRatePrice ? <div className={css.priceGroup}>
+        {renderRatePrice({
+          className:css.earnings,
+          ariaLabel:'Load gross '+price+' · Open Rate Con PDF',
+          label:<>
+            <span>Load gross <svg aria-hidden="true" width="13" height="15" viewBox="0 0 16 18" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round">
+              <path d="M2 1h7l5 5v11H2zM9 1v5h5M5 10h6M5 13h5"/>
+            </svg></span>
+            {amount}
+          </>,
+        })}
+        <button type="button" className={css.detailsLink} onClick={onDetails}>Load details ›</button>
+      </div> : <button type="button" className={css.earnings} onClick={onDetails}>
         <span>Load gross</span>
-        <strong data-wide={price.length>6 || undefined}>{price}</strong>
+        {amount}
         <span>Load details ›</span>
-      </button>
-      {rateConAction && <div className={css.rateShortcut}>{rateConAction}</div>}
+      </button>}
     </div>}
     <button className={css.metrics} type="button" aria-label="Miles · Open mileage calculator" aria-haspopup="dialog" onClick={open}>
       <span>Empty{mi(empty)}</span>
