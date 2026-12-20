@@ -449,6 +449,14 @@
 }
 .pdfActions { display: flex; flex: none; gap: .4rem; }
 .pdfToolbar button { min-width: 3.1rem; min-height: 44px; }
+.pdfDialog[data-rate-original] .pdfToolbar {flex-wrap:wrap;gap:.35rem}
+.pdfDialog[data-rate-original] .pdfActions {margin-left:auto;flex-wrap:wrap;max-width:100%}
+.rateFileActions {
+  display:flex;flex:none;justify-content:space-evenly;background:var(--surface);
+  padding:0 max(.8rem,env(safe-area-inset-right)) env(safe-area-inset-bottom,0px) max(.8rem,env(safe-area-inset-left));
+  border-top:1px solid var(--line);
+}
+.pdfDialog .rateFileActions a {display:grid;place-items:center;flex:1;min-height:48px;font-size:1rem;font-weight:650}
 .pdfScroll { flex: 1; min-height: 0; padding: .5rem .5rem max(.5rem, env(safe-area-inset-bottom)); overflow: auto; overscroll-behavior: contain; }
 .pdfPages { display: grid; grid-template-columns: minmax(0, 1fr); gap: .5rem; }
 .pdfPages canvas { display: block; width: 100%; height: auto; background: white; }

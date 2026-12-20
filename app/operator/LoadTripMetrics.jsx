@@ -65,7 +65,7 @@ export function useLoadOverview(load,route,previous,enabled,readOnly) {
   return {metrics,dialog,origin,editOrigin:()=>setSheet('origin'),open:()=>setSheet('miles')};
 }
 
-export default function LoadTripMetrics({load,overview,gross,main,onDetails}) {
+export default function LoadTripMetrics({load,overview,gross,main,onDetails,rateConAction}) {
   const {metrics,open,dialog,origin,editOrigin}=overview;
   const {empty,loaded,total,source,loading}=metrics;
   const basis=total??loaded;
@@ -80,6 +80,7 @@ export default function LoadTripMetrics({load,overview,gross,main,onDetails}) {
         <strong data-wide={price.length>6 || undefined}>{price}</strong>
         <span>Load details ›</span>
       </button>
+      {rateConAction && <div className={css.rateShortcut}>{rateConAction}</div>}
     </div>}
     <button className={css.metrics} type="button" aria-label="Miles · Open mileage calculator" aria-haspopup="dialog" onClick={open}>
       <span>Empty{mi(empty)}</span>

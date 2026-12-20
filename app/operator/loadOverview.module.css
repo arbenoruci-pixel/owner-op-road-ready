@@ -33,6 +33,12 @@
 }
 .hero button:focus-visible,.plan button:focus-visible {outline-offset:-3px}
 .hero button.earnings {display:grid;gap:1.1cqw;padding:6px 0 6px 5%;width:41%}
+.rateShortcut {margin-left:auto;margin-right:5%;max-width:48%}
+.hero .rateShortcut > button {
+  min-height:44px;padding:8px 13px;border-radius:12px;
+  background:#102541;color:#fff;border:1px solid #ffca57;
+  font-size:clamp(.85rem,3.9cqw,1.05rem);font-weight:700;line-height:1.25;
+}
 .earnings span:first-child {font-size:clamp(.64rem,2.75cqw,.91rem);color:#e2ecfa;letter-spacing:.14em;text-transform:uppercase;font-weight:700}
 .earnings strong {font-size:clamp(1.85rem,10cqw,4.7rem);line-height:1.04;letter-spacing:-.06em;font-weight:750;font-variant-numeric:proportional-nums}
 .earnings strong[data-wide] {font-size:clamp(1rem,6.35cqw,3.1rem)}

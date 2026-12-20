@@ -164,7 +164,7 @@ function TrainingStop({label, routeKey, memo, plan, focused, nextPlace, count, o
 }
 
 export default function LoadCard({pickupReceipt,load, previous, route, routeError, stopControls, arrivalActive, status, podStatus,
-  controls, initialOpen, gross, completed=false, correction=false, completionIssues=[], issueStopKeys, brokerAction, children,
+  controls, rateConAction, initialOpen, gross, completed=false, correction=false, completionIssues=[], issueStopKeys, brokerAction, children,
   displayMode, documents, pods, finishedAt, driverPreview=false, onOpenChange, invoiceAction, completedActions}) {
   const [detentionSummary,setDetentionSummary] = useState(null);
   const {queue, entries} = useArrivalSnapshot();
@@ -327,7 +327,7 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
       {rehearsal && !isPickup && <p className={css.note}>Check in at <b>Lot 2</b>. Wait for release before going to the plant.</p>}
     </TrainingStop>;
   }
-  const metrics=showMileage && <LoadTripMetrics load={load} overview={overview} main={!isCompact} gross={gross}
+  const metrics=showMileage && <LoadTripMetrics load={load} overview={overview} main={!isCompact} gross={gross} rateConAction={active && rateConAction}
     onDetails={()=>{
       if (!detailsRef.current) return;
       detailsRef.current.open=true;
@@ -411,8 +411,9 @@ export default function LoadCard({pickupReceipt,load, previous, route, routeErro
       </details>}
       </DetentionSummaryTarget.Provider>}
       {routeError && <p role="alert">Could not load the full route. Refresh to try again.</p>}
-      {!focused && <div className={css.controls}>{controls}</div>}
+      {!focused && <div className={css.controls}>{!active && rateConAction}{controls}</div>}
       <details ref={detailsRef} className={css.more}><summary>Load Details</summary><div className={css.detailContent}>
+      {active && rateConAction}
       {focused && <><strong>{routeTitle}</strong><div className={css.controls}>{controls}</div></>}
       {load.broker_name && <p>Broker · {load.broker_name}</p>}
       <div className={css.gross}><span>Load gross</span><b>{gross}</b></div>

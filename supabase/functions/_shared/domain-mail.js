@@ -82,10 +82,24 @@ export async function nartaSender(call){
  return g;
 }
 export async function submitNartaMail(mail,sender,request,idempotencyKey){
+ return submitEnvelope(nartaEnvelope(mail),sender,request,idempotencyKey);
+}
+
+// Only the assigned driver's own copy. Keep office-copy and thread rules for all other mail.
+export async function submitDriverRateCopy(recipient,subject,text,pdf,sender,request,jobId){
+ if(!uuid.test(jobId)||pdf?.contentType!=='application/pdf')throw Error('invalid_driver_copy');
+ const envelope=nartaEnvelope({
+   toRecipients:[{emailAddress:{address:recipient}}],subject,body:{contentType:'Text',content:text},attachments:[pdf],
+ });
+ if(envelope.to[0]===nartaOffice||envelope.to[0]===nartaFrom)throw Error('invalid_driver_recipient');
+ delete envelope.cc;
+ return submitEnvelope(envelope,sender,request,'rr-driver-rate-'+jobId);
+}
+
+async function submitEnvelope(envelope,sender,request,idempotencyKey){
  if(sender?.enabled!==true||sender.sender!==nartaFrom||typeof sender.key!=='string'||
     !/^re_[a-zA-Z0-9_-]{12,}$/.test(sender.key))throw Error('domain_sender_unavailable');
  if(typeof idempotencyKey!=='string'||!reKey.test(idempotencyKey))throw Error('invalid_idempotency');
- const envelope=nartaEnvelope(mail);
  let response;
  try{
    response=await request(endpoint,{method:'POST',redirect:'error',

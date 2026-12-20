@@ -7,6 +7,7 @@ import {flushSync} from 'react-dom';
 import {trackPodUpload} from './operatorUpdate.js';
 import {confirmedPodMessage, podUploadMessage, sendReservedPod, uploadAssignedPod, withPodUploadDeadline} from './podUpload.js';
 import PilotRateconReview, {PdfDialog} from './PilotRateconReview.jsx';
+import {currentRateConPdf} from './driverRateCon.js';
 import {PortalSession,usePortalClient} from './PortalSession.jsx';
 import {allRows,rows,loadSavedOriginal,appointment,loadFields,driverSharedDocuments} from './portalData.js';
 import {currentWeek,moveDay,formatDay,weekStart,chicagoDay} from './financials.js';
@@ -342,10 +343,11 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
    resolve?.(ok);
    if(ok)done();
  }
+ const [documentRetry,retryDocuments]=useState(0);
  const c=usePortalClient(),docs=useRead(()=>{
    const query = driverPreview ? driverSharedDocuments(c,docFields) : c.from('rr_lease_documents').select(docFields).eq('is_ready',true);
    return rows(query.eq('load_id',load.id).order('is_current',{ascending:false}).order('id'));
- },[c,load.id,refresh,driverPreview],{enabled:readDetails,keepWhileRefreshing:true,offlineKey:'docs:'+load.id});
+ },[c,load.id,refresh,driverPreview,documentRetry],{enabled:readDetails,keepWhileRefreshing:true,offlineKey:'docs:'+load.id});
  const [routeVersion,setRouteVersion]=useState(0);
  const {queue:arrivals,entries:arrivalEntries}=useArrivalSnapshot();
  // Route evidence keeps missing-paperwork and unfinished-stop badges truthful,
@@ -365,9 +367,10 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
  },[personalLayout,load.id,load.operator_id,route.value]);
  const activeFreight=load.load_type==='FREIGHT' && ['assigned','picked_up','delivered'].includes(load.status);
  const pending=pods.some(x=>x.review_status==='PENDING'),approved=pods.some(x=>x.review_status==='APPROVED'&&x.document_id===load.final_pod_id),rejected=!approved&&!pending&&pods.some(x=>x.review_status==='REJECTED');
- const ratecon = docs.value?.find(d => d.kind === 'ratecon' && d.is_current && d.mime_type === 'application/pdf');
+ const ratecon = currentRateConPdf(docs.value,load.id);
+ const rateRevision=ratecon && ratecon.id+':'+ratecon.sha256;
  const [review,setReview] = useState(null);
- const cacheReview = React.useCallback(result => setReview({...result,id:ratecon?.id}), [ratecon?.id]);
+ const cacheReview = React.useCallback(result => setReview({...result,revision:rateRevision}), [rateRevision]);
  const podStatus = pending || approved ? 'POD received' : rejected ? 'POD needs correction' : '';
  const status = load.load_type==='TONU'?'TONU · cancelled':load.status.replaceAll('_',' ');
  const canUpload = acceptsAddendum || (activeFreight && load.billing_channel==='FIRSTLINE_FACTORED');
@@ -489,15 +492,18 @@ function LoadDetails({load:sourceLoad,previous,pods,driverView,driverPreview=fal
          /^(Photo|Additional POD|Document|Return photo) - /.test(d.file_name)).map(d=>
            <OriginalLink key={d.id} id={d.id} label={d.file_name}/>)}
      </>;
+   const rateConAction=!acceptance?.control && (ratecon
+     ? <PilotRateconReview key={rateRevision} client={c} doc={ratecon} driverPreview={driverPreview} review={review?.revision===rateRevision?review:null} onReviewed={cacheReview} label="Rate Con PDF" offerOriginal/>
+     : docs.error && load.load_type==='FREIGHT' && <button type="button" onClick={()=>retryDocuments(n=>n+1)}>Retry Rate Con</button>);
    const controls = <>
-     {acceptance?.control || (ratecon && <PilotRateconReview key={ratecon.id} client={c} doc={ratecon} driverPreview={driverPreview} review={review?.id===ratecon.id?review:null} onReviewed={cacheReview} label="Rate Con PDF"/>)}
+     {acceptance?.control}
      {acceptance?.issue}
      {!driverView && !deliveries.length && pod}
    </>;
    return <>
      {arrivalActive && !inHistory && !load.cancelled_at && !isTestLoad(load) && load.id!==trainingCardLoadId &&
        <PickupPoStatus key={load.id} driver={driverView&&!driverPreview} client={c.networkClient||c} load={load} stops={stops} submission={poSubmission?.loadId===load.id?poSubmission:null}/>}
-     <LoadCard completedActions={completedActions} onOpenChange={opened=>{if(opened)setOpenedHistory(true);}} pickupReceipt={pickupReceipt?.loadId===load.id?pickupReceipt:null} load={load} previous={previous} displayMode={displayMode} documents={docs.value} pods={pods} finishedAt={progress.finishedAt} driverPreview={driverPreview} completed={completed} correction={rejected} completionIssues={progress.issues} issueStopKeys={progress.issueStopKeys}
+     <LoadCard rateConAction={rateConAction} completedActions={completedActions} onOpenChange={opened=>{if(opened)setOpenedHistory(true);}} pickupReceipt={pickupReceipt?.loadId===load.id?pickupReceipt:null} load={load} previous={previous} displayMode={displayMode} documents={docs.value} pods={pods} finishedAt={progress.finishedAt} driverPreview={driverPreview} completed={completed} correction={rejected} completionIssues={progress.issues} issueStopKeys={progress.issueStopKeys}
      brokerAction={(stop,facilityCalls) => <BrokerCall load={load} stop={stop} facilityCalls={facilityCalls}/>} invoiceAction={inHistory&&onOpenInvoice&&canOpenFreightInvoice(load)?<button type="button" onClick={()=>onOpenInvoice(load.id)}>Invoice</button>:null} status={acceptance?.status || status} route={route.value} routeError={route.error} stopControls={stopControls} arrivalActive={arrivalActive || staged} podStatus={routePodStatus} controls={controls} initialOpen={initialOpen && Boolean(stops || route.error)} gross={money(load.gross_cents)}>
      {acceptance?.broker}{more}
    </LoadCard>
