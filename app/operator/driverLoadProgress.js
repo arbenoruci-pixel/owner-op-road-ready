@@ -27,7 +27,7 @@ export function driverLoadProgress(load, stops, {received = false, rejected = fa
   // a single-drop load, even if the receipt timestamp exists on a multi-drop.
   const singlePod = deliveries.length === 1 && !deliveries[0].pods?.length && !rejected && Boolean(load.pod_received_at || load.final_pod_id || received);
   const trailingStops = stops.slice(stops.lastIndexOf(deliveries.at(-1)) + 1);
-  result.finished = !stops.some(stop=>stop.finishPending) && deliveries.every(stop => stop.doneAt || (!stop.terminalWorkflow && (stop.pods?.some(isFiledPod) || singlePod)))
+  result.finished = !stops.some(stop=>stop.finishPending||stop.pickupReopened) && deliveries.every(stop => stop.doneAt || (!stop.terminalWorkflow && (stop.pods?.some(isFiledPod) || singlePod)))
     && stops.every(stop => !stop.terminalWorkflow || stop.doneAt)
     && trailingStops.every(stop => !stopStillOpen(stop, stops, load.status));
 

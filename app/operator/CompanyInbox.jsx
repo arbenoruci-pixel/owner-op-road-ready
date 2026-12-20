@@ -1,4 +1,5 @@
 'use client';
+import LoadReview from './LoadReview.jsx';
 import ReturnHolds from './ReturnHolds.jsx';
 import {isRetiredTestLoad} from './loadIdentity.js';
 import CompanyIssueHelp from './CompanyIssueHelp.jsx';
@@ -394,6 +395,8 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     {showBolAlerts&&checks.error&&<p role="alert" className={s.note}>BOL alerts may be out of date. <button type="button" onClick={done}>Refresh</button></p>}
     {controlState.error&&<p role="alert" className={s.note}>{controlState.error}</p>}
     {controlState.notice&&(overview||page==='drivers')&&<p role="status" className={s.note}>{controlState.notice}</p>}
+    {overview&&ownerId&&viewerId===ownerId&&<LoadReview key={ownerId} client={client}
+      refresh={snapshot.value?.time} minute={Math.floor(clock/120000)} query={query} open={open} showEmail={()=>{setEmailsOpen(true);window.scrollTo(0,0);}}/>}
     {overview?<div className={control.columns}>
       <div>{attention}{roster}</div>
       {!q&&<div>{invoices}{payments}</div>}

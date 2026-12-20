@@ -240,7 +240,7 @@ function LoadDetail({operator,viewerId,id,refresh,target,summary,onBillingChange
           {load.gross_cents!=null&&<strong title="Gross USD">{amount(load.gross_cents)}</strong>}</div>
         <p>{lane(load)}</p>
         <div><Status status={trip.key} label={trip.label}/><small>{channelName(load.billing_channel)}</small>{edit}</div>
-      </header>:<div className={css.title}><div><small>{operator.driver_name} · {stateName(load.status)}</small><h3>Load #{load.load_number}</h3><b>{load.broker_name}</b></div>{edit}</div>}
+      </header>:<div className={css.title}><div><small>{operator.driver_name} · {trip?.label||stateName(load.status)}</small><h3>Load #{load.load_number}</h3><b>{load.broker_name}</b></div>{edit}</div>}
       {loadFocus&&!version&&<CompanyIssueHelp item={target?.attention}/>}
       {target&&<CompanyTripProgress load={load} route={progressRoute} trip={trip} draft={draft} onInvoice={target.onInvoice}
         billed={isBilled(billing)} tracking={Boolean(billing)} billing={billing}

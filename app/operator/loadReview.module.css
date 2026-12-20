@@ -1,0 +1,27 @@
+.box{margin:10px var(--pad);padding:0 12px;background:var(--mail-field);border:1px solid var(--mail-line);border-radius:16px;color:var(--mail-text);font-size:.9rem;overflow-wrap:anywhere}
+.box summary{cursor:pointer;min-height:46px;display:flex;align-items:center;gap:8px;justify-content:space-between;list-style:none}
+.box summary::-webkit-details-marker{display:none}
+.box summary::after{content:'›';color:var(--mail-muted);font-size:1.2rem}
+.box details[open]>summary::after,.box[open]>summary::after{transform:rotate(90deg)}
+.box summary span{flex:1;min-width:0}
+.box>summary span{text-align:right;font-size:.8rem;color:var(--mail-blue)}
+.box .body{padding-bottom:10px}
+.box .row{border-top:1px solid var(--mail-line);padding:6px 0}
+.box .row summary{font-size:.89rem;padding:4px 0}
+.box small,.box p,.box li,.box dt{display:block;margin:4px 0;color:var(--mail-muted);font-size:.81rem;line-height:1.4}
+.box ul{padding:0;margin:8px 0}
+.box li,.box [data-group=review]{color:var(--mail-gold)}
+.box [data-group=complete],.box [role=status]{color:var(--mail-green)}
+.box [role=alert]{color:var(--mail-red)}
+.box dl{margin:10px 0;font-variant-numeric:tabular-nums}
+.box dl div{display:flex;align-items:center;gap:5px;justify-content:space-between}
+.box dd{margin:0;font-weight:650}
+.box .actions{display:flex;gap:6px;flex-wrap:wrap;margin:9px 0}
+.box.box button{border:1px solid var(--mail-blue-edge);color:var(--mail-blue);background:var(--mail-bg);min-height:40px;font-size:.8rem;border-radius:11px;padding:6px 10px;font-weight:650}
+.box.box button[aria-pressed=true],.box.box button[type=submit]{background:var(--mail-blue-bg);border-color:var(--mail-blue)}
+.form{color:var(--mail-blue)}
+.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(135px,100%),1fr));gap:10px;margin:10px 0}
+.box label{color:var(--mail-text);font-size:.82rem}
+.fields input{display:block;margin-top:4px;font-size:16px;box-sizing:border-box;background:var(--mail-bg);color:var(--mail-text);width:100%;border:1px solid var(--mail-line);border-radius:9px;padding:9px}
+.box .confirm{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.box .confirm input{width:18px;height:18px;flex-shrink:0}

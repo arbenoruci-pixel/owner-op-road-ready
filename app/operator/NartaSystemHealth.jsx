@@ -24,7 +24,8 @@ export default function NartaSystemHealth({client}){
   useEffect(()=>{void refresh();},[client]);
   const stale=Boolean(state?.lastScan&&Date.now()-Date.parse(state.lastScan)>45*60000);
   const all=state?.issues||[];
-  const issues=all.filter(x=>!isProviderOnly(x)),receipts=all.filter(isProviderOnly);
+  const informational=x=>isProviderOnly(x)||(x.module==='invoice_delivery'&&x.settledReceipt===true&&x.sourceNotRechecked===false);
+  const issues=all.filter(x=>!informational(x)),receipts=all.filter(informational);
   const actionCount=Math.max(0,(state?.openCount||0)-receipts.length);
   function Issue({item}){
     const g=healthGuidance(item);
@@ -49,7 +50,7 @@ export default function NartaSystemHealth({client}){
       {actionCount>issues.length&&<small>Showing {issues.length} of {actionCount} checks for review.</small>}
       {receipts.length>0&&<details className={d.fold}>
         <summary>Receipts already recorded · {receipts.length}</summary>
-        {receipts.map(x=><p key={x.id}>Load #{x.loadNumber} · FirstLine receipt on file. Provider confirmation is still pending. No resend needed.</p>)}
+        {receipts.map(x=><p key={x.id}>Load #{x.loadNumber} · FirstLine receipt on file.  {x.settledReceipt?'Payment recorded. Earlier mail status kept for history.':'Provider confirmation is still pending.'} No resend needed.</p>)}
       </details>}
       {!state.openCount&&!stale&&!state.truncated&&state.lastScan&&<p className={d.muted}>No open cases in the last verified check.</p>}
       <details className={d.fold}><summary><span>Verified recovery history</span><small>{state.verifiedRecoveries} observed</small></summary>

@@ -60,7 +60,7 @@ export function companyTripStatus(load,stops,{driver,...options}={}){
   if(load.status==='staging')return state('planned','Planned');
   if(load.load_type!=='FREIGHT')return state('review','Check load type');
   const {checked,proof,conflict,draft,files,hasReceipts}=evidence(load,stops,options);
-  const openTerminal=checked.some(s=>s.terminalWorkflow&&!s.doneAt);
+  const openTerminal=checked.some(s=>s.pickupReopened||(s.terminalWorkflow&&!s.doneAt));
   const delivered=['delivered','closed'].includes(load.status)&&!openTerminal;
   // Raw receipt timestamps and rejected final documents cannot close a trip.
   const progress=driverLoadProgress({...load,pod_received_at:null,final_pod_id:null},checked);
