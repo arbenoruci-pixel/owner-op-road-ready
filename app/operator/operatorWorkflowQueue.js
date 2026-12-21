@@ -328,7 +328,19 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
         try{
           const result=await withDeadline(()=>executors.get(command.kind).execute(sending,context(sending)),operationTimeoutMs,'This step is saved while its server confirmation is checked.');
           if(!await valid())break;
-          if(sending.kind==='send'&&result?.status!=='accepted')throw Error('Waiting for the reviewed email acknowledgement.');
+          if(sending.kind==='send'&&result?.status!=='accepted'){
+            const pair=byId.get(result?.requestId);
+            // The office owns the unsent mail. Release only the paired Finish
+            // that already has its own server time. Its normal replay still
+            // obtains the full stop receipt under the same request ID.
+            if(result?.status!=='office_hold'||!sending.payload?.finishPacket||sending.payload.purpose!=='delivery'||
+               result.sentParts!==0||result.parts!==1||result.stopKey!==sending.stopKey||!Number.isFinite(Date.parse(result.doneAt))||
+               pair?.kind!=='workflow'||pair.action!=='complete'||pair.state!=='pending'||pair.reviewRequired||
+               pair.loadId!==sending.loadId||pair.stopKey!==sending.stopKey||pair.epoch!==sending.epoch||
+               pair.operatorId!==sending.operatorId||pair.userId!==sending.userId||
+               pair.dependencies?.length!==1||pair.dependencies[0]!==sending.requestId)
+              throw Error('Waiting for the reviewed email acknowledgement.');
+          }
           // Remember the retired ordering edge only after this exact arrival
           // receives its own authenticated server acknowledgement.
           const acknowledged=await update(sending,{state:'confirmed',result:workflowJson(result),confirmedAt:now(),nextAttemptAt:0,lastError:'',

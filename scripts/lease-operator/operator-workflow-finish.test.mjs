@@ -325,3 +325,18 @@ test('same route arrival is an independent record, never a release or payment ap
   assert.deepEqual(queue.entries().map(r=>r.state),['review','pending','confirmed']);
   assert.equal(queue.entries()[1].dependencies[0],pair.mail.requestId);
 });
+
+test('only a held delivery with the paired server Finish time releases the phone queue',async t=>{
+  for(const change of [null,{requestId:'other'},{stopKey:'other'},{sentParts:1},{doneAt:null},{status:'review'}]){
+    const {state,queue}=fixture(t);
+    const {finish}=await queue.enqueueMailAndFinish({...send,payload:{...send.payload,finishPacket:true}},{basis});
+    queue.register('send',async()=>({status:'office_hold',requestId:finish.requestId,
+      stopKey:basis.key,doneAt:finish.occurredAt,sentParts:0,parts:1,...change}));
+    queue.start();await queue.refresh();await queue.retry();state.online=true;await queue.retry();
+    assert.deepEqual(state.calls,change?[]:['complete']);
+    const stop=queue.overlayRoute('load',[basis])[0];
+    assert.equal(stop.doneAt,change?undefined:finish.occurredAt);
+    assert.notEqual(queue.entries()[0].result?.status,'accepted');
+    queue.stop();
+  }
+});

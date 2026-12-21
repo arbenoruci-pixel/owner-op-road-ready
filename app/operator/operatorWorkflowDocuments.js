@@ -172,6 +172,8 @@ export function queuedStopMail(client,loadId,stopKey,purpose) {
   if(!operation)return null;
   const body=operation.payload;
   if(confirmed(operation) && operation.result?.status==='accepted')return {...operation.result,requestId:operation.requestId};
+  if(confirmed(operation) && operation.result?.status==='office_hold')return {...operation.result,
+    status:'review',requestId:operation.requestId,officeHeld:true,reason:'POD saved. Dispatch needs to review the broker email.'};
   const needsReview=['review','blocked','conflict'].includes(operation.state) || operation.reviewRequired;
   return {...body.review,status:needsReview?'review':'queued',requestId:operation.requestId,
     recipient:body.recipient,cc:body.cc,documentIds:body.files.map(file=>file.id),
@@ -369,9 +371,11 @@ export function installOperatorDocumentExecutors(queue,{client,requestApi}) {
         routeVersion:finish.payload.routeVersion,driverVersion:finish.payload.driverVersion,
       });
       if(result?.status==='review')throw reviewError('The files, assignment or email need review. Check this stop with dispatch.');
-      if(result?.status!=='accepted')throw Error('Waiting for the saved packet to sync.');
+      const held=result?.status==='office_hold' && body.purpose==='delivery' && result.stopKey===operation.stopKey &&
+        Number.isFinite(Date.parse(result.doneAt)) && !body.stop?.terminalRules?.sendDocument && !body.stop?.terminalRules?.awaitBrokerOk;
+      if(result?.status!=='accepted'&&!held)throw Error('Waiting for the saved packet to sync.');
       if(result.requestId!==finish.requestId||!sameIds(result.documentIds,serverIds)||
-         normalized(result.recipient)!==normalized(body.recipient)||result.parts!==1||result.sentParts!==1||
+         normalized(result.recipient)!==normalized(body.recipient)||result.parts!==1||result.sentParts!==(held?0:1)||
          (body.purpose==='pickup'&&(normalized(result.cc)!==normalized(body.cc)||!pickupReceiptCoverage(files,result).complete)))
         throw reviewError('The broker email receipt changed. Ask dispatch to review this stop.');
       // The next command replays the same ID to obtain its own signed-in

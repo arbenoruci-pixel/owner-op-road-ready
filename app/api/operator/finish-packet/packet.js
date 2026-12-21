@@ -71,7 +71,20 @@ async function packet(client,p){
     if(!reports.some(r=>r.stop_key===stopKey&&r.load_id===loadId&&
       (r.payer==='broker'||r.payer==='none'||(r.payer==='carrier'&&r.document_id&&r.receipt_current===true&&r.amount_cents>0))))return review;
     receipt=await submitDeliveryPacket(files,(group,statusOnly)=>readOnly&&!statusOnly?'review':
-      reviewMailRequest({client,loadId,stop,recipient,statusOnly,files:group.map(({id})=>({id,stopKey}))}));
+      reviewMailRequest({client,loadId,stop,recipient,statusOnly,allowOfficeHold:true,files:group.map(({id})=>({id,stopKey}))}));
+  }
+  const complete=()=>client.rpc('rr_driver_workflow_apply',{p_operator_id:operatorId,p_load_id:loadId,p_stop_key:stopKey,
+    p_action:'complete',p_request_id:requestId,p_occurred_at:occurredAt,p_payload:{routeVersion,driverVersion}});
+  if(!pickup && receipt.status==='office_hold' && receipt.parts===1 && receipt.sentParts===0 &&
+     stop.terminalRules?.sendDocument===false && stop.terminalRules?.awaitBrokerOk===false){
+    if(readOnly && !stop.doneAt)return review;
+    // Replaying the same command recovers a lost response. This never
+    // records broker acceptance or clears the office's outstanding alert.
+    const {data,error}=await complete();
+    if(error)return ['22023','42501','23505','P0001'].includes(error.code)?review:retry;
+    if(data?.requestId!==requestId||data.action!=='complete'||data.status!=='applied'||
+       data.stop?.key!==stopKey||!Number.isFinite(Date.parse(data.stop.doneAt)))return retry;
+    return {status:'office_hold',requestId,stopKey,doneAt:data.stop.doneAt,documentIds:ids,parts:1,sentParts:0,recipient};
   }
   if(receipt.status!=='accepted')return ['stale','review','attachment_limit','unavailable'].includes(receipt.status)?review:retry;
   if(receipt.parts!==1||receipt.sentParts!==1)return review;
@@ -81,8 +94,7 @@ async function packet(client,p){
     ...(pickup&&{cc,count:ids.length,source:receipt.source||'app',sentAt:receipt.sentAt})};
   if(!readOnly){
     try{
-      await client.rpc('rr_driver_workflow_apply',{p_operator_id:operatorId,p_load_id:loadId,p_stop_key:stopKey,
-        p_action:'complete',p_request_id:requestId,p_occurred_at:occurredAt,p_payload:{routeVersion,driverVersion}});
+      await complete();
     }catch{/* The phone will reconcile this ID without resubmitting mail. */}
   }
   return mail;

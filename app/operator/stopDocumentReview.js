@@ -12,7 +12,7 @@ export function stopMailFiles(route,stop) {
   return arrivalPods(route,stop,'facility');
 }
 
-export async function reviewMailRequest({client,loadId,stop,recipient,files,statusOnly}) {
+export async function reviewMailRequest({client,loadId,stop,recipient,files,statusOnly,allowOfficeHold=false}) {
   if (!recipient || !files.length || files.some(file => !file.id || file.stopKey !== stop.key)) return 'stale';
   const pickup = stop.kind === 'pickup';
   const params = {p_load_id:loadId,p_stop_key:stop.key,p_document_id:files[0].id};
@@ -33,6 +33,16 @@ export async function reviewMailRequest({client,loadId,stop,recipient,files,stat
     }
     const result = response.data;
     if (result?.recipient?.toLowerCase() !== recipient.toLowerCase() || !receiptStates.has(result?.status)) return 'stale';
+    // A transport review can also mean an uncertain provider response. Only
+    // a verified, unsent office hold may release a driver's explicit Finish.
+    if(allowOfficeHold && stop.kind==='delivery' && stop.terminalRules?.sendDocument===false &&
+       stop.terminalRules?.awaitBrokerOk===false && ['review','retry'].includes(result.status)){
+      const proof=await client.rpc('rr_driver_delivery_mail_held',{
+        p_load_id:loadId,p_stop_key:stop.key,p_recipient:recipient,p_document_ids:files.map(file=>file.id)
+      });
+      if(proof.error || typeof proof.data!=='boolean')return 'unknown';
+      if(proof.data)return 'office_hold';
+    }
     return result.status;
   } catch {
     return 'unknown';

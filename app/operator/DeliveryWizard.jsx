@@ -364,12 +364,17 @@ export default function DeliveryWizard({client,requestApi,load,stop,label,onChan
           ? await queueStopMail(client,{load,stop,purpose:'delivery',recipient,files:pending,
               finishBasis:!done&&!needsClearance?{...stop,terminalProgress:finishProgress}:null})
           : await submitDeliveryPacket(pending,(group,statusOnly)=>reviewMailRequest({
-              client,loadId:load.id,stop,recipient,
+              client,loadId:load.id,stop,recipient,allowOfficeHold:!done&&!needsClearance&&version===deliveryPacketVersion,
               files:group.map(doc=>({id:doc.serverId||doc.id,stopKey:stop.key})),statusOnly,
             }), (part,parts)=>{if(alive.current)setBusy(parts>1?'Submitting email '+part+' of '+parts+'…':'Submitting email…');},version);
         if(workflowFor(client)&&deliveryMailForSelection(receipt,recipient,packetNow)?.status==='review')
           throw Error('The saved POD email changed. Ask dispatch to review the submission before finishing.');
         result=receipt.status;mailRequestId=receipt.requestId||null;
+        if(result==='office_hold'&&!localDriver&&!done&&!needsClearance){
+          if(alive.current){setMailProgress(receipt);setStatus('review');}
+          await finish(false,true);
+          return;
+        }
         if(!alive.current)return;
         if(localDriver){setReviewedIds(ids);setReviewSignature(signature);setPacketVersion(version);}
         if(result==='accepted')setAcceptedMail({recipient,ids:new Set([...knownAccepted,...pending.flatMap(d=>[d.id,d.serverId].filter(Boolean))])});

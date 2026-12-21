@@ -54,12 +54,13 @@ export function deliveryPacket(files,packetVersion=deliveryPacketVersion){
 function packetResult(states,parts){
   const sentParts=states.filter(state=>state==='accepted').length;
   if(sentParts===parts && parts)return {status:'accepted',sentParts,parts};
+  if(states.includes('office_hold'))return {status:parts===1?'office_hold':'review',sentParts,parts};
   for(const status of ['review','unknown','stale','unavailable','attachment_limit','preparing','sending'])
     if(states.includes(status))return {status,sentParts,parts};
   return {status:states.includes('retry') || sentParts?'retry':'ready',sentParts,parts};
 }
 
-const partStates=new Set(['ready','accepted','review','preparing','sending','retry','unavailable','attachment_limit','stale','unknown']);
+const partStates=new Set(['ready','accepted','review','office_hold','preparing','sending','retry','unavailable','attachment_limit','stale','unknown']);
 async function checkPart(request,group,statusOnly){
   try{const status=await request(group,statusOnly);return partStates.has(status)?status:'unknown';}
   catch{return 'unknown';}
