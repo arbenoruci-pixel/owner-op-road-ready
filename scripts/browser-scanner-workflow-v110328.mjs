@@ -7,6 +7,23 @@ import {PDFDocument} from 'pdf-lib';
 import {baseState,seed,setupRoutes,simplePdf} from './v110328/browserFixture.mjs';
 const output='browser-test-results/scanner-workflow-v110328';fs.mkdirSync(output,{recursive:true});
 const reports=[];
+async function assertPacketControlsHidden(page){
+  assert.equal(await page.getByLabel('Document type',{exact:true}).count(),0,'a packet has no single filing type');
+  assert.equal(await page.getByRole('button',{name:'Choose load folder',exact:true}).count(),0,'a packet cannot be assigned to one load');
+}
+async function reviewTwoPages(page,label){
+  const contents=page.getByRole('region',{name:'Contents of original',exact:true});
+  await contents.getByRole('heading',{name:'Documents in this original',exact:true}).waitFor();
+  assert.deepEqual(await contents.locator('li > strong').allTextContents(),[label,label]);
+  assert.deepEqual(await contents.locator('li > strong + small').allTextContents(),['Page 1','Page 2']);
+  await assertPacketControlsHidden(page);
+  await page.getByText('Review page grouping',{exact:true}).click();
+  const second=page.getByRole('checkbox',{name:'Page 2 starts a document',exact:true});
+  assert.ok(await second.isChecked());
+  await second.uncheck();
+  await page.getByRole('button',{name:'Confirm page grouping',exact:true}).click();
+  await page.getByText('Page grouping confirmed.',{exact:true}).waitFor();
+}
 for(const [name,type] of [['chromium',chromium],['webkit',webkit]]) {
   const profilePath=fs.mkdtempSync(path.join(os.tmpdir(),'scanner-normal-profile-'));
   // Persistent contexts reproduce ordinary Safari/PWA storage. WebKit private
@@ -23,13 +40,13 @@ for(const [name,type] of [['chromium',chromium],['webkit',webkit]]) {
     const images=await page.evaluate(async()=>{
       const files=[];
       for(let i=1;i<=2;i++){
-        const c=document.createElement('canvas');c.width=1000;c.height=1400;const ctx=c.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,c.width,c.height);ctx.fillStyle=i===1?'#2057b0':'#b02720';ctx.fillRect(60,50,120,40);ctx.fillStyle='#111';ctx.font='bold 30px Arial';ctx.fillText('EXAMPLE FUEL RECEIPT',60,160);ctx.font='24px Arial';['DATE: 09/13/2026','TOTAL: $55.00','GALLONS: 12.00','DIESEL FUEL','Page '+i+' of 2'].forEach((line,n)=>ctx.fillText(line,60,230+n*60));
+        const c=document.createElement('canvas');c.width=1000;c.height=1400;const ctx=c.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,c.width,c.height);ctx.fillStyle=i===1?'#2057b0':'#b02720';ctx.fillRect(60,50,120,40);ctx.fillStyle='#111';ctx.font='bold 30px Arial';ctx.fillText('FUEL RECEIPT',60,160);ctx.font='24px Arial';['DATE: 09/13/2026','TOTAL: $55.00','GALLONS: 12.00','DIESEL FUEL','Page '+i+' of 2'].forEach((line,n)=>ctx.fillText(line,60,230+n*60));
         const blob=await new Promise(resolve=>c.toBlob(resolve,'image/jpeg',.92));files.push(Array.from(new Uint8Array(await blob.arrayBuffer())));
       }
       // Only OCR is deterministic here. Native selection, decoding, crop,
       // reader orchestration, generated PDF and durable storage are real.
       window.__scanOcrCalls=0;
-      window.__scanOcrText='EXAMPLE FUEL RECEIPT\nDATE: 09/13/2026\nTOTAL: $55.00\nGALLONS: 12.00\nDIESEL FUEL\nEXAMPLE FUEL STATION';
+      window.__scanOcrText='FUEL RECEIPT\nDATE: 09/13/2026\nTOTAL: $55.00\nGALLONS: 12.00\nDIESEL FUEL\nEXAMPLE FUEL STATION';
       window.Tesseract={createWorker:async(_language,_engine,options)=>({setParameters:async()=>{},terminate:async()=>{},recognize:async()=>{window.__scanOcrCalls++;options.logger({status:'recognizing text',progress:.8});options.logger({status:'recognizing text',progress:.2});return {data:{text:window.__scanOcrText,confidence:96}};}})};
       return files;
     });
@@ -96,6 +113,8 @@ for(const [name,type] of [['chromium',chromium],['webkit',webkit]]) {
     await page.locator('canvas[aria-label="PDF preview, page 1"]:visible').waitFor();
     await page.getByRole('button',{name:'Read document',exact:true}).click();
     await page.getByText('Read 2 of 2 pages. Check the details below.',{exact:true}).waitFor();
+    // Each receipt starts a separate group until the driver joins the pages.
+    await reviewTwoPages(page,'Fuel receipt');
     assert.equal(await page.getByLabel('Document type',{exact:true}).inputValue(),'fuel_receipt','scanned PDFs use the image reader');
     await page.getByRole('button',{name:'New',exact:true}).click();
     const pdfBytes=simplePdf('BILL OF LADING\nBOL NO 550099\nDATE: 09/13/2026\nSHIP FROM: EXAMPLE SHIPPER\nSHIP TO: EXAMPLE RECEIVER\nCARRIER: EXAMPLE CARRIER LLC\nTOTAL WEIGHT: 2000 LB\nDESCRIPTION: TEST MATERIALS\nNUMBER OF PIECES: 20\nTRAILER NUMBER: EXAMPLE12');
@@ -136,11 +155,12 @@ for(const [name,type] of [['chromium',chromium],['webkit',webkit]]) {
     await fileInput.setInputFiles({name:'example-mixed-shipments.pdf',mimeType:'application/pdf',buffer:Buffer.from(await mixedPdf.save())});
     await page.getByText('Page 1 of 2',{exact:true}).waitFor();
     await page.getByRole('button',{name:'Read document',exact:true}).click();
-    await page.getByLabel('Document type',{exact:true}).waitFor();
-    assert.equal(await page.getByLabel('Document type',{exact:true}).inputValue(),'other');
-    await page.locator('.scan-type-evidence-v334').filter({hasText:'different BOL numbers'}).waitFor();
-    await page.getByLabel('Document type',{exact:true}).selectOption('bol');
-    await page.locator('.scan-type-evidence-v334').filter({hasText:'different BOL numbers'}).waitFor();
+    const conflict=page.locator('.scan-type-evidence-v334').filter({hasText:'different BOL numbers'});
+    await conflict.waitFor();
+    await reviewTwoPages(page,'Bill of lading');
+    // Even a manual grouping cannot clear conflicting shipment references.
+    await conflict.waitFor();
+    await assertPacketControlsHidden(page);
     await page.screenshot({path:`${output}/${name}-mixed-documents.png`});
     assert.deepEqual(errors,[]);
     reports.push({browser:name,passed:true});console.log(`PASS — ${name}: multiple selection, crop, reorder, preview, recovery, PDF pages and immutable source storage`);

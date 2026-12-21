@@ -279,8 +279,8 @@ patch("scripts/browser-scanner-capture-v110329.mjs",
  "      draw();window.__scannerDraw=draw;window.__scannerCanvas=c;",
  "      const cachedFrame=document.createElement('canvas');cachedFrame.width=c.width;cachedFrame.height=c.height;\n      const cachedContext=cachedFrame.getContext('2d');let cachedKey=null;\n      const cacheStats=window.__cameraRasterCache={checks:[],renders:0,renderMs:0,blits:0,blitMs:0};\n      function draw(show=window.__paperVisible!==false){\n        // The legacy renderer changes lineWidth on page two. Preserve both the\n        // first transient frame and the subsequent stable frame exactly.\n        const key=JSON.stringify([window.__scanPage,show,window.__paperShiftX||0,window.__paperShiftY||0,ctx.lineWidth]);\n        let expected=null;\n        if(key!==cachedKey){\n          const started=performance.now();renderFrame(show);cacheStats.renderMs+=performance.now()-started;cacheStats.renders++;\n          expected=ctx.getImageData(0,0,c.width,c.height).data;\n          cachedContext.drawImage(c,0,0);cachedKey=key;\n        }\n        const started=performance.now();ctx.setTransform(1,0,0,1,0,0);ctx.drawImage(cachedFrame,0,0);cacheStats.blitMs+=performance.now()-started;cacheStats.blits++;\n        if(expected){\n          const actual=ctx.getImageData(0,0,c.width,c.height).data;\n          if(actual.length!==expected.length||actual.some((value,index)=>value!==expected[index]))throw new Error('Cached synthetic camera frame changed pixels: '+key);\n          cacheStats.checks.push({key,bytes:actual.length});\n        }\n      }\n      draw();window.__scannerDraw=draw;window.__scannerCanvas=c;");
 patch("scripts/browser-scanner-capture-v110329.mjs",
- "assert.equal(await page.evaluate(()=>window.__cameraCalls),1,'same camera stream remains open');",
- "assert.equal(await page.evaluate(()=>window.__cameraCalls),1,'same camera stream remains open');const rasterCache=await page.evaluate(()=>window.__cameraRasterCache);assert.ok(rasterCache.checks.length>=4&&rasterCache.checks.every(check=>check.bytes===1600*2200*4),'each page, shift and visibility cache rebuild preserves all original RGBA bytes');assert.ok(rasterCache.blits>rasterCache.renders,'repeated synthetic frames reuse the exact cached raster');console.log(name+' synthetic raster cache: '+JSON.stringify(rasterCache));");
+ "assert.equal(await page.evaluate(()=>window.__cameraCalls),2,'Add more opens one new stream');",
+ "assert.equal(await page.evaluate(()=>window.__cameraCalls),2,'Add more opens one new stream');const rasterCache=await page.evaluate(()=>window.__cameraRasterCache);assert.ok(rasterCache.checks.length>=4&&rasterCache.checks.every(check=>check.bytes===1600*2200*4),'each page, shift and visibility cache rebuild preserves all original RGBA bytes');assert.ok(rasterCache.blits>rasterCache.renders,'repeated synthetic frames reuse the exact cached raster');console.log(name+' synthetic raster cache: '+JSON.stringify(rasterCache));");
 
 // Capture failure diagnostics only. Keep live auto-capture, its fixture and all
 // timing/data assertions unchanged. Record analysis sampling cadence so slow CI
@@ -292,7 +292,7 @@ patch('scripts/browser-scanner-capture-v110329.mjs',
       const nativeRead=CanvasRenderingContext2D.prototype.getImageData;
       CanvasRenderingContext2D.prototype.getImageData=function(...args){
         const result=nativeRead.apply(this,args);
-        if(this.canvas.width===465&&this.canvas.height===640){
+        if(this.canvas.width===326&&this.canvas.height===448){
           const reads=window.__captureAnalysisReads;
           reads.push({at:performance.now(),guidance:document.querySelector('[data-smart-camera] [role=status]')?.textContent||'',hidden:document.hidden});
           if(reads.length>120)reads.shift();

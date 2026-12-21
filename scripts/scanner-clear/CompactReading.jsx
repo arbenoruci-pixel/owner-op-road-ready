@@ -62,7 +62,11 @@ export default function CompactReading({analysis,result,group,sources,signal,dis
     {suggestion?<><p>Document type: <b>{suggestion.label||suggestion.kind.replaceAll('_',' ')}</b></p><button type="button" disabled={disabled||busy} onClick={onKind}>Check document type</button></>:group.kind==='unknown'?<button type="button" disabled={disabled} onClick={onKind}>Choose document type</button>:null}
     <div className={styles.values}>{fields.map(key=>{
       const field=group.fields[key],value=field.correction?.value??field.value;
-      return <div className={styles.value} key={key}><span><b>{field.label}</b><br/>{value!==null&&value!==undefined&&value!==''?String(value):'Not read'}</span><button type="button" disabled={disabled||busy} onClick={()=>onField(key)}>{value?'Edit':'Enter'}</button></div>;
+      const date=key==='documentDate'&&group.kind==='bol'&&!field.correction&&field.status==='needs_review'
+        &&field.candidates?.length===1&&field.candidates[0];
+      const hint=date?.value&&new Set((date.evidence||[]).filter(e=>e.supportMethod==='vics_shipped_date'&&group.pageIds.includes(e.pageId)).map(e=>e.pageId)).size>=2
+        ?'Check '+date.rawValue:'Not read';
+      return <div className={styles.value} key={key}><span><b>{field.label}</b><br/>{value!==null&&value!==undefined&&value!==''?String(value):hint}</span><button type="button" disabled={disabled||busy} onClick={()=>onField(key)}>{value?'Edit':'Enter'}</button></div>;
     })}</div>
     {available.length>1?<label>Original page<select aria-label={`Reading page for ${group.label}`} disabled={busy||disabled||Boolean(checking)} value={page?.id||''} onChange={e=>setSelected(e.target.value)}>{available.map(p=><option key={p.id} value={p.id}>Page {p.number}</option>)}</select></label>:null}
     {message?<p role="status">{message}</p>:null}

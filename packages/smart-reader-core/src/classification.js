@@ -1,4 +1,5 @@
 // Matching views never replace source text or its evidence offsets.
+import {vicsHeader} from './vicsBol.js';
 import {shortFormHeader} from './shortFormFields.js';
 import {rateConfirmationProfile} from './rateConfirmation.js';
 import {deliveryEvidence,receiverStampEvidence,fuelReceiptEvidence} from './typeEvidence.js';
@@ -107,6 +108,8 @@ export function profileEvidence(lines,profile,{lineIndices}={}){
     if(support)return {method:support.every(line=>line.confidence==null||line.confidence>=.8)?'fuel_transaction':'weak_fuel_transaction',lines:support};
   }
   if(profile.id==='bol'&&!lineIndices){
+    const vics=vicsHeader(lines);
+    if(vics)return {method:vics.every(l=>l.confidence>=.8)?'heading':'noisy_heading',lines:vics};
     const header=shortFormHeader(lines);
     if(header){
       const evidence=[...new Set(Object.values(header))];

@@ -130,7 +130,12 @@ for(const [name,browser] of [['chromium',chromium],['webkit',webkit]].filter(([n
     // Closing and reopening keeps confirmations; a missing optional date is editable.
     await page.getByRole('button',{name:'Reader preview · Close',exact:true}).click();
     await page.getByRole('button',{name:'Reader preview · Check source',exact:true}).click();
-    await review.getByText('BOL-129',{exact:true}).waitFor();
+    const bolField=review.locator('article.owned-reader-document .owned-reader-field')
+      .filter({has:page.getByText('BOL number',{exact:true})});
+    await bolField.getByText('Confirmed',{exact:true}).waitFor();
+    await bolField.getByText('BOL-129',{exact:true}).waitFor();
+    await review.getByRole('region',{name:'Automatic reading for Bill of lading',exact:true})
+      .getByText('BOL-129',{exact:true}).waitFor();
     await review.getByRole('button',{name:'Fix next reading',exact:true}).click();
     await review.getByRole('heading',{name:'Ship date · Page 1',exact:true}).waitFor();
     assert.equal(await review.getByLabel('Source line highlight',{exact:true}).count(),0,'a missing field has no invented source highlight');
@@ -146,6 +151,7 @@ for(const [name,browser] of [['chromium',chromium],['webkit',webkit]].filter(([n
     await review.getByRole('button',{name:'Export reading review',exact:true}).click();
     const file=await download;const saved=JSON.parse(fs.readFileSync(await file.path(),'utf8'));
     assert.equal(saved.documents[0].fields.bolNumber.value,'BOL-129');
+    assert.equal(saved.corrections.filter(c=>c.field==='bolNumber').length,1,'both views share a single BOL correction');
     assert.equal(saved.corrections[0].sourceQuote,'BOL-123');
     assert.equal(saved.corrections[0].trainingEligible,false);
     assert.equal(saved.documents[0].fields.documentDate.value,'2026-08-18');

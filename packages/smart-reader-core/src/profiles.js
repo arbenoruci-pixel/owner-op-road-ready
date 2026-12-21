@@ -39,6 +39,7 @@ bolParties.sealNumber={label:'Seal number',kind:'identifier',required:false,disp
 bolParties.externalDocumentNumber={label:'External document number',kind:'identifier',required:false,displayWhenFound:true};
 bolParties.shipmentNumber={label:'Shipment number',kind:'identifier',required:false,displayWhenFound:true,shortFormField:'shipmentNumber'};
 for(const key of ['bolNumber','shipper','consignee','carrier','trailerNumber','documentDate'])bolParties[key].shortFormField=key;
+for(const key of ['bolNumber','poNumber','shipper','consignee','carrier','documentDate','trailerNumber','sealNumber'])bolParties[key].vicsField=key;
 // Combined BOL/delivery is an explicit BOL label; standalone delivery and
 // neighboring sales-order numbers remain separate references.
 bolParties.bolNumber.pattern=identifier('BOL[ \\t]*/[ \\t]*DELIVERY|BOL|B/L|BILL OF LADING');

@@ -17,8 +17,11 @@ import {AI_READER_LIMITS} from '../../lib/reader-ai/diagnostics.js';
 assert.ok(['127.0.0.1','localhost','[::1]'].includes(new URL(origin).hostname),'Synthetic tests require loopback');
 const output='browser-test-results/ai-extraction';
 fs.mkdirSync(output,{recursive:true});
-const lines=['BILL OF LADING','BOL No: B-4321','SHIP FROM: EXAMPLE MILL',
-  'SHIP TO: EXAMPLE MARKET','Carrier: EXAMPLE FREIGHT','Order reference: PO-7401','Weight: 1000 LB'];
+// A single BOL uses SmartReading's dedicated BOL view. Exercise the compact
+// PO proposal on a load document that still exposes that review.
+const kind='delivery_order';
+const lines=['DELIVERY ORDER','Date: 2026-09-07','SHIP FROM: EXAMPLE MILL',
+  'DELIVER TO: EXAMPLE MARKET','Delivering Carrier: EXAMPLE FREIGHT','Order reference: PO-7401','Weight: 1000 LB'];
 const value='PO-7401',quote='Order reference: PO-7401',loadNo='KEEP-9001';
 const scenarios=(process.env.AI_EXTRACTION_CASES||'confirm,malformed,wrong_image,wrong_page,missing_quote,offline,timeout,cancel').split(',');
 
@@ -56,9 +59,9 @@ for(const scenario of scenarios){
       }
       const input=route.request().postDataJSON();requests.push(input);
       assert.equal(input.operation,'extract','classification must not run for the supported local BOL');
-      assert.equal(input.kind,'bol');assert.equal(input.pageNumber,1);
+      assert.equal(input.kind,kind);assert.equal(input.pageNumber,1);
       assert.deepEqual(Object.keys(input).sort(),['fields','image','kind','operation','pageNumber','text']);
-      assert.ok(input.fields.includes('poNumber'));assert.ok(!input.fields.includes('bolNumber'));
+      assert.ok(input.fields.includes('poNumber'));assert.ok(!input.fields.includes('date'));
       assert.match(input.image,/^data:image\/jpeg;base64,/);assert.match(route.request().headers().authorization,/^Bearer /);
       assert.ok(input.text.includes(quote));
       if(scenario==='timeout'||scenario==='cancel')return new Promise(resolve=>{releaseRequest=async()=>{await route.abort('timedout').catch(()=>{});resolve();};});
@@ -68,7 +71,7 @@ for(const scenario of scenarios){
       if(scenario==='missing_quote')candidate.quote='Missing order reference: '+value;
       // Hold proposals until baseline source/field snapshots have been exported.
       await responseGate;
-      return route.fulfill({json:{ok:true,pageNumber:scenario==='wrong_page'?2:1,result:{kind:'bol',quality:'readable',
+      return route.fulfill({json:{ok:true,pageNumber:scenario==='wrong_page'?2:1,result:{kind,quality:'readable',
         candidates:[candidate],version:AI_EXTRACTION_VERSION,model:'example/vision',
         imageHash:scenario==='wrong_image'?'0'.repeat(64):imageHash,checkedAt:'2026-10-14T00:00:00Z'}}});
     });
@@ -99,13 +102,14 @@ for(const scenario of scenarios){
     await page.locator('input[type=file][multiple]').first().setInputFiles({name:'synthetic-extraction.png',mimeType:'image/png',buffer:Buffer.from(bytes,'base64')});
     await page.getByRole('button',{name:'Read document',exact:true}).click();
     await page.getByRole('button',{name:'All reading details',exact:true}).click();
-    const suggestions=page.getByRole('region',{name:'Key details for Bill of lading',exact:true});
+    const suggestions=page.getByRole('region',{name:'Key details for Delivery order',exact:true});
     await suggestions.waitFor();
     const initialType=await page.getByLabel('Document type',{exact:true}).inputValue();
-    assert.equal(initialType,'bol','local supported BOL determines filing type before AI proposals');
+    assert.equal(initialType,kind,'local supported delivery order determines filing type before AI proposals');
     const initialFolder=await selectedLoadFolder(page);
     const before=await exportReview(page),doc=before.documents[0];
-    assert.equal(doc.kind,'bol');assert.equal(doc.fields.poNumber.status,'missing');assert.equal(doc.fields.poNumber.value,null);
+    assert.equal(doc.kind,kind);assert.equal(doc.fields.date.value,'2026-09-07');
+    assert.equal(doc.fields.poNumber.status,'missing');assert.equal(doc.fields.poNumber.value,null);
     assert.equal((await savedRows(page)).length,0,'reading does not save a document');
     if(scenario!=='offline'){
       for(let tries=0;requests.length===0&&tries<200;tries++)await page.waitForTimeout(20);
@@ -171,7 +175,7 @@ for(const scenario of scenarios){
       assert.equal((await savedRows(page)).length,0,'human reading confirmation does not itself save');
       // Re-selecting the identical option dispatches a synthetic change event
       // and intentionally reanalyzes the document. Keep the supported type.
-      assert.equal(await page.getByLabel('Document type',{exact:true}).inputValue(),'bol');
+      assert.equal(await page.getByLabel('Document type',{exact:true}).inputValue(),kind);
       await chooseLoadFolder(page,loadNo);
       assert.equal(await selectedLoadFolder(page),loadNo);
       const check=page.locator('.scan-driver-check-v105 input');if(await check.count())await check.check();
@@ -179,9 +183,9 @@ for(const scenario of scenarios){
       await page.locator('.scan-saved-v105').waitFor();await page.reload();
       const saved=(await savedRows(page)).find(row=>row.extracted?.readerReviewV110345);
       assert.ok(saved,'saved review survives page reload');
-      assert.equal(saved.type,'bol');assert.equal(saved.load_no,loadNo);
+      assert.equal(saved.type,kind);assert.equal(saved.load_no,loadNo);
       const snapshot=saved.extracted.readerAnalysisV1;
-      assert.equal(snapshot.version,1);assert.equal(snapshot.selection.type,'bol');assert.equal(snapshot.selection.loadNo,loadNo);
+      assert.equal(snapshot.version,1);assert.equal(snapshot.selection.type,kind);assert.equal(snapshot.selection.loadNo,loadNo);
       assert.equal(snapshot.groups[0].fields.poNumber.value,value);assert.equal(snapshot.groups[0].fields.poNumber.status,'confirmed');
       assert.equal(saved.extracted.readerReviewV110345.aiExtraction.candidates[0].rawValue,value);
       const serialized=JSON.stringify(snapshot);
