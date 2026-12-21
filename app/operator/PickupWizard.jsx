@@ -9,6 +9,7 @@ import {pickupOffice,pickupPacketMessage} from '../../supabase/functions/rr-pick
 import {pickupDraft,pickupFiles,pickupKinds,pickupMailStatus,pickupReceiptCoverage,pickupReceiptSelection,
   reconcilePickupMail,recordManualPickup,rememberPickup,selectedPacket,submitPickup} from './pickupWizard.js';
 import {stopArrivalTime} from './stopGuide.js';
+import {confirmOfficeBol} from './manualPickup.js';
 import {loadOriginal} from './portalData.js';
 import {FiledOriginalPreview} from './PickupBol.jsx';
 import PickupWizardFiles from './PickupWizardFiles.jsx';
@@ -28,7 +29,8 @@ import {workflowFor,localStopDocuments,mergeStopDocuments,queueStopMail,queuedSt
 import ui from './pickupWizard.module.css';
 
 const waiting=state=>['preparing','sending','review','unknown'].includes(state);
-const sentLabel=source=>({manual:'Email marked sent by driver','demo-office':'Test accepted for sending'})[source] || 'Email accepted for sending';
+const manualMail=mail=>['manual','office_manual'].includes(mail?.source);
+const sentLabel=source=>({manual:'BOL marked sent manually',office_manual:'BOLs marked sent by dispatch','demo-office':'Test accepted for sending'})[source] || 'Email accepted for sending';
 
 // The upload starts delivery on the server. This view only reads receipts.
 function ReeferPhotoList({client,loadId,stopKey,photos,blocked,onPreview,reload}) {
@@ -106,7 +108,7 @@ function Receipt({mail,zone}) {
     {['app','outlook'].includes(mail.source) && mail.cc && <span>CC · {mail.cc}</span>}
     <small>{[mail.sentAt && stopArrivalTime(mail.sentAt,zone),mail.count>0 && mail.count+(mail.count===1?' file':' files'),
       mail.parts>1 && mail.parts+' emails', ['app','outlook'].includes(mail.source) && 'Office copied'].filter(Boolean).join(' · ')}</small>
-    <small>{mail.source==='manual'?'Driver report recorded. Provider submission is unverified.':'Broker receipt is unconfirmed.'}</small>
+    <small>{manualMail(mail)?'Manual confirmation saved. Broker receipt is unconfirmed.':'Broker receipt is unconfirmed.'}</small>
   </div>;
 }
 
@@ -183,6 +185,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   const frozen=partial || queued ? (mail.documentIds || []) : null;
   const packet=selectedPacket(docs,excluded,frozen,demo||sent||queued||partial);
   const {complete:covered,uncovered:unsentExtras}=pickupReceiptCoverage(packet.files,mail);
+  const missingRequired=manualMail(mail)?unsentExtras.filter(doc=>doc.kind==='bol'):unsentExtras;
   const receiptComplete=covered && packet.hasBol && !packet.issue;
   const receiptSelection=sent && !receiptComplete ? pickupReceiptSelection(docs,mail) : null;
   const manualSelection=manualId && packet.files.some(doc=>doc.id===manualId && doc.kind==='bol')
@@ -210,8 +213,8 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
   const packetReviewKey=JSON.stringify([load.id,stop.key,packet.files.map(doc=>[doc.id,doc.sha256||'',doc.attachment_kind]),mail.recipient||'',mail.cc||'']);
   const reviewed=receiptComplete || partial || reviewStamp===packetReviewKey;
   const workflow=deriveStopWorkflow({kind:'pickup',office,checkedIn,handled,done,fileState:filesReady?'ready':fileState,fileCount:packet.files.length,
-    hasRequiredFile:packet.hasBol,pendingFiles,mailStatus:sent&&mail.source==='manual'?'manual':mail.status,
-    reviewed,needsClearance:approval,unsentExtras:unsentExtras.length,busy,step,emailWaived:skip});
+    hasRequiredFile:packet.hasBol,pendingFiles,mailStatus:sent&&manualMail(mail)?'manual':mail.status,
+    reviewed,needsClearance:approval,unsentExtras:missingRequired.length,busy,step,emailWaived:skip});
   const pendingChanged=useCallback(value=>setPendingFiles((value?.count||0)+(value?.scannerPages>0?1:0)),[]);
   useEffect(()=>{
     if(demo){setRecoveryChecked(true);return;}
@@ -548,7 +551,7 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
       {temperatureCard}
       {completion.waiting?<StopFinishStatus label="Pickup" finish={completion} disabled={blocked} refresh={reload}/>:
         done?<strong className={ui.done}>✓ Pickup complete</strong>:<strong className={ui.hint}>Pickup saved · Completion pending</strong>}
-      {!completion.waiting && fileState==='ready' && (!packet.hasBol || (!sent&&!queued) || unsentExtras.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}
+      {!completion.waiting && fileState==='ready' && (!packet.hasBol || (!sent&&!queued) || missingRequired.length>0) && <strong className={ui.hint}>Files / email incomplete</strong>}
       {driver&&completion.waiting ? null : driver&&sent ? <details className={ui.message}><summary>{sentLabel(mail.source)}</summary><Receipt mail={mail} zone={stop.zone}/></details> :
         sent ? <Receipt mail={mail} zone={stop.zone}/> : queued ? <small role="status">Pickup and reviewed files saved. Email submission will update automatically.</small> : stale ? warning :
         <small>{checking?'Checking email…':docs.length ? docs.length+' files saved · Email not submitted' : 'No pickup files confirmed'}</small>}
@@ -708,6 +711,15 @@ export default function PickupWizard({client,load,stop,label,office=false,onChan
             <button type="button" disabled={blocked} onClick={()=>go(compact?2:3)}>{compact?'Check saved documents':'Review documents & broker'}</button></div>}
           {demo && <small className={ui.hint}>{testMail?'[TEST] Only Narta receives this email and the selected files.':'Practice only. No email will be sent.'}</small>}
           <div className={ui.actions}>{back()}{canSend && primary(compact?'Finish':partial?'Send remaining & finish':testMail?'Send test to Narta':office?'Send reviewed files':'Send documents & finish pickup',()=>send(),!!packet.issue || fileState!=='ready' || !reviewed)}</div>
+          {officeCompletion && checkedIn && handled && canSend && !partial && packet.hasBol &&
+            <button type="button" className={ui.secondary} disabled={blocked || fileState!=='ready' || !!recoveryError || pendingFiles>0}
+              onClick={()=>act('Checking BOL…',async()=>{
+                await verifyRecoveredDocuments();
+                if(await confirmOfficeBol(client,{loadId:load.id,stopKey:stop.key,loadNumber:load.load_number,
+                  recipient:mail.recipient},message=>window.confirm(message))){
+                  setMail({status:'checking'});reload();onChanged?.();
+                }
+              })}>I sent the BOL</button>}
           {canFinish && packet.hasBol && !partial && !required && !stale && !checking && (!done || reopened) &&
             <button type="button" className={ui.link} disabled={blocked} onClick={()=>setConfirm('skip')}>Finish without email</button>}
           {!demo && !done && !office && !partial && !stale && !checking && packet.hasBol && <details className={ui.message}>

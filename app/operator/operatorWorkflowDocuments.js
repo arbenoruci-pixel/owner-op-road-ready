@@ -7,6 +7,7 @@ import {uploadAssignedPod,confirmedAssignedPod} from './podUpload.js';
 import {pickupMailStatus,pickupReceiptCoverage,submitPickup,pickupBatchIssue} from './pickupWizard.js';
 import {submitDeliveryPacket,deliveryPacket,deliveryPacketVersion,savedDeliveryVersion,deliveryMailForSelection} from './deliveryWizard.js';
 import {reviewMailRequest} from './stopDocumentReview.js';
+import {readManualPickup} from './manualPickup.js';
 
 const hashPattern=/^[0-9a-f]{64}$/i;
 const confirmed=operation=>operation?.state==='confirmed';
@@ -414,6 +415,7 @@ export function installOperatorDocumentExecutors(queue,{client,requestApi}) {
     }
     return {...receipt,mailPacketVersion:savedDeliveryVersion(body.mailPacketVersion),
       recipient:body.recipient,documentIds:logicalIds,serverDocumentIds:serverIds};
-  });
+  },{reconcile:(operation,context)=>readManualPickup(client,operation,context,
+    file=>confirmedDocument(queue,operation,file))});
   return ()=>{unregisterDocument?.();unregisterSend?.();unregisterLumper?.();unregisterBroker?.();unregisterCarrier?.();};
 }

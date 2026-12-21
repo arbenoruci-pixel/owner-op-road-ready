@@ -176,6 +176,7 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
   const owner=makeRequestId()||String(now())+'-owner';
   let active=false,grant=null,loading=null,running=null,recovering=null,checking=null,appendChain=Promise.resolve(),timer=null,cleanupEvents=null;
   let lastMaintenance=0, wakePending=false;
+  const nextPickupCheck=new Map();
   const urgent=()=>hasRunnableSteps(view.entries);
   let view=Object.freeze({entries:[],ready:false,busy:false,error:''});
   function publish(changes){
@@ -275,16 +276,24 @@ export function createOperatorWorkflowQueue({scope:input,client,authority=operat
       const checkedReview=new Set();
       while(active&&online()&&lease&&await valid()){
         const byId=new Map(view.entries.map(row=>[row.requestId,row]));
-        // Manual Check updates may verify an existing server receipt for a
-        // held document. It must never execute a review-state upload or send.
-        const held=options.checkReview&&view.entries.find(row=>row.state==='review'&&
+        // After runnable steps, check held pickups for an office receipt.
+        // Never execute a review-state upload or send.
+        const held=view.entries.find(row=>row.state==='review'&&
+          (options.checkReview||(row.kind==='send'&&row.payload?.purpose==='pickup'&&
+            !view.entries.some(step=>['pending','sending'].includes(step.state)&&!attempted.has(step.requestId)&&
+              (options.force||!(step.nextAttemptAt>now()))&&step.dependencies.every(id=>byId.get(id)?.state==='confirmed'))&&
+            (nextPickupCheck.get(row.requestId)||0)<=now()))&&
           !row.recoveryConflict&&!checkedReview.has(row.requestId)&&typeof executors.get(row.kind)?.reconcile==='function'&&
           row.dependencies.every(id=>byId.get(id)?.state==='confirmed'));
         if(held){
           checkedReview.add(held.requestId);
+          // Use the existing online replay cycle, including after a restart.
+          // Only inspect the receipt. Never retry a held provider request.
+          if(held.kind==='send')nextPickupCheck.set(held.requestId,now()+15000);
           try{
-            const result=await withDeadline(()=>executors.get(held.kind).reconcile(held,context(held)),30000,'The saved original still needs verification.');
+            const result=await withDeadline(()=>executors.get(held.kind).reconcile(held,context(held)),held.kind==='send'?6000:30000,'The saved original still needs verification.');
             if(result&&active&&lease&&await valid()){
+              nextPickupCheck.delete(held.requestId);
               const acknowledged=await update(held,{state:'confirmed',result:workflowJson(result),confirmedAt:now(),nextAttemptAt:0,lastError:''});
               try{await cleanup(acknowledged);}catch{/* Preserve bytes until cleanup is durable. */}
             }

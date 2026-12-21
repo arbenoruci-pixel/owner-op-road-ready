@@ -14,7 +14,8 @@ export function deriveStopWorkflow(input={}) {
       pendingFiles>0?pendingFiles+' '+(pendingFiles===1?'file':'files')+' waiting to upload':
       !hasRequiredFile?'Add the '+document:fileCount+' '+(fileCount===1?'document':'documents')+' saved',
       state:fileState==='loading'?'working':filesReady?'done':fileState==='error'||pendingFiles>0?'attention':'pending'},
-    {key:'email',label:emailWaived?'Finish without email confirmed':accepted?'Email accepted for sending':manual?'Email marked sent by driver':queued?'Reviewed email saved · Submission pending':
+    {key:'email',label:emailWaived?'Finish without email confirmed':accepted?'Email accepted for sending':
+      manual?(pickup?'BOL marked sent manually':'Email marked sent by driver'):queued?'Reviewed email saved · Submission pending':
       mailStatus==='returned'?'Email returned':mailStatus==='retry'?'Email needs retry':
       ['unknown','review','stale'].includes(mailStatus)?'Email status needs checking':
       mailStatus==='sending'?'Submitting email':mailStatus==='preparing'?'Preparing email':

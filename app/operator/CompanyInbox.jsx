@@ -1,6 +1,7 @@
 'use client';
 import LoadReview,{useLoadReview} from './LoadReview.jsx';
 import {retryInboxRead} from './inboxRead.js';
+import {confirmOfficeBol} from './manualPickup.js';
 import {attentionDecisions,attentionGroups,attentionStatus,partitionMailHolds} from './inboxAttention.js';
 import {DispatchWarnings} from './StopSyncAlerts.jsx';
 import ReturnHolds from './ReturnHolds.jsx';
@@ -80,7 +81,17 @@ function useBrokerMailHolds(client,owner,refresh,minute,afterChange){
     }catch{setError('Could not confirm manual follow-up. Refresh and try again.');}
     finally{lock.current=false;setBusy('');}
   }
-  return {rows,handled,busy,pending:!!owner&&!current&&!check.error,
+  async function sentBol(row,id){
+    if(lock.current)return;
+    lock.current=true;setBusy(id);setError('');
+    try{
+      if(await confirmOfficeBol(client,row,message=>window.confirm(message))){
+        reload(n=>n+1);afterChange();
+      }
+    }catch{setError('Refresh the pickup and check the BOL and broker before confirming. Do not resend.');}
+    finally{lock.current=false;setBusy('');}
+  }
+  return {rows,handled,sentBol,busy,pending:!!owner&&!current&&!check.error,
     error:owner&&(error||(check.error?'Held broker emails may be out of date.':'')),
     retry:()=>{setError('');reload(n=>n+1);}};
 }
@@ -88,8 +99,10 @@ function HoldControls({rows,mail}){
   return rows.map(row=>{
     const id='broker-hold:'+row.jobId+':'+row.event;
     return <div className={s.issueButtons} key={id}>
+      {row.event==='pickup_documents'&&<button type="button" disabled={!!mail.busy} onClick={()=>mail.sentBol(row,id+'-bol')}>
+        {mail.busy===id+'-bol'?'Checking…':'I sent the BOL'}</button>}
       <button type="button" disabled={!!mail.busy} onClick={()=>mail.handled(row,id)}>
-        {mail.busy===id?'Saving…':row.label+' · Mark handled manually'}</button>
+        {mail.busy===id?'Saving…':row.event==='pickup_documents'?'Dismiss alert only':row.label+' · Mark handled manually'}</button>
     </div>;
   });
 }

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
 import {createOperatorWorkflowStore} from '../../app/operator/operatorWorkflowStore.js';
 import {createOperatorWorkflowQueue,overlayOperatorWorkflowRoute} from '../../app/operator/operatorWorkflowQueue.js';
+import {installOperatorDocumentExecutors} from '../../app/operator/operatorWorkflowDocuments.js';
+import {confirmOfficeBol} from '../../app/operator/manualPickup.js';
 
 // Exercise the production IndexedDB callbacks in Node without browser packages.
 // Writes remain private until commit. Injecting a second-insert failure checks
@@ -339,4 +341,107 @@ test('only a held delivery with the paired server Finish time releases the phone
     assert.notEqual(queue.entries()[0].result?.status,'accepted');
     queue.stop();
   }
+});
+
+async function manualPickup(t,kinds=['bol','cargo','seal']){
+  const f=fixture(t), {state,client,store}=f;
+  const pickup={...basis,key:'pickup-1',kind:'pickup',terminalRules:{awaitBrokerOk:false,sendDocument:true}};
+  const files=kinds.map((kind,i)=>({id:'phone'+i,serverId:'file'+i,load_id:'load',is_ready:true,
+    is_current:false,operator_visible:true,sha256:String(i+1).repeat(64),attachment_kind:kind,
+    kind:kind==='bol'?'bol':'supporting'}));
+  const body={purpose:'pickup',stop:pickup,files,recipient:'team@broker.test',cc:'driver@transport.test',
+    loadNumber:'A1',finishPacket:true,review:{sentParts:0}};
+  const pair=await f.queue.enqueueMailAndFinish({kind:'send',loadId:'load',stopKey:pickup.key,payload:body},{basis:pickup});
+  await store.update(scope,epoch,pair.mail.requestId,{state:'review',lastError:'Office review required.'});
+  const receipt={status:'accepted',source:'manual',recipient:body.recipient,cc:body.cc,loadId:'load',
+    stopKey:pickup.key,operatorId:scope.operatorId,loadNumber:body.loadNumber,jobId:'job',
+    routeVersion:'route',driverVersion:'driver',awaitBrokerOk:false,packetIds:files.map(file=>file.serverId),
+    bolIds:files.filter(d=>d.kind==='bol').map(d=>d.serverId),handledAt:new Date(state.now-60000).toISOString(),
+    sentAt:new Date(state.now+60000).toISOString(),
+    files:files.map(d=>({id:d.serverId,sha256:d.sha256,name:d.id,kind:d.attachment_kind}))};
+  const calls=[],attempts=[];
+  const original=client.rpc;
+  client.rpc=async (name,args)=>{
+    calls.push([name,args]);
+    if(name==='rr_driver_manual_pickup')return {data:state.receipt};
+    return original(name,args);
+  };
+  client.functions={invoke:async (...args)=>{attempts.push(args);throw Error('No mail');}};
+  const queue=f.reopen();
+  installOperatorDocumentExecutors(queue,{client,requestApi:async(...args)=>{attempts.push(args);throw Error('No upload');}});
+  queue.start();await queue.refresh();await queue.retry();state.online=true;
+  t.after(()=>assert.deepEqual(attempts,[]));
+  return {state,queue,pair,receipt,calls};
+}
+
+test('office BOL and two photos release only the saved Finish on reconnect, without resending',async t=>{
+  const {state,queue,pair,receipt,calls}=await manualPickup(t);
+  await queue.retry();
+  assert.deepEqual(queue.entries().map(r=>r.state),['review','pending']);
+  state.receipt=receipt;state.now+=60000;
+  await queue.retry();
+  const [mail,finish]=queue.entries();
+  assert.equal(mail.state,'confirmed');assert.equal(mail.result.source,'manual');
+  assert.deepEqual(mail.result.documentIds,['phone0']);
+  assert.deepEqual(mail.result.serverDocumentIds,['file0']);
+  assert.equal(mail.payload.files.length,3);
+  assert.equal(finish.state,'confirmed');assert.equal(finish.requestId,pair.finish.requestId);
+  assert.equal(finish.occurredAt,pair.finish.occurredAt);
+  await queue.retry();await queue.checkUpdates({verifyOnly:true});
+  assert.deepEqual(state.calls,['complete']);
+  assert.equal(calls.at(-1)[1].p_request_id,pair.finish.requestId);
+});
+
+test('office confirmation before a mail packet still checks photo originals without claiming they were emailed',async t=>{
+  const {queue,state,receipt}=await manualPickup(t);
+  const proof={...receipt,jobId:null,packetIds:null};
+  state.receipt={...proof,files:proof.files.slice(0,1)};
+  await queue.checkUpdates({verifyOnly:true});
+  assert.equal(queue.entries()[0].state,'review');
+  state.receipt=proof;state.now+=60000;
+  await queue.retry();
+  assert.deepEqual(queue.entries()[0].result.documentIds,['phone0']);
+  assert.deepEqual(state.calls,['complete']);
+});
+
+test('Check status only reads proof, then normal sync can continue a multi-BOL pickup',async t=>{
+  const {queue,state,receipt}=await manualPickup(t,['bol','bol','cargo']);
+  state.receipt={...receipt,bolIds:['file0']};
+  await queue.checkUpdates({verifyOnly:true});
+  assert.equal(queue.entries()[0].state,'review');
+  state.receipt=receipt;await queue.checkUpdates({verifyOnly:true});
+  assert.deepEqual(queue.entries().map(r=>r.state),['confirmed','pending']);
+  assert.deepEqual(queue.entries()[0].result.documentIds,['phone0','phone1']);
+  assert.deepEqual(state.calls,[]);
+  await queue.retry();assert.deepEqual(state.calls,['complete']);
+});
+
+test('manual proof is bound to the current driver, broker, stop, originals and clearance policy',async t=>{
+  const {queue,state,receipt}=await manualPickup(t);
+  for(const change of [{source:'app'},{status:'review'},{routeVersion:'old'},{driverVersion:'old'},
+    {operatorId:'other'},{loadId:'other'},{loadNumber:'other'},{stopKey:'other'},{recipient:'other'},
+    {cc:'other'},{handledAt:null},{sentAt:null},{awaitBrokerOk:true},{bolIds:['file1']},
+    {packetIds:['file0']},{files:receipt.files.map(d=>({...d,sha256:'changed'}))}]){
+    state.receipt={...receipt,...change};await queue.checkUpdates({verifyOnly:true});
+    assert.equal(queue.entries()[0].state,'review',JSON.stringify(change));
+  }
+  assert.deepEqual(state.calls,[]);
+});
+
+test('office sees broker and BOL names and only confirms the exact preview after explicit consent',async t=>{
+  const {receipt}=await manualPickup(t);
+  const calls=[],row={loadId:'load',loadNumber:'A1',jobId:'job'};
+  const rpc=async(name,args)=>{
+    assert.equal(name,'rr_office_manual_pickup');calls.push(args);
+    return {data:args.p_confirm?{...receipt,status:'recorded'}:receipt};
+  };
+  assert.equal(await confirmOfficeBol({rpc},row,()=>false),false);
+  assert.equal(calls.length,1);assert.equal(calls[0].p_confirm,null);
+  assert.equal(await confirmOfficeBol({rpc},row,prompt=>{
+    assert.match(prompt,/team@broker.test/);assert.match(prompt,/phone0/);
+    assert.doesNotMatch(prompt,/phone1/);return true;
+  }),true);
+  assert.deepEqual(calls[2].p_confirm,receipt);
+  await assert.rejects(confirmOfficeBol({rpc},{...row,jobId:'wrong'},()=>true),/changed/);
+  assert.equal(calls.filter(c=>c.p_confirm).length,1);
 });
