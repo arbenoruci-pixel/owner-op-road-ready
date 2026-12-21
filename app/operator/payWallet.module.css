@@ -78,6 +78,11 @@
 .statementIcon { align-self: center; color: var(--warn); width: 1rem; height: 1.1rem; flex-shrink: 0; }
 .rowText small[data-paid="true"] { color: var(--valid,var(--accent)); }
 .dot { color: var(--warn); }
+.inbox.latestPaid { margin-bottom: 1.25rem; border: 0; }
+.latestPaid .inboxRow { background: var(--surface); border: 1px solid var(--card-edge,var(--line)); border-radius: 15px; padding: .85rem .6rem; }
+.latestLabel { grid-column: 1/-1; display: flex; align-items: center; justify-content: space-between; gap: .4rem; font-weight: 700; }
+.latestLabel span { font-size: .9rem; color: var(--accent); }
+.lineDetail { display: block; color: var(--muted); overflow-wrap: anywhere; }
 .readerToolbar { width:100%; min-width:0; }
 .readerToolbar > div { display:flex; align-items:center; justify-content:space-between; gap:.45rem; }
 .readerToolbar h3 { margin:0; font-size:clamp(.95rem,4vw,1.2rem); overflow-wrap:anywhere; text-align:center; }

@@ -46,36 +46,41 @@ function DocumentIcon() {
   </svg>;
 }
 
-export function PayInboxRows({rows,seen,openWeek,children,showCount=false}) {
+export function PayInboxRows({rows,seen,openWeek,children,showCount=false,quickPaid=false}) {
   const today = chicagoDay();
   const current = rows.find(row => row.start <= today && today <= row.end && (row.status === 'Draft' || row.officeDraft));
-  const history = rows.filter(row => row !== current);
+  const latest = quickPaid && rows.find(row => row.paidDate && (row.officePayment || row.openDocument));
+  const history = rows.filter(row => row !== current && row !== latest);
   function rowButton(row, featured = false) {
+    // An office receipt opens the frozen paid week, never its earlier draft.
+    const target = row.officePayment ? {paidWeek:row.key} : row.openDocument;
     const unread = seen[row.key] !== row.version;
     const amount = row.amount != null && money(row.amount);
     const status = row.paidDate ? (row.markedPaid?'Marked paid ':'Paid ') + row.paidDate
       : row.source === 'Own truck' && row.status ? row.source + ' · ' + row.status
       : row.status || row.source;
     return <button type="button" key={row.key} className={featured ? css.currentDraft : css.inboxRow}
-      data-unread={unread} aria-label={[unread && 'Unread',row.date,row.source,status,amount].filter(Boolean).join(', ')}
-      aria-haspopup={row.openDocument ? 'dialog' : undefined}
-      onClick={() => openWeek(row,featured && !row.officeDraft ? null : row.openDocument)}>
+      data-unread={unread} aria-label={[unread && 'Unread',row===latest && 'Latest settlement',row.date,row.source,status,amount,target && 'View PDF'].filter(Boolean).join(', ')}
+      aria-haspopup={target ? 'dialog' : undefined}
+      onClick={() => openWeek(row,featured && !row.officeDraft ? null : target)}>
       {featured ? <>
         <span className={css.draftHead}><strong>{row.date}</strong><span>{row.status}</span></span>
         <span className={css.estimateLabel}>{row.amountLabel || 'Estimated payout'}</span>
         {amount && <strong className={css.draftAmount}>{amount}</strong>}
         <span className={css.draftFoot}><span>{row.loadCount != null ? row.loadCount + (Number(row.loadCount) === 1 ? ' load' : ' loads') : row.source}</span><span>{row.officeDraft ? 'View PDF' : 'View breakdown'} ›</span></span>
       </> : <>
+        {row===latest && <span className={css.latestLabel}>Latest settlement <span>View PDF</span></span>}
         <span className={css.dot} aria-hidden="true">{unread ? '●' : ''}</span>
-        <span className={css.rowText}><strong>{row.openDocument && <DocumentIcon/>}{row.date}</strong>
+        <span className={css.rowText}><strong>{target && <DocumentIcon/>}{row.date}</strong>
           <small data-paid={Boolean(row.paidDate)}>{row.paidDate && '✓ '}{status}</small></span>
         {amount && <b>{amount}</b>}<span aria-hidden="true" className={css.chevron}>›</span>
       </>}
     </button>;
   }
   return <>
+    {latest && <div className={css.inbox+' '+css.latestPaid}>{rowButton(latest)}</div>}
     {current && rowButton(current,true)}
-    <h3>Settlements{showCount && ' · '+rows.length}</h3>
+    {(!latest || history.length>0) && <h3>Settlements{showCount && ' · '+rows.length}</h3>}
     {children}
     <div className={css.inbox}>{history.map(row => rowButton(row))}</div>
   </>;

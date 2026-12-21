@@ -10,6 +10,7 @@ import {money, OriginalLink, ReadState, rpc, useRead} from './Step3Workspace.jsx
 import {DirectPayPdf, WalletWeekFiles} from './PayPdfViewer.jsx';
 import WeeklyActivity from './WeeklyActivity.jsx';
 import WeekSummaryPdf from './WeekSummaryPdf.jsx';
+import PaidFreightStatement from './PaidFreightStatement.jsx';
 import {driverSettlementSnapshot} from './driverSettlementSnapshot.js';
 import detailCss from './relayWeekDetail.module.css';
 import {PayInboxRows, usePayInboxNavigation, useRelayPayPeriods} from './PayInboxNavigation.jsx';
@@ -230,8 +231,10 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
     {active?.officePayment ? <>
       <div className={css.card} role="status">
         <strong>✓ Marked paid {active.paidDate} · {money(active.amount)}</strong>
-        <p>Payment recorded by the carrier. Document review is separate.</p>
       </div>
+      <PaidFreightStatement key={[operator.id,active.key,active.officePayment.paid_at,active.amount].join('/')}
+        operatorId={operator.id} receipt={active.officePayment} refresh={refresh}
+        reader={document?.paidWeek===active.key ? reader : null}/>
       {!!active.walletStatements?.length && <details className={css.disclosure}>
         <summary>Original statement before payment</summary>
         <WalletWeekFiles rows={active.walletStatements} operatorId={operator.id}/>
@@ -251,7 +254,8 @@ export default function DriverPay({operator, refresh, driverPreview=false, viewe
     {company && viewerId && viewerId===operator.carrier_user_id && operator.workspace_kind==='leased' &&
       (relayReports.value?.periods.length>0 || importRevision>0) &&
       <RelayImport key={operator.id} operator={operator} onSaved={bumpImport} rows={rows} openWeek={openWeek}/>}
-    <section><PayInboxRows showCount={company && !loading && !weeks.error && !relayReports.error} rows={loading ? [] : rows.map(reviews.inbox)} seen={seen} openWeek={openWeek}>{errors}
+    <section><PayInboxRows quickPaid={!company && operator.workspace_kind==='leased'}
+      showCount={company && !loading && !weeks.error && !relayReports.error} rows={loading ? [] : rows.map(reviews.inbox)} seen={seen} openWeek={openWeek}>{errors}
       {loading && <p role="status">Loading pay…</p>}
       {!loading && !rows.length && !work.error && !weeks.error && !relayReports.error && <p>No settlements yet.</p>}
       </PayInboxRows>
