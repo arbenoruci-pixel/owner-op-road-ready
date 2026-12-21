@@ -646,7 +646,7 @@ function Loads({operator,driverView,driverPreview=false,personalLayout,refresh,d
  });
  return <>{[
    terminalError && <p key="terminal-error" role="alert">{terminalError}</p>,
-   receipt?.finished && <aside key="receipt" className={css.tripReceipt} role="status">
+   receipt?.finished && (!(driverView || driverPreview) || !active.length) && <aside key="receipt" className={css.tripReceipt} role="status">
      <span aria-hidden="true">✓</span><strong>Delivery complete</strong>
      <span className={css.receiptDocument}>#{receipt.loadNumber} · {receipt.stopSummary}</span>
      <span className={css.receiptDocument}>On server · {receipt.podSummary}</span>
@@ -812,7 +812,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  </header>
  {(driverView || (driverPreview && tab!=='company')) && <>
    <div ref={setNoticeTarget} />
-   <DriverNotices key={operator.id} operatorId={operator.id} hideWhenEmpty={tab==='pay'||tab==='load'} driverPreview={driverPreview} openNotice={workspaceFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>
+   <DriverNotices key={operator.id} operatorId={operator.id} alertsOnly={tab!=='docs'} hideWhenEmpty={tab==='pay'||tab==='load'} driverPreview={driverPreview} openNotice={workspaceFeedTarget ? openNotice : null} onNoticeOpened={onNoticeOpened}/>
  </>}
  </>;
 
@@ -831,7 +831,7 @@ export default function Step3Workspace({operator,session,operators,workspacePick
  </aside>}
  <div className={css.content}>{!personalLayout&&<div className={css.bar}><small>{tab==='company'?'Private carrier controls':operator.company_name}</small><button type="button" onClick={reload}>Refresh</button></div>}
  {company && inCompany && <DispatchWarnings key={session.user.id} client={arrivalClient.networkClient||arrivalClient} operators={operators} owner={session.user.id} onSnapshot={setDispatchSnapshot}/>}
- {typeof saveStatus==='function'?saveStatus(openSavedLoad,tab==='load'):saveStatus}
+ {typeof saveStatus==='function'?saveStatus(openSavedLoad,tab==='load',{driverView,docs:tab==='docs',refresh}):saveStatus}
  <PendingArrivalStatus/>
  {receipt && <aside className={css.podReceipt} aria-label="POD upload receipt">
    <div role="status"><strong>{receipt.message}</strong><small>Load #{receipt.loadNumber} · {receipt.fileName}</small></div>

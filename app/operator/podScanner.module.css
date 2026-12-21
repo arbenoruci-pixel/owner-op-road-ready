@@ -177,6 +177,20 @@
 }
 .cameraStage[data-live-document] :global(.scan-camera-controls-v333) {
   position: absolute; right: max(1rem, env(safe-area-inset-right)); bottom: 1.3rem;
+  display: flex; gap: 4px;
+}
+/* Keep Auto/Manual and Flash readable over the camera in either portal theme. */
+.cameraStage[data-live-document] :global(.scan-camera-controls-v333) button[aria-pressed] {
+  appearance: none; display: grid; justify-items: center; gap: 2px;
+  min-width: 44px; padding: 4px 3px; border: 1px solid #73859e; border-radius: .55rem;
+  font-size: .75rem; line-height: 1.2; background: #142033; color: #f8fafc;
+  -webkit-text-fill-color: currentColor;
+}
+.cameraStage[data-live-document] :global(.scan-camera-controls-v333) button[aria-pressed='true'] {
+  background: #0b493d; color: #79f4cd; border-color: #52d5aa;
+}
+.cameraStage[data-live-document] :global(.scan-camera-controls-v333) button[aria-pressed] > :is(svg, span) {
+  color: inherit;
 }
 .cameraStage :global(.scan-camera-recovery-v1104117) { bottom: calc(max(.4rem, env(safe-area-inset-bottom)) + 8rem); }
 .cameraStage :global(.scan-camera-shutter-row-v333) { padding-bottom: 1.1rem; }

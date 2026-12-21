@@ -64,7 +64,7 @@ const pageSize = 20;
 const noticeIdPattern = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 const noticeDate = new Intl.DateTimeFormat('en-US', {month:'short',day:'numeric',year:'numeric'});
 
-export default function DriverNotices({operatorId, hideWhenEmpty = false, publish = false, driverPreview = false, openNotice:requestedNotice, onNoticeOpened}) {
+export default function DriverNotices({operatorId, hideWhenEmpty = false, alertsOnly = false, publish = false, driverPreview = false, openNotice:requestedNotice, onNoticeOpened}) {
   const client = usePortalClient();
   const inbox = useRef(null), previousTop = useRef(null), lastFocused = useRef(null), resolved = useRef(null);
   const [page, setPage] = useState(0);
@@ -193,6 +193,9 @@ export default function DriverNotices({operatorId, hideWhenEmpty = false, publis
   // Read receipts belong to the signed-in person, including on a carrier's phone.
   const unread = driverPreview ? 0 : feed?.first.unread || 0;
   const preview = unread ? feed.first.items.find(item=>!item.is_read) : null;
+  // Keep the feed in Docs. An explicit notification link or a new alert
+  // still opens here without changing the driver's selected tab or read state.
+  if (alertsOnly && !target && !requestedNotice && !alert) return null;
   if (hideWhenEmpty && !target && !requestedNotice && !alert && !error && !feed?.first.total) return null;
   return <>
     <details className={css.inbox} ref={inbox} data-unread={unread > 0 || undefined}

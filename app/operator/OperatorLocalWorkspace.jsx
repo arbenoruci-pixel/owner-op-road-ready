@@ -9,7 +9,7 @@ import {bindOperatorWorkflowQueue,createOperatorWorkflowQueue,unbindOperatorWork
 import {installOperatorWorkflowRetention} from './operatorWorkflowRetention.js';
 import {installOperatorDocumentExecutors,projectOperatorWorkflowDocuments} from './operatorWorkflowDocuments.js';
 import {bindOperatorOfflineScope,unbindOperatorOfflineScope,operatorOfflineStore} from './operatorOfflineData.js';
-import {checkStepLoads,savedStepIssue,scopedSteps,stepAlerts} from './operatorWorkflowIssues.js';
+import {checkStepLoads,completedMailHistory,savedStepIssue,scopedSteps,stepAlerts} from './operatorWorkflowIssues.js';
 import styles from './operatorWorkflowIssues.module.css';
 
 function StepAlert({row,info,driver,open,change,disabled}){
@@ -35,11 +35,13 @@ function StepAlert({row,info,driver,open,change,disabled}){
   </section>;
 }
 
-export function WorkflowSaveStatus({queue,driver,onOpenLoad,showDismissed}){
+export function WorkflowSaveStatus({queue,driver,onOpenLoad,showDismissed,driverView,docs,refresh}){
   const client=usePortalClient();
   const status=useSyncExternalStore(queue.subscribe,queue.snapshot,queue.snapshot);
   const entries=scopedSteps(status.entries,queue.scope);
   const loadIds=JSON.stringify([...new Set(entries.filter(row=>['review','blocked'].includes(row.state)).map(row=>row.loadId))]);
+  const deliveryIds=JSON.stringify(driverView?entries.filter(row=>row.kind==='send'&&row.state==='review'&&
+    row.payload?.purpose==='delivery').map(row=>row.loadId):[]);
   const [expanded,setExpanded]=useState(false),[lookup,setLookup]=useState(null);
   const [checking,setChecking]=useState(false),[checked,setChecked]=useState('');
   const [changing,setChanging]=useState(false),[error,setError]=useState('');
@@ -47,7 +49,8 @@ export function WorkflowSaveStatus({queue,driver,onOpenLoad,showDismissed}){
   const checkLock=useRef(false);
   const detailsId=React.useId();
   const source=lookup?.loadIds===loadIds?lookup:null;
-  const {pending,held,issues,dismissed,blocking}=stepAlerts(entries,queue.scope,source?.loads||[]);
+  const history=driverView&&source?.state==='current'?completedMailHistory(entries,queue.scope,source.loads):new Set();
+  const {pending,held,issues,dismissed,blocking}=stepAlerts(entries.filter(row=>!history.has(row.requestId)),queue.scope,source?.loads||[]);
 
   useEffect(()=>{
     if(loadIds==='[]')return;
@@ -77,7 +80,9 @@ export function WorkflowSaveStatus({queue,driver,onOpenLoad,showDismissed}){
       let loads,state;
       try{
         if(navigator.onLine===false)throw Error('Offline');
-        loads=await checkStepLoads(client.networkClient||client,queue.scope,ids,{routes:expanded});
+        const deliveries=new Set(JSON.parse(deliveryIds));
+        loads=await checkStepLoads(client.networkClient||client,queue.scope,ids,{routes:expanded||
+          (load=>deliveries.has(load.id)&&load.final_pod_id&&['delivered','closed'].includes(load.status))});
         state='current';
       }catch{
         loads=(await cached('loads'))?.value?.loads||[];
@@ -97,14 +102,14 @@ export function WorkflowSaveStatus({queue,driver,onOpenLoad,showDismissed}){
     }
     void read();
     return()=>{active=false;};
-  },[loadIds,expanded,revision,queue,client,status.error]);
+  },[loadIds,deliveryIds,expanded,revision,refresh,queue,client,status.error]);
 
   async function check(){
     if(checkLock.current)return;
     checkLock.current=true;setChecking(true);setChecked('');
     try{
       const next=await queue.checkUpdates({verifyOnly:true});
-      const alerts=stepAlerts(next.entries,queue.scope,source?.loads||[]);
+      const alerts=stepAlerts(next.entries.filter(row=>!history.has(row.requestId)),queue.scope,source?.loads||[]);
       const count=alerts.issues.length+alerts.blocking.length;
       setChecked(next.error||(navigator.onLine===false?'Reconnect to check for updates.':
         count===1?'One saved step still needs attention.':count?count+' saved steps still need attention.':'No open alerts.'));
@@ -124,13 +129,23 @@ export function WorkflowSaveStatus({queue,driver,onOpenLoad,showDismissed}){
     finally{setChanging(false);}
   }
 
-  if(!pending.length&&!status.error)return null;
   // Never flash all the raw, unclassified test commands during startup.
   if(loadIds!=='[]'&&!source&&!status.error)return null;
   const describe=row=>savedStepIssue(row,queue.scope,entries,source?.loads||[],source?.cachedRoutes);
+  const mailHistory=docs?entries.filter(row=>row.kind==='send'&&history.has(row.requestId)):[];
+  if(!pending.length&&!status.error&&!mailHistory.length)return null;
   const first=issues.length?describe(issues[0]):null;
   const blocker=blocking.length?describe(blocking[0]):null;
   return <>
+    <FinishWarning queue={queue} history={history}/>
+    {mailHistory.length>0&&<details className={styles.dismissed}>
+      <summary>Completed deliveries · Email review ({mailHistory.length})</summary>
+      {mailHistory.map(row=><div key={row.requestId}>
+        <strong>{describe(row).label} · Delivery complete</strong>
+        <span>Broker email unconfirmed. Check with dispatch before resending.</span>
+        {onOpenLoad&&<button type="button" onClick={()=>onOpenLoad(row)}>Open load</button>}
+      </div>)}
+    </details>}
     {error&&<p role="alert">{error}</p>}
     {first||blocker||status.error?<aside aria-label="Saved steps" className={styles.panel} data-workflow-pending={pending.length||undefined}>
       <button type="button" className={styles.summary} aria-expanded={expanded} aria-controls={detailsId}
@@ -158,7 +173,7 @@ export function WorkflowSaveStatus({queue,driver,onOpenLoad,showDismissed}){
           <span role="status">{checked}</span>
         </div>
       </div>
-    </aside>:!held.length&&<div role="status" aria-label="Saved steps" data-workflow-pending={pending.length} className={styles.sync}>
+    </aside>:pending.length>0&&!held.length&&<div role="status" aria-label="Saved steps" data-workflow-pending={pending.length} className={styles.sync}>
       {pending.some(row=>row.kind==='workflow' && row.action==='complete') ?
         'Saved on this phone · Server confirmation pending. Keep MyLoad open. No need to scan again.' :
         status.busy?'Saved · updating…':'Saved on this phone · Keep MyLoad open until sync finishes'}
@@ -225,7 +240,7 @@ export default function OperatorLocalWorkspace(props){
     };
   },[runtime,scope,network]);
   return <PortalSession.Provider value={runtime.client}>
-    <Step3Workspace {...props} saveStatus={runtime.queue?(openLoad,showDismissed)=><><FinishWarning queue={runtime.queue}/><WorkflowSaveStatus showDismissed={showDismissed}
-      key={'saved-steps:'+scope.userId+':'+scope.operatorId} queue={runtime.queue} driver={props.operator.driver_name||props.operator.company_name} onOpenLoad={openLoad}/></>:null}/>
+    <Step3Workspace {...props} saveStatus={runtime.queue?(openLoad,showDismissed,view)=><WorkflowSaveStatus showDismissed={showDismissed} {...view}
+      key={'saved-steps:'+scope.userId+':'+scope.operatorId} queue={runtime.queue} driver={props.operator.driver_name||props.operator.company_name} onOpenLoad={openLoad}/>:null}/>
   </PortalSession.Provider>;
 }

@@ -4,9 +4,9 @@ import {unfinished,dispatchChecks,submissionVerified} from './stopSync.js';
 import {finishHold} from './stopFinish.js';
 
 const warning={background:'#991b1b',color:'#fff',padding:14,borderRadius:12,margin:'8px 0',lineHeight:1.45};
-export function FinishWarning({queue}){
+export function FinishWarning({queue,history}){
   const status=useSyncExternalStore(queue.subscribe,queue.snapshot,queue.snapshot);
-  const rows=status.entries.filter(r=>r.userId===queue.scope.userId&&r.operatorId===queue.scope.operatorId&&unfinished(r));
+  const rows=status.entries.filter(r=>r.userId===queue.scope.userId&&r.operatorId===queue.scope.operatorId&&unfinished(r)&&!history?.has(r.requestId));
   const waiting=rows.some(r=>r.state==='pending'||r.state==='sending');
   useEffect(()=>{
     if(!waiting||!navigator.wakeLock?.request)return;

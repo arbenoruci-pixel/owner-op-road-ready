@@ -22,7 +22,7 @@ export async function checkStepLoads(client,scope,ids,{routes=true}={}){
     return (await Promise.all(batches)).flat();
   }
   const {data,error}=await readDeadline(client.from('rr_lease_loads')
-    .select('id,operator_id,load_number,status,cancelled_at,broker_rules')
+    .select('id,operator_id,load_number,status,cancelled_at,broker_rules,final_pod_id')
     .eq('operator_id',scope.operatorId).in('id',ids));
   if(error||!Array.isArray(data))throw Error('Could not check current loads.');
   const loads=data.filter(load=>load.operator_id===scope.operatorId&&ids.includes(load.id));
@@ -30,13 +30,50 @@ export async function checkStepLoads(client,scope,ids,{routes=true}={}){
   // The regular load view can include locally projected progress. Only a
   // direct read can establish which stop timestamps are already on the server.
   return Promise.all(loads.map(async load=>{
-    if(isRetiredTestLoad(load))return load;
+    if(isRetiredTestLoad(load)||(typeof routes==='function'&&!routes(load)))return load;
     try{
       const {data:route,error}=await readDeadline(client.rpc('rr_lease_driver_route',{p_load_id:load.id}));
       if(!error&&Array.isArray(route))return {...load,serverStops:route};
     }catch{/* A route may be unavailable even when the load is visible. */}
     return load;
   }));
+}
+
+// Presentation only. A dispatcher can finish a delivery while the phone is
+// holding a broker email for review. Never acknowledge or replay either row.
+export function completedMailHistory(entries,scope,loads){
+  const rows=scopedSteps(entries,scope);
+  const history=new Set();
+  for(const mail of rows){
+    if(mail.kind!=='send'||mail.state!=='review'||mail.payload?.purpose!=='delivery'||
+       mail.recoveryConflict||!mail.epoch||!mail.stopKey||!mail.requestId)continue;
+    const load=loads.find(item=>item.id===mail.loadId&&item.operator_id===scope.operatorId);
+    if(!load?.final_pod_id||load.cancelled_at||!['delivered','closed'].includes(load.status)||
+       !Array.isArray(load.serverStops))continue;
+    const matches=load.serverStops.filter(stop=>stop.key===mail.stopKey);
+    const stop=matches[0];
+    if(matches.length!==1||stop.kind!=='delivery'||!Number.isFinite(Date.parse(stop.doneAt))||
+       stop.arrivalNeedsReview||stop.pickupReopened||stop.localOnly||stop.pendingSync||
+       !stop.pods?.some(pod=>pod.id===load.final_pod_id&&pod.original===true&&!pod.rejected&&
+         !pod.pending&&!pod.pendingSync&&!pod.localOnly&&pod.is_current!==false))continue;
+    // Keep every document, conflict, and unrelated dependency visible.
+    const sameStop=row=>row.loadId===mail.loadId&&row.stopKey===mail.stopKey&&row.epoch===mail.epoch;
+    if(mail.dependencies?.some(id=>!rows.some(row=>row.requestId===id&&row.state==='confirmed'&&
+       row.epoch===mail.epoch&&row.loadId===mail.loadId)))continue;
+    const waitingOn=id=>rows.filter(row=>row.state!=='confirmed'&&row.dependencies?.includes(id));
+    const waiting=waitingOn(mail.requestId);
+    if(waiting.length){
+      const finish=waiting[0];
+      if(waiting.length!==1||!sameStop(finish)||finish.kind!=='workflow'||finish.action!=='complete'||
+         finish.state!=='pending'||finish.reviewRequired||finish.recoveryConflict||
+         finish.dependencies.length!==1||waitingOn(finish.requestId).length||
+         finish.payload?.routeVersion!==stop.workflowRouteVersion||
+         finish.payload?.driverVersion!==stop.workflowDriverVersion)continue;
+      history.add(finish.requestId);
+    }
+    history.add(mail.requestId);
+  }
+  return history;
 }
 
 // Match by scoped ID. A number typed on this phone is only a display hint.
