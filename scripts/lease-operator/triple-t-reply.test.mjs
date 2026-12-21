@@ -25,7 +25,8 @@ test('verified short order wins over tracking bot',async()=>{
 });
 test('newer full reference keeps team and original reply headers',async()=>{
   const full={...sample,id:'full',subject:'RE: Pickup 23-1330283',conversationId:'pickup',internetMessageId:'<full@company.com>',
-    receivedDateTime:'2026-01-03T00:00:00Z',ccRecipients:[]};
+    receivedDateTime:'2026-01-03T00:00:00Z'};
+  assert.equal((await lookup([sample,{...full,ccRecipients:[]}])).reason,'ambiguous_thread');
   const {thread}=await lookup([sample,full]);
   assert.equal(thread.internetMessageId,full.internetMessageId);
   assert.equal(thread.subject,full.subject);
@@ -38,4 +39,20 @@ test('no uncertain alias, wrong team, unrelated order, mixed load or external re
     {ccRecipients:[...sample.ccRecipients,address('third@example.org')]},
     {internetMessageHeaders:[{name:'Auto-Submitted',value:'auto-replied'}]}])
     assert.equal((await lookup([{...sample,...fields}])).mode,'broker');
+});
+
+test('Outlook search and message reads may differ in address casing only',async()=>{
+  const actual={...sample,from:address('Agent@TripleTTransport.com'),sender:address('Agent@TripleTTransport.com')};
+  const verify=changes=>createBrokerMailbox({token:'mock',request:async raw=>{
+    const query=new URL(raw).searchParams.get('$search');
+    return Response.json(query?{value:query.includes(context.loadNumber)?[]:[sample]}:{...actual,...changes});
+  }}).booking(context);
+  const route=await verify({});
+  assert.equal(route.thread.messageId,sample.id);
+  assert.deepEqual(route.thread.to,[brokerEmail,'joe'+domain]);
+  assert.deepEqual(route.thread.cc,['team23'+domain,'afterhours'+domain]);
+  for(const change of [{from:address('other'+domain)},{sender:address('other'+domain)},
+    {ccRecipients:[]},{conversationId:'different'},{internetMessageId:'<other@example.org>'},
+    {internetMessageHeaders:[{name:'Auto-Submitted',value:'auto-replied'}]}])
+    assert.equal((await verify(change)).reason,'unverified_team');
 });
