@@ -1,3 +1,4 @@
+import {focusedOcrContext} from './ocrContext.js';
 import {AI_READER_LIMITS,withAiAbort} from './diagnostics.js';
 import {AI_EXTRACTION_VERSION,AI_EXTRACTION_LIMITS,extractionFields,skippedAiExtraction,validateAiExtractionResponse,admitAiExtractionCandidates} from './extraction.js';
 
@@ -25,7 +26,7 @@ export function createAiExtraction({session,prepare,fetcher=fetch,online=()=>tru
         model,modelStatus:model?'reported':'not_used',limits:{...AI_EXTRACTION_LIMITS,...AI_READER_LIMITS},
         attemptedPageCount:Math.max(priorAttempts,ledger.get(analysis)||0),candidates:[...retained,...candidates],
         pages:[...(base.pages||[]).filter(item=>item.pageId!==pageId || item.groupId!==groupId),reasonEntry(status,{cached,candidatesCount:candidates.length,rejectedCount:rejected.length,rejections:rejected,
-          textCharactersRead:fullText.length,textCharactersSent:attempted?text.length:0,textTruncated:fullText.length>AI_READER_LIMITS.maxTextCharacters})]};
+          textCharactersRead:fullText.length,textCharactersSent:attempted?text.length:0,textTruncated:fullText.length>text.length})]};
     };
     if(!analysis||typeof analysis!=='object'||!result?.documentId||!group||!page||!group.pageIds.includes(pageId)||!file||sourceImageId!==`${result.documentId}:${page.id}:original`||!page.observations?.some(o=>o.sourceImageId===sourceImageId))return finish('source_unavailable');
     const fields=missingAiFields(group).filter(field=>!requestedFields || requestedFields.includes(field));
@@ -50,8 +51,9 @@ export function createAiExtraction({session,prepare,fetcher=fetch,online=()=>tru
       model=config.model;
       const user=await bounded(()=>session(controller.signal));
       if(!user?.access_token||!user?.user?.id)return finish('signed_out');
-      fullText=page.observations.filter(o=>o.source!=='ai'&&!o.id?.includes('detail')).map(o=>(o.lines||[]).map(line=>line.text).join('\n')).join('\n');
-      text=fullText.slice(0,AI_READER_LIMITS.maxTextCharacters);
+      const observations=page.observations.filter(o=>o.source!=='ai'&&!o.id?.includes('detail'));
+      fullText=observations.map(o=>(o.lines||[]).map(line=>line.text).join('\n')).join('\n');
+      text=focusedOcrContext(observations,group.kind,AI_READER_LIMITS.maxTextCharacters);
       const image=await bounded(()=>prepare(file,controller.signal));
       imageHash=await bounded(()=>digest(Uint8Array.from(atob(image.split(',')[1]),char=>char.charCodeAt(0))));
       const key=await bounded(()=>digest(new TextEncoder().encode(JSON.stringify([user.user.id,model,AI_EXTRACTION_VERSION,imageHash,text,group.kind,fields]))));

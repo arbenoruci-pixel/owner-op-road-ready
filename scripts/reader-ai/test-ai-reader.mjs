@@ -174,7 +174,9 @@ test('delivery sign-out found after the OCR text cap still selects the original 
   const packing=croppedPackingObservation().lines.map(l=>l.text).join('\n');
   const h=fallbackHarness({pageTexts:[longBol,packing]});
   const result=await h.assist(h.analysis),posts=h.calls.filter(call=>call.method==='POST').map(call=>JSON.parse(call.body));
-  assert.deepEqual(posts.map(p=>p.pageNumber),[1]);assert.equal(posts[0].text.length,6000);
+  assert.deepEqual(posts.map(p=>p.pageNumber),[1]);assert.ok(posts[0].text.length<=1600);
+  assert.match(posts[0].text,/Unloaded & Signed Out: unreadable/);
+  assert.doesNotMatch(posts[0].text,/Printed freight terms/);
   assert.equal(result.aiClassification.pages[0].reason,'delivery_acknowledgement');
   assert.equal(result.type.id,'bol');assert.deepEqual(result.fields,h.analysis.fields);
 });
@@ -241,4 +243,23 @@ test('source-linked native RateCon terms skip AI alongside their primary page',a
   const assist=createAiFallback({identify:()=>review,fetcher:()=>assert.fail('recognized primary and continuation must remain local')});
   const original={};assertSkipped(await assist(original),original);
  }
+});
+
+test('production reader refuses non-OpenAI providers and focuses freight OCR even for a legacy upload',async()=>{
+  for(const model of ['google/gemini-2.5-pro','another/model','openai/gemini']){
+    const api=createAiReaderHandlers({env:()=>({...config,VERCEL_ENV:'production',READER_AI_MODEL:model})});
+    assert.equal((await (await api.GET()).json()).enabled,false);
+  }
+  let input;
+  const handlers=createAiReaderHandlers({env:()=>({...config,VERCEL_ENV:'production',READER_AI_MODEL:'openai/gpt-5.4-mini'}),
+    authorize:async()=> 'owner',fetcher:async(_,options)=>{
+      const request=JSON.parse(options.body);
+      input=request.messages[1].content;
+      return Response.json({choices:[{finish_reason:'stop',message:{content:JSON.stringify(pod())}}]});
+    }});
+  const response=await handlers.POST(request(body({text:'BILL OF LADING\nBOL #: 000123456\nSKU 8544\nPrinted freight terms\nReceiver Signature: signed'})));
+  assert.equal(response.status,200);
+  assert.match(input[0].text,/000123456/);assert.match(input[0].text,/Receiver Signature/);
+  assert.doesNotMatch(input[0].text,/SKU|Printed freight terms/);
+  assert.equal(input[1].image_url.url,image);
 });

@@ -1,5 +1,6 @@
 'use client';
 import React,{useEffect,useRef,useState} from 'react';
+import {freightReadTarget} from './compactReadingV1104101.js';
 import CompactReading from './CompactReadingV1104101.jsx';
 import {readDocumentAutomatically} from './readerAiFallbackV110398.js';
 import {originalDigest} from '../../../../lib/reader-ai/read.js';
@@ -83,9 +84,13 @@ export default function SmartReading(props){
     group.fields.documentDate.status==='needs_review'&&group.fields.documentDate.candidates[0]?.rawValue;
   const shipping=['bol','pod'].includes(group.kind);
   const focus=shipping&&file&&result.pageCount===1&&result.documents.length===1&&!group.boundaryReview;
-  if((mode==='local'&&!focus||mode==='legacy'&&(!focus||analysis.userSelectedTypeV11036))&&!chooseDelivery&&!checkedDelivery&&!choices.length)return <CompactReading {...props} autoRead={mode==='legacy'&&result.pageCount===1&&!analysis.automaticReadingStage&&!analysis.userSelectedTypeV11036}/>;
+  if((mode==='local'&&!focus||mode==='legacy'&&(!focus||analysis.userSelectedTypeV11036))&&!chooseDelivery&&!checkedDelivery&&!choices.length)return <CompactReading {...props} autoRead={mode==='legacy'&&(result.pageCount===1
+    ?!analysis.automaticReadingStage&&!analysis.userSelectedTypeV11036
+    :freightReadTarget(analysis,result,sources)===group.id)}/>;
   const partial=shipping&&result.pageCount===1&&partialShippingPage(page);
-  const visible=Object.entries(group.fields).filter(([,f])=>f.value&&(f.status==='confirmed'||
+  const visible=Object.entries(group.fields).filter(([key,f])=>f.value&&
+    (!focus||['poNumber','trailerNumber','sealNumber','deliveryDate','documentDate'].includes(key))&&
+    (group.kind!=='rate_confirmation'||['loadNumber','broker','totalRate','pickupDate','deliveryDate'].includes(key))&&(f.status==='confirmed'||
     (shipping||mode==='attention')&&mode!=='reading'&&f.status==='supported'&&(!result.automaticReading?.ready||f.calculation)));
   function chooseNumber(value){
     try{
@@ -123,7 +128,7 @@ export default function SmartReading(props){
       onNumber={group.fields.bolNumber?.value?()=>onField('bolNumber'):null}
       allowBol={!['deliveryDate','deliveredTo','loadNumber'].some(key=>group.fields[key]?.status==='confirmed')}/>:null}
     {checkedDelivery==='receiver_signed'&&!group.fields.deliveryDate?.value?<button type="button" disabled={disabled} onClick={()=>onField('deliveryDate')}>Enter delivery date</button>:null}
-    {!focus?<div className={styles.values}>{visible.map(([key,f])=><div className={styles.value} key={key}><span><b>{key==='documentDate'&&result.automaticReading?.needsDeliveryReview?'Ship date':f.label}</b><br/>{f.value}</span><button type="button" disabled={disabled} onClick={()=>onField(key)}>Edit</button></div>)}</div>:null}
+    {(!focus||!chooseDelivery&&mode!=='reading'&&visible.length>0)?<div className={styles.values}>{visible.map(([key,f])=><div className={styles.value} key={key}><span><b>{key==='documentDate'&&result.automaticReading?.needsDeliveryReview?'Ship date':f.label}</b><br/>{f.value}</span><button type="button" disabled={disabled} onClick={()=>onField(key)}>Edit</button></div>)}</div>:null}
     {mode!=='reading'&&!chooseDelivery&&group.kind==='bol'&&shortDate?<div className={styles.value}>
       <span><b>Document date</b><br/>{shortDate}</span>
       <button type="button" disabled={disabled} onClick={()=>onField('documentDate')}>Check date</button>

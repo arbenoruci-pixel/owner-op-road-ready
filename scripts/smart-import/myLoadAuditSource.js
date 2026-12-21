@@ -29,9 +29,10 @@ async function deviceIdentity(session) {
   return JSON.stringify([installation,lease.uid,lease.sid,lease.generation]);
 }
 
-async function ownWorkspace(client, accountId) {
-  const {data, error} = await client.from('rr_lease_operators').select('id,carrier_user_id,workspace_kind')
-    .eq('carrier_user_id',accountId).eq('workspace_kind','carrier').maybeSingle();
+async function ownWorkspace(client, accountId, activeOnly=false) {
+  const query = client.from('rr_lease_operators').select('id,carrier_user_id,workspace_kind')
+    .eq('carrier_user_id',accountId).eq('workspace_kind','carrier');
+  const {data, error} = await (activeOnly ? query.is('company_archived_at',null) : query).maybeSingle();
   if (error) throw error;
   return data?.carrier_user_id === accountId && data.workspace_kind === 'carrier' ? data.id : null;
 }
@@ -108,7 +109,88 @@ export async function loadOwnerMyLoadAuditSource({accountId,includeAllReady=fals
   }
 }
 
-export async function readMyLoadAuditOriginal({accountId, document}, {getClient=defaultClient, activeAccount=accountOnDevice, getDevice=deviceIdentity, download}={}) {
+// The background reader needs only a bounded list of original references.
+// The owner inventory above includes historical revisions for other screens.
+const sampleLimit=30;
+const sampleTypes=['application/pdf','image/jpeg','image/png','image/webp'];
+const freightStates=['assigned','picked_up','delivered','closed'];
+const sampleLoadFields='id,operator_id,load_number,load_type,status,cancelled_at';
+const sampleFields='id,load_id,kind,sha256,revision,mime_type,byte_size,is_ready,is_current';
+function learningLoad(load,workspace) {
+  const number=load?.load_number?.trim();
+  return number && load.operator_id===workspace && load.load_type==='FREIGHT' &&
+    freightStates.includes(load.status) && load.cancelled_at===null &&
+    !isAuditFixture(number) && !/^(?:QA|RR-POD-(?:TEST|QA)|TRAINING)(?:$|[-_: /#])/i.test(number);
+}
+
+function sampleDescriptor(row) {
+  if (!row?.id || !row.load_id || row.is_ready!==true ||
+      !(row.kind==='bol' || (row.kind==='pod' && row.is_current===true)) ||
+      !/^[a-f0-9]{64}$/.test(row.sha256) || !sampleTypes.includes(row.mime_type) ||
+      !Number.isSafeInteger(row.revision) || row.revision<1 ||
+      !Number.isSafeInteger(row.byte_size) || row.byte_size<1 || row.byte_size>33554432) return null;
+  return {id:row.id,loadId:row.load_id,kind:row.kind,sha256:row.sha256,
+    revision:row.revision,mimeType:row.mime_type,byteSize:row.byte_size};
+}
+
+// Pickup originals are append-only. The effective pickup filing determines
+// whether they remain BOLs after office reclassification, not is_current.
+async function pickupBolIds(client,loadId) {
+  const {data,error}=await client.rpc('rr_lease_driver_route',{p_load_id:loadId});
+  const ids=new Set();
+  if (!error && Array.isArray(data)) for (const stop of data) {
+    if (stop?.kind!=='pickup' || !Array.isArray(stop.bolFiles)) continue;
+    for (const file of stop.bolFiles) {
+      if (file?.id && file.original===true && !file.rejected) ids.add(file.id);
+    }
+  }
+  return ids;
+}
+
+export async function listLearningSamples({accountId,deferPickupCheck=false}, {getClient=defaultClient,activeAccount=accountOnDevice,getDevice=deviceIdentity}={}) {
+  try {
+    if (!accountId || activeAccount()!==accountId) return [];
+    const client=await getClient();
+    async function device() {
+      const session=client && await ownerSession(client,accountId,activeAccount);
+      return session && await getDevice(session);
+    }
+    const initial=await device();
+    if (!initial) return [];
+    const workspace=await ownWorkspace(client,accountId,true);
+    if (!workspace || await device()!==initial) return [];
+    const {data,error}=await client.from('rr_lease_documents')
+      .select(sampleFields+',rr_lease_loads!rr_lease_documents_load_id_fkey!inner('+sampleLoadFields+')')
+      .eq('rr_lease_loads.operator_id',workspace).eq('rr_lease_loads.load_type','FREIGHT')
+      .in('rr_lease_loads.status',freightStates).is('rr_lease_loads.cancelled_at',null)
+      .eq('is_ready',true).in('mime_type',sampleTypes)
+      .or('kind.eq.bol,and(kind.eq.pod,is_current.eq.true)')
+      .order('created_at',{ascending:false}).order('id',{ascending:false}).limit(sampleLimit);
+    if (error || !Array.isArray(data)) return [];
+    const candidates=data.slice(0,sampleLimit).filter(row=>row?.load_id===row?.rr_lease_loads?.id &&
+      learningLoad(row?.rr_lease_loads,workspace)).map(sampleDescriptor).filter(Boolean);
+    // A poller reading one original at a time can defer the pickup RPC.
+    // Deferred entries remain untrusted until the learning-only original check.
+    const deferred=deferPickupCheck===true;
+    const loads=deferred ? [] : [...new Set(candidates.filter(d=>d.kind==='bol').map(d=>d.loadId))];
+    const effective=new Map();
+    for (let i=0;i<loads.length;i+=3) {
+      if (await device()!==initial) return [];
+      await Promise.all(loads.slice(i,i+3).map(async id=>{
+        effective.set(id,await pickupBolIds(client,id).catch(()=>new Set()));
+      }));
+    }
+    if (await device()!==initial) return [];
+    const seen=new Set();
+    return candidates.filter(d=>{
+      if ((!deferred && d.kind==='bol' && !effective.get(d.loadId)?.has(d.id)) || seen.has(d.sha256)) return false;
+      seen.add(d.sha256);
+      return true;
+    });
+  } catch {return [];}
+}
+
+export async function readMyLoadAuditOriginal({accountId, document, learning=false}, {getClient=defaultClient, activeAccount=accountOnDevice, getDevice=deviceIdentity, download}={}) {
   const denied='The original is unavailable for this account.';
   if (!accountId || activeAccount()!==accountId || !document?.loadId || !document.id) throw Error(denied);
   const client=await getClient();
@@ -118,9 +200,9 @@ export async function readMyLoadAuditOriginal({accountId, document}, {getClient=
   }
   const initial=await device();
   if (!initial) throw Error(denied);
-  const workspace=await ownWorkspace(client,accountId);
+  const workspace=await ownWorkspace(client,accountId,learning);
   if (!workspace) throw Error(denied);
-  const load=await client.from('rr_lease_loads').select('id,operator_id,load_number').eq('id',document.loadId).eq('operator_id',workspace).maybeSingle();
+  const load=await client.from('rr_lease_loads').select(learning ? sampleLoadFields : 'id,operator_id,load_number').eq('id',document.loadId).eq('operator_id',workspace).maybeSingle();
   if (load.error || load.data?.id!==document.loadId || load.data.operator_id!==workspace || isAuditFixture(load.data.load_number)) throw Error(denied);
   const doc=await client.from('rr_lease_documents').select(originalFields).eq('id',document.id).eq('load_id',document.loadId).eq('is_ready',true).maybeSingle();
   const row=doc.data;
@@ -128,6 +210,12 @@ export async function readMyLoadAuditOriginal({accountId, document}, {getClient=
       (document.sha256!=null && (!/^[a-f0-9]{64}$/i.test(document.sha256) || document.sha256.toLowerCase()!==row.sha256)) ||
       (document.revision!=null && document.revision!==row.revision) ||
       (document.current!=null && document.current!==row.is_current)) throw Error(denied);
+  if (learning) {
+    const sample=sampleDescriptor(row);
+    if (!sample || !learningLoad(load.data,workspace) ||
+        Object.keys(sample).some(key=>document[key]!==sample[key]) ||
+        (sample.kind==='bol' && !(await pickupBolIds(client,sample.loadId)).has(sample.id))) throw Error(denied);
+  }
   const loader=download || (await import('../../../../app/operator/portalData.js')).loadOriginal;
   if (await device()!==initial) throw Error(denied);
   const blob=await loader(client,row);

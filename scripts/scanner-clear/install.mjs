@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 const files={
+  'FreightHints.jsx':'source/src/modules/scan/FreightHints.jsx',
   'CameraAdapter.jsx':'source/src/modules/scan/v3/CameraAdapterV3.jsx',
   'captureQuality.js':'source/src/modules/scan/v3/captureQualityV1104101.js',
   'DocumentQuality.js':'source/src/modules/scan/v3/DocumentQualityV11036.js',

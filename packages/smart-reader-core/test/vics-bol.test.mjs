@@ -87,6 +87,60 @@ test('neither a footer alone nor form fragments pooled across reads can classify
   p.observations[1].lines.splice(-2);
   assert.equal(read(p).documents[0].kind,'unknown');
 });
+test('VICS copy legends and noisy signature codes do not split a packet or leak into an unrelated short form',()=>{
+  const pages=[page(1),page(2),page(3)];
+  for(const [i,legend] of ['CARRIER SAILING LIST |SHIPPER','CARRIER |PAC','CARRIER PAC'].entries()){
+    const o=pages[i].observations[0];
+    o.lines[1].text=legend;
+    if(i)o.lines.push(cell('ACKING LIST [SHIPPER',.81,.048,.65));
+  }
+  pages[0].observations[0].lines.push(cell('To: 871X',.41,.925,.31));
+  pages[2].observations[1].lines.at(-2).text='VICS BILL OF LADIN';
+  pages.push({id:'p4',observations:[{...image('4'),lines:[
+    cell('STRAIGHT BILL OF LADING - SHORT FORM',.3,.05),
+    cell('SHIPPER',.1,.15),cell('CONSIGNEE',.6,.15),
+  ]}]});
+  const result=read(...pages),[group,short]=result.documents;
+  assert.deepEqual(result.documents.map(d=>[d.kind,d.reference,d.pageIds]),
+    [['bol',bill,['p1','p2','p3']],['bol',null,['p4']]]);
+  assert.equal(group.fields.poNumber.value,'1234578900');
+  assert.equal(group.fields.consignee.value,'NORTH DEPOT');
+  assert.equal(group.fields.carrier.candidates.length,0);
+  assert.equal(short.fields.poNumber.value,null);
+  const [candidate]=group.fields.bolNumber.candidates;
+  assert.equal(candidate.evidence.length,6);
+  const clipped=candidate.labelEvidence.find(e=>e.quote==='VICS BILL OF LADIN');
+  resolveEvidence(result,clipped);
+});
+test('clipped VICS captions require the same strong digits beneath a complete caption on another image',()=>{
+  for(const change of [
+    ([a,b])=>{b.sourceImageId=a.sourceImageId;},
+    ([a,b])=>{b.lines.at(-1).text=other;},
+    ([a])=>{a.lines.at(-1).confidence=.52;},
+    reads=>{
+      reads[0].lines.pop();
+      const extra=image('third');
+      extra.lines.at(-2).text='VICS BILL OF LADIN';
+      reads.push(extra);
+    },
+  ]){
+    const p=page(1);
+    p.observations[1].lines.at(-2).text='VICS BILL OF LADIN';
+    change(p.observations);
+    const [group]=read(p).documents;
+    assert.equal(group.reference,null);
+    assert.equal(group.fields.bolNumber.value,null);
+  }
+});
+test('PAC without copy boxes and explicit competing party labels remain visible',()=>{
+  const p=page(1);
+  p.observations[0].lines[1].text='CARRIER PAC';
+  p.observations[1].lines.push(cell('To: 871X',.41,.925));
+  const [group]=read(p).documents;
+  assert.equal(group.fields.carrier.value,'PAC');
+  assert.equal(group.fields.consignee.value,null);
+  assert.ok(group.fields.consignee.issues.includes('conflicting_reads'));
+});
 test('keep explicit competing BOLs or POs visible and the disputed fields unfilled',()=>{
   const p=page(1);
   p.observations[0].lines.push(cell('BOL #: '+other,.32,.12));
@@ -101,7 +155,8 @@ test('keep explicit competing BOLs or POs visible and the disputed fields unfill
 test('a repeated DATE SHIPPED is a traceable hint only, never an order date or a saved ship date',()=>{
   const pages=[page(1),page(2)];
   for(const p of pages)for(const o of p.observations)o.lines.push(
-    cell('DATE SHIPPED',.46,.85),cell('SL+C [I 03/27/2026',.46,.86,.64),cell('03/28/2026',.70,.86));
+    cell('DATE SHIPPED',.46,.85),cell('SL+C [I 93/27/2026',.46,.865,.64),
+    cell('SL+C [I 03/27/2026',.46,.86,.64),cell('03/28/2026',.70,.86));
   const result=read(...pages),field=result.documents[0].fields.documentDate;
   assert.equal(field.status,'needs_review');
   assert.equal(field.value,null);

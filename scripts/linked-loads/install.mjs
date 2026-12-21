@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 
 const root='source/src/modules/owneros/';
-for (const name of ['linkedLoads.js','useMyLoad.jsx','linkedOriginal.js','linkedLoads.css']) {
+for (const name of ['linkedLoads.js','useMyLoad.jsx','FreightLearning.jsx','linkedOriginal.js','linkedLoads.css']) {
   fs.copyFileSync(new URL(name,import.meta.url),root+name);
 }
 function patch(file, before, after) {
@@ -76,7 +76,11 @@ patch(app,"setState(initial.currentStatus === 'D' ? { ...initial, view:'driveMod
       setState(initial.currentStatus === 'D' ? { ...initial, view:'driveMode', sheet:null }
         : requestedFolder && !initial.sheet && !initial.selectMode && initial.view!=='dot'
           ? {...initial,view:'logs',homeSection:'load_documents'} : initial);`);
+const learningImport="import {useFreightLearning} from '../owneros/FreightLearning.jsx';";
+if(!fs.readFileSync(home,'utf8').includes(learningImport))fs.appendFileSync(home,'\n'+learningImport+'\n');
 patch(home,"  const [businessSection, setBusinessSection] = useState(()=>state.homeSection||'');",`  const [businessSection, setBusinessSection] = useState(()=>state.homeSection||'');
+  useFreightLearning((!state.activeDriverId||state.activeDriverId==='driver_primary')&&
+    !state.sheet&&!state.selectMode&&state.view!=='dot'&&state.currentStatus!=='D');
   useEffect(()=>{
     const route=()=>{if(/^#rr-folder=(?:all|[a-f0-9]{64})$/.test(location.hash) && !state.sheet && state.currentStatus!=='D')setBusinessSection('load_documents');};
     route(); window.addEventListener('hashchange',route);

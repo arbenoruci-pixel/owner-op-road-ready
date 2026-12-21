@@ -14,6 +14,7 @@ export default function CompactReading({analysis,result,group,sources,signal,dis
   const available=result.pages.filter(p=>group.pageIds.includes(p.id)&&sources[`${result.documentId}:${p.id}:original`]);
   const [selected,setSelected]=useState(''),[busy,setBusy]=useState(false),[message,setMessage]=useState(''),[checking,setChecking]=useState(null),[drafts,setDrafts]=useState({}),[error,setError]=useState('');
   const page=available.find(p=>p.id===selected)||available[0],fields=keyReadingFields(group),proposals=pageProposals(result,group,page?.id);
+  const seal=group.fields.sealNumber;
   const latest=useRef(null),active=useRef(0),controller=useRef(null),attempted=useRef(new Set());
   latest.current={result,onStage,onConfirm,disabled};
   const missing=missingAiFields(group).filter(key=>fields.includes(key));
@@ -58,7 +59,7 @@ export default function CompactReading({analysis,result,group,sources,signal,dis
   }
   return <section className={styles.card} aria-label={`Key details for ${group.label}`}>
     <h3>{group.label}{result.documents.length>1?` · Page ${group.pageIds.map(id=>result.pages.find(p=>p.id===id)?.number).join(', ')}`:''}</h3>
-    {group.boundaryReview?<p role="alert">Check whether these pages belong together in All reading details.</p>:null}
+    {group.boundaryReview?<p role="alert">Check where this document starts in Review page grouping before reading missing details.</p>:null}
     {suggestion?<><p>Document type: <b>{suggestion.label||suggestion.kind.replaceAll('_',' ')}</b></p><button type="button" disabled={disabled||busy} onClick={onKind}>Check document type</button></>:group.kind==='unknown'?<button type="button" disabled={disabled} onClick={onKind}>Choose document type</button>:null}
     <div className={styles.values}>{fields.map(key=>{
       const field=group.fields[key],value=field.correction?.value??field.value;
@@ -68,6 +69,9 @@ export default function CompactReading({analysis,result,group,sources,signal,dis
         ?'Check '+date.rawValue:'Not read';
       return <div className={styles.value} key={key}><span><b>{field.label}</b><br/>{value!==null&&value!==undefined&&value!==''?String(value):hint}</span><button type="button" disabled={disabled||busy} onClick={()=>onField(key)}>{value?'Edit':'Enter'}</button></div>;
     })}</div>
+    {seal?.value&&['confirmed','supported'].includes(seal.status)?<div className={styles.value}>
+      <span><b>Seal number</b><br/>{seal.value}</span><button type="button" disabled={disabled||busy} onClick={()=>onField('sealNumber')}>Edit</button>
+    </div>:null}
     {available.length>1?<label>Original page<select aria-label={`Reading page for ${group.label}`} disabled={busy||disabled||Boolean(checking)} value={page?.id||''} onChange={e=>setSelected(e.target.value)}>{available.map(p=><option key={p.id} value={p.id}>Page {p.number}</option>)}</select></label>:null}
     {message?<p role="status">{message}</p>:null}
     {checking?<>
@@ -78,7 +82,7 @@ export default function CompactReading({analysis,result,group,sources,signal,dis
       <button type="button" className={styles.primary} disabled={disabled||!Object.values(drafts).some(v=>v.trim())} onClick={confirm}>Use checked details</button>
       <button type="button" disabled={disabled} onClick={()=>{setChecking(null);setError('');}}>Close</button>
     </>:proposals.length?<button type="button" className={styles.primary} disabled={busy||disabled} onClick={openCheck}>Check {proposals.length} read {proposals.length===1?'detail':'details'}</button>:null}
-    {!checking&&canRead&&!busy&&!proposals.length?<button type="button" disabled={disabled} onClick={read}>Read page again</button>:null}
+    {!checking&&canRead&&!busy&&!proposals.length?<button type="button" disabled={disabled} onClick={read}>{result.pageCount>1&&['bol','pod','rate_confirmation'].includes(group.kind)?'Read missing details with OpenAI':'Read page again'}</button>:null}
     {busy?<button type="button" onClick={()=>controller.current?.abort()}>Stop reading</button>:null}
   </section>;
 }

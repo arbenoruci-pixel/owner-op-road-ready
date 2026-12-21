@@ -11,6 +11,7 @@ import { scanNeedsLoadV11039, scanDestinationV11039, normalizeScanPreferenceV110
 import { documentFieldRowsV11038 } from './documentFieldSemanticsV11038.js';
 import { qualifyScanResultV11036 } from './DocumentEvidenceV11036.js';
 import ScanEvidenceReviewV11036 from './ScanEvidenceReviewV11036.jsx';
+import FreightHints from './FreightHints.jsx';
 import OwnedReaderPreview from './OwnedReaderPreview.jsx';
 import {filingTypeForReview} from '../../../../packages/smart-reader-core/src/recovery.js';
 import {reviewAssignment} from './reviewAssignmentV110411.js';
@@ -701,6 +702,10 @@ export default function SmartScanSheetV105({ state, profile = {}, onClose, onOpe
 
         <section className="scan-details-v105">
           <OwnedReaderPreview compact disabled={stage==='saving'} analysis={analysis} reviewState={readerReviewV110345} onReviewChange={acceptReaderReviewV110345} onReady={acceptReaderReviewV110345} />
+          {(!state.activeDriverId||state.activeDriverId==='driver_primary') && readerReviewV110345?.analysis===analysis &&
+            <FreightHints result={readerReviewV110345?.result} snapshot={sourceAnalysisV110393?.fields?.readerAnalysisV1}
+              selectedType={selectedType} selectedLoad={selectedLoad} assignment={loadSelectionSourceV11037}
+              documents={store.documents} currentId={resumeDocumentIdV110312} stopSequence={selectedStopSequence} disabled={stage==='saving'}/>}
           <details><summary>Document reading information</summary>
             <ScanEvidenceReviewV11036 analysis={sourceAnalysisV110393} />
             <AnalysisSummary snapshot={sourceAnalysisV110393?.fields?.readerAnalysisV1}/>

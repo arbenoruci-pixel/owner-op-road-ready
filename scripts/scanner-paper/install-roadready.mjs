@@ -30,18 +30,30 @@ for (const file of ['ScanIntakeV110328.jsx','AttachmentIntakeV110427.jsx']) {
   async function rotateCrop(editorCorners){`);
   patch(file, 'scannerEngineV3.rotate(crop.session)', 'scannerEngineV3.rotate({...crop.session,corners:editorCorners || crop.session.corners})');
   patch(file, 'onRotate={rotateCrop}', 'onFindEdges={findEdges} onRotate={rotateCrop}');
-  patch(file, "  async function addFiles(selection,fromCamera=false,capture=null)", `  const lastCapture = useRef(null);
+  // Smart Scan reviews one exposure at a time. Only an explicit Add more
+  // starts another capture, even for forms with identical printed layouts.
+  const smartScan = file === 'ScanIntakeV110328.jsx';
+  const cameraState = smartScan ? "const [captureMode,setCaptureMode] = useState('auto');" : 'const lastCapture = useRef(null);';
+  patch(file, "  async function addFiles(selection,fromCamera=false,capture=null)", `  ${cameraState}
   function openCamera() {
     void warmLivePageCorners();
     setMode('camera');
   }
-  async function addFiles(selection,fromCamera=false,capture=null,scene=null)`);
-  patch(file, "setPdfCount(0);if(!fromCamera)setMode('pages');", `setPdfCount(0);
+  async function addFiles(selection,fromCamera=false,capture=null${smartScan ? '' : ',scene=null'})`);
+  if (smartScan) {
+    patch(file, "setPdfCount(0);if(!fromCamera)setMode('pages');", "setPdfCount(0);setMode('pages');");
+    patch(file, "<CameraAdapterV3 ", `<div data-roadready-capture><CameraAdapterV3 profile="document" findLivePageCorners={findLiveDocumentCorners}
+      assistCapture paperBurst showCaptureMode holdDurationMs={450}
+      initialCaptureMode={captureMode} onCaptureModeChange={setCaptureMode} `);
+    patch(file, "onCapture={(file,capture)=>addFiles([file],true,capture)}/>", "onCapture={(file,capture)=>addFiles([file],true,capture)}/></div>");
+  } else {
+    patch(file, "setPdfCount(0);if(!fromCamera)setMode('pages');", `setPdfCount(0);
       if (fromCamera) lastCapture.current = {id:added[0].id,scene};
       setMode('pages');`);
-  patch(file, "<CameraAdapterV3 ", `<CameraAdapterV3 profile="document" findLivePageCorners={findLiveDocumentCorners}
+    patch(file, "<CameraAdapterV3 ", `<CameraAdapterV3 profile="document" findLivePageCorners={findLiveDocumentCorners}
     previousCameraScene={pages.some(page=>page.id===lastCapture.current?.id) ? lastCapture.current.scene : null} `);
-  patch(file, "onCapture={(file,capture)=>addFiles([file],true,capture)}", "onCapture={(file,capture,scene)=>addFiles([file],true,capture,scene)}");
+    patch(file, "onCapture={(file,capture)=>addFiles([file],true,capture)}", "onCapture={(file,capture,scene)=>addFiles([file],true,capture,scene)}");
+  }
   const cameraClick = "onClick={()=>setMode('camera')}";
   const path = root+file;
   const source = fs.readFileSync(path,'utf8');
@@ -57,6 +69,16 @@ for (const file of ['ScanIntakeV110328.jsx','AttachmentIntakeV110427.jsx']) {
   patch(file, "finalize(session,session.corners,{preserveOrientation:true})", "finalize(session,session.corners,{preserveOrientation:true,measuredPage:current.measuredPage})");
   patch(file, "finalize(crop.session,corners,{preserveOrientation:true})", "finalize(crop.session,corners,{preserveOrientation:true,measuredPage:current.measuredPage})");
 }
+patch('v3/cameraRecoveryV1104117.css', '\n.scan-camera-recovery-v1104117{', `
+[data-roadready-capture] [data-alignment-outline] {
+  position:absolute;inset:0;width:100%;height:100%;pointer-events:none;color:#449eff;
+}
+[data-roadready-capture] [data-alignment-outline="align"] {color:#ffbd48}
+[data-roadready-capture] [data-capture-hint="hold"] {overflow:hidden;color:#63efbd}
+[data-roadready-capture] [data-capture-hint="hold"] > span {
+  position:absolute;inset:auto 0 0;height:4px;transform-origin:left;background:currentColor;
+}
+.scan-camera-recovery-v1104117{`);
 const engine='v3/ScannerEngineV3.js';
 patch(engine, "import {grayscalePaperV110323}", "import {cleanupDocumentPaper} from './paperQualityV110345.js';\nimport {grayscalePaperV110323}");
 patch(engine, 'const detection = detectDocumentEdgesV3(workingImage,{maxSide:640});', `const detection = options.liveBoundary

@@ -5,7 +5,7 @@ import {readDocument,textObservation} from '../../packages/smart-reader-core/src
 import {admitAiExtractionCandidates,validateAiExtractionResponse,extractionFields} from '../../lib/reader-ai/extraction.js';
 import {PROFILES} from '../../packages/smart-reader-core/src/profiles.js';
 import {createAiExtraction} from '../../lib/reader-ai/extract.js';
-import {keyReadingFields,pageProposals,confirmReadingBatch} from '../../source/src/modules/scan/compactReadingV1104101.js';
+import {freightReadTarget,keyReadingFields,pageProposals,confirmReadingBatch} from '../../source/src/modules/scan/compactReadingV1104101.js';
 import {captureRank,canAutoDeliver,sameCapturePage} from './captureQuality.js';
 import {cleanupDocumentPaper} from './paperQuality.js';
 import {assessDocumentQuality} from '../../source/src/modules/scan/v3/DocumentQualityV11036.js';
@@ -93,4 +93,21 @@ test('compact details use real fields across receipts, shipping and wallet docum
   }
   for(const kind of ['delivery_order','packing_list'])assert.ok(extractionFields(kind,keyReadingFields({...PROFILES.find(p=>p.id===kind),kind})).includes('date'));
   for(const kind of ['driver_license','registration','insurance'])assert.ok(extractionFields(kind,keyReadingFields({...PROFILES.find(p=>p.id===kind),kind})).includes('expirationDate'));
+});
+
+test('a reviewed packet spends at most one targeted read on a missing reference',()=>{
+  const {result,group}=fixture(),id='doc:p2:original';
+  const second={...structuredClone(group),id:'group-2',pageIds:['p2']};
+  second.fields.bolNumber={status:'missing'};
+  result.pages.push({id:'p2',number:2,observations:[{sourceImageId:id}]});
+  result.pageCount=2;result.documents.push(second);
+  const sources={'doc:p1:original':{},[id]:{}};
+  assert.equal(freightReadTarget({},result,sources),null);
+  result.packetBoundaries={confirmed:true};
+  assert.equal(freightReadTarget({},result,sources),second.id);
+  assert.equal(freightReadTarget({},result,{}),null);
+  assert.equal(freightReadTarget({userSelectedTypeV11036:'bol'},result,sources),null);
+  assert.equal(freightReadTarget({aiClassification:{attemptedPageCount:4}},result,sources),null);
+  assert.equal(freightReadTarget({},{...result,aiExtraction:{attemptedPageCount:1}},sources),null);
+  second.boundaryReview=true;assert.equal(freightReadTarget({},result,sources),null);
 });

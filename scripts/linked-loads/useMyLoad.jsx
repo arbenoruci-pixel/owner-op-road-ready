@@ -4,6 +4,7 @@ import {auditAccountId} from '../smart-import/truckAuditData.js';
 import {loadOwnerMyLoadAuditSource} from '../smart-import/myLoadAuditSource.js';
 import {DEVICE_EVENT,deviceSessionStatus} from '../../../../lib/owner-op-cloud/deviceSessionV110463.js';
 import {legacyFolderHref} from '../../../../app/operator/legacyFolderLink.js';
+import {LearningControl} from './FreightLearning.jsx';
 import {projectMyLoad} from './linkedLoads.js';
 
 function activeOwner() {
@@ -64,12 +65,14 @@ export function MyLoadStatus({bridge}) {
   if (source.status==='unlinked') return null;
   if (source.status==='loading') return <p role="status">Checking MyLoad…</p>;
   const count=folders.reduce((n,f)=>n+f.documents.length,0);
-  if (!count && !folders.length && source.status==='loaded') return null;
-  return <div className="rr-linked-status"><span role="status">{source.status==='loaded'
+  if (!count && !folders.length && source.status==='loaded') return <LearningControl key={source.accountId} owner={source.accountId}/>;
+  return <><div className="rr-linked-status"><span role="status">{source.status==='loaded'
     ? <>MyLoad · {folders.length} {folders.length===1?'load':'loads'} · {count} {count===1?'file':'files'}</>
     : 'MyLoad unavailable. Showing RoadReady files.'}</span>
     <button type="button" onClick={reload} disabled={source.busy}>{source.busy?'Checking…':'Refresh'}</button>
-  </div>;
+  </div>
+    {source.status==='loaded'&&<LearningControl key={source.accountId} owner={source.accountId}/>}
+  </>;
 }
 
 export function useEarlierFolder({folders,loads,loading,source,onSelect}) {

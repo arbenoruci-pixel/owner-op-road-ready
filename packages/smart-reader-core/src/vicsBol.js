@@ -1,3 +1,5 @@
+import {normalizeValue} from './profiles.js';
+
 // Some straight BOLs print the VICS number under a separate footer caption.
 // Require the form on one read. Neither a billing reference nor AI is proof.
 const caption=/^VICS\s+BILL\s+OF\s+LADING\s*$/i;
@@ -14,7 +16,7 @@ export function vicsHeader(lines){
 // Read only the cell directly beneath its own label, never the neighboring
 // delivery number, order date, billing reference, or Sold To column.
 const columns={
-  bolNumber:{label:caption,value:/^[0-9OIL]{16,18}$/i,gap:.026,footer:true},
+  bolNumber:{label:/^VICS\s+BILL\s+OF\s+LADING?\s*$/i,value:/^[0-9OIL]{16,18}$/i,gap:.026,footer:true},
   poNumber:{label:/^CUSTOMER\s+P[.,]?O\.?\s*#$/i,value:/^\d{5,20}$/,gap:.022},
   sealNumber:{label:/^[|\s]*SEAL\s+NO\.?$/i,value:/^\d{3,15}$/,gap:.022,footer:true},
   trailerNumber:{label:/^TRAILER\s*#$/i,value:/^\d{2,12}$/,gap:.022,footer:true},
@@ -23,10 +25,19 @@ const columns={
 
 // Copy checkboxes and column headings can look like inline fields to the
 // general reader. Leave actual labeled values, including disagreements.
-function isFormLabel(key,{line,labelLine,issue}){
+function isFormLabel(key,{line,labelLine,issue,observation}){
   const text=line.text.trim();
-  if(key==='consignee')return /^SHIP TO NO\.?$/i.test(text);
-  if(key==='carrier')return /^CARRIER\s*\|\s*PACKING(?: LIST)?$/i.test(text);
+  if(key==='consignee')return /^SHIP TO NO\.?$/i.test(text)
+    ||(line.box?.y>.8&&line.confidence!=null&&line.confidence<.5&&/^TO:\s*[A-Z0-9]{1,6}$/i.test(text)&&/\d/.test(text));
+  if(key==='carrier'){
+    if(/^CARRIER\s*\|\s*PACKING(?: LIST)?$/i.test(text))return true;
+    // Only discard a clipped copy legend when the Shipper box is present
+    // on the same header row. PAC can also be a legitimate carrier.
+    const copyRow=l=>l.box?.x>.65&&l.box.y<.12&&/\bLIST\s*[|\[]\s*SHIPPER$/i.test(l.text);
+    return line.box?.x>.65&&line.box.y<.12
+      &&/^CARRIER\s+(?:\|?\s*PAC(?:K(?:ING)?)?|[A-Z]+\s+LIST\s*[|\[]\s*SHIPPER)$/i.test(text)
+      &&observation.lines.some(l=>copyRow(l)&&Math.abs(l.box.y-line.box.y)<.02);
+  }
   if(key==='shipper')return issue==='layout_needs_review'&&labelLine?.box?.x>.7&&labelLine.box.y<.12
     &&/^\[?SHIPPER$/i.test(labelLine.text)&&line.box?.y<.12&&line.confidence<.8;
   if(key==='trailerNumber')return /^SEAL NO\.?$/i.test(text);
@@ -44,7 +55,7 @@ function shippedDates(page,matches){
       const b=line.box;
       if(!b||b.y<=a.y||b.y-a.y>.022||Math.abs(b.x+b.width-a.x-a.width)>.025)continue;
       const date=/(?:^|\s)(\d{2}\/\d{2}\/\d{4})\s*$/d.exec(line.text);
-      if(!date||line.confidence<.5)continue;
+      if(!date||line.confidence<.5||normalizeValue('date',date[1]).issue==='invalid_date')continue;
       const [start,end]=date.indices[1];
       matches.push({observation,labelLine,line,start,end,issue:'layout_needs_review',supportMethod:'vics_shipped_date'});
     }
@@ -80,7 +91,9 @@ export function vicsMatches(page,key,matches){
   // Count distinct source images on this page only. Never repair digits,
   // strip leading zeroes or resolve a disagreement by majority vote.
   const strongImages=new Set(reads.filter(r=>r.strong).map(r=>r.observation.sourceImageId));
-  const agreed=strongImages.size>=2&&new Set(reads.map(r=>r.line.text)).size===1;
+  // A clipped final G may corroborate a number, never establish it alone.
+  const agreed=strongImages.size>=2&&new Set(reads.map(r=>r.line.text)).size===1
+    &&(key!=='bolNumber'||reads.some(r=>r.strong&&caption.test(r.labelLine.text)));
   for(const {strong,...match} of reads){
     if(agreed&&strong)delete match.issue;
     matches.push(match);

@@ -142,9 +142,20 @@ for(const [name,type] of [['chromium',chromium],['webkit',webkit]].filter(([name
     const frozen=await page.locator('.scan-paper-preview-v328 img').evaluate(img=>({w:img.naturalWidth,h:img.naturalHeight}));
     assert.ok(frozen.w<1400&&frozen.h<1900,'delayed still keeps the original paper after the camera moves');
     await page.evaluate(()=>{window.ImageCapture=undefined;window.__paperVisible=false;window.__scannerDraw(false);});
+    // A driver can switch to manual for difficult paper, review without
+    // adding a page, and keep that choice through subsequent Add more taps.
+    const automatic=camera.getByRole('button',{name:'Capture mode: Automatic. Switch to Manual',exact:true});
+    const manual=camera.getByRole('button',{name:'Capture mode: Manual. Switch to Automatic',exact:true});
+    await addMore.click();
+    await automatic.click();
+    await manual.waitFor();
+    await camera.getByRole('button',{name:'Review (3)',exact:true}).click();
+    await reviewPages(3);
+    assert.equal(await page.evaluate(()=>window.__postedPhotos),3,'switching modes and reviewing does not capture a page');
     // An unavailable worker must still produce a cropped page from the source.
     await page.evaluate(()=>{window.Worker=class{constructor(){throw new Error('Synthetic unavailable worker');}};});
     await addMore.click();
+    await manual.waitFor();
     await cameraInput.setInputFiles({name:'fallback-page.jpg',mimeType:'image/jpeg',buffer:Buffer.from(photo)});
     await reviewPages(4);
     const fallback=await page.locator('.scan-paper-preview-v328 img').evaluate(img=>({w:img.naturalWidth,h:img.naturalHeight}));
@@ -158,6 +169,8 @@ for(const [name,type] of [['chromium',chromium],['webkit',webkit]].filter(([name
       };
     });
     await addMore.click();
+    await manual.click();
+    await automatic.waitFor();
     await cameraInput.setInputFiles({name:'finish-pending.jpg',mimeType:'image/jpeg',buffer:Buffer.from(photo)});
     await page.waitForFunction(()=>typeof window.__heldPhotoReply==='function');
     assert.equal(await camera.getByRole('button',{name:'Review (4)',exact:true}).isDisabled(),true,'review waits for the pending page');
