@@ -49,6 +49,9 @@ export function carrierHeader(pages,one){
   const block=header.slice(start,end);
   const name=block[0].replace(/\s*\(Global Default\)$/i,'');
   const parties=values(rows.flat(),agreement);
+  // LIWMI prints its agreement inline instead of a standalone party line.
+  if(/^liwmi logistics$/i.test(name)&&block.some(s=>/^[\w.+-]+@liwmilogistics\.com$/i.test(s))&&
+     /rate confirmation agreement between liwmi logistics\b/i.test(rows.flat().join(' ')))parties.push(name);
   if(!isDocumentParty(name)||/^[\d(]|[:@]|^(?:carrier|shipper|consignee|contact)\b/i.test(name)||
     !parties.length||parties.some(p=>p.toLowerCase()!==name.toLowerCase()))return {};
   const emails=values(block,/^([\w.+-]+@[\w.-]+\.[a-z]{2,})$/i);
@@ -82,6 +85,7 @@ export function numberedRoute(pages,addressBlock,one){
       }
       const field=(pattern,label)=>one(values(block,pattern),kind+' '+label);
       const schedule=[field(/^expected date:\s*(.+)$/i,'date'),field(/^shipping\/receiving hours:\s*(.+)$/i,'hours'),
+        field(/^appointment time:\s*((?:[01]?\d|2[0-3]):[0-5]\d(?:\s*[AP]M)?)$/i,'appointment time'),
         field(/^(appointment required:\s*(?:yes|no))$/i,'appointment')].filter(Boolean).join(' · ');
       stops.push({index:Number(title[2]),kind,...addressBlock(left),schedule,
         reference:field(/^pickup\/delivery number:\s*([\w./-]+)$/i,'reference'),

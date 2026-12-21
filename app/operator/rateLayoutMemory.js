@@ -1,3 +1,4 @@
+import {parseCompanyRatePages} from './companyRateReader.js';
 import {bestBayRate} from './bestBayRate.js';
 // A learned rule remembers a printed field's location, never its old value.
 // The transient index stays in the import dialog. Only key and rules may be saved.
@@ -130,11 +131,22 @@ export async function rateLayoutIndex(pages){
   const lines=readings.flatMap(({o})=>o.lines.map(l=>clean(l.text)));
   const tql=parseTqlRate(pages),echo=parseEchoRate(pages);
   if(tql?.invalidDocument||echo?.invalidDocument)return null;
-  if((!tql&&!echo&&!lines.some(s=>rateHeading.test(s)||/^(?:carrier )?(?:load (?:and|&) rate confirmation|load tender|rate sheet)$/i.test(s)))||
+  const liwmi=lines.some(s=>/^liwmi logistics$/i.test(s))&&lines.some(s=>/^carrier rate and load confirmation$/i.test(s));
+  if((!tql&&!echo&&!liwmi&&!lines.some(s=>rateHeading.test(s)||/^(?:carrier )?(?:load (?:and|&) rate confirmation|load tender|rate sheet)$/i.test(s)))||
      lines.some(s=>/^(?:(?:freight |tax )?invoice(?:$|\s*(?:no\b|#))|(?:straight )?bill of lading$|proof of delivery$|fuel receipt$)/i.test(s)))return null;
   const best=bestBayRate(pages);
   if(best?.invalidDocument)return null;
   const cells=readings.flatMap(({o,page})=>cellsFor(o,page));
+  if(liwmi){
+    const read=parseCompanyRatePages(pages);
+    if(!read.identifiedRate||read.invalidDocument||read.extraStops?.length||!/^liwmi logistics$/i.test(read.broker)||
+       !read.loadNumber||!read.gross||!read.pickup||!read.delivery||read.uncertainTotal)return null;
+    cells.length=0;
+    for(const field of 'broker loadNumber gross brokerEmail brokerPhone pickup delivery pickupPlace deliveryPlace pickupWindow deliveryWindow'.split(' ')){
+      const value=validated(field,read[field]);
+      if(value)cells.push({field,where:[0,'liwmi-numbered-stops-v1',field],value});
+    }
+  }
   if(best){
     cells.length=0;
     for(const field of "broker loadNumber gross brokerEmail brokerPhone pickup delivery pickupPlace deliveryPlace pickupWindow deliveryWindow pu del".split(" ")){
