@@ -150,3 +150,44 @@ test('unlocalized PDF recovery never supplies a heading, quote or page legibilit
   const explicit=reviewScanAnalysis({text:'[[PAGE:1]]\n'+printed,pages:[{page:1,text:printed}],pageCount:1});
   assert.equal(explicit.pageCount,1);assert.equal(explicit.pages[0].observations[0].lines.map(line=>line.text).join('\n'),printed);
 });
+
+// The initial guard reads text without image dimensions. A later source
+// review must distinguish that provisional split from mixed shipments.
+const {guardOcrLayoutReading} = await load(root+'scan/documentLayoutGuardV110337.js');
+const {reconcilePageReview} = await load(root+'scan/readerPresentation.js');
+const {scanWithSourceFields} = await load('packages/smart-reader-core/src/scanFields.js');
+test('a corroborated VICS reference replaces only a provisional split and leaves filing manual',()=>{
+  const cell=(text,x,y)=>({text,box:{x,y,width:.2,height:.01},confidence:.95});
+  const key='00010010010010010';
+  const pages=[1,2,3].map(n=>({id:'p'+n,observations:['table','source'].map(id=>({
+    id,sourceImageId:n+':'+id,lines:[cell('STRAIGHT BILL OF LADING - Original--Not Negotiable',.3,.05),
+      cell('SHIP TO:',.5,.22),cell('VICS BILL OF LADING',.3,.81),cell(key,.3,.83)]
+  }))}));
+  const plain={type:{id:'bol'},pages:pages.map((p,i)=>({page:i+1,text:p.observations[0].lines.map(l=>l.text).join('\n')}))};
+  const result=readDocument({documentId:'vics',pages}),initial=guardOcrLayoutReading(plain);
+  assert.ok(packetReviewReason(result,initial));
+  const current=reconcilePageReview(initial,result);
+  assert.equal(packetReviewReason(result,current),'');
+  assert.equal(current.routing.autoFile,false);
+  assert.equal(current.matchedLoad,null);
+  assert.equal(scanWithSourceFields(current,{analysis:current,result},'bol').fields.bolNo,key);
+  assert.equal(reconcilePageReview(current,result),current);
+  assert.equal(initial.typeEvidenceV110334.mixedDocuments,true);
+  const conflict=guardOcrLayoutReading({...plain,typeEvidenceV110334:{mixedDocuments:true,reason:'Different shipment numbers'}});
+  assert.equal(reconcilePageReview(conflict,result),conflict);
+  for(const o of pages[2].observations)o.lines.at(-1).text='00010010010010011';
+  const different=readDocument({documentId:'vics',pages});
+  assert.equal(reconcilePageReview(initial,different),initial);
+});
+test('only explicit grouping of compatible fuel pages can release the text-only split',()=>{
+  const fuel='FUEL RECEIPT\nDATE: 09/13/2026\nTOTAL: $55.00\nGALLONS: 12.00\nDIESEL FUEL\nEXAMPLE FUEL STATION';
+  for(const second of [fuel,fuel.replace('55.00','89.00')]){
+    const initial=guardOcrLayoutReading({type:{id:'fuel_receipt'},pages:[{page:1,text:fuel},{page:2,text:second}]});
+    const result=read(fuel,second);
+    assert.equal(reconcilePageReview(initial,result),initial);
+    const merged=confirmPacketBoundaries(result,{documentId:result.documentId,expectedRevision:result.reviewRevision,startPageIds:[result.pages[0].id],userConfirmed:true});
+    const current=reconcilePageReview(initial,merged);
+    assert.equal(Boolean(packetReviewReason(merged,current)),second!==fuel);
+    assert.equal(current.routing.autoFile,false);
+  }
+});

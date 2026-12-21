@@ -183,7 +183,10 @@ for(const scenario of scenarios){
       await page.locator('.scan-saved-v105').waitFor();await page.reload();
       const saved=(await savedRows(page)).find(row=>row.extracted?.readerReviewV110345);
       assert.ok(saved,'saved review survives page reload');
-      assert.equal(saved.type,kind);assert.equal(saved.load_no,loadNo);
+      assert.equal(saved.type,'other','delivery orders have a generic storage category');
+      assert.equal(saved.extracted.type,kind);
+      assert.equal(saved.classification.selectedType,kind);
+      assert.equal(saved.load_no,loadNo);
       const snapshot=saved.extracted.readerAnalysisV1;
       assert.equal(snapshot.version,1);assert.equal(snapshot.selection.type,kind);assert.equal(snapshot.selection.loadNo,loadNo);
       assert.equal(snapshot.groups[0].fields.poNumber.value,value);assert.equal(snapshot.groups[0].fields.poNumber.status,'confirmed');

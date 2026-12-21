@@ -23,6 +23,37 @@ export function groupName(group) {
   return group.description?.title || (group.description?.legibility === 'unreadable' ? 'Text unclear' : 'Unrecognized document');
 }
 
+// The text-only guard runs before the original image sizes are available.
+// Reconcile its provisional split only with evidence from this same scan.
+export function reconcilePageReview(analysis, result) {
+  const flag=analysis?.packetReviewV110338, type=analysis?.typeEvidenceV110334;
+  if (!flag?.layoutOnly || !type?.mixedDocuments || type.reason!==flag.reason || type.attachmentReview?.required ||
+      type.pageTypes?.some(p=>p.conflicting) || result?.documents?.length!==1 || !(result.pageCount>1)) return analysis;
+  const [group]=result.documents, ids=group.pageIds;
+  if (group.boundaryReview || group.identityStatus==='conflicting' || ids.length!==result.pageCount ||
+      result.pageIdentities?.length!==ids.length || result.pageIdentities.some((p,i)=>p.pageId!==ids[i] ||
+        p.kind!==group.kind || p.status==='conflicting')) return analysis;
+
+  const bill=group.fields.bolNumber;
+  const sameBill=group.kind==='bol' && !group.boundaryConfirmed && bill?.status==='supported' &&
+    bill.value===group.reference && result.pageIdentities.every(p=>
+      p.references.bol.length===1 && p.references.bol[0]===bill.value &&
+      bill.candidates.some(c=>c.value===bill.value && new Set(c.evidence.filter(e=>
+        e.pageId===p.pageId && e.sourceImageId && e.supportMethod==='vics_column' && !e.matchIssue
+      ).map(e=>e.sourceImageId)).size>=2));
+  const boundaries=result.packetBoundaries;
+  const joinedReceipt=group.kind==='fuel_receipt' && group.boundaryConfirmed && boundaries?.confirmed &&
+    boundaries.origin==='human' && boundaries.startPageIds.length===1 && boundaries.startPageIds[0]===ids[0] &&
+    group.fields.total?.status==='supported' && !Object.values(group.fields).some(f=>f.issues?.includes('conflicting_reads'));
+  if (!sameBill && !joinedReceipt) return analysis;
+
+  // Never revive legacy fields, load matches or automatic filing permission.
+  return {...analysis,needsReview:true,routing:{...analysis.routing,autoFile:false},
+    typeEvidenceV110334:{...type,mixedDocuments:false,requiresTypeReview:true,reason:'Check the document type and details before saving.'},
+    packetReviewV110338:{...flag,separateFields:false,layoutOnly:false},
+    evidenceReviewV11036:{...analysis.evidenceReviewV11036,issues:(analysis.evidenceReviewV11036?.issues||[]).filter(s=>s!==flag.reason)}};
+}
+
 export function packetReviewReason(result, analysis) {
   const groups = result?.documents || [];
   const mixed = groups.filter(g => g.role !== 'supporting').length > 1 || analysis?.typeEvidenceV110334?.mixedDocuments;

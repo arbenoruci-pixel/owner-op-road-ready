@@ -15,7 +15,10 @@ export function guardOcrLayoutReading(result={}) {
       needsReview:true,needsFieldReview:true,matchedLoad:null,matchedLoadNo:'',routing:{...result.routing,autoFile:false},
       confidence:Math.min(.49,Number(result.confidence||0)),
       typeEvidenceV110334:{...result.typeEvidenceV110334,mixedDocuments:true,requiresTypeReview:true,clearShipmentFields:true,reason:result.typeEvidenceV110334?.mixedDocuments?result.typeEvidenceV110334.reason||reason:reason},
-      packetReviewV110338:{separateFields:true},
+      // Keep an independent mixed-document decision even if a later pass
+      // sees one group. Only a split introduced here can be reconsidered.
+      packetReviewV110338:{separateFields:true,layoutOnly:separated&&(!result.typeEvidenceV110334?.mixedDocuments||
+        result.packetReviewV110338?.layoutOnly===true&&result.typeEvidenceV110334.reason===reason),reason},
       evidenceReviewV11036:{...review,evidence:{},suggestedLoad:null,issues:[...new Set([...(review.issues||[]),reason])]}};
   }
   if(result.typeEvidenceV110334?.attachmentReview?.required){

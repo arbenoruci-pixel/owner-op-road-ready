@@ -26,7 +26,7 @@ patch(scan+'compactReadingV1104101.js','export function keyReadingFields(group){
   return [...new Set([...base, ...paymentKeys])];
 }
 function primaryReadingFields(group){`);
-patch(sheet,"import {recoverLegacyContractOriginalsV110327}", "import {packetReviewReason,unclassifiedReason,suggestedName,retainedReaderName,receiptRequiresTotal,verifiedReceiptTotal} from './readerPresentation.js';\nimport {recoverLegacyContractOriginalsV110327}");
+patch(sheet,"import {recoverLegacyContractOriginalsV110327}", "import {packetReviewReason,reconcilePageReview,unclassifiedReason,suggestedName,retainedReaderName,receiptRequiresTotal,verifiedReceiptTotal} from './readerPresentation.js';\nimport {recoverLegacyContractOriginalsV110327}");
 patch(sheet,'  const [readerReviewV110345,setReaderReviewV110345]', '  const [nameDraft,setNameDraft] = useState(null);\n  const [readerReviewV110345,setReaderReviewV110345]');
 patch(sheet,'    setFile(nextFile);','    setNameDraft(null);\n    setFile(nextFile);');
 patch(sheet,'  const machineProof=readerReviewV110345?.result?.automaticReading;',`  const currentReading = readerReviewV110345?.analysis === analysis ? readerReviewV110345?.result : null;
@@ -126,7 +126,15 @@ patch(scan+'OwnedReaderPreview.jsx',"    })().catch(e=>{if(active.current===gene
       setError(e.message);
       if(compact) latestCallbacks.current.onReady?.({analysis,result:null,summary:null,failed:true});
     });`);
-patch(sheet, "    setReaderReviewV110345(value);", "    setReaderReviewV110345(value);\n    if (!value.result) return;");
+patch(sheet, "    setReaderReviewV110345(value);", `    const reconciled=reconcilePageReview(analysis,value.result);
+    if(reconciled!==analysis){
+      setAnalysis(reconciled);
+      setReaderReviewV110345({...value,analysis:reconciled});
+      setReviewed(false);
+      return;
+    }
+    setReaderReviewV110345(value);
+    if (!value.result) return;`);
 patch(sheet, "  const canSave = Boolean(file && selectedType &&",`  const sourceSettled = currentReading || readerReviewV110345?.analysis === analysis && readerReviewV110345?.failed || analysis?.scanMeta?.folderOriginalOnly;
   const canSave = Boolean(sourceSettled && file && selectedType &&`);
 patch(sheet,"{pendingReason} {folderRequest ?", "{!sourceSettled ? 'Preparing the page reading…' : pendingReason} {folderRequest ?");
