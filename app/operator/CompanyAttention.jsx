@@ -37,10 +37,12 @@ export function useAttention({today,decisions,brokerActions,ownerId,viewerId}){
     for(const n of memos)if(n&&!byId.has(n.memoId))byId.set(n.memoId,n);
     const history=resolvedBrokerNotes(today,memos),visible=[];
     for(const item of decisions){
-      if(item.kind==='broker-email'){visible.push(item);continue;}
-      const id=reminderKey(item,drivers.get(item.operatorId));
+      if(item.kind==='broker-email'||item.kind==='broker-holds'){visible.push(item);continue;}
+      const driver=drivers.get(item.operatorId);
+      const id=reminderKey(item,driver),old=reminderKey(item,driver,true);
       const entry={...item,reminder:id};
       if(hidden.key===key&&hidden.ids.includes(id))history.push(entry);
+      else if(hidden.key===key&&hidden.ids.includes(old))history.push({...entry,reminder:old});
       else visible.push(entry);
     }
     return {history,visible,byId};

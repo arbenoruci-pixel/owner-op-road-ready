@@ -59,3 +59,17 @@ test('driver can email, dial the assigned broker and explicitly mark notified; a
   assert.match(closed,/Broker notified/);
   assert.doesNotMatch(closed,/mailto:|tel:|Mark broker notified/);
 });
+
+test('early check-in keeps the driver’s actual time and shows the server appointment fallback only for company reminders', () => {
+  const stop = {...pickup,at:'2026-12-02T17:00:00Z'};
+  const render = (s,t) => renderToStaticMarkup(React.createElement(DetentionCard,{state:s,load,stop,label:'Pickup',now:at(t),recordedAt:state.checkInAt}));
+  const fallback = {...state,noticeSource:'company',remindAt:'2026-12-02T18:15:00Z',notifyAt:'2026-12-02T18:30:00Z'};
+  const waiting = render(fallback,'16:48:00');
+  assert.match(waiting,/90 min after the appointment/);
+  assert.match(waiting,/Dec 2, 10:17 AM EST/);
+  assert.match(waiting,/Dec 2, 1:30 PM EST/);
+  assert.doesNotMatch(waiting,/Notify the broker now|Broker detention notice due|earlier check-in/);
+  assert.match(render(fallback,'18:15:00'),/If still waiting, notify the broker in 15 min/);
+  assert.match(render(state,'16:48:00'),/90 min after check-in/);
+  assert.match(render({...state,noticeSource:'company'},'16:30:00'),/90 min after check-in/);
+});

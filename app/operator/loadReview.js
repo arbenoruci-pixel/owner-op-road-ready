@@ -39,12 +39,23 @@ export function reviewTrip(row){
     throw Error('Incomplete load check');
   const delivered=['delivered','closed'].includes(row.trip);
   const paid=['manual_paid','paid'].includes(m.payment);
-  const actions=new Set(d.actions),pending=[];
+  const records=[],pending=[];
+  const pastArrival=!!row.priorArrivalJob&&delivered&&row.actualDate&&d.holds===1&&
+    row.partial===false&&!c.terminalOpen&&!row.correction&&!row.returnOpen&&!docs.pending&&
+    c.drops>0&&c.drops===c.pods&&m.invoiceCents>0;
+  const actions=new Set(d.actions);
+  if(pastArrival){
+    // A matching manually handled POD supersedes only that stop's arrival reminder.
+    for(const label of ['Review held broker email before sending','Check the broker thread and team',
+      'Verify Reply All recipients','Confirm the booking email thread'])actions.delete(label);
+    records.push('Delivery arrival held earlier · POD handled by the office');
+  }
+  if(d.detention==='denied')records.push('Broker denied detention');
   const queued=['waiting','queued','preparing','ready','sending','pending','submitted','processing'].includes(row.queue);
   if(row.partial!==false)actions.add('Check the full route');
   if(row.returnOpen)actions.add(m.invoiceCents?'Check return against the existing invoice':'Resolve the return before invoicing');
-  if(row.mailReview)actions.add('Check prior broker mail before retrying');
-  if(d.holds&&!d.actions.length)actions.add('Review broker mail on hold');
+  if(!pastArrival&&row.mailReview&&!d.holds&&!['missing','review','unverified'].includes(d.route))actions.add('Check prior broker mail before retrying');
+  if(d.holds&&!pastArrival&&!d.actions.length)actions.add('Review broker mail on hold');
   if(row.poReview)actions.add('Verify PO numbers');
   if(row.bolReview)actions.add('Compare the BOL and rate confirmation');
   if(row.correction)actions.add('Review the document correction');
@@ -79,11 +90,17 @@ export function reviewTrip(row){
   if(!paid&&m.payment!=='none'&&m.payment!=='review')pending.push(payments[m.payment]);
   if(paid&&(!Number.isSafeInteger(m.invoiceCents)||m.invoiceCents<=0))actions.add('Check the invoice amount');
   const costs=m.missingCosts!==false||!Number.isSafeInteger(m.profitCents);
+  // Keep old pickup paperwork on the trip. Leave corrections, POD and payment issues visible.
+  if(paid&&delivered&&row.actualDate&&row.partial===false&&!c.terminalOpen&&!row.correction&&
+    !row.returnOpen&&!row.bolReview&&!row.poReview&&c.drops>0&&c.pods===c.drops&&
+    !docs.pending&&actions.delete(rules.bol_unlinked)){
+    records.push('Paid · pickup BOL not linked');
+  }
   // Preserve old, unlinked paperwork without paging dispatch for a paid trip.
   const historical=paid&&delivered&&!row.rules.length&&!pending.length&&actions.size>0&&
     [...actions].every(a=>[rules.bol_unlinked,rules.pod_unlinked,'Check prior broker mail before retrying'].includes(a));
-  const group=historical?'history':actions.size?'review':pending.length||!paid?'waiting':costs?'costs':'complete';
-  return {...row,group,actions:[...actions],pending};
+  const group=historical?'history':actions.size?'review':pending.length||!paid?'waiting':records.length?'history':costs?'costs':'complete';
+  return {...row,group,records,priorArrivalJob:pastArrival?row.priorArrivalJob:null,actions:[...actions],pending};
 }
 export function loadReport(data){
   if(!Array.isArray(data?.rows)||!Number.isFinite(Date.parse(data.at)))throw Error('Check unavailable');

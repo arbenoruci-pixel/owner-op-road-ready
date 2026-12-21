@@ -29,7 +29,7 @@ test('FirstLine reminders stay hidden across refresh for this account and reappe
   assert.deepEqual(readHidden(local,reminderStorageKey('other','owner')),[]);
   assert.notEqual(receiptKey({...bill,revision:5}),key);
   assert.notEqual(receiptKey({...bill,invoiced_at:'2026-12-14T09:00:00Z'}),key);
-  assert.notEqual(receiptKey(bill,{...load,updated_at:'2026-12-14T10:00:00Z'}),key);
+  assert.equal(receiptKey(bill,{...load,updated_at:'2026-12-14T10:00:00Z'}),key);
   assert.deepEqual(setHidden(local,scope,key,false),[]);
   assert.equal(local.getItem(scope),null);
 });

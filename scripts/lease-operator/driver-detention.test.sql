@@ -75,6 +75,40 @@ do $$begin
   assert (select count(*) from rr_lease_private.due_detention_stops())=2,'Corrected stop enters queue';
   assert (select reported_at=now()-interval '74 minutes' from rr_lease_private.driver_stop_arrivals where load_id='c0030000-0000-4000-a000-000000000001'),'Original tap was edited';
 end $$;
+-- A corrected early check-in must remain available, even when a fixed appointment
+-- postpones only the company reminder. The stop key and acknowledgement stay put.
+savepoint appointment_timer;
+do $$
+declare
+  trip uuid:='c0030000-0000-4000-a000-000000000001';
+  appt timestamptz:=now()+interval '1 hour';
+  early timestamptz:=now()-interval '75 minutes';
+  trip_stop record;
+  schedule_text text;
+begin
+  update public.rr_lease_loads set pickup_at=appt where id=trip;
+  select * into strict trip_stop from rr_lease_private.detention_stops(trip,null);
+  assert trip_stop.check_in_corrected and trip_stop.check_in_at=early;
+  assert not trip_stop.broker_rule and trip_stop.notify_at=appt+interval '90 minutes';
+  assert not exists(select from rr_lease_private.due_detention_stops() where load_id=trip);
+
+  update public.rr_lease_loads set broker_rules='{"detentionNoticeMinutes":{"pickup":30}}' where id=trip;
+  select * into strict trip_stop from rr_lease_private.detention_stops(trip,null);
+  assert trip_stop.broker_rule and trip_stop.notify_at=early+interval '30 minutes';
+
+  update public.rr_lease_loads set broker_rules='{}',pickup_at=early-interval '10 minutes' where id=trip;
+  select * into strict trip_stop from rr_lease_private.detention_stops(trip,null);
+  assert trip_stop.notify_at=early+interval '90 minutes';
+
+  foreach schedule_text in array array['FCFS','first-come first-served','9:00–11:00 AM','8 AM to noon'] loop
+    update public.rr_lease_loads set pickup_at=appt,steps=jsonb_build_array(
+      jsonb_build_object('title','Pickup','kind','pickup','address','A','schedule',schedule_text)) where id=trip;
+    select * into strict trip_stop from rr_lease_private.detention_stops(trip,null);
+    assert trip_stop.notify_at=early+interval '90 minutes',schedule_text;
+  end loop;
+end $$;
+rollback to appointment_timer;
+release savepoint appointment_timer;
 set local role authenticated;
 select set_config('request.jwt.claims','{"sub":"c0010000-0000-4000-a000-000000000002"}',true);
 do $$declare l uuid:='c0030000-0000-4000-a000-000000000001'; k text:=current_setting('qa.dt_stop'); confirmed text;

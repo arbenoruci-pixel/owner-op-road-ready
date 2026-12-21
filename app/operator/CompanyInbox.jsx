@@ -1,7 +1,7 @@
 'use client';
 import LoadReview,{useLoadReview} from './LoadReview.jsx';
 import {retryInboxRead} from './inboxRead.js';
-import {attentionDecisions,attentionGroups,attentionStatus} from './inboxAttention.js';
+import {attentionDecisions,attentionGroups,attentionStatus,partitionMailHolds} from './inboxAttention.js';
 import {DispatchWarnings} from './StopSyncAlerts.jsx';
 import ReturnHolds from './ReturnHolds.jsx';
 import {isRetiredTestLoad} from './loadIdentity.js';
@@ -60,48 +60,38 @@ function inboxDate(value,now){
   return new Intl.DateTimeFormat('en-US',day(date)===day(now)?
     {timeZone,hour:'numeric',minute:'2-digit'}:{timeZone,month:'short',day:'numeric'}).format(date);
 }
-function BrokerMailHolds({client,refresh,minute,open}){
+function useBrokerMailHolds(client,owner,refresh,minute,afterChange){
   const [revision,reload]=useState(0),[busy,setBusy]=useState(''),[error,setError]=useState('');
   const lock=useRef(false);
   const check=useRead(async()=>{
     const {data,error}=await (client.networkClient||client).rpc('rr_company_broker_mail_holds');
     if(error||!Array.isArray(data))throw Error('Could not check held broker emails.');
-    return data;
-  },[client,refresh,minute,revision],{keepWhileRefreshing:true});
-  const rows=check.value||[];
+    return {owner,rows:data};
+  },[client,owner,refresh,minute,revision],{enabled:!!owner,keepWhileRefreshing:true});
+  const current=owner&&check.value?.owner===owner?check.value:null;
+  const rows=current?.rows||[];
   async function handled(row,id){
     if(lock.current||!window.confirm('Confirm you handled '+row.label+' for #'+row.loadNumber+' manually. This clears the alert without sending an email.'))return;
     lock.current=true;setBusy(id);setError('');
     try{
       const {data,error}=await (client.networkClient||client).rpc('rr_company_broker_hold_done',{p_job_id:row.jobId,p_event:row.event});
       if(error||data!==true)throw Error();
-      reload(n=>n+1);
+      reload(n=>n+1);afterChange();
     }catch{setError('Could not confirm manual follow-up. Refresh and try again.');}
     finally{lock.current=false;setBusy('');}
   }
-  if(!rows.length&&!check.error)return null;
-  return <section className={s.attention} aria-label="Held broker emails">
-    {!!rows.length&&<>
-      <div className={s.sectionHead}><h3>Broker email on hold</h3><span className={s.count}>{rows.length}</span></div>
-      <p role="alert" className={s.note}>MyLoad couldn’t verify the email thread. Check Outlook and use Reply All if needed.</p>
-    </>}
-    {(check.error||error)&&<p className={s.note} role="alert">{error||'Held broker emails may be out of date.'}
-      <button type="button" onClick={()=>{setError('');reload(n=>n+1);}}>Refresh</button></p>}
-    {rows.map(row=>{
-      const id='broker-hold:'+row.jobId+':'+row.event;
-      return <div key={id} data-return={id}>
-        <button type="button" className={s.issue} data-tone="urgent"
-          onClick={()=>open(id,{operatorId:row.operatorId,loadId:row.loadId,focus:'load',issue:'broker-hold'})}>
-          <span className={s.symbol}><Icon name="mail"/></span>
-          <span className={s.lines}><span className={s.headline}><b>{row.label}</b><span>#{row.loadNumber}</span></span>
-            <span className={s.description}>Review load · {inboxDate(row.createdAt,Date.now())} CT</span>
-          </span><Icon name="arrow" size={15}/>
-        </button>
-        <div className={s.issueButtons}><button type="button" disabled={!!busy} onClick={()=>handled(row,id)}>
-          {busy===id?'Saving…':'Mark handled manually'}</button></div>
-      </div>;
-    })}
-  </section>;
+  return {rows,handled,busy,pending:!!owner&&!current&&!check.error,
+    error:owner&&(error||(check.error?'Held broker emails may be out of date.':'')),
+    retry:()=>{setError('');reload(n=>n+1);}};
+}
+function HoldControls({rows,mail}){
+  return rows.map(row=>{
+    const id='broker-hold:'+row.jobId+':'+row.event;
+    return <div className={s.issueButtons} key={id}>
+      <button type="button" disabled={!!mail.busy} onClick={()=>mail.handled(row,id)}>
+        {mail.busy===id?'Saving…':row.label+' · Mark handled manually'}</button>
+    </div>;
+  });
 }
 function Driver({d,load,onOpen,expanded,pay,grossDelivered}){
   const active=Boolean(load&&load.id===d.active?.id);
@@ -154,7 +144,7 @@ function ResolveBol({item,onResolve}){
 
 function Issue({item,open,control}){
   const icon=item.kind==='appointment'?'clock':item.kind==='settlement'?'pay':
-    ['broker-email','firstline-receipt'].includes(item.kind)?'mail':item.tone==='urgent'?'warning':'file';
+    ['broker-email','firstline-receipt','broker-holds'].includes(item.kind)?'mail':item.tone==='urgent'?'warning':'file';
   return <div data-return={item.id}>
     <button type="button" className={s.issue} data-testid="today-issue" data-tone={item.tone} onClick={open}>
     <span className={s.symbol}><Icon name={icon}/></span>
@@ -165,7 +155,8 @@ function Issue({item,open,control}){
     </span><Icon name="arrow" size={15}/>
     </button>
     {item.kind==='bol-rate'&&<ResolveBol item={item} onResolve={control.resolveBol}/>}
-    <AttentionActions key={item.memoIds?.[0]} item={item} control={control}/>
+    {item.kind==='broker-holds'?<HoldControls rows={item.holds} mail={control.mail}/>:
+      <AttentionActions key={item.memoIds?.[0]} item={item} control={control}/>}
   </div>;
 }
 
@@ -214,10 +205,16 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
   const separateOffice=dispatchSnapshot===undefined&&ownerId&&ownerId===viewerId;
   const source=separateOffice?officeDispatch:dispatchSnapshot;
   const dispatch=!reviewOwner?undefined:source?.owner===reviewOwner&&source.ids===JSON.stringify(operators.map(o=>o.id).sort())?source:null;
+  const mail=useBrokerMailHolds(client,reviewOwner,refresh,Math.floor(clock/60000),()=>setRetry(n=>n+1));
+  // Wait for the related load before showing a possibly superseded arrival.
+  // A failed review falls back to the original hold and manual controls.
+  const checkingHistory=!review.report&&review.pending&&!review.error;
+  const holds=useMemo(()=>partitionMailHolds(checkingHistory?
+    mail.rows.filter(h=>h.event!=='delivery_arrival'):mail.rows,review.report),[mail.rows,review.report,checkingHistory]);
   const decisions=useMemo(()=>{
     const base=companyDecisions(today,viewerId===ownerId?brokerActions:[],now);
-    return reviewOwner?attentionDecisions(base,operators,review.report,dispatch):base;
-  },[today,viewerId,ownerId,brokerActions,now,reviewOwner,operators,review.report,dispatch]);
+    return reviewOwner?attentionDecisions(base,operators,review.report,dispatch,holds.active):base;
+  },[today,viewerId,ownerId,brokerActions,now,reviewOwner,operators,review.report,dispatch,holds.active]);
   const attentionState=useAttention({today,decisions,brokerActions,ownerId,viewerId});
   const [resolvedBol,setResolvedBol]=useState([]);
   async function resolveBol(item){
@@ -228,7 +225,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     setResolvedBol(ids=>[...ids,item.id]);
     setRetry(n=>n+1);
   }
-  const controlState={...attentionState,resolveBol,visible:attentionState.visible.filter(i=>!resolvedBol.includes(i.id))};
+  const controlState={...attentionState,resolveBol,mail,visible:attentionState.visible.filter(i=>!resolvedBol.includes(i.id))};
   // Re-check outstanding paperwork while this inbox is on screen. Leave
   // driver details and in-progress office reviews alone.
   const watchPaperwork=today?.issues.some(item=>['missing-bol','missing-pod'].includes(item.kind)||item.kind.startsWith('stop-workflow:'));
@@ -324,7 +321,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     return drivers.find(d=>d.operatorId===i.operatorId)?.loads.some(l=>l.id===i.loadId&&matchLoad(l,q));
   });
   function openItem(item){
-    if(item.kind==='load-review'||item.kind==='dispatch-check')return open(item.id,{
+    if(item.kind==='load-review'||item.kind==='dispatch-check'||item.kind==='broker-holds')return open(item.id,{
       operatorId:item.operatorId,loadId:item.loadId,focus:item.focus,stopKey:item.stopKey,issue:item.issue,attention:item});
     if(item.kind==='settlement')return open(item.id,{...item,focus:'settlement',attention:item});
     const focus=item.kind==='bol-rate'?'documents':item.stopKey?'stop':item.target==='invoice'?'invoice':item.kind==='review-pod'?'documents':
@@ -343,7 +340,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
   }
   const groups=attentionGroups(issues);
   const status=attentionStatus({waiting,error:snapshot.error,warnings:today?.warnings.length,review,dispatch,
-    bolPending:showBolAlerts&&(!bolAlerts||brokerActions===undefined),bolError:showBolAlerts&&checks.error,brokerError:brokerActions===null});
+    bolPending:mail.pending||(showBolAlerts&&(!bolAlerts||brokerActions===undefined)),bolError:showBolAlerts&&checks.error,brokerError:brokerActions===null||mail.error});
   const showIssue=item=><Issue key={item.id} item={item} open={()=>openItem(item)} control={controlState}/>;
   const attention=<section className={s.attention} aria-label="Needs Attention" aria-busy={status==='checking'}>
       <div className={s.sectionHead}><h3>Needs Attention</h3>
@@ -354,7 +351,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
       {snapshot.error?<p role="alert" className={s.note}>
         {today?'Showing saved inbox data from '+inboxDate(snapshot.value.time,now)+' CT.':'Couldn’t check the inbox.'} <button type="button" onClick={done}>Retry</button>
       </p>:status==='partial'&&<p className={s.note} role="status">Some checks are incomplete. Alerts may be out of date.</p>}
-      {issues.some(i=>i.dispatch)&&<p className={s.note}>Includes dispatch checks. Each load counts once.</p>}
+      {mail.error&&<p className={s.note} role="alert">{mail.error} <button type="button" onClick={mail.retry}>Refresh</button></p>}
       {!groups.length&&status==='ready'&&<p className={s.note}>{q?'No matching items.':controlState.history.length?'No other alerts to show.':'No open alerts for the loads checked.'}</p>}
       {(expanded?groups:groups.slice(0,2)).map(({id,items})=><div key={id}>
         {showIssue(items[0])}
@@ -362,6 +359,13 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
       </div>)}
       {brokerActions===null&&<p className={s.note}>Broker requests unavailable. Check office email.</p>}
       <AttentionHistory control={controlState}/>
+      {holds.history.length>0&&<details className={s.resolved}>
+        <summary>Past arrival notices · {holds.history.length}</summary>
+        {holds.history.map(row=><div key={row.jobId}>
+          <p className={s.note}>#{row.loadNumber} · {row.label} · {inboxDate(row.createdAt,now)} CT. Delivery completed and POD handled separately. Arrival email remains on hold.</p>
+          <HoldControls rows={[row]} mail={mail}/>
+        </div>)}
+      </details>}
     </section>;
   const roster=<section className={s.roster} aria-label="My Drivers" aria-busy={waiting}>
       <div className={s.sectionHead}>
@@ -410,7 +414,6 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
           onClick={()=>{setEmailsOpen(true);window.scrollTo(0,0);}}><Icon name="mail" size={17}/>Emails</button>}
       </CompanyRateImport>
     </div>
-    {ownerId&&viewerId===ownerId&&<BrokerMailHolds key={ownerId} client={client} refresh={refresh} minute={Math.floor(clock/60000)} open={open}/>}
     <ReturnHolds client={client} refresh={refresh} done={done}
       onReview={loadId=>open('return-invoice:'+loadId,{loadId,focus:'invoice',operatorId:data?.loads.find(l=>l.id===loadId)?.operator_id})}/>
     {page!=='pay'&&<div className={s.search}><Icon name="search"/><input type="search" autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck="false"

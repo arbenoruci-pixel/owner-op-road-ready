@@ -24,28 +24,27 @@ function Case({item,openLoad,client,data}){
 }
 function ReviewGroups({groups,data,client,openLoad,prior=false}){
  return groups.map((group,index)=><details className={d.fold} key={group.key} open={!prior&&index===0}>
-  <summary><span>#{group.number||'—'}{group.driver?' · '+group.driver:''}</span><small>{group.items.length} {group.items.length===1?'review':'reviews'}</small></summary>
-  {group.items.map(item=>prior?
-   <article key={operationsCaseKey(item)} className={d.task}>
-    <strong>{item.label||item.rule_code.replaceAll('_',' ')}</strong>
-    <small>Last seen {stamp(item.last_seen)} · {caseOwner(item.rule_code)}</small>
-    <p>Compare the previous evidence with this load’s current records before taking action.</p>
-   </article>:
-   <Case key={operationsCaseKey(item)} item={item} data={data} openLoad={openLoad} client={client}/>)}
+  <summary><span>#{group.number||'—'}{group.driver?' · '+group.driver:''}</span><small>{prior?'History':group.items.length+(group.items.length===1?' review':' reviews')}</small></summary>
+  {prior?<article className={d.task}>
+    <strong>{[...new Set(group.items.map(item=>item.paidPaperwork?'Paid · pickup BOL not linked':item.label||item.rule_code.replaceAll('_',' ')))].join(' · ')}</strong>
+    {[...new Set(group.items.map(item=>[stopHint(item,data.loads),'Last seen '+stamp(item.last_seen),caseOwner(item.rule_code)].filter(Boolean).join(' · ')))].map(line=><small key={line}>{line}</small>)}
+   </article>:group.items.map(item=>
+    <Case key={operationsCaseKey(item)} item={item} data={data} openLoad={openLoad} client={client}/>)}
   {prior&&typeof openLoad==='function'&&<button type="button" className={d.button} onClick={()=>openLoad({loadId:group.items[0].load_id,operatorId:group.items[0].operator_id})}>Review load history</button>}
  </details>);
 }
-function Reviews({data,openLoad,client}){
- const {current,prior}=operationsQueue(data);
+function Reviews({data,openLoad,client,queue}){
+ const {current,prior}=queue;
+ const partialHistory=(data.priorCases?.length||0)<data.staleOpenCases;
  const props={data,openLoad,client};
  return <>
   {current.length?<><strong>Priority reviews by load</strong>
    <ReviewGroups groups={current} {...props}/>
-  </>:<small>No current rule matches in the checked evidence.</small>}
-  {data.staleOpenCases>0&&<details className={d.fold}>
-   <summary><span>Previous reviews</span><small>{data.staleOpenCases} at last scan</small></summary>
-   <small>These cases had no fresh match at the last scan. Recovery requires verified evidence. Recurring cases appear above.</small>
-   {(!data.priorCases||data.priorCases.length<data.staleOpenCases)&&<p className={d.warning}>Only the most recent available cases are listed.</p>}
+  </>:<small>No action found in the current results.</small>}
+  {(prior.length>0||partialHistory)&&<details className={d.fold}>
+   <summary><span>History</span><small>Previous checks and paid paperwork</small></summary>
+   <small>Earlier findings and unlinked pickup scans on paid deliveries are kept for reference.</small>
+   {partialHistory&&<p className={d.warning}>Only the most recent available cases are listed.</p>}
    <ReviewGroups groups={prior} prior {...props}/>
   </details>}
  </>;
@@ -138,21 +137,23 @@ export default function NartaAutonomousOperations({client,openLoad}){
   }catch(e){if(alive.current)setError(e.message);}
   finally{lock.current=false;if(alive.current)setBusy(false);}
  }
+ const queue=operationsQueue(data),count=queue.current.length;
  const money=operationsMoney(data?.issues),insights=data?.insights||{},learning=data?.learning||{};
  const stale=!data?.lastScan||Date.now()-Date.parse(data.lastScan)>45*60000;
+ const partial=error||stale||data?.coverageTruncated||data?.issuesTruncated||data?.scanTruncated;
  return <details className={d.fold} onToggle={e=>setExpanded(e.currentTarget.open)}>
-  <summary><span>Autonomous Operations</span><small>{data?data.issuesCount+' reviews':'Shadow Mode'}</small></summary>
+  <summary><span>Autonomous Operations</span><small>{data?partial?'Partial review':count+(count===1?' load to review':' loads to review'):'Shadow Mode'}</small></summary>
   {expanded&&<section className={d.panel} aria-label="Narta autonomous operations">
    <div className={d.subhead}><strong>Digital Twin</strong><span className={d.status} data-tone="neutral">SHADOW</span></div>
    <small>Evidence-based review. No new email, financial or driver-workflow action is authorized here. Local rules use no AI credits.</small>
    {error&&<p role="alert" className={d.warning}>{error}</p>}
    {busy&&!data&&<p role="status" className={d.muted}>Checking current load evidence…</p>}
    {data&&<>
-    <div className={d.metrics}><div><span>Loads checked</span><strong>{data.loadsChecked}</strong></div><div><span>Current reviews</span><strong>{data.issuesCount}</strong></div><div><span>Earlier unresolved cases</span><strong>{data.staleOpenCases}</strong></div><div><span>Verified rules</span><strong>{data.rules.length}</strong></div></div>
+    <div className={d.metrics}><div><span>Loads checked</span><strong>{data.loadsChecked}</strong></div><div><span>Loads to review</span><strong>{count}{data.issuesTruncated?'+':''}</strong></div><div><span>Verified rules</span><strong>{data.rules.length}</strong></div></div>
     <small>Snapshot: {stamp(data.observedAt)} · Last stored scan: {stamp(data.lastScan)}</small>
     {(stale||data.coverageTruncated||data.issuesTruncated||data.scanTruncated)&&<p className={d.warning}>Coverage or scan freshness is limited. Do not assume that unlisted work is complete.</p>}
     <HeadsUp data={data} openLoad={openLoad}/>
-    <Reviews data={data} openLoad={openLoad} client={client}/>
+    <Reviews data={data} openLoad={openLoad} client={client} queue={queue}/>
     <ExtraCharges data={data} openLoad={openLoad}/>
     <details className={d.fold}><summary>Money &amp; invoice review</summary>
      <div className={d.metrics}><div><span>Unsubmitted freight · {money.invoice_not_submitted.count} loads</span><strong>{dollars(money.invoice_not_submitted.cents)}</strong></div>

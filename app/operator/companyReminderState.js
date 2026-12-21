@@ -7,16 +7,18 @@ export function reminderStorageKey(ownerId,viewerId){
   return ownerId&&viewerId?'rr:company-reminders:v1:'+JSON.stringify([ownerId,viewerId]):'';
 }
 
-export function reminderKey(item,driver){
+export function reminderKey(item,driver,legacy=false){
   const load=driver?.loads?.find(l=>l.id===item.loadId&&l.operator_id===item.operatorId);
   const billing=load?.billing;
   // A countdown changes every minute. Keep the appointment hidden until
   // its time, stop or urgency changes. A new invoice attempt is a new alert.
+  // Cosmetic load edits and polling must not wake a dismissed task. The
+  // stop, evidence, invoice revision and urgency still identify a new action.
   const version=JSON.stringify([
     item.operatorId,item.loadId,item.kind,item.id,item.stopKey,item.settlementId,item.weekStart,
     item.at,item.zone,item.tone,item.lastConfirmedAt,item.action,item.detail,
     item.kind==='appointment'?null:item.title,
-    load?.updated_at,load?.status,load?.final_pod_id,load?.pod_received_at,
+    legacy?load?.updated_at:item.stopKeys,load?.status,load?.final_pod_id,load?.pod_received_at,
     billing?.revision,billing?.invoiced_at,billing?.invoice_number,billing?.firstlineDelivery,
   ]);
   // FNV-1a for local equality checks. The server still determines all statuses.

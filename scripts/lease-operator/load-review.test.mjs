@@ -26,7 +26,12 @@ test('older records stay accessible, new missing stop evidence is actionable',()
   assert.equal(state({coverage}).group,'history');
   assert.equal(state({coverage,rules:['pod_unlinked']}).group,'review');
   assert.equal(state({coverage,money:{...row.money,payment:'received'}}).group,'review');
-  assert.equal(state({rules:['bol_unlinked','bol_unlinked']}).actions.length,1);
+  const paid=state({coverage:{...row.coverage,bols:0},rules:['bol_unlinked','bol_unlinked']});
+  assert.equal(paid.group,'history');
+  assert.deepEqual(paid.records,['Paid · pickup BOL not linked']);
+  assert.deepEqual(paid.actions,[]);
+  assert.equal(state({rules:['bol_unlinked'],correction:true}).group,'review');
+  assert.equal(state({rules:['bol_unlinked'],money:{...row.money,payment:'received'}}).group,'review');
 });
 test('billing under return hold never prompts for a second invoice',()=>{
   const r=state({money:{...row.money,payment:'none',invoiceCents:null},returnOpen:true,rules:['invoice_not_submitted']});
@@ -66,4 +71,28 @@ test('POD with reopened pickup leaves work open for both driver and office',()=>
     assert.equal(driverLoadProgress(load,route).finished,false);
     assert.equal(companyTripStatus(load,route).completed,false);
   }
+});
+
+test('only the matched delivery arrival is filed after POD handling, never a new hold or return',()=>{
+  const patch={mailReview:true,priorArrivalJob:'a',dispatch:{holds:1,route:'review',
+    actions:['Review held broker email before sending','Check the broker thread and team']}};
+  const r=state(patch);
+  assert.equal(r.group,'history');
+  assert.deepEqual(r.actions,[]);
+  for(const p of [{priorArrivalJob:null},{returnOpen:true},{correction:true},{partial:true},
+      {coverage:{...row.coverage,terminalOpen:true}},{coverage:{...row.coverage,pods:2}},
+      {dispatch:{...patch.dispatch,holds:2}},{trip:'assigned'},{docs:{ratecon:1,pending:1}}]){
+    const x=state({...patch,...p});
+    assert.equal(x.group,'review');
+    assert.equal(x.priorArrivalJob,null);
+  }
+  assert.equal(state({...patch,money:{...row.money,differenceCents:50}}).group,'review');
+});
+test('final detention decision keeps its history beside independent payment work',()=>{
+  const dispatch={...row.dispatch,detention:'denied'};
+  const r=state({dispatch,money:{...row.money,payment:'received'}});
+  assert.deepEqual(r.actions,[]);
+  assert.deepEqual(r.records,['Broker denied detention']);
+  assert.equal(r.group,'waiting');
+  assert.equal(state({dispatch,money:{...row.money,payment:'review'}}).group,'review');
 });

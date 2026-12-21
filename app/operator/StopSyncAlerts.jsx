@@ -63,7 +63,9 @@ export function DispatchWarnings({client,operators,owner,onSnapshot}){
     onSnapshot?.(state?.ids===ids?{...state,owner}:null);
   },[state,ids,owner,onSnapshot]);
   useEffect(()=>()=>onSnapshot?.(null),[onSnapshot]);
-  if(state?.ids!==ids)return null;
+  // The office inbox already renders these same checks, grouped per load.
+  // Standalone driver preview still needs its own strip.
+  if(onSnapshot||state?.ids!==ids)return null;
   const {alerts,error}=state;
   const problem=error&&<small role="status">Dispatch document check unavailable. Retrying…</small>;
   if(!alerts.length)return problem||null;

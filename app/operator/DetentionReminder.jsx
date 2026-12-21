@@ -49,8 +49,12 @@ export function DetentionCard({state,load,stop,label,now,edit,beginEdit,cancelEd
   const summaryTarget = useContext(DetentionSummaryTarget);
   const stage = detentionStage(state, now);
   const notified = stage.kind === 'contacted';
-  const heading = notified ? 'Broker notified' : stage.kind === 'due' ? 'Notify the broker now about detention' :
-    stage.kind === 'soon' ? `Broker detention notice due in ${stage.minutes} min` : 'Detention reminder';
+  // Use the server's saved deadline. An explicit broker timer can still start at check-in.
+  const company = state.noticeSource === 'company';
+  const fromAppointment = company && Date.parse(state.notifyAt)-state.noticeMinutes*60_000 > Date.parse(state.checkInAt);
+  const heading = notified ? 'Broker notified' : stage.kind === 'due' ? 'Notify the broker now if still waiting' :
+    stage.kind === 'soon' ? (company ? `If still waiting, notify the broker in ${stage.minutes} min` :
+      `Broker detention notice due in ${stage.minutes} min`) : 'Detention reminder';
   const email = detentionEmail(load,stop,label,state.checkInAt);
   const phones = stepPhones({label:'Broker contact',body:'Call the broker.'},load);
   const contact = <div className={css.detentionActions}>
@@ -63,18 +67,18 @@ export function DetentionCard({state,load,stop,label,now,edit,beginEdit,cancelEd
     {summaryTarget && ['soon','due'].includes(stage.kind) && createPortal(<strong>{label} · {heading}</strong>,summaryTarget)}
     <h4 role="status">{heading}</h4>
     {notified ? <small>{stopArrivalTime(state.contactedAt,stop.zone)}</small> : <>
-      <div className={css.deadline}>Notify by <strong>{stopArrivalTime(state.notifyAt,stop.zone)}</strong></div>
-      <small>{state.noticeSource === 'broker' ? 'Broker notification rule' : 'Company reminder'} · {state.noticeMinutes} min after check-in</small>
-      {state.noticeSource === 'company' && <small>Confirm the broker’s detention terms.</small>}
+      <div className={css.deadline}>{company ? 'Reminder at' : 'Notify by'} <strong>{stopArrivalTime(state.notifyAt,stop.zone)}</strong></div>
+      <small>{company ? 'Company reminder' : 'Broker notification rule'} · {state.noticeMinutes} min after {fromAppointment ? 'the appointment' : 'check-in'}</small>
+      {company && <small>Confirm the broker’s detention terms.</small>}
       {stage.kind === 'waiting' ? <details><summary>Contact broker early</summary>{contact}</details> : contact}
     </>}
     {state.arrivedAt && Math.abs(Date.parse(state.checkInAt)-Date.parse(state.arrivedAt)) >= 60000 && <>
       <small>Arrived · {stopArrivalTime(state.arrivedAt,stop.zone)}</small>
       {!notified && <small role="status">Arrival and check-in differ. Verify the times and the broker’s rules before claiming detention.</small>}
     </>}
-    {!notified && stop.at && Date.parse(stop.at)>Date.parse(state.checkInAt) &&
-      <small>Early arrival · Confirm whether free time starts at the appointment. The reminder uses the earlier check-in.</small>}
-    <small>Check-in used · {stopArrivalTime(state.checkInAt,stop.zone)}</small>
+    {!notified && !company && stop.at && Date.parse(stop.at)>Date.parse(state.checkInAt) &&
+      <small>Early arrival · Follow the broker’s notice rule and confirm when paid detention starts.</small>}
+    <small>Check-in · {stopArrivalTime(state.checkInAt,stop.zone)}</small>
     {!notified && !edit && <button type="button" disabled={busy} onClick={beginEdit}>Correct check-in time</button>}
     {!notified && edit && <CheckInEditor state={state} recordedAt={recordedAt} zone={stop.zone} busy={busy}
       onSave={saveTime} onCancel={cancelEdit}/>}

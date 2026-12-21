@@ -45,3 +45,41 @@ test('receipt hints, incomplete requests and office entries cannot establish app
  assert.equal(display('parking','ledger_credit').stage,'Linked credit posted');
  assert.equal(display('detention','ledger_posted').stage,'Office entry posted');
 });
+
+const bol={...issue,rule_code:'bol_unlinked',source_key:'p1:v',stop_key:'p1'};
+const pickup={key:'p1',kind:'pickup',doneAt:'2026-12-04T00:00:00Z',bolLinked:false};
+const drop={key:'d1',kind:'delivery',podLinked:true};
+const paid={id:'id',operatorId:'operator',status:'delivered',routeTruncated:false,docs:{pending:0},
+ billing:{state:'paid_recorded',deliveryDisputed:false},stops:[pickup,drop]};
+test('paid delivery filing is history, once, and a recurrence replaces the stale copy',()=>{
+ for(const state of ['paid_recorded','funded_verified']){
+  const data={issues:[bol,bol],priorCases:[bol],loads:[{...paid,billing:{...paid.billing,state}}]};
+  const {current,prior}=operationsQueue(data);
+  assert.equal(current.length,0);
+  assert.equal(prior.length,1);
+  assert.deepEqual(prior[0].items,[{...bol,paidPaperwork:true}]);
+  assert.equal(bol.paidPaperwork,undefined);
+ }
+});
+test('keep any remaining POD, payment, correction and charge reviews in one live group',()=>{
+ const items=['pod_unlinked','payment_deadline','document_correction','lumper_unapproved','return_open']
+  .map(rule_code=>({...issue,rule_code}));
+ const {current,prior}=operationsQueue({issues:[bol,...items],loads:[paid],priorCases:[bol,...items]});
+ assert.equal(current.length,1);
+ assert.deepEqual(current[0].items,items);
+ assert.deepEqual(prior[0].items,[{...bol,paidPaperwork:true}]);
+});
+test('only a matching, fully proven paid delivery can retire a pickup filing',()=>{
+ for(const patch of [
+  {operatorId:'other'},{id:'other'},{status:'assigned'},{routeTruncated:true},{docs:{pending:1}},
+  {billing:{state:'submitted',deliveryDisputed:false}},{billing:{...paid.billing,deliveryDisputed:true}},
+  {correction:true},{returnOpen:true},{stops:[pickup]},{stops:[pickup,drop,{...drop,key:'d2',podLinked:false}]},
+  {stops:[pickup,{...drop,terminalWorkflow:true}]},{stops:[{...pickup,pickupReopened:true},drop]},
+  {stops:[{...pickup,doneAt:null},drop]},{stops:[pickup,pickup,drop]},
+ ]){
+  const {current,prior}=operationsQueue({issues:[bol],loads:[{...paid,...patch}]});
+  assert.equal(prior.length,0);
+  assert.deepEqual(current[0].items,[bol]);
+ }
+ assert.equal(operationsQueue({issues:[bol],loads:[paid,paid]}).current.length,1);
+});

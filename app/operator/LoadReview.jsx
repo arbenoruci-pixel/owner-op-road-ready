@@ -44,8 +44,8 @@ function Costs({row,client,onSaved}){
 }
 function Trip({row,client,open,onSaved,showEmail}){
   const {money:m,dispatch:d,coverage:c}=row;
-  const route=routes[d.route];
-  const first=row.group==='history'?'Historical records · check documents or mail':row.actions[0]||row.pending[0]||title[row.group];
+  const route=row.priorArrivalJob?null:routes[d.route];
+  const first=row.group==='history'?row.records[0]||'Historical documents and mail':row.actions[0]||row.pending[0]||title[row.group];
   const facts=[
     ['Invoice',m.invoiceCents],['Verified funding',m.fundedCents],['Driver share',m.driverPay!=='na'?m.driverShareCents:null],
     ['Carrier receipts',m.receiptCostCents||null],['Factor fee',m.feeCents??m.allocation?.fee],
@@ -64,10 +64,11 @@ function Trip({row,client,open,onSaved,showEmail}){
     </summary>
     <div className={s.body}>
       <p>{row.broker}{row.actualDate?' · Delivered '+row.actualDate:''}</p>
-      {row.actions.length>0&&<ul>{row.actions.map(x=><li key={x}>{x}</li>)}</ul>}
+      {row.records.map(note=><p key={note}>{note}</p>)}
+      {row.actions.length>0&&row.group!=='history'&&<ul>{row.actions.map(x=><li key={x}>{x}</li>)}</ul>}
       <p>{row.docs.ratecon?'Rate con on file':'Check rate con'} · BOL {c.bols}/{c.pickups} · POD {c.pods}/{c.drops} stops</p>
       {route&&<p>Reply All · {route}</p>}
-      {d.detentionAt&&<p>Detention notice due {stamp(d.detentionAt)}</p>}
+      {d.detentionAt&&<p>Check detention terms at {stamp(d.detentionAt)}</p>}
       {d.layover==='recorded'&&<p>Layover revision on file</p>}
       {d.revisedRate!=='na'&&<p>Revised rate · {d.revisedRate}{d.lumperCents?' · Lumper '+dollars(d.lumperCents):''}</p>}
       {row.due&&<p>Invoice check scheduled {stamp(row.due)}</p>}
@@ -77,7 +78,7 @@ function Trip({row,client,open,onSaved,showEmail}){
       {m.payment==='manual_paid'&&<small>Payment recorded by the office. Bank posting unverified here.</small>}
       {row.returnOpen&&<p>Return open · check the existing paperwork before billing.</p>}
       <div className={s.actions}>
-        <button type="button" onClick={()=>go('load',route||d.holds?'broker-hold':undefined)}>{route||d.holds?'Check Reply All':'Open load'}</button>
+        <button type="button" onClick={()=>go('load',route||(d.holds&&!row.priorArrivalJob)?'broker-hold':undefined)}>{route||(d.holds&&!row.priorArrivalJob)?'Check Reply All':'Open load'}</button>
         {(route||row.mailReview||d.detention==='review'||d.layover==='review')&&<button type="button" onClick={showEmail}>Emails</button>}
         <button type="button" onClick={()=>go('documents',row.rules.includes('bol_unlinked')?'missing-bol':undefined)}>Documents</button>
         {(m.invoiceCents>0||['delivered','closed'].includes(row.trip))&&
@@ -127,7 +128,7 @@ export default function LoadReview({client,check,query,open,showEmail}){
   const shown=byGroup.flatMap(([k,list])=>filter==='all'||k===filter?list:[]);
   const paid=rows.filter(x=>['manual_paid','paid'].includes(x.money.payment)).length;
   return <>{issue}<details className={s.box} aria-busy={!!pending}>
-    <summary><strong>Load review</strong><span>{pending?'Updating…':error?'Last check':byGroup[0][1].length+' of '+rows.length+' to review'}</span></summary>
+    <summary><strong>Load review</strong><span>{pending?'Updating…':error?'Last check':rows.length+' loads · '+paid+' paid'}</span></summary>
     <div className={s.body}>
       <small>Recent FirstLine loads · {stamp(report.at)} · {paid} paid</small>
       {report.truncated&&<p role="alert">Partial check. Open the full route for unverified stops.</p>}
