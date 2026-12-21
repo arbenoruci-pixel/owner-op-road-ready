@@ -188,10 +188,11 @@ export function createBrokerMailbox({token,request}){
     // Fetch headers for a selected reply only. Bulk Graph searches stay small.
     const q=new URLSearchParams({'$select':threadFields+',internetMessageHeaders'});
     const m=await get(base+'/'+encodeURIComponent(meta.id)+'?'+q);
-    const recipients=items=>(items||[]).map(r=>r.emailAddress?.address?.toLowerCase());
+    // Graph search lowercases addresses while a direct read retains display casing.
+    const address=r=>r?.emailAddress?.address?.toLowerCase();
+    const recipients=items=>(items||[]).map(address);
     if(m.isDraft!==false||['id','internetMessageId','subject','conversationId','receivedDateTime'].some(k=>m[k]!==meta[k])||
-      m.from?.emailAddress?.address!==meta.from?.emailAddress?.address||
-      m.sender?.emailAddress?.address!==meta.sender?.emailAddress?.address||
+      address(m.from)!==address(meta.from)||address(m.sender)!==address(meta.sender)||
       ['replyTo','toRecipients','ccRecipients'].some(k=>JSON.stringify(recipients(m[k]))!==JSON.stringify(recipients(meta[k])))||
       !Array.isArray(m.internetMessageHeaders))return false;
     const values=name=>m.internetMessageHeaders.filter(h=>h.name?.toLowerCase()===name).map(h=>String(h.value||'').trim());
