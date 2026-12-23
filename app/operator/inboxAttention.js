@@ -42,14 +42,26 @@ const guidance=new Map([
   ['Check return against the existing invoice','Check the return documents against Billing before making any adjustment.'],
 ]);
 
-export function partitionMailHolds(holds,report){
-  const prior=new Map((report?.rows||[]).map(row=>[key(row.operatorId,row.id),row.priorArrivalJob]));
-  const active=[],history=[];
+export function partitionMailHolds(holds,report,context){
+  const reviews=new Map((report?.rows||[]).map(row=>[key(row.operatorId,row.id),row]));
+  const active=[],history=[],unverified=[];
   for(const h of holds){
-    const past=h.event==='delivery_arrival'&&h.jobId&&prior.get(key(h.operatorId,h.loadId))===h.jobId;
-    (past?history:active).push(h);
+    if(h.event!=='delivery_arrival'||!h.jobId){active.push(h);continue;}
+    const row=reviews.get(key(h.operatorId,h.loadId));
+    const driver=context?.today?.drivers.find(d=>d.operatorId===h.operatorId);
+    const load=driver?.loads.find(l=>l.id===h.loadId&&l.operator_id===h.operatorId);
+    const current=load&&(!['closed','delivered'].includes(load.status)||
+      driver.tripStates?.[h.loadId]?.completed===false);
+    // New activity overrides an older report. Only the verified, exact job
+    // can carry a "POD handled" label. Missing evidence never resolves a hold.
+    if(current){active.push(h);continue;}
+    if(row?.priorArrivalJob===h.jobId){history.push(h);continue;}
+    if(!row&&context&&(!load||!load.pod_received_at||
+       Date.parse(h.createdAt)<=Date.parse(load.pod_received_at))){
+      unverified.push(h);
+    }else active.push(h);
   }
-  return {active,history};
+  return {active,history,unverified};
 }
 
 export function attentionDecisions(decisions,operators,report,dispatch,holds=[]){

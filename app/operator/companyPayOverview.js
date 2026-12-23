@@ -31,10 +31,11 @@ export function deliveredGrossCents(driver,snapshot,now){
 
 // The inbox already fetched payment evidence. Only ledger totals require a
 // separate, bounded read; never download individual receipts or statements.
-export async function readPayTotals(client,ids,statements,week){
+export async function readPayTotals(client,ids,statements,week,signal){
   if(!rows(statements).some(s=>ids.includes(s.operator_id)&&(s.status!=='draft'||s.week_start===week)))return [];
-  const {data,error}=await client.from('rr_lease_settlement_totals').select(fields).in('operator_id',ids)
+  const request=client.from('rr_lease_settlement_totals').select(fields).in('operator_id',ids)
     .order('week_start',{ascending:false}).order('operator_id').limit(100);
+  const {data,error}=await (signal&&request.abortSignal?request.abortSignal(signal):request);
   if(error||!Array.isArray(data))throw Error('Could not verify statement totals.');
   return data;
 }

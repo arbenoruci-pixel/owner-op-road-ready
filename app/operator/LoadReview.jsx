@@ -1,8 +1,8 @@
 'use client';
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useRef,useState} from 'react';
 import {loadReport,groups,trips,payments,payouts,dollars,costInput} from './loadReview.js';
 import {retryInboxRead} from './inboxRead.js';
-import {isAccessDenied} from './operatorRead.js';
+import {useInboxRead} from './useInboxRead.js';
 import s from './loadReview.module.css';
 
 const stamp=value=>new Date(value).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'America/Chicago'})+' CT';
@@ -89,28 +89,14 @@ function Trip({row,client,open,onSaved,showEmail}){
   </details>;
 }
 // Keep a single owner-scoped result for both Load review and Needs Attention.
-export function useLoadReview(client,ownerId,refresh,minute){
-  const [state,setState]=useState(null),[retry,setRetry]=useState(0);
-  const api=client.networkClient||client;
-  useEffect(()=>{
-    if(!ownerId){setState(null);return;}
-    let active=true;
-    const controller=new AbortController();
-    setState(old=>({ownerId,pending:true,report:old?.ownerId===ownerId?old.report:null}));
-    async function read(){
-      try{
-        const result=await retryInboxRead(()=>api.rpc('rr_company_myload_review'),{signal:controller.signal,delayMs:750});
-        if(result.error)throw result.error;
-        const next=loadReport(result.data);
-        if(active)setState({ownerId,report:next});
-      }catch(error){
-        if(active)setState(old=>({ownerId,error:true,report:old?.ownerId===ownerId&&!isAccessDenied(error)?old.report:null}));
-      }
-    }
-    void read();
-    return ()=>{active=false;controller.abort();};
-  },[api,ownerId,refresh,retry,minute]);
-  return {...(ownerId&&state?.ownerId===ownerId?state:{pending:!!ownerId}),reload:()=>setRetry(n=>n+1)};
+export function useLoadReview(api,ownerId,refresh,minute,queue){
+  const [retry,setRetry]=useState(0);
+  const state=useInboxRead(queue,signal=>queue(async()=>{
+    const result=await retryInboxRead(()=>api.rpc('rr_company_myload_review'),{signal,delayMs:750,deferTimeout:true});
+    if(result.error)throw result.error;
+    return loadReport(result.data);
+  },signal,true),[api,ownerId,refresh,retry,minute],{enabled:!!ownerId});
+  return {report:ownerId?state.value:null,pending:state.pending,error:state.error,reload:()=>setRetry(n=>n+1)};
 }
 export default function LoadReview({client,check,query,open,showEmail}){
   const {report,error,pending,reload}=check;

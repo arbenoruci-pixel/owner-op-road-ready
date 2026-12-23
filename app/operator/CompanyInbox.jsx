@@ -1,6 +1,7 @@
 'use client';
 import LoadReview,{useLoadReview} from './LoadReview.jsx';
-import {retryInboxRead} from './inboxRead.js';
+import {createInboxQueue,retryInboxRead} from './inboxRead.js';
+import {useInboxRead} from './useInboxRead.js';
 import {confirmOfficeBol} from './manualPickup.js';
 import {attentionDecisions,attentionGroups,attentionStatus,partitionMailHolds} from './inboxAttention.js';
 import {DispatchWarnings} from './StopSyncAlerts.jsx';
@@ -10,7 +11,7 @@ import CompanyIssueHelp from './CompanyIssueHelp.jsx';
 import CompanyRateImport from './CompanyRateImport.jsx';
 import React,{useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {usePortalClient} from './PortalSession.jsx';
-import {money,useRead} from './Step3Workspace.jsx';
+import {money} from './Step3Workspace.jsx';
 import {appointment} from './portalData.js';
 import {readCompanyToday,companyToday,readBolRateAlerts} from './companyToday.js';
 import {companyDecisions} from './companyDecisions.js';
@@ -61,23 +62,32 @@ function inboxDate(value,now){
   return new Intl.DateTimeFormat('en-US',day(date)===day(now)?
     {timeZone,hour:'numeric',minute:'2-digit'}:{timeZone,month:'short',day:'numeric'}).format(date);
 }
-function useBrokerMailHolds(client,owner,refresh,minute,afterChange){
+function useBrokerMailHolds(client,owner,refresh,minute,afterChange,queue){
   const [revision,reload]=useState(0),[busy,setBusy]=useState(''),[error,setError]=useState('');
+  const [confirmed,setConfirmed]=useState([]);
   const lock=useRef(false);
-  const check=useRead(async()=>{
-    const {data,error}=await (client.networkClient||client).rpc('rr_company_broker_mail_holds');
-    if(error||!Array.isArray(data))throw Error('Could not check held broker emails.');
+  const check=useInboxRead(queue,signal=>queue(async()=>{
+    const {data,error}=await retryInboxRead(()=>(client.networkClient||client).rpc('rr_company_broker_mail_holds'),{signal,attempts:1});
+    if(error)throw error;
+    if(!Array.isArray(data))throw Error('Could not check held broker emails.');
     return {owner,rows:data};
-  },[client,owner,refresh,minute,revision],{enabled:!!owner,keepWhileRefreshing:true});
+  },signal),[client,owner,refresh,minute,revision],{enabled:!!owner});
   const current=owner&&check.value?.owner===owner?check.value:null;
-  const rows=current?.rows||[];
+  // A failed refresh may still carry the pre-confirmation list. Suppress only
+  // the exact job whose manual acknowledgement succeeded on the server.
+  const rows=(current?.rows||[]).filter(row=>!confirmed.some(c=>c.owner===owner&&c.jobId===row.jobId&&
+    c.loadId===row.loadId&&c.event===row.event&&c.createdAt===row.createdAt));
+  function acknowledged(row){
+    setConfirmed(old=>[...old,{owner,jobId:row.jobId,loadId:row.loadId,event:row.event,createdAt:row.createdAt}]);
+    reload(n=>n+1);afterChange();
+  }
   async function handled(row,id){
     if(lock.current||!window.confirm('Confirm you handled '+row.label+' for #'+row.loadNumber+' manually. This clears the alert without sending an email.'))return;
     lock.current=true;setBusy(id);setError('');
     try{
       const {data,error}=await (client.networkClient||client).rpc('rr_company_broker_hold_done',{p_job_id:row.jobId,p_event:row.event});
       if(error||data!==true)throw Error();
-      reload(n=>n+1);afterChange();
+      acknowledged(row);
     }catch{setError('Could not confirm manual follow-up. Refresh and try again.');}
     finally{lock.current=false;setBusy('');}
   }
@@ -86,7 +96,7 @@ function useBrokerMailHolds(client,owner,refresh,minute,afterChange){
     lock.current=true;setBusy(id);setError('');
     try{
       if(await confirmOfficeBol(client,row,message=>window.confirm(message))){
-        reload(n=>n+1);afterChange();
+        acknowledged(row);
       }
     }catch{setError('Refresh the pickup and check the BOL and broker before confirming. Do not resend.');}
     finally{lock.current=false;setBusy('');}
@@ -183,11 +193,15 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
   const [officeDispatch,setOfficeDispatch]=useState(null);
   const anchor=useRef(null),returnTo=useRef(null),lastTime=useRef(Date.now());
   const scope=JSON.stringify(operators.map(o=>[o.id,o.driver_name,o.company_name]));
-  const snapshot=useRead(async()=>{
-    const value=await retryInboxRead(()=>readCompanyToday(client,operators),{timeoutMs:26500,attempts:1});
+  const api=client.networkClient||client;
+  const queue=useMemo(()=>createInboxQueue(),[api,scope,ownerId,viewerId]);
+  const visible=!target&&!emailsOpen;
+  const snapshot=useInboxRead(queue,async signal=>{
+    lastTime.current=Date.now();
+    const value=await readCompanyToday(api,operators,{queue,signal});
     const time=Date.now();
     return {value,time};
-  },[client,scope,refresh,retry],{keepWhileRefreshing:true,timeoutMs:30000});
+  },[api,scope,refresh,retry],{enabled:visible});
   const now=Math.max(clock,snapshot.value?.time||0);
   // Reflect confirmed edits while navigating within one driver's inbox.
   // A new server snapshot supersedes the local edits on refresh or re-entry.
@@ -208,22 +222,18 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
   // Reuse the visible inbox clock. A new BOL can arrive even when there are
   // no missing-document alerts to trigger a full refresh.
   const showBolAlerts=Boolean(ownerId&&ownerId===viewerId&&!target&&!emailsOpen&&['today','drivers'].includes(page));
-  const checks=useRead(()=>readBolRateAlerts(client,ownerId,viewerId),
-    [client,ownerId,viewerId,refresh,retry,Math.floor(clock/60000)],{enabled:showBolAlerts,keepWhileRefreshing:true,timeoutMs:20000});
+  const checks=useInboxRead(queue,signal=>queue(()=>readBolRateAlerts(api,ownerId,viewerId,signal),signal,true),
+    [api,ownerId,viewerId,refresh,retry,Math.floor(clock/60000)],{enabled:showBolAlerts});
   const bolAlerts=showBolAlerts&&checks.value?.ownerId===ownerId?checks.value:null;
   const today=useMemo(()=>data&&companyToday(data,now,bolAlerts),[data,now,bolAlerts]);
-  const pay=useCompanyPayOverview(client,operators,refresh,now,snapshot.value?.value);
+  const pay=useCompanyPayOverview(api,operators,now,snapshot.value?.value,queue,visible);
   const reviewOwner=showBolAlerts&&page==='today'?ownerId:null;
-  const review=useLoadReview(client,reviewOwner,JSON.stringify([refresh,retry]),Math.floor(clock/120000));
+  const review=useLoadReview(api,reviewOwner,JSON.stringify([refresh,retry]),Math.floor(clock/120000),queue);
   const separateOffice=dispatchSnapshot===undefined&&ownerId&&ownerId===viewerId;
   const source=separateOffice?officeDispatch:dispatchSnapshot;
   const dispatch=!reviewOwner?undefined:source?.owner===reviewOwner&&source.ids===JSON.stringify(operators.map(o=>o.id).sort())?source:null;
-  const mail=useBrokerMailHolds(client,reviewOwner,refresh,Math.floor(clock/60000),()=>setRetry(n=>n+1));
-  // Wait for the related load before showing a possibly superseded arrival.
-  // A failed review falls back to the original hold and manual controls.
-  const checkingHistory=!review.report&&review.pending&&!review.error;
-  const holds=useMemo(()=>partitionMailHolds(checkingHistory?
-    mail.rows.filter(h=>h.event!=='delivery_arrival'):mail.rows,review.report),[mail.rows,review.report,checkingHistory]);
+  const mail=useBrokerMailHolds(client,reviewOwner,refresh,Math.floor(clock/60000),()=>setRetry(n=>n+1),queue);
+  const holds=useMemo(()=>partitionMailHolds(mail.rows,review.report,{today}),[mail.rows,review.report,today]);
   const decisions=useMemo(()=>{
     const base=companyDecisions(today,viewerId===ownerId?brokerActions:[],now);
     return reviewOwner?attentionDecisions(base,operators,review.report,dispatch,holds.active):base;
@@ -241,23 +251,28 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
   const controlState={...attentionState,resolveBol,mail,visible:attentionState.visible.filter(i=>!resolvedBol.includes(i.id))};
   // Re-check outstanding paperwork while this inbox is on screen. Leave
   // driver details and in-progress office reviews alone.
-  const watchPaperwork=today?.issues.some(item=>['missing-bol','missing-pod'].includes(item.kind)||item.kind.startsWith('stop-workflow:'));
+  const watchPaperwork=Boolean(snapshot.error||today?.warnings.length||today?.issues.some(item=>
+    ['missing-bol','missing-pod'].includes(item.kind)||item.kind.startsWith('stop-workflow:')));
+  const activeTrips=today?.drivers.some(driver=>driver.activeCount>0);
   useEffect(()=>{
-    function tick(resuming){
+    if(!visible)return;
+    function tick(resuming,reconnecting=false){
       if(document.visibilityState!=='visible')return;
       const time=Date.now();
       setClock(time);
-      if(!target&&(resuming||watchPaperwork)&&time-lastTime.current>=60000){
+      const age=time-lastTime.current;
+      if(reconnecting||((resuming||watchPaperwork)&&age>=59000)||(activeTrips&&age>=119000)){
         lastTime.current=time;
         setRetry(n=>n+1);
       }
     }
     const interval=setInterval(()=>tick(false),60000);
     const foreground=()=>tick(true);
+    const online=()=>tick(true,true);
     document.addEventListener('visibilitychange',foreground);
-    window.addEventListener('online',foreground);
-    return ()=>{clearInterval(interval);document.removeEventListener('visibilitychange',foreground);window.removeEventListener('online',foreground);};
-  },[target,watchPaperwork]);
+    window.addEventListener('online',online);
+    return ()=>{clearInterval(interval);document.removeEventListener('visibilitychange',foreground);window.removeEventListener('online',online);};
+  },[visible,watchPaperwork,activeTrips]);
   const waiting=!today&&!snapshot.error;
   const [linkNotice,setLinkNotice]=useState('');
   useEffect(()=>{
@@ -352,7 +367,7 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
     window.scrollTo(0,0);
   }
   const groups=attentionGroups(issues);
-  const status=attentionStatus({waiting,error:snapshot.error,warnings:today?.warnings.length,review,dispatch,
+  const status=attentionStatus({waiting,error:snapshot.error,warnings:today?.warnings.length||(!review.pending&&!waiting&&holds.unverified.length),review,dispatch,
     bolPending:mail.pending||(showBolAlerts&&(!bolAlerts||brokerActions===undefined)),bolError:showBolAlerts&&checks.error,brokerError:brokerActions===null||mail.error});
   const showIssue=item=><Issue key={item.id} item={item} open={()=>openItem(item)} control={controlState}/>;
   const attention=<section className={s.attention} aria-label="Needs Attention" aria-busy={status==='checking'}>
@@ -372,6 +387,14 @@ export default function CompanyInbox({operators,ownerId,viewerId=ownerId,onSelec
       </div>)}
       {brokerActions===null&&<p className={s.note}>Broker requests unavailable. Check office email.</p>}
       <AttentionHistory control={controlState}/>
+      {holds.unverified.length>0&&!review.pending&&!waiting&&<details className={s.resolved}>
+        <summary>Arrival notices awaiting verification · {holds.unverified.length}</summary>
+        {holds.unverified.map(row=><div key={row.jobId}>
+          <p className={s.note}>#{row.loadNumber} · {inboxDate(row.createdAt,now)} CT. Check delivery history before sending.</p>
+          <HoldControls rows={[row]} mail={mail}/>
+        </div>)}
+        <button type="button" onClick={review.reload}>Retry verification</button>
+      </details>}
       {holds.history.length>0&&<details className={s.resolved}>
         <summary>Past arrival notices · {holds.history.length}</summary>
         {holds.history.map(row=><div key={row.jobId}>

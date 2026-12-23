@@ -9,7 +9,7 @@ import {loadMileageIndex,needsMileageIndex,previousDeliveries,ratePerMile,tripMi
 import {originForLoad} from './emptyFrom.js';
 import {deriveStopWorkflow} from './stopWorkflow.js';
 import {stopEmailCoverage} from './stopEmailCoverage.js';
-import {retryInboxRead} from './inboxRead.js';
+import {createInboxQueue,retryInboxRead} from './inboxRead.js';
 
 const fields='id,operator_id,load_number,broker_name,status,load_type,billing_channel,pickup_at,pickup_timezone,pickup_address,delivery_at,delivery_timezone,delivery_address,updated_at,actual_delivery_date,pod_received_at,final_pod_id,gross_cents,broker_rules,steps,cancelled_at';
 const active=['assigned','picked_up'];
@@ -24,10 +24,10 @@ const recorded=draft=>draft?.status==='factoring_recorded'||
   (draft?.status==='correction_review'&&Boolean(draft.invoice_number?.trim()));
 
 // Poll only the owner's saved results. Opening the inbox never initiates an AI read.
-export async function readBolRateAlerts(client,ownerId,viewerId){
+export async function readBolRateAlerts(client,ownerId,viewerId,signal){
   if(!ownerId||ownerId!==viewerId)return null;
-  const {data,error}=await retryInboxRead(()=>client.rpc('rr_bol_rate_alerts',{}),{timeoutMs:9000});
-  if(error||!Array.isArray(data))throw Error('BOL alerts could not be refreshed.');
+  const {data,error}=await retryInboxRead(()=>client.rpc('rr_bol_rate_alerts',{}),{signal,timeoutMs:9000,deferTimeout:true});
+  if(error||!Array.isArray(data))throw Object.assign(Error('BOL alerts could not be refreshed.'),{code:error?.code,status:error?.status});
   return {ownerId,rows:data};
 }
 
@@ -108,14 +108,14 @@ function bolRateIssues(load,name,stops,rows){
 
 // A bounded operational snapshot. Load history and document bytes stay in
 // their existing detail screens. Only request routes for a small working set.
-export async function readCompanyToday(client,operators){
+export async function readCompanyToday(client,operators,{signal,queue=createInboxQueue()}={}){
   const ids=unique(operators.map(o=>o.id));
   const result={operators,loads:[],drafts:[],billing:[],settlements:[],routes:{},stopWorkflows:{},documents:[],warnings:[]};
   if(!ids.length)return result;
   // Each phase shares the same budget. Return partial sections with their warnings
   // before the inbox deadline, even when several different routes are slow.
   const until=Date.now()+24000;
-  const check=start=>retryInboxRead(start,{timeoutMs:8500,until});
+  const check=start=>queue(()=>retryInboxRead(start,{timeoutMs:8500,until,signal,deferTimeout:true}),signal);
   const warn=message=>{if(!result.warnings.includes(message))result.warnings.push(message);};
   async function read(request,warning){
     try{
@@ -228,14 +228,14 @@ export async function readCompanyToday(client,operators){
     }catch{warn('Some stop paperwork and email checks are incomplete.');}
   }
   async function routes(){
-    while(work.length){
+    while(work.length&&!signal?.aborted){
       const load=work.shift();
       const stops=await read(()=>client.rpc('rr_lease_driver_route',{p_load_id:load.id}),'Some stops could not be checked.');
       if(stops?.length){result.routes[load.id]=stops;await stopStatus(load,stops);}
       else warn('Some stops could not be checked.');
     }
   }
-  await Promise.all(Array.from({length:Math.min(4,work.length)},routes));
+  await Promise.all(Array.from({length:Math.min(2,work.length)},routes));
   const [documents,,zipRows]=await Promise.all([docs,billing,origins]);
   result.origins=array(zipRows);
   result.documents=array(documents).filter(d=>selectedIds.includes(d.load_id));
@@ -243,7 +243,7 @@ export async function readCompanyToday(client,operators){
   if(documents?.length>300)warn('Document checks are incomplete.');
   const previous=tripOrigins(result.loads,result.origins);
   if(selected.some(l=>needsMileageIndex(l,result.routes[l.id],previous.get(l.id)))){
-    try{result.places=await retryInboxRead(loadMileageIndex,{timeoutMs:1800,attempts:1,until:until+1800});}
+    try{result.places=await retryInboxRead(loadMileageIndex,{timeoutMs:1800,attempts:1,until:until+1800,signal});}
     catch{warn('Mileage estimates could not be refreshed.');}
   }
   return result;

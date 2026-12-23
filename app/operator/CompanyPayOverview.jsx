@@ -1,16 +1,18 @@
 'use client';
 import React,{useMemo} from 'react';
-import {money,useRead} from './Step3Workspace.jsx';
+import {money} from './Step3Workspace.jsx';
+import {useInboxRead} from './useInboxRead.js';
 import {chicagoDay,currentWeek,formatDay,moveDay} from './financials.js';
 import {payWeek} from './payPresentation.js';
 import {companyPayOverview,draftWithDeliveries,newestPaidDriver,readPayTotals} from './companyPayOverview.js';
 import s from './companyControl.module.css';
 
-export function useCompanyPayOverview(client,operators,refresh,now,snapshot){
+export function useCompanyPayOverview(client,operators,now,snapshot,queue,enabled){
   const ids=operators.filter(o=>o.workspace_kind==='leased').map(o=>o.id);
   const scope=JSON.stringify(ids),week=currentWeek(new Date(now));
-  const totals=useRead(()=>readPayTotals(client,ids,snapshot?.payStatements,week),
-    [client,scope,refresh,week,snapshot?.payStatements],{enabled:Boolean(snapshot)});
+  // Wait for the refreshed statement list instead of reading twice per refresh.
+  const totals=useInboxRead(queue,signal=>queue(()=>readPayTotals(client,ids,snapshot.payStatements,week,signal),signal),
+    [client,scope,week,snapshot?.payStatements],{enabled:enabled&&Boolean(snapshot),keep:false,timeoutMs:15000});
   return useMemo(()=>{
     const pending=Boolean(snapshot&&!totals.error&&!totals.value);
     return {...companyPayOverview(ids,snapshot||{},totals.value,now),pending};
