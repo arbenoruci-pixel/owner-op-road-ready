@@ -12,8 +12,16 @@ export function isFirstlineMail(sender,subject){
 const address=x=>String(x?.emailAddress?.address||'').toLowerCase();
 const safeId=x=>typeof x==='string'&&x.length>0&&x.length<=2048&&!/[\s\x00-\x1f\x7f]/.test(x);
 const internetId=x=>typeof x==='string'&&/^<[^<>\s\x00-\x1f\x7f]{3,990}>$/.test(x);
+// Outlook Sent Items can put the invoice first and the total last. Treat the
+// invoice suffix only as a hint; SQL checks the actual load, total and PDF.
+const outlookInvoice=/^Automatic reply: Invoice (NEX-[A-Za-z0-9._-]{1,60}) \| ([A-Za-z0-9][A-Za-z0-9&'(),. /_-]{0,119}) \| Narta Express LLC \| \$(?:[1-9][0-9]{0,2}(?:,[0-9]{3}){1,3}|0|[1-9][0-9]{0,11})\.[0-9]{2}$/;
 export function firstlineSubject(subject){
  if(typeof subject!=='string'||subject.length>300||/[\x00-\x1f\x7f]/.test(subject)||/[\s\p{P}]\d+\s+of\s+\d+\s*$/iu.test(subject))return null;
+ const sent=subject.match(outlookInvoice);
+ if(sent){
+  if(/NEX-|\d+ +of +\d+|supplemental/i.test(sent[2]))return null;
+  return {invoiceNumber:sent[1],loadHint:sent[1].slice(4)};
+ }
  const m=subject.match(/^Automatic reply: Narta Express LLC \| Invoice (NEX-[A-Za-z0-9._-]{1,60})(?: \| (.{1,220}))?$/);
  if(!m)return null;
  const hint=m[2]?.match(/^Load ([A-Za-z0-9._/-]{1,60})$/)?.[1]||null;
@@ -75,7 +83,14 @@ const holidayHours=new RegExp('^'+officeMonth+' '+officeDay+' and '+officeDay+' 
  ' We appreciate your business and cooperation in giving our staff time to spend with family and friends and apologize for any inconvenience\\.'+
  ' Please contact your Account Manager with any questions\\.$','i');
 function verifiedReceiptBody(body){
- const text=normalizeReceipt(body);
+ // Some plain-text renderers preserve the holiday bulletin's emphasis and
+ // wrap the two hyphens in the known mobile link. Keep the full text checks.
+ const rendered=/\[_Mobile\s+App_\]\(/.test(body)&&body.includes('[_www.firstlinefundinggroup.com_](');
+ const text=normalizeReceipt(rendered?body
+  .replace(/_([a-z]+ [0-9]{1,2}[a-z]{2} and [0-9]{1,2}[a-z]{2})_(?= ?:)/i,'$1')
+  .replace(/_([a-z]+, [^_]{1,140}Central Time\.)_/i,'$1')
+  .replace('**FirstLine Funding Group**','FirstLine Funding Group')
+  .replace(/firstlinefunding-\r?\ngroup%2Fabout-us%2Fmobile-\r?\napp&data=/g,'firstlinefunding-group%2Fabout-us%2Fmobile-app&data='):body);
  if(receiptBodies.has(text))return true;
  if(!text.startsWith(acknowledgment.toLowerCase()+' ')||!text.endsWith(' '+fullFooter.toLowerCase()))return false;
  return holidayHours.test(text.slice(acknowledgment.length+1,-fullFooter.length-1));
@@ -104,9 +119,10 @@ export function firstlineEvidence(m,expected){
 // SQL binds these hashes and the sent time to the current accepted packet.
 export async function firstlineSubmission(e,recipient,{token,request}){
  if(!e?.authPass||!e.loadHint||e.invoiceNumber!=='NEX-'+e.loadHint||
-   e.subject!=='Automatic reply: Narta Express LLC | Invoice '+e.invoiceNumber+' | Load '+e.loadHint||
    !internetId(e.parentId)||!/^<[^@<>]+@[^@<>]+>$/.test(e.parentId))return null;
  const domain=/@email\.amazonses\.com>$/i.test(e.parentId);
+ if(e.subject!=='Automatic reply: Narta Express LLC | Invoice '+e.invoiceNumber+' | Load '+e.loadHint&&
+    (domain||!outlookInvoice.test(e.subject)||firstlineSubject(e.subject)?.invoiceNumber!==e.invoiceNumber))return null;
  if(!domain&&address(recipient)!==office)return null;
  const root='https://graph.microsoft.com/v1.0/me/'+(domain?'messages':'mailFolders/sentitems/messages');
  const headers={Authorization:'Bearer '+token,Prefer:'IdType="ImmutableId"'};

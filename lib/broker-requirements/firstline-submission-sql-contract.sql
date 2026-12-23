@@ -32,11 +32,12 @@ insert into rr_lease_private.company_resend_invoice_receipts(claim_id,load_id,pr
 -- the same worker permissions and empty user identity as the scheduled job.
 create function pg_temp.check_ack(
  label text,expected boolean,proof jsonb default '{}',authenticated_sender boolean default true,
- received timestamptz default now()-interval '10 seconds',transport text default 'domain',retry boolean default false
+ received timestamptz default now()-interval '10 seconds',transport text default 'domain',retry boolean default false,
+ title text default null
 ) returns void language plpgsql as $$
 declare
  lease uuid:='00000000-0000-4000-8000-000000000260';
- subject_ text:='Automatic reply: Narta Express LLC | Invoice NEX-123456 | Load 123456';
+ subject_ text:=coalesce(title,'Automatic reply: Narta Express LLC | Invoice NEX-123456 | Load 123456');
  parent text:=case transport when 'domain' then '<original@email.amazonses.com>' else '<original@outlook.com>' end;
  before_ int; after_ int; result boolean; submitted jsonb; billing jsonb;
 begin
@@ -145,6 +146,46 @@ rollback to original;
 delete from rr_lease_private.company_resend_invoice_receipts;
 select pg_temp.check_ack('missing-provider',false);
 select pg_temp.check_ack('outlook',true,transport=>'outlook');
+rollback to original;
+
+-- Simulate a delayed message, followed by an overlapping scan. Only one
+-- evidence row can exist for an immutable message ID.
+update rr_dispatch_private.firstline_receipt_control set checked_through=now()-interval '15 minutes';
+do $$
+declare
+ lease uuid:='00000000-0000-4000-8000-000000000260';
+ win jsonb; subj text:='Automatic reply: Invoice NEX-03-0123456 | Sample Transport, Inc. | Narta Express LLC | $2,000.00';
+begin
+ if rr_dispatch_private.firstline_subject(subj) is distinct from 'NEX-03-0123456'
+    or rr_dispatch_private.firstline_subject(subj||' | 1 of 2') is not null
+    or rr_dispatch_private.firstline_subject(replace(subj,'Sample','NEX-9')) is not null
+    or rr_dispatch_private.firstline_subject(replace(subj,'Sample','Supplemental')) is not null
+    or rr_dispatch_private.firstline_subject(replace(subj,'2,000','20,00')) is not null
+ then raise exception 'Invoice-first recognition failed';end if;
+ for i in 1..2 loop
+  win:=public.rr_firstline_window(lease);
+  if (win->>'from')::timestamptz is distinct from now()-interval '45 minutes'
+     or public.rr_firstline_discover(lease,(win->>'from')::timestamptz,(win->>'through')::timestamptz,
+     jsonb_build_array(jsonb_build_object('messageId','late','invoiceNumber','NEX-03-0123456',
+       'subject',subj,'receivedAt',now()-interval '20 minutes')),null) is not true
+  then raise exception 'Overlapping discovery failed';end if;
+  update rr_dispatch_private.firstline_receipt_control set checked_through=now()-interval '15 minutes';
+ end loop;
+ if (select count(*) from rr_dispatch_private.firstline_receipt_evidence where message_id='late')<>1
+ then raise exception 'Duplicate discovery';end if;
+end $$;
+rollback to original;
+
+delete from rr_lease_private.company_resend_invoice_receipts;
+do $$
+declare subj text:='Automatic reply: Invoice NEX-123456 | Sample Transport, Inc. | Narta Express LLC | $2,000.00';
+begin
+ perform pg_temp.check_ack('wrong-total',false,transport=>'outlook',title=>replace(subj,'2,000','2,001'));
+ perform pg_temp.check_ack('wrong-file',false,jsonb_build_object('packetSha256',repeat('b',64)),transport=>'outlook',title=>subj);
+ perform pg_temp.check_ack('missing-packet',false,null,transport=>'outlook',title=>subj);
+ perform pg_temp.check_ack('invoice-first',true,transport=>'outlook',title=>subj);
+ perform pg_temp.check_ack('invoice-first-again',false,transport=>'outlook',title=>subj);
+end $$;
 rollback to original;
 
 -- The original bounced. The recovery reused the original claim ID and PDF,

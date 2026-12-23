@@ -20,6 +20,7 @@ on:
       - 'supabase/functions/_shared/intake-learning.js'
       - 'supabase/migrations/*narta_intake_learning.sql'
       - 'supabase/migrations/*firstline_submission_proof.sql'
+      - 'supabase/migrations/*firstline_outlook_receipts.sql'
       - 'app/operator/NartaIntakeLearning.jsx'
       - 'supabase/migrations/*rate_mail_inbox.sql'
       - 'app/operator/RateMailInbox.jsx'
@@ -106,5 +107,6 @@ jobs:
           psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/intake-learning-fixture.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261214002500_narta_intake_learning.sql
           psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261214060312_firstline_submission_proof.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/migrations/20261223144500_firstline_outlook_receipts.sql
           psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/intake-learning-sql-contract.sql
           psql -v ON_ERROR_STOP=1 -f lib/broker-requirements/firstline-submission-sql-contract.sql
