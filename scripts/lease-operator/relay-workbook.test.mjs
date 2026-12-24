@@ -181,3 +181,31 @@ test('Relay API re-parses the file, checks owner terms, verifies saved PDFs and 
   saved=false;
   assert.deepEqual(await (await run(req('save',verified))).json(),{status:'saved',...result});
 });
+
+// A trip cancellation has no child loads and is paid once, in the Trips category.
+test('Relay reconciles cancelled tours separately from standalone cancellations', () => {
+  const make = (change = () => {}) => workbook(({summary,details}) => {
+    summary[4].splice(2,4,'1','100','41.10','141.10');
+    summary[5].splice(2,4,'0','25','5','30');
+    const row = details[5];
+    row[2]='TR-B'; row[3]=''; row[5]=''; row[6]='TOUR - CANCELLED';
+    change(row,summary,details);
+  });
+  const result = parseRelayWorkbook(make());
+  assert.equal(result.grossCents,17110);
+  assert.equal(result.tonuCents,3000);
+  assert.equal(result.tonuCount,1);
+  assert.equal(result.tripCount,1);
+  assert.equal(result.completedCount,3);
+  assert.equal(result.items[2].type,'tonu');
+  assert.equal(result.items[2].id,'TR-B');
+  assert.equal(result.items[2].cancelledTrip,true);
+  assert.equal(parseRelayWorkbook(make(r=>{r[6]='TRIP - CANCELED';})).tonuCount,1);
+  for (const change of [
+    r=>{r[2]='';}, r=>{r[3]='LD-D';}, r=>{r[2]='TR-A';}, r=>{r[2]='LD-A';},
+    r=>{r[11]=29;r[7]=1;}, r=>{r[6]='LOAD - CANCELLED';},
+    (r,s)=>{s[4][2]='0';s[5][2]='1';},
+    (r,s,d)=>{d.splice(5,0,[...r]);},
+    (r,s,d)=>{d[1][2]='TR-B';}
+  ]) assert.throws(()=>parseRelayWorkbook(make(change)));
+});
