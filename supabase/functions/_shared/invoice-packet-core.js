@@ -1,3 +1,4 @@
+import {compactCopiedStreams} from './invoice-lossless.js';
 import {PDFDocument, StandardFonts, rgb} from 'pdf-lib';
 import {canPrepareDraft} from './invoice-evidence.js';
 
@@ -248,6 +249,9 @@ export async function buildCompanyInvoicePacketCore(input,{addPhoto}={}){
     attachments.push({id:doc.id,kind:doc.kind,label,pageCount,sha256:hash,
       file:new File([bytes],name,{type:file.type}),required:doc.invoice_supplement===true||doc.id===input.charges?.revisedRateId});
   }
+  // Only the disposable combined copy is optimized. The individual evidence
+  // files, source checksums and original page order stay intact.
+  await compactCopiedStreams(pdf);
   const file=new File([await pdf.save()],number+'.pdf',{type:'application/pdf'});
   return {file,number,pageCount:pdf.getPageCount(),subject,recipient,correctedIds,attachments,
     totalCents:amounts.totalCents,extraCents:amounts.extraCents,podCount};

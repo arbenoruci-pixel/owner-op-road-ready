@@ -39,6 +39,10 @@ function harness(opts={}){
        return Response.json(opts.claim||{status:'claimed',claim_id:id(7),invoice_number:'NEX-1234',load_number:'1234'});
      }
      if(url===project+'/rest/v1/rpc/rr_company_packet_store')return Response.json(true);
+     if(url===project+'/rest/v1/rpc/rr_company_packet_begin_dispatch'){
+       assert.equal(JSON.parse(init.body).p_claim_id,id(7));
+       return Response.json('started');
+     }
      if(url===project+'/rest/v1/rpc/rr_company_resend_invoice_record'){
        records.push(JSON.parse(init.body));
        if(opts.lostReceiptResponse&&records.length===1)throw Error('response lost after receipt saved');

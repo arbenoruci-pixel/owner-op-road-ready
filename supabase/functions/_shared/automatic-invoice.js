@@ -1,15 +1,12 @@
+import {mailLimit,base64Pdf} from './invoice-mail-budget.js';
 import {buildCompanyInvoicePacketCore} from './invoice-packet-core.js';
 import {submitPreparedCompanyInvoice} from '../rr-company-packet-send/worker.js';
 
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const hash=/^[a-f0-9]{64}$/;
-const packetLimit=2883584,sourceLimit=12*1024*1024;
+// Match the archive's maximum inline working set in the database RPC.
+const sourceLimit=32*1024*1024;
 const digest=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
-const encoded=bytes=>{
-  const parts=[];
-  for(let i=0;i<bytes.length;i+=16384)parts.push(String.fromCharCode(...bytes.subarray(i,i+16384)));
-  return btoa(parts.join(''));
-};
 function decoded(text,size){
   if(typeof text!=='string'||text.length!==4*Math.ceil(size/3)||!text.startsWith('JVBERi0'))throw Error('source_changed');
   let raw;
@@ -63,13 +60,13 @@ export async function buildAutomaticInvoice(job){
     throw Error('invalid_packet');
   }
   if(used.size!==files.size)throw Error('source_changed');
-  if(built.file.size>packetLimit)throw Error('packet_too_large');
+  if(built.file.size>mailLimit)throw Error('packet_too_large');
   const bytes=new Uint8Array(await built.file.arrayBuffer());
   return {loadId:input.load.id,approved:true,number:built.number,date:input.date,
     revision:input.billing.revision,grossCents:input.load.gross_cents,
     freightCents:input.charges.freightCents,totalCents:built.totalCents,
     receipts:input.charges.receipts.map(row=>({...row,reference:row.reference||null})),
-    sources,sha256:await digest(bytes),pdf:encoded(bytes)};
+    sources,sha256:await digest(bytes),pdf:base64Pdf(bytes)};
 }
 
 const knownReasons=new Set(['document_unavailable','source_changed','unsupported_document','packet_too_large',
@@ -94,6 +91,8 @@ export async function runAutomaticInvoices({call,lease,request}){
     let invoice;
     try{invoice=await buildAutomaticInvoice(job);}
     catch(error){await finish('held',knownReasons.has(error?.message)?error.message:'invalid_packet');continue;}
+    // Do not retain the inline scans while archiving and submitting the PDF.
+    job={job_id:job.job_id};
     const {loadId,approved,pdf,...packet}=invoice;
     let saved;
     try{saved=await call('rr_company_auto_invoice_ready',{p_lease:lease,p_job_id:job.job_id,p_packet:packet,p_pdf:pdf});}

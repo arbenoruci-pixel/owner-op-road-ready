@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {PDFDocument,decodePDFRawStream} from 'pdf-lib';
+import {PDFDocument,PDFName,decodePDFRawStream} from 'pdf-lib';
 import {buildAutomaticInvoice,runAutomaticInvoices} from '../../supabase/functions/_shared/automatic-invoice.js';
 import {buildCompanyInvoicePacket} from '../../app/operator/companyInvoicePacket.js';
 
@@ -84,7 +84,7 @@ test('automatic generation rejects changed, missing or unreviewed evidence and u
   }
   const image=await fixture();image.files[1].mime='image/png';
   await assert.rejects(buildAutomaticInvoice(image),/unsupported_document/);
-  const large=await fixture();large.files[0].size=12*1024*1024+1;
+  const large=await fixture();large.files[0].size=32*1024*1024+1;
   await assert.rejects(buildAutomaticInvoice(large),/packet_too_large/);
 });
 
@@ -111,6 +111,9 @@ function harness(jobs,options={}){
     if(name==='rr_company_packet_store'){
       assert.equal(started,true);assert.equal(args.p_claim_id,claim);archived=true;
       return options.archive!==false;
+    }
+    if(name==='rr_company_packet_begin_dispatch'){
+      assert.equal(archived,true);assert.equal(args.p_claim_id,claim);return options.blocked?'blocked':'started';
     }
     if(name==='rr_company_resend_invoice_record')return options.receipt!==false;
     if(name==='rr_company_packet_finish'){packetFinishes.push(args.p_status);return options.finish!==false;}
@@ -228,4 +231,47 @@ test('approved revised PDF and separate expense survive automatic invoice genera
  const result=await buildAutomaticInvoice(job);
  assert.equal(result.totalCents,203000);assert.equal(result.sources.filter(x=>x.id===revised).length,1);
  job.files.pop();await assert.rejects(buildAutomaticInvoice(job),/source_changed/);
+});
+
+test('large scan stays byte-exact after inflate and goes to the provider just once',async()=>{
+  const job=await fixture();
+  const pdf=await PDFDocument.create(),page=pdf.addPage();
+  // Generate a valid 13 MiB gray image with repeated and incompressible regions.
+  // The combined result is larger than the former Graph and worker limits.
+  const pixels=new Uint8Array(4096*3328);
+  let seed=42;
+  for(let i=0;i<5*1024*1024;i++){
+    seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    pixels[i]=seed>>>24;
+  }
+  const image=pdf.context.stream(pixels,{Type:'XObject',Subtype:'Image',Width:4096,Height:3328,
+    ColorSpace:'DeviceGray',BitsPerComponent:8});
+  const imageRef=pdf.context.register(image);
+  page.node.setXObject(PDFName.of('Scan'),imageRef);
+  page.node.addContentStream(pdf.context.register(pdf.context.stream('q 500 0 0 400 10 10 cm /Scan Do Q')));
+  const bytes=await pdf.save(),hash=sha(bytes);
+  Object.assign(job.files[1],{size:bytes.length,bytes:Buffer.from(bytes).toString('base64'),sha256:hash});
+  Object.assign(job.input.documents[1],{byte_size:bytes.length,sha256:hash});
+  job.input.draft.notifications[0].sha256=hash;
+  const h=harness([job,job]);
+  await runAutomaticInvoices({...h,lease});
+  assert.equal(h.sends.length,1);
+  assert.equal(h.finishes[0].p_status,'submitted');
+  const encoded=h.sends[0].attachments[0].content;
+  assert.equal(h.calls.find(([m])=>m==='rr_company_packet_store')[1].p_pdf,encoded);
+  const packed=Buffer.from(encoded,'base64');
+  assert.ok(packed.length>4*1024*1024&&packed.length<bytes.length);
+  const output=await PDFDocument.load(packed);
+  assert.equal(output.getPageCount(),3);
+  const xobjects=output.getPage(2).node.Resources().lookup(PDFName.of('XObject'));
+  const scan=xobjects.lookup(PDFName.of('Scan'));
+  assert.equal(sha(decodePDFRawStream(scan).decode()),sha(pixels));
+});
+
+test('an intervening hold at dispatch blocks the message even after archival',async()=>{
+  const h=harness([await fixture()],{blocked:true});
+  await runAutomaticInvoices({...h,lease});
+  assert.equal(h.sends.length,0);
+  assert.deepEqual(h.packetFinishes,['retry']);
+  assert.equal(h.finishes[0].p_status,'review');
 });

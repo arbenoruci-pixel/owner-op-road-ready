@@ -1,3 +1,4 @@
+import {attachmentChars,isPdfBase64} from './invoice-mail-budget.js';
 // Safe single-recipient factoring email transport; server side only.
 // A 200 response is a provider submission, NOT FirstLine receipt or funding.
 export const firstLine='ffg@firstlinefundinggroup.com';
@@ -7,7 +8,7 @@ const api='https://api.resend.com/emails';
 const uuid=/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const providerId=/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const emailTag=String.raw`^NEX-[A-Za-z0-9._-]{1,60}$`;
-const bodyLimit=4*1024*1024;
+
 
 export function invoiceResendPayload(message,credentials,number){
   if(credentials?.enabled!==true||credentials?.sender!==from||
@@ -22,8 +23,7 @@ export function invoiceResendPayload(message,credentials,number){
     !Array.isArray(message.attachments)||message.attachments.length!==1)throw Error('invalid_message');
   const a=message.attachments[0];
   if(a.name!==number+'.pdf'||a.contentType!=='application/pdf'||
-      typeof a.contentBytes!=='string'||!a.contentBytes.startsWith('JVBERi0')||
-      a.contentBytes.length>bodyLimit||!/^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(a.contentBytes))
+      !isPdfBase64(a.contentBytes))
     throw Error('invalid_attachment');
   return Object.freeze({
     from:'Narta Express LLC <'+from+'>',to:[firstLine],cc:[office],reply_to:office,
@@ -80,8 +80,7 @@ export async function submitSavedFactoringInvoice({number,amountCents,pdf,rate},
     attachments:[{name:number+'.pdf',contentType:'application/pdf',contentBytes:pdf}]};
   const payload={...invoiceResendPayload(message,credentials,number)};
   if(rate!=null){
-    if(typeof rate!=='string'||!rate.startsWith('JVBERi0')||!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(rate)||
-      pdf.length+rate.length>bodyLimit)throw Error('invalid_attachment');
+    if(!isPdfBase64(rate)||pdf.length+rate.length>attachmentChars)throw Error('invalid_attachment');
     payload.attachments=[...payload.attachments,{filename:number+'-Updated-RateCon.pdf',content:rate}];
   }
   const messageId=await submitPayload(payload,credentials,'narta-invoice-resend:'+claimId,request);

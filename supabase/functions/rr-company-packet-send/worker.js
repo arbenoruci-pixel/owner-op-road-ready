@@ -1,3 +1,4 @@
+import {mailLimit,isPdfBase64,messageBytes} from '../_shared/invoice-mail-budget.js';
 import {PDFDocument} from 'pdf-lib';
 import {portal,project,rpc} from '../_shared/operator-outlook.js';
 import {submitFactoringInvoice} from '../_shared/resend-invoice.js';
@@ -8,7 +9,6 @@ const owner='adfe5868-3256-4fc4-80a3-27acb7c77404';
 const recipient='ffg@firstlinefundinggroup.com';
 const uuid=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const hash=/^[a-f0-9]{64}$/;
-const maxBytes=2883584;
 const headers={'Access-Control-Allow-Origin':portal,'Access-Control-Allow-Methods':'POST, OPTIONS',
   'Access-Control-Allow-Headers':'authorization, apikey, content-type, x-client-info','Cache-Control':'no-store',Vary:'Origin'};
 const result=(status,code=200,extra={})=>Response.json({status,...extra},{status:code,headers});
@@ -59,9 +59,9 @@ function validManifest(v){
 // Only the exact owner-approved, single combined PDF is attached. A packet's
 // text, headers, target and sender can never be supplied by the mail caller.
 async function validatePdf(v){
-  if(typeof v.pdf!=='string'||v.pdf.length>4*Math.ceil(maxBytes/3)||!v.pdf.startsWith('JVBERi0'))return false;
+  if(!isPdfBase64(v.pdf))return false;
   const binary=atob(v.pdf);
-  if(binary.length>maxBytes||btoa(binary)!==v.pdf||!binary.trimEnd().endsWith('%%EOF'))return false;
+  if(binary.length>mailLimit||btoa(binary)!==v.pdf||!binary.trimEnd().endsWith('%%EOF'))return false;
   const bytes=new Uint8Array(binary.length);
   for(let i=0;i<bytes.length;i++)bytes[i]=binary.charCodeAt(i);
   const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
@@ -104,7 +104,7 @@ export async function handlePacketSend(req,deps){
   }catch{return result('unavailable',503);}
   let v;
   try{
-    const bytes=await boundedBytes(req.body,4*1024*1024);
+    const bytes=await boundedBytes(req.body,messageBytes);
     v=JSON.parse(new TextDecoder().decode(bytes));
     // Retired rehearsal clients must never fall through to real factoring.
     if(Object.hasOwn(v||{},'testOnly'))return result('invalid',400);

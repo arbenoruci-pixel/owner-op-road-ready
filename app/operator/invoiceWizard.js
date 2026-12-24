@@ -1,3 +1,4 @@
+import {mailLimit,base64Pdf} from '../../supabase/functions/_shared/invoice-mail-budget.js';
 import {loadOriginal} from './portalData.js';
 import {getCompanyScan} from './companyScanStore.js';
 import {sha256} from './driverRecordUpload.js';
@@ -42,17 +43,15 @@ export async function packetStatus(client,id){
   return data;
 }
 export function canStart(status){return ['none','retry'].includes(status?.status);}
-export const mailLimit=2883584;
+export {mailLimit};
 export async function sendInvoice(client,load,draft,packet,charges){
   const {file,number,date,totalCents,sources}=packet;
   if(file.size>mailLimit||file.type!=='application/pdf')throw Error('File cannot be sent directly.');
   const bytes=new Uint8Array(await file.arrayBuffer());
-  const parts=[];
-  for(let i=0;i<bytes.length;i+=16384)parts.push(String.fromCharCode(...bytes.subarray(i,i+16384)));
   const body={loadId:load.id,revision:draft.officeBilling.revision,grossCents:load.gross_cents,
     number,date,totalCents,freightCents:charges.freightCents,receipts:charges.receipts,
     sources:sources.map(({doc,revision})=>({id:doc.id,sha256:doc.sha256,revision})),
-    sha256:await sha256(bytes),pdf:btoa(parts.join('')),approved:true};
+    sha256:await sha256(bytes),pdf:base64Pdf(bytes),approved:true};
   try{
     const {data,error}=await client.functions.invoke('rr-company-packet-send',{body});
     const status=error?(await error.context?.json?.())?.status:data?.status;

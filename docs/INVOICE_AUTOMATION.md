@@ -13,3 +13,9 @@ Recipient: `ffg@firstlinefundinggroup.com`. Sender: the already authorized `docs
 Install the packet receipt guard, automatic invoice and office-status recovery migrations before deploying the updated `rr-broker-watch` and `rr-company-packet-send` functions and owner UI. Authorized office reviewers retain their existing manual sharing access. A verified non-submission can restore manual sending when the original attempt is retryable and no provider receipt or active attempt exists; the automatic job remains reserved against automatic retry. Validate the SQL-to-PDF-to-claim integration, receipt recovery guards, mocked transport races, invoice wizard runtime, settings readback, chronological pagination and protected-source checks before enabling.
 
 Existing logbook records, the protected DOT workflow, the driver wizard, settlements and payment records are outside this change.
+
+## Large FirstLine packets
+
+The browser and the scheduled worker compress eligible streams in the outgoing copy using lossless Deflate. JPEG scans retain their original encoded image data. No pages are rasterized or resized by this automatic step. Original document hashes and approved revisions are still checked before assembly. The archived PDF must match the submitted bytes.
+
+The direct sender budgets for [Resend's encoded message size](https://resend.com/docs/dashboard/emails/attachments), including Base64 wrapping and message overhead. The inline database handoff uses the archive's 32 MiB working set. A packet exceeding the transport budget stays on hold before any provider claim. Do not send a second copy or retry an ambiguous submission. Outlook drafts retain their separate attachment rules.
