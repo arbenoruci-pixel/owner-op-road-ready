@@ -94,6 +94,7 @@ try {
     f.draftBytes,'Amazon-Settlement-Draft-2026-01-10.pdf');
   await db.query(`insert into rr_lease_private.relay_weeks(operator_id,invoice_id,period_start,workbook_sha,report_id,draft_id,quote,confirmed_by)
     values($1,$2,$3,$4,$5,$6,$7,$8)`,[op,f.quote.invoiceId,f.quote.periodStart,f.quote.workbookSha,reportId,draftId,JSON.stringify(f.quote),owner]);
+  await db.exec(await read('20261224075000_relay_monthly_motive'));
   const before=await state();
   await as(admin);
   const initial=await readContext();assert.equal(initial.editable,true);assert.equal(initial.netCents,41000);assert.equal(initial.revision,0);
@@ -163,6 +164,40 @@ try {
     await assert.rejects(commit(args(restored,extras),admin,pdf),{code:'55000'});
     await db.exec('reset role;delete from public.rr_lease_settlements');
   }
+  // Exercise an enrolled operator without placing company configuration in Git.
+  await db.query("insert into rr_lease_private.relay_monthly_motive values($1,'2026-01-01',6000,'Synthetic instruction')",[op]);
+  assert.equal(await value("rr_lease_private.relay_motive_due($1,date '2025-12-31')",[op]),null);
+  assert.equal(await value("rr_lease_private.relay_motive_due($1,date '2026-02-05')",[other]),null);
+  await as(owner);
+  const monthlyQuote=(start,invoice)=>value("public.rr_company_relay_quote($1,$2,$3,100000,$4)",
+    [op,invoice,start,digest(Buffer.from(invoice))]);
+  const jan=await monthlyQuote('2026-01-11','TEST-JAN');
+  assert.equal(jan.eldCents,0,'Existing January base ELD must not stack');
+  const firstCheck=await monthlyQuote('2026-01-25','TEST-FEB');
+  assert.equal(firstCheck.payDate,'2026-02-05');
+  assert.equal(firstCheck.motiveMonth,'2026-02');
+  assert.equal(firstCheck.eldCents,6000);
+  assert.equal(firstCheck.netCents,86000);
+  assert.deepEqual(await monthlyQuote('2026-01-25','TEST-FEB'),firstCheck);
+  assert.equal((await monthlyQuote('2026-02-08','TEST-LATE')).eldCents,6000,'Previews cannot consume the month');
+  for(const [kind,description] of [['eld','Device'],['other','ELD'],['other','Motive subscription']]){
+    await assert.rejects(preview(args(restored,[{id:randomUUID(),amountCents:6000,kind,description}])),{code:'23505'});
+  }
+  assert.equal((await preview(args(restored,[{id:randomUUID(),kind:'other',description:'Toll',amountCents:6000}]))).netCents,35000);
+  await db.exec('reset role');
+  const insertQuote=(name,start,q)=>db.query(`insert into rr_lease_private.relay_weeks
+    (operator_id,invoice_id,period_start,workbook_sha,report_id,draft_id,quote,confirmed_by)
+    values($1,$2,$3,$4,$5,$6,$7,$8)`,[op,name,start,digest(Buffer.from(name)),reportId,restored.draftId,JSON.stringify(q),owner]);
+  // Reuse synthetic FK targets only in this rolled-back index and quote test.
+  await db.exec('begin');
+  await insertQuote('TEST-FEB','2026-01-25',firstCheck);
+  await as(owner);
+  assert.equal((await monthlyQuote('2026-02-01','TEST-FEB2')).eldCents,0);
+  assert.equal((await monthlyQuote('2026-03-08','TEST-MAR')).eldCents,6000);
+  await db.exec('reset role');
+  await assert.rejects(insertQuote('TEST-CONFLICT','2026-02-08',firstCheck),{code:'23505'});
+  await db.exec('rollback');
+  await db.exec('reset role');
   // Older source reports with no verified quote are deliberately not reconstructed from a filename.
   const legacy=await seed('relay.statement.legacy','Jan 1, 2025 – Jan 7, 2025',f.reportBytes);
   await as(admin);assert.equal((await value('public.rr_company_relay_draft_costs($1,$2)',[op,legacy])).editable,false);
