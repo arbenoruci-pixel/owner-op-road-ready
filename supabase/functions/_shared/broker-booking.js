@@ -151,6 +151,34 @@ export async function resolveBooking(rows,number,assigned,notBefore,read,prior=[
       .filter(a=>a!==assigned&&operationalAddress(a)&&senderMatches(a,assigned));
     return reply(m,[assigned],cc,'system_tender')||{mode:'broker',reason:'unverified_team'};
   }
+  // Highway may issue several originals for the same order. Only the assigned
+  // broker and their visible team can receive a reply, never the portal.
+  const highway='no-reply@highway.com';
+  const notices=matching.filter(m=>addr(m.from)===highway&&
+    / Rate Confirmation for order: /i.test(m.subject)).sort(byTime);
+  if(notices.length&&!latest){
+    const parent=notices[0];
+    if(!verifyExchange||assigned.endsWith('@highway.com')||[office,docs,participant].includes(assigned))
+      return uncertain('unverified_team');
+    let team;
+    for(const m of notices){
+      if(!exact.includes(m)||addr(m.sender)!==highway||
+         !/^[^\r\n]+ Rate Confirmation for order: /.test(m.subject)||
+         !m.subject.endsWith(' Rate Confirmation for order: '+number)||
+         !(m.toRecipients||[]).map(addr).includes(office)||!headers(m).includes(assigned))
+        return uncertain('unverified_team');
+      const people=unique([...headers(m),...(m.replyTo||[]).map(addr)])
+        .filter(a=>a!==office&&a!==highway).sort();
+      if(people.length>7||people.some(a=>!operationalAddress(a)||a===docs||a===participant||!senderMatches(a,assigned)))
+        return uncertain('unverified_team');
+      if(team&&(parent.subject!==m.subject||JSON.stringify(team)!==JSON.stringify(people)))
+        return uncertain('ambiguous_thread');
+      team=people;
+    }
+    try{if(!await verifyExchange(parent))return uncertain('unverified_team');}
+    catch{return uncertain('mailbox_unavailable');}
+    return reply(parent,[assigned],team.filter(a=>a!==assigned),'highway_tender')||uncertain('unverified_team');
+  }
   // No booking: rejoin our own original broker arrival, never an office notice.
   for(const sent of prior.slice(0,4)){
     const m=exact.find(x=>addr(x.from)===docs&&x.subject===sent.subject&&
