@@ -7,18 +7,21 @@ const hash=/^[a-f0-9]{64}$/;
 // Match the archive's maximum inline working set in the database RPC.
 const sourceLimit=32*1024*1024;
 const digest=async bytes=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),n=>n.toString(16).padStart(2,'0')).join('');
-function decoded(text,size){
-  if(typeof text!=='string'||text.length!==4*Math.ceil(size/3)||!text.startsWith('JVBERi0'))throw Error('source_changed');
+function decoded(text,size,mime){
+  if(typeof text!=='string'||text.length!==4*Math.ceil(size/3))throw Error('source_changed');
   let raw;
   try{raw=atob(text);}catch{throw Error('source_changed');}
-  if(raw.length!==size||btoa(raw)!==text||!raw.trimEnd().endsWith('%%EOF'))throw Error('source_changed');
+  if(raw.length!==size||btoa(raw)!==text)throw Error('source_changed');
   const bytes=new Uint8Array(raw.length);
   for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+  if(mime==='application/pdf'&&(!text.startsWith('JVBERi0')||!raw.trimEnd().endsWith('%%EOF')))throw Error('source_changed');
+  if(mime==='image/jpeg'&&!(bytes[0]===255&&bytes[1]===216&&bytes[2]===255))throw Error('source_changed');
+  if(mime==='image/png'&&![137,80,78,71,13,10,26,10].every((v,i)=>bytes[i]===v))throw Error('source_changed');
   return bytes;
 }
 
-// Only exact, already reviewed PDFs enter this path. Signature placement,
-// receipt interpretation and image repair remain explicit office decisions.
+// Exact reviewed PDFs and JPEG/PNG receipts enter this path. Never alter original bytes.
+// Receipt images are embedded losslessly in the combined invoice PDF.
 export async function buildAutomaticInvoice(job){
   const input=job?.input;
   if(job?.status!=='claimed'||!uuid.test(job.job_id||'')||!uuid.test(input?.load?.id||'')||
@@ -33,7 +36,7 @@ export async function buildAutomaticInvoice(job){
     if(!uuid.test(file?.id||'')||files.has(file.id)||!Number.isSafeInteger(file.revision)||file.revision<0||
       typeof file.corrected!=='boolean'||file.corrected&&file.revision===0||!hash.test(file.sha256||'')||
       !Number.isSafeInteger(file.size)||file.size<1||file.backend!=='inline')throw Error('source_changed');
-    if(file.mime!=='application/pdf')throw Error('unsupported_document');
+    if(file.mime!=='application/pdf'&&(!['image/jpeg','image/png'].includes(file.mime)||file.corrected||!input.charges.receipts.some(r=>r.docId===file.id)))throw Error('unsupported_document');
     total+=file.size;
     if(total>sourceLimit)throw Error('packet_too_large');
     files.set(file.id,file);
@@ -48,12 +51,20 @@ export async function buildAutomaticInvoice(job){
       const current=files.get(doc.id);
       if(!current||used.has(doc.id)||(!current.corrected&&
         (current.sha256!==doc.sha256||current.size!==doc.byte_size||current.mime!==doc.mime_type)))throw Error('source_changed');
-      const bytes=decoded(current.bytes,current.size);
+      const bytes=decoded(current.bytes,current.size,current.mime);
       if(await digest(bytes)!==current.sha256)throw Error('source_changed');
       used.add(doc.id);
       sources.push({id:doc.id,sha256:doc.sha256,revision:current.revision});
-      return {file:new File([bytes],'Reviewed-'+doc.id+'.pdf',{type:current.mime}),
+      return {file:new File([bytes],'Reviewed-'+doc.id+({'application/pdf':'.pdf','image/jpeg':'.jpg','image/png':'.png'}[current.mime]),{type:current.mime}),
         corrected:current.corrected,revision:current.revision};
+    }},{addPhoto:async(pdf,file)=>{
+      const bytes=await file.arrayBuffer();
+      const image=file.type==='image/jpeg'?await pdf.embedJpg(bytes):await pdf.embedPng(bytes);
+      if(!image.width||!image.height||image.width*image.height>40000000)throw Error('unsupported_document');
+      const page=pdf.addPage([612,792]);
+      const scale=Math.min(564/image.width,744/image.height);
+      const width=image.width*scale,height=image.height*scale;
+      page.drawImage(image,{x:(612-width)/2,y:(792-height)/2,width,height});
     }});
   }catch(error){
     if(['source_changed','unsupported_document','packet_too_large'].includes(error?.message))throw error;
